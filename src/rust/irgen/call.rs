@@ -1,6 +1,6 @@
 //! Direct, extern, and indirect call lowering plus `printf`-style format printing.
 
-use alloc::rc::Rc;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::badc_codegen::ir::{ArgWidths, FpMask, ValueId};
@@ -22,7 +22,7 @@ pub(super) enum CallTarget {
 /// What a call needs to know of the function.
 pub(super) struct Callee {
     target: CallTarget,
-    abi: Rc<AbiSig>,
+    abi: Arc<AbiSig>,
     /// The value of the first parameter, if that is a pointer without an expression.
     pub first: Option<ValueId>,
     is_variadic: bool,
@@ -140,7 +140,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     /// Calls the function `name` of the C library.
-    pub(super) fn call_c(&mut self, name: &str, sig: CSig<'_>, args: Vec<ValueId>) -> ValueId {
+    pub(super) fn call_c(
+        &mut self,
+        name: &'static str,
+        sig: CSig<'_>,
+        args: Vec<ValueId>,
+    ) -> ValueId {
         let callee = self.m.c_function(name, sig);
         let (mut fp_mask, mut widths) = (FpMask::EMPTY, ArgWidths::default());
         for (i, &ty) in sig.params.iter().enumerate() {

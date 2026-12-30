@@ -3,7 +3,6 @@
 //! All texts of a compilation share one position space: each text starts behind the end of the
 //! one before it, so a position alone tells its text. No text contains position 0.
 
-use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -395,10 +394,56 @@ fn char_width(c: char) -> u32 {
     }
 }
 
-/// The texts of a compilation, in the order of their positions.
+/// Texts in the order of their positions.
+#[derive(Debug, Clone, Default)]
+pub struct Texts(Vec<Arc<Source>>);
+
+impl Texts {
+    /// The text at a position and its number.
+    pub fn find(&self, pos: u32) -> Option<(usize, &Arc<Source>)> {
+        let index = self.0.partition_point(|s| s.start <= pos).checked_sub(1)?;
+        Some((index, &self.0[index]))
+    }
+
+    pub fn all(&self) -> &[Arc<Source>] {
+        &self.0
+    }
+
+    /// The names of all files.
+    pub fn files(&self) -> Vec<String> {
+        let files = self.0.iter().flat_map(|s| s.files.iter());
+        files.map(|file| file.0.clone()).collect()
+    }
+
+    /// The number of the file with `pos` among all files, and the place in it.
+    pub fn file(&self, pos: u32) -> Option<(usize, LineCol)> {
+        let (index, source) = self.find(pos)?;
+        let before: usize = self.0[..index].iter().map(|s| s.files.len()).sum();
+        let ((number, lines), at) = (source.file_of(pos), source.line_col(pos));
+        let line = at.line - lines;
+        Some((before + number, LineCol { line, ..at }))
+    }
+
+    /// The part of the compilation that has `span`; what the compiler makes counts as the
+    /// compiled crate.
+    pub fn origin(&self, span: Span) -> Origin {
+        let found = self.find(span.start());
+        found.map_or(Origin::Own, |(_, s)| s.origin)
+    }
+
+    /// The place of the character at which `span` starts, as `Location` has it.
+    pub fn location(&self, span: Span) -> Option<Place> {
+        let (_, source) = self.find(span.start())?;
+        let mut place = source.place(span.start());
+        place.at.col = source.display_col(span.start());
+        Some(place)
+    }
+}
+
+/// The texts of a compilation.
 #[derive(Debug, Default)]
 pub struct SourceMap {
-    sources: RefCell<Vec<Rc<Source>>>,
+    texts: RefCell<Texts>,
     /// The module of `core::arch` for the target, whether the program names it, and the names in
     /// the program that can be from there.
     arch: RefCell<Option<LibraryText>>,
@@ -449,12 +494,12 @@ impl SourceMap {
         name: impl Into<String>,
         text: impl Into<Arc<str>>,
         of: impl Into<CrateText>,
-    ) -> Result<Rc<Source>, RustError> {
+    ) -> Result<Arc<Source>, RustError> {
         self.add_text(SourceText::new(name, text, of))
     }
 
-    pub fn add_text(&self, of: Arc<SourceText>) -> Result<Rc<Source>, RustError> {
-        let mut sources = self.sources.borrow_mut();
+    pub fn add_text(&self, of: Arc<SourceText>) -> Result<Arc<Source>, RustError> {
+        let Texts(sources) = &mut *self.texts.borrow_mut();
         let start = sources.last().map_or(1, |s| s.end() as usize + 1);
         if u32::try_from(start + of.text.len() + 1).is_err() {
             let name = &of.name;
@@ -462,22 +507,27 @@ impl SourceMap {
             return Err(RustError::new(Phase::Lex, Span::DUMMY, message));
         }
         let start = start as u32;
-        let source = Rc::new(Source { of, start });
-        sources.push(Rc::clone(&source));
+        let source = Arc::new(Source { of, start });
+        sources.push(Arc::clone(&source));
         Ok(source)
     }
 
+    /// The texts so far.
+    pub fn texts(&self) -> Texts {
+        self.texts.borrow().clone()
+    }
+
     /// The text at a position and its number.
-    pub fn find(&self, pos: u32) -> Option<(usize, Rc<Source>)> {
-        let sources = self.sources.borrow();
-        let index = sources.partition_point(|s| s.start <= pos).checked_sub(1)?;
-        Some((index, Rc::clone(&sources[index])))
+    pub fn find(&self, pos: u32) -> Option<(usize, Arc<Source>)> {
+        let texts = self.texts.borrow();
+        texts.find(pos).map(|(i, source)| (i, Arc::clone(source)))
     }
 
     /// The text with a name of its own, such as that of a library text.
-    pub fn named(&self, name: &str) -> Option<Rc<Source>> {
-        self.sources
+    pub fn named(&self, name: &str) -> Option<Arc<Source>> {
+        self.texts
             .borrow()
+            .0
             .iter()
             .find(|s| s.name == name)
             .cloned()
@@ -501,7 +551,7 @@ impl SourceMap {
     }
 
     /// The part of the module `name` of `core::arch` that the program needs.
-    pub fn add_arch(&self, name: &str) -> Result<Option<Rc<Source>>, RustError> {
+    pub fn add_arch(&self, name: &str) -> Result<Option<Arc<Source>>, RustError> {
         let arch = self.arch.borrow();
         let Some(library) = arch.as_ref().filter(|_| self.names_arch.get()) else {
             return Ok(None);
@@ -530,23 +580,23 @@ impl SourceMap {
 
     /// Where the text of `core::arch` starts, if it is there.
     pub fn arch_start(&self) -> Option<u32> {
-        let sources = self.sources.borrow();
-        let arch = sources.iter().find(|s| s.is_arch());
+        let texts = self.texts.borrow();
+        let arch = texts.0.iter().find(|s| s.is_arch());
         arch.map(|source| source.start)
     }
 
     pub fn count(&self) -> usize {
-        self.sources.borrow().len()
+        self.texts.borrow().0.len()
     }
 
     /// The text with the number `i`.
-    pub(super) fn nth(&self, i: usize) -> Rc<Source> {
-        Rc::clone(&self.sources.borrow()[i])
+    pub(super) fn nth(&self, i: usize) -> Arc<Source> {
+        Arc::clone(&self.texts.borrow().0[i])
     }
 
     /// Removes the texts behind the first `count` ones.
     pub(super) fn truncate(&self, count: usize) {
-        self.sources.borrow_mut().truncate(count);
+        self.texts.borrow_mut().0.truncate(count);
     }
 
     /// Whether something names `core::arch`, and the names that can be from there, as noted since
@@ -563,32 +613,20 @@ impl SourceMap {
         self.arch_names.borrow_mut().extend(names);
     }
 
-    pub fn all(&self) -> Vec<Rc<Source>> {
-        self.sources.borrow().clone()
-    }
-
     /// The names of all files.
     pub fn files(&self) -> Vec<String> {
-        let sources = self.sources.borrow();
-        let files = sources.iter().flat_map(|s| s.files.iter());
-        files.map(|file| file.0.clone()).collect()
+        self.texts.borrow().files()
     }
 
     /// The number of the file with `pos` among all files, and the place in it.
     pub fn file(&self, pos: u32) -> Option<(usize, LineCol)> {
-        let (index, source) = self.find(pos)?;
-        let sources = self.sources.borrow();
-        let before: usize = sources[..index].iter().map(|s| s.files.len()).sum();
-        let ((number, lines), at) = (source.file_of(pos), source.line_col(pos));
-        let line = at.line - lines;
-        Some((before + number, LineCol { line, ..at }))
+        self.texts.borrow().file(pos)
     }
 
     /// The part of the compilation that has `span`; what the compiler makes counts as the
     /// compiled crate.
     pub fn origin(&self, span: Span) -> Origin {
-        let found = self.find(span.start());
-        found.map_or(Origin::Own, |(_, s)| s.origin)
+        self.texts.borrow().origin(span)
     }
 
     /// The place of `part`, which starts at the byte `offset` of the value of the string literal
@@ -719,10 +757,7 @@ impl SourceMap {
 
     /// The place that `core::panic::Location` reports for `span`.
     pub fn location(&self, span: Span) -> Option<Place> {
-        let (_, source) = self.find(span.start())?;
-        let mut place = source.place(span.start());
-        place.at.col = source.display_col(span.start());
-        Some(place)
+        self.texts.borrow().location(span)
     }
 
     /// Whether the text at `span` begins with `c`.

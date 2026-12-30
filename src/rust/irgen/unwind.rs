@@ -246,7 +246,7 @@ impl ModuleIrGen<'_> {
 
     /// The function `f` of the library, which returns the table with the number that it gets.
     pub(super) fn frame_table_fn(&self, f: &HirFn) -> FunctionSsa {
-        let mut b = SsaBuilder::with_movable_slots(self.fn_ent_pcs[&f.id], 1, false, 0);
+        let mut b = SsaBuilder::with_movable_slots(self.entry_of(f.id), 1, false, 0);
         b.set_name(f.symbol());
         let mut widths = ArgWidths::default();
         widths.set(0, 8);

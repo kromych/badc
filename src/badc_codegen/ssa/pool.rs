@@ -39,22 +39,28 @@ pub(crate) fn for_each_mut_with<T: Send, S>(
 
 /// `f` over `items` with scratch state `make` gives each chunk, its
 /// results in the order of `items`.
-fn map_mut_with<T: Send, S, R: Send>(
+pub fn map_mut_with<T: Send, S, R: Send>(
     items: &mut [T],
     make: impl Fn() -> S + Sync,
     f: impl Fn(&mut S, &mut T) -> R + Sync,
 ) -> Vec<R> {
+    map_chunks(items, |items| {
+        let mut scratch = make();
+        items.iter_mut().map(|item| f(&mut scratch, item)).collect()
+    })
+}
+
+/// What `f` makes of each chunk of `items`, in their order.
+pub(crate) fn map_chunks<T: Send, R: Send>(
+    items: &mut [T],
+    f: impl Fn(&mut [T]) -> Vec<R> + Sync,
+) -> Vec<R> {
     #[cfg(feature = "std")]
     if let Some(lent) = lend(items.len()) {
         let chunk = items.len().div_ceil((lent.count() + 1) * CHUNKS_A_THREAD);
-        let chunks = items.chunks_mut(chunk).collect();
-        return run(chunks, &lent, |c: &mut [T]| {
-            let mut scratch = make();
-            c.iter_mut().map(|item| f(&mut scratch, item)).collect()
-        });
+        return run(items.chunks_mut(chunk).collect(), &lent, f);
     }
-    let mut scratch = make();
-    items.iter_mut().map(|item| f(&mut scratch, item)).collect()
+    f(items)
 }
 
 /// The threads lent for `n` items, or `None` to run them here. A test's

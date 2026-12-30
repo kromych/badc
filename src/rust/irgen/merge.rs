@@ -28,7 +28,7 @@ impl ModuleIrGen<'_> {
             let name = shown.and_then(|names| names.get(&f.id));
             let next = names.len();
             let kind = *names.entry(name.map_or("", |n| n)).or_insert(next);
-            kinds.insert(self.fn_ent_pcs[&f.id], kind);
+            kinds.insert(self.entry_of(f.id), kind);
         }
         let may_merge = |f: &FunctionSsa| match f.on_frames {
             OnFrames::Nothing if !f.is_naked && f.section.is_none() => {
@@ -56,7 +56,7 @@ impl ModuleIrGen<'_> {
         for reloc in self.code_relocs.iter_mut().chain(&mut self.tls_code_relocs) {
             reloc.target_ent_pc = one(reloc.target_ent_pc as usize) as u64;
         }
-        for pc in self.fn_ent_pcs.values_mut() {
+        for pc in self.fn_ent_pcs.iter_mut().flatten() {
             *pc = one(*pc);
         }
     }

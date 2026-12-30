@@ -304,12 +304,13 @@ impl Crates {
         // no meaning outside.
         let names = Arc::new(self.names_since(mark));
         let imports = self.imports_since(mark);
-        let texts = self.sources.all();
+        let texts = self.sources.texts();
+        let texts = texts.all();
         let own: Vec<_> = texts[mark.texts..]
             .iter()
             .map(|text| text.shared())
             .collect();
-        let mut w = Writer::new(places(&texts, mark.texts), own[0].edition);
+        let mut w = Writer::new(places(texts, mark.texts), own[0].edition);
         w.expansions = mark.expansions;
         let items = parsed.map(|krate| (krate, imports));
         let items = w.section(|w| items.write(w));
@@ -329,14 +330,15 @@ impl Crates {
     }
 
     fn names_since(&self, mark: Mark) -> Image {
-        let (texts, names) = (self.sources.all(), self.names.borrow());
+        let (texts, names) = (self.sources.texts(), self.names.borrow());
+        let texts = texts.all();
         let known = self
             .known
             .iter()
             .filter(|(key, known)| *known.macros.krate == ***key);
         let mut known: Vec<_> = known.map(|(_, known)| known.macros.clone()).collect();
         known.sort_unstable_by_key(|macros| macros.first);
-        let mut w = Writer::new(places(&texts, mark.texts), texts[mark.texts].edition);
+        let mut w = Writer::new(places(texts, mark.texts), texts[mark.texts].edition);
         w.expansions = mark.expansions;
         w.marks = Some(Marks::new(Rc::clone(&names.contexts), known, mark.modules));
         let modules = w.section(|w| w.list(names.modules_since(mark.modules)));
@@ -370,7 +372,7 @@ impl Crates {
 }
 
 /// The places in an image of a crate with the texts from the number `own` on.
-fn places(texts: &[Rc<Source>], own: usize) -> Places {
+fn places(texts: &[Arc<Source>], own: usize) -> Places {
     let none = TextPlace {
         start: 0,
         end: 0,

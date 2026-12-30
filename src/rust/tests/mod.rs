@@ -12,6 +12,7 @@ mod layout;
 mod patterns;
 pub(crate) mod reference;
 mod regressions;
+mod threads;
 mod traits_const_dyn;
 mod vectors;
 

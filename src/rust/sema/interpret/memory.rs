@@ -1,6 +1,6 @@
 //! The memory of the interpreter.
 
-use alloc::rc::Rc;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ops::{Index, IndexMut};
 
@@ -398,7 +398,7 @@ pub(super) struct Memory {
 
 struct Object {
     image: Image,
-    of: Rc<HirObject>,
+    of: Arc<HirObject>,
 }
 
 /// The finished values that constants use. All evaluations share them.
@@ -414,14 +414,14 @@ pub(crate) struct Objects {
 
 impl Objects {
     /// The number of the object, which is the same for all its addresses.
-    pub(super) fn add(&mut self, object: &Rc<HirObject>, word: Word) -> ObjectId {
-        let key = Rc::as_ptr(object);
+    pub(super) fn add(&mut self, object: &Arc<HirObject>, word: Word) -> ObjectId {
+        let key = Arc::as_ptr(object);
         if let Some(&id) = self.ids.get(&key) {
             return id;
         }
         let image = self.import(&object.data, word);
         let id = ObjectId(self.list.len() as u32);
-        let of = Rc::clone(object);
+        let of = Arc::clone(object);
         self.list.push(Object { image, of });
         self.ids.insert(key, id);
         id
@@ -465,7 +465,7 @@ impl Objects {
         &self.list[id.0 as usize].image
     }
 
-    pub(super) fn get(&self, id: ObjectId) -> &Rc<HirObject> {
+    pub(super) fn get(&self, id: ObjectId) -> &Arc<HirObject> {
         &self.list[id.0 as usize].of
     }
 }
@@ -482,7 +482,7 @@ pub(super) enum NotFinal {
 }
 
 /// The objects that allocations became; none while their data is collected.
-type Exported = HashMap<AllocationId, Option<Rc<HirObject>>>;
+type Exported = HashMap<AllocationId, Option<Arc<HirObject>>>;
 
 impl Memory {
     pub fn add(&mut self, image: Image, align: u64, is_mutable: bool) -> AllocationId {
@@ -568,7 +568,7 @@ impl Memory {
                     addend,
                 },
                 Base::Object(id) => HirAddress::Object {
-                    object: Rc::clone(objects.get(id)),
+                    object: Arc::clone(objects.get(id)),
                     addend,
                 },
                 Base::Global(id) => HirAddress::Global { id, addend },
@@ -586,20 +586,20 @@ impl Memory {
         id: AllocationId,
         objects: (&Objects, Word),
         done: &mut Exported,
-    ) -> Result<Rc<HirObject>, NotFinal> {
+    ) -> Result<Arc<HirObject>, NotFinal> {
         let allocation = self.get(id).ok_or(NotFinal::Dangling)?;
         match done.get(&id) {
-            Some(Some(object)) => return Ok(Rc::clone(object)),
+            Some(Some(object)) => return Ok(Arc::clone(object)),
             Some(None) => return Err(NotFinal::Endless),
             None => {}
         }
         done.insert(id, None);
-        let object = Rc::new(HirObject {
+        let object = Arc::new(HirObject {
             data: self.export_with(&allocation.image, objects, done)?,
             align: allocation.align.max(1) as usize,
             is_mutable: allocation.is_mutable,
         });
-        done.insert(id, Some(Rc::clone(&object)));
+        done.insert(id, Some(Arc::clone(&object)));
         Ok(object)
     }
 }
@@ -760,7 +760,7 @@ mod tests {
             panic!("bytes are an object");
         };
         let at = |addend| HirAddress::Object {
-            object: Rc::clone(object),
+            object: Arc::clone(object),
             addend,
         };
         let data = HirData {
@@ -779,7 +779,7 @@ mod tests {
         assert_eq!((&exported, &exported.unset), (&data, &data.unset));
         for (_, address) in &exported.addresses {
             assert!(
-                matches!(address, HirAddress::Object { object: o, .. } if Rc::ptr_eq(o, object))
+                matches!(address, HirAddress::Object { object: o, .. } if Arc::ptr_eq(o, object))
             );
         }
     }

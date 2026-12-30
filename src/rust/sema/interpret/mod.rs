@@ -11,6 +11,7 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::hash::HashMap;
@@ -175,7 +176,7 @@ impl Sema {
 
     /// The value of `e` if one static can stand for all its evaluations: nothing changes it
     /// behind a shared reference, and dropping it does nothing.
-    pub(super) fn interpret_shareable(&mut self, e: &HirExpr) -> Res<Option<Rc<HirObject>>> {
+    pub(super) fn interpret_shareable(&mut self, e: &HirExpr) -> Res<Option<Arc<HirObject>>> {
         let data = self.interpret_with(&[], e, |machine, value| {
             let place = Place::thin(machine.temporary(value.clone(), e.ty, false));
             for quality in [Quality::Changes, Quality::Drops] {
@@ -508,7 +509,7 @@ impl Machine<'_> {
                 let data = HirData::zero(self.size(global.ty));
                 HirObject::fixed(&self.sema.types, global.ty, data)
             }
-            Some(HirGlobalInit::Value(object)) => Rc::clone(object),
+            Some(HirGlobalInit::Value(object)) => Arc::clone(object),
             Some(HirGlobalInit::Missing) => {
                 let message = format!("the value of the static `{}` is not known yet", global.name);
                 return self.fail(span, message);

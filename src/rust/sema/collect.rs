@@ -3,6 +3,7 @@
 
 use alloc::format;
 use alloc::rc::Rc;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::declare::Role;
@@ -232,7 +233,7 @@ impl Sema {
         let links = block.links.into_iter();
         let links = links.map(|link| self.native_links.of_attribute(krate, link));
         let links: Vec<_> = links.collect();
-        let wasm_module: Option<Rc<str>> = block.wasm_module.map(Rc::from);
+        let wasm_module: Option<Arc<str>> = block.wasm_module.map(Arc::from);
         for item in block.items {
             let by = self.declared(mod_id, &item.attrs, item.decl);
             let import = |name: &str| Import {

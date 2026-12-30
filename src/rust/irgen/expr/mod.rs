@@ -1,8 +1,8 @@
 //! Per-function Rust HIR -> SSA lowering onto `badc`'s `SsaBuilder`.
 
 use alloc::collections::BTreeMap;
-use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -24,6 +24,7 @@ use crate::rust::span::Span;
 use crate::rust::types::*;
 
 use super::abi::RustReturnAbi;
+use super::context::FnContext;
 use super::int128::*;
 use super::unwind::Landings;
 use super::{
@@ -99,7 +100,7 @@ pub(super) enum Access {
 }
 
 pub(super) struct FnIrGen<'a, 'b> {
-    pub(super) m: &'a mut ModuleIrGen<'b>,
+    pub(super) m: &'a mut FnContext<'b>,
     pub(super) f: &'a HirFn,
     pub(super) b: SsaBuilder,
     pub(super) local_slots: Vec<i64>,
@@ -108,7 +109,7 @@ pub(super) struct FnIrGen<'a, 'b> {
     pub(super) ret_out_slot: Option<i64>,
     /// That of `result_memory`.
     result_slot: Option<i64>,
-    abi: Rc<AbiSig>,
+    abi: Arc<AbiSig>,
     pub(super) ret_ty: TypeId,
     targets: BTreeMap<LabelId, ControlTarget>,
     returns: Returns,
@@ -136,8 +137,8 @@ fn code_of_naked(f: &HirFn) -> Option<&str> {
     }
 }
 
-pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
-    let ent_pc = m.fn_ent_pcs[&f.id];
+pub(super) fn lower_fn(m: &mut FnContext<'_>, f: &HirFn) -> FunctionSsa {
+    let ent_pc = m.entry_of(f.id);
     let abi = m.signature_of(f);
 
     if let Some(asm_text) = code_of_naked(f) {
@@ -1025,7 +1026,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     pub(super) fn emit_freestanding_panic(&mut self, msg: &str) {
         if let Some(ph_fid) = self.m.hir.panic_handler
-            && let Some(&ph_pc) = self.m.fn_ent_pcs.get(&ph_fid)
+            && let Some(ph_pc) = self.m.fn_ent_pcs[ph_fid.0 as usize]
         {
             let word = self.word() as i64;
             let info_slot = self.b.alloc_synthetic_struct(2 * word, word);
@@ -1063,7 +1064,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     /// Calls the function of `core::panicking` for the failure.
     pub(super) fn fail(&mut self, check: Check, args: &[ValueId]) {
-        let Some(pc) = self.m.hir.checks.get(&check).map(|f| self.m.fn_ent_pcs[f]) else {
+        let Some(pc) = self.m.hir.checks.get(&check).map(|&f| self.m.entry_of(f)) else {
             self.emit_trap_with_msg(check.function().1);
             return;
         };
@@ -1595,7 +1596,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.load_irval_from_addr(addr, ty, false)
             }
             HirExprKind::FnRef(fid) => {
-                let pc = self.m.fn_ent_pcs[fid];
+                let pc = self.m.entry_of(*fid);
                 IrVal::Scalar(self.b.imm_code(pc))
             }
             HirExprKind::ExternFnRef(eid) => {

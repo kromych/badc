@@ -2,12 +2,12 @@
 
 use crate::hash::HashMap;
 use alloc::format;
-use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::cell::Cell;
 use core::ops::{Deref, DerefMut};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 mod enums;
 mod layout;
@@ -409,7 +409,7 @@ pub enum BoundLifetimes {
     #[default]
     None,
     /// Each place of one.
-    At(Rc<[BoundAt]>),
+    At(Arc<[BoundAt]>),
     /// They were in a projection or an `impl Trait` type, and nothing tells where they are in the
     /// type that it stands for. The number is that of the type which had it.
     Lost(u64),
@@ -492,9 +492,9 @@ pub enum TypeKind {
     Ref { mutable: bool, inner: TypeId },
     Array { elem: TypeId, len: u64 },
     Tuple(TupleType),
-    Struct(alloc::rc::Rc<StructType>),
+    Struct(Arc<StructType>),
     Union(UnionType),
-    Enum(alloc::rc::Rc<EnumType>),
+    Enum(Arc<EnumType>),
     FnPtr(FnPtrType),
     DynTrait(DynTraitType),
 }
@@ -502,7 +502,7 @@ pub enum TypeKind {
 impl TypeKind {
     /// A struct whose fields are not known.
     pub fn named_struct(name: String, is_tuple: bool, repr: Repr) -> Self {
-        Self::Struct(alloc::rc::Rc::new(StructType {
+        Self::Struct(Arc::new(StructType {
             name,
             is_tuple,
             has_open_end: false,
@@ -581,8 +581,35 @@ pub struct TypeTable {
     endless: Vec<Vec<TypeId>>,
     /// The states of coroutines, and what they hold besides their fields once that is known.
     frames: HashMap<TypeId, Option<Frame>>,
-    /// The last type whose size was asked for before it was known.
-    asked_early: Cell<Option<TypeId>>,
+    asked_early: AskedEarly,
+}
+
+/// The last type whose size was asked for before it was known, if there is one. Threads share the
+/// table.
+#[derive(Debug)]
+struct AskedEarly(AtomicU32);
+
+impl AskedEarly {
+    const NOTHING: u32 = u32::MAX;
+
+    const fn new() -> Self {
+        Self(AtomicU32::new(Self::NOTHING))
+    }
+
+    fn note(&self, id: TypeId) {
+        self.0.store(id.0, Ordering::Relaxed);
+    }
+
+    fn take(&self) -> Option<TypeId> {
+        let id = self.0.swap(Self::NOTHING, Ordering::Relaxed);
+        (id != Self::NOTHING).then_some(TypeId(id))
+    }
+}
+
+impl Clone for AskedEarly {
+    fn clone(&self) -> Self {
+        Self(AtomicU32::new(self.0.load(Ordering::Relaxed)))
+    }
 }
 
 impl TypeTable {
@@ -620,7 +647,7 @@ impl TypeTable {
             active: Vec::new(),
             endless: Vec::new(),
             frames: HashMap::default(),
-            asked_early: Cell::new(None),
+            asked_early: AskedEarly::new(),
             kinds,
             unary_cache,
             array_cache: HashMap::default(),

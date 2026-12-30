@@ -104,6 +104,11 @@ An error in the body of a function or the value of a constant is kept in the ima
 (`parser/later.rs`). So a syntax error in a part that nothing uses, or that a `cfg`
 removes, is reported only when that crate itself is compiled.
 
+The functions of the finished HIR are lowered to SSA on several threads, too
+(`irgen/context.rs`). A thread gives numbers of its own to the constants and library
+functions that a function needs, and the module gives them their places afterwards, in
+the order of the functions. So the output does not depend on the number of threads.
+
 Functions with the same code become one before the optimizer; many instances of
 generic functions are alike. With `-g` they stay apart, since a debugger shows the
 types of each.

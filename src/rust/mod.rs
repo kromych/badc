@@ -297,12 +297,8 @@ pub fn compile_source(source: &str) -> Result<Program, Errors> {
 
 /// Compiles a Rust source.
 pub fn compile_source_with_options(source: &str, opts: &CompileOptions) -> Result<Program, Errors> {
-    let mut hir = analyze_graph(parse_source(source, opts)?, opts)?;
-    Ok(irgen::lower_to_program_consuming(
-        &mut hir,
-        opts.target,
-        opts.into(),
-    ))
+    let hir = analyze_graph(parse_source(source, opts)?, opts)?;
+    Ok(irgen::lower_to_program(&hir, opts.target, opts.into()))
 }
 
 /// The texts of the bundled library: the macros that are defined by rules, `core` with `alloc`,

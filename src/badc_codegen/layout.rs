@@ -282,6 +282,9 @@ pub fn data_object_extent(sym: &crate::badc_codegen::symbol::Symbol) -> Option<D
     if extent == 0 {
         return None;
     }
+    if sym.is_zero_sized {
+        return Some(DataObjectExtent { copy: 0, extent });
+    }
     let copy = if computed > 0 {
         computed.min(extent)
     } else {

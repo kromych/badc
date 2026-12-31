@@ -579,7 +579,8 @@ mod rows {
 
     /// The listing of a unit's text: each function's instructions with
     /// their offsets, bytes and text, the blocks' labels, and data the unit
-    /// placed in the text as directives. A byte no row describes prints as
+    /// placed in the text as directives, but for the table of the frames, whose
+    /// size stands for it. A byte no row describes prints as
     /// `.byte` marked `# no text`. An instruction takes the source position
     /// of the last line row at or before it in its function, and one ahead
     /// of every row, the prologue, takes the function's first row, as the
@@ -669,6 +670,9 @@ mod rows {
             }
         }
         let data_ranges: BTreeMap<usize, usize> = build.text_data_ranges.iter().copied().collect();
+        let frame_tables: Vec<usize> = (program.frames.tables.iter())
+            .filter_map(|&pc| build.pc_to_native.get(pc).copied())
+            .collect();
         // The section an offset of the text lands in, and its offset there.
         let place = |at: usize| match (listing.sections.iter()).find(|s| (s.0..s.1).contains(&at)) {
             Some((from, _, name, base)) => (name.as_str(), at - from + base),
@@ -714,6 +718,17 @@ mod rows {
             }
             while rows.peek().is_some_and(|r| r.at < at) {
                 rows.next();
+            }
+            if let Some(&len) = data_ranges.get(&at).filter(|_| frame_tables.contains(&at)) {
+                let what = "the frames, names, and lines of the functions, for backtraces";
+                line(&mut out, format_args!(""), None);
+                line(
+                    &mut out,
+                    format_args!("{offset:>8x}:  # {len} bytes: {what}"),
+                    None,
+                );
+                at += len;
+                continue;
             }
             let (to, text) = match rows.peek() {
                 Some(r) if r.at == at && r.end > at => {

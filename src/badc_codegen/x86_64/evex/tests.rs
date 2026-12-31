@@ -27,7 +27,9 @@ fn enc_in(text: &str, mode: Mode) -> Result<Vec<u8>, String> {
     for insn in parse_file_template(text.as_bytes())? {
         let reg_of = |b: AsmMemBase| match b {
             AsmMemBase::Reg { num, .. } => num,
-            AsmMemBase::Ref(_) => unreachable!("explicit-register template expected"),
+            AsmMemBase::Ref { .. } | AsmMemBase::VectorRef { .. } => {
+                unreachable!("explicit-register template expected")
+            }
         };
         let ops: Vec<Concrete> = insn
             .operands
@@ -2268,5 +2270,90 @@ fn avx512_integer_vnni_cd_and_fma_forms() {
     ];
     for &(text, bytes) in forms {
         assert_encodes(text, bytes);
+    }
+}
+
+/// What the SDM lets a row take beside its operands: `{sae}`, an opmask on a
+/// store of one lane, the size letter of an integer source. Zeroing needs a
+/// register, and an exact conversion has no rounding mode.
+#[test]
+fn decorations_of_a_row() {
+    let forms: &[(&str, &[u8])] = &[
+        (
+            "vreducepd $1,{sae},%zmm1,%zmm3",
+            &[0x62, 0xF3, 0xFD, 0x18, 0x56, 0xD9, 0x01],
+        ),
+        (
+            "vreducess $1,{sae},%xmm1,%xmm2,%xmm3{%k1}{z}",
+            &[0x62, 0xF3, 0x6D, 0x99, 0x57, 0xD9, 0x01],
+        ),
+        (
+            "vcvtps2pd {sae},%ymm1,%zmm3",
+            &[0x62, 0xF1, 0x7C, 0x18, 0x5A, 0xD9],
+        ),
+        (
+            "vmovsd %xmm1,(%rdi){%k1}",
+            &[0x62, 0xF1, 0xFF, 0x09, 0x11, 0x0F],
+        ),
+        (
+            "vmovss %xmm1,4(%rdi){%k2}",
+            &[0x62, 0xF1, 0x7E, 0x0A, 0x11, 0x4F, 0x01],
+        ),
+        (
+            "vmovsh %xmm1,2(%rdi){%k2}",
+            &[0x62, 0xF5, 0x7E, 0x0A, 0x11, 0x4F, 0x01],
+        ),
+        (
+            "vpcompressb %zmm1,%zmm3{%k1}{z}",
+            &[0x62, 0xF2, 0x7D, 0xC9, 0x63, 0xCB],
+        ),
+        (
+            "vpcompressw %ymm1,2(%rdi){%k2}",
+            &[0x62, 0xF2, 0xFD, 0x2A, 0x63, 0x4F, 0x01],
+        ),
+        (
+            "vmovshdup %zmm1,%zmm3",
+            &[0x62, 0xF1, 0x7E, 0x48, 0x16, 0xD9],
+        ),
+        (
+            "vmovsldup 32(%rdi),%ymm3{%k1}{z}",
+            &[0x62, 0xF1, 0x7E, 0xA9, 0x12, 0x5F, 0x01],
+        ),
+        (
+            "vcvtsi2sdq (%rax),%xmm20,%xmm21",
+            &[0x62, 0xE1, 0xDF, 0x00, 0x2A, 0x28],
+        ),
+        (
+            "vcvtsi2sdl 4(%rax),%xmm20,%xmm21",
+            &[0x62, 0xE1, 0x5F, 0x00, 0x2A, 0x68, 0x01],
+        ),
+        (
+            "vcvtsi2ssl %eax,{rn-sae},%xmm2,%xmm3",
+            &[0x62, 0xF1, 0x6E, 0x18, 0x2A, 0xD8],
+        ),
+        (
+            "vcvtsi2sdq %rax,{rz-sae},%xmm2,%xmm3",
+            &[0x62, 0xF1, 0xEF, 0x78, 0x2A, 0xD8],
+        ),
+        (
+            "vcmpnleps %zmm1,%zmm2,%k3{%k1}",
+            &[0x62, 0xF1, 0x6C, 0x49, 0xC2, 0xD9, 0x06],
+        ),
+        (
+            "vcmpge_oqsh {sae},%xmm1,%xmm2,%k3",
+            &[0x62, 0xF3, 0x6E, 0x18, 0xC2, 0xD9, 0x1D],
+        ),
+    ];
+    for &(text, bytes) in forms {
+        assert_encodes(text, bytes);
+    }
+    for text in [
+        "vmovdqu8 %zmm1,(%rdi){%k1}{z}",
+        "vpcompressd %zmm1,(%rdi){%k1}{z}",
+        "vcvtps2pd {rn-sae},%ymm1,%zmm3",
+        "vcvtudq2pd {rn-sae},%ymm1,%zmm3",
+        "vcvtsi2sdl %eax,{rn-sae},%xmm2,%xmm3",
+    ] {
+        refused(text, "takes these operands");
     }
 }

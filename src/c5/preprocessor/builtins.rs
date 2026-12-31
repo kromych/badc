@@ -8,7 +8,7 @@
 //! cannot drift apart.
 
 use crate::badc_codegen::op::Intrinsic;
-use crate::badc_codegen::target::Target;
+use crate::badc_codegen::target::{Target, VaListX64};
 
 /// How badc supplies a builtin.
 #[derive(Clone, Copy)]
@@ -29,6 +29,9 @@ pub(super) enum Supply {
     Aarch64(Intrinsic),
     /// A registry entry of the Wasm targets only, as clang has it.
     Wasm(Intrinsic),
+    /// A registry entry of the x86-64 targets only, for a list of this form,
+    /// as gcc has it.
+    VaList(Intrinsic, VaListX64),
 }
 
 pub(super) struct Builtin {
@@ -64,6 +67,13 @@ const fn library(name: &'static str, kind: Intrinsic) -> Builtin {
     }
 }
 
+const fn va_list(name: &'static str, kind: Intrinsic, form: VaListX64) -> Builtin {
+    Builtin {
+        name,
+        supply: Supply::VaList(kind, form),
+    }
+}
+
 /// Every builtin badc provides, with its supply route.
 pub(super) const BUILTINS: &[Builtin] = &[
     // Bit-count, byte-swap and control-flow builtins.
@@ -95,6 +105,16 @@ pub(super) const BUILTINS: &[Builtin] = &[
     registry("__builtin_va_arg", Intrinsic::VaArg),
     registry("__builtin_va_end", Intrinsic::VaEnd),
     registry("__builtin_va_copy", Intrinsic::VaCopy),
+    va_list("__builtin_ms_va_start", Intrinsic::VaStart, VaListX64::Ms),
+    va_list("__builtin_ms_va_end", Intrinsic::VaEnd, VaListX64::Ms),
+    va_list("__builtin_ms_va_copy", Intrinsic::VaCopy, VaListX64::Ms),
+    va_list(
+        "__builtin_sysv_va_start",
+        Intrinsic::VaStart,
+        VaListX64::SysV,
+    ),
+    va_list("__builtin_sysv_va_end", Intrinsic::VaEnd, VaListX64::SysV),
+    va_list("__builtin_sysv_va_copy", Intrinsic::VaCopy, VaListX64::SysV),
     // Resolved where an `always_inline` variadic function is inlined.
     registry("__builtin_va_arg_pack", Intrinsic::VaArgPack),
     registry("__builtin_va_arg_pack_len", Intrinsic::VaArgPackLen),
@@ -532,6 +552,7 @@ fn registry_id(supply: Supply, target: Target) -> Option<i64> {
         Supply::Registry(kind) | Supply::Library(kind) => Some(kind as i64),
         Supply::Aarch64(kind) => target.is_aarch64().then_some(kind as i64),
         Supply::Wasm(kind) => target.is_wasm().then_some(kind as i64),
+        Supply::VaList(kind, _) => target.is_x86_64().then_some(kind as i64),
         Supply::RegistryByLong { lp64, llp64 } => Some(if target.long_width_bytes() == 8 {
             lp64 as i64
         } else {
@@ -548,9 +569,19 @@ pub(super) fn preseeded(target: Target) -> impl Iterator<Item = (&'static str, i
         Supply::Registry(_)
         | Supply::RegistryByLong { .. }
         | Supply::Aarch64(_)
-        | Supply::Wasm(_) => registry_id(b.supply, target).map(|id| (b.name, id)),
+        | Supply::Wasm(_)
+        | Supply::VaList(..) => registry_id(b.supply, target).map(|id| (b.name, id)),
         Supply::Direct | Supply::Library(_) => None,
     })
+}
+
+/// The form of `va_list` that the builtin `name` takes, `None` where it
+/// takes any.
+pub(crate) fn va_list_form(name: &str) -> Option<VaListX64> {
+    match lookup(name)?.supply {
+        Supply::VaList(_, form) => Some(form),
+        _ => None,
+    }
 }
 
 /// The library function a `__builtin_*` name stands for, or `None` when
@@ -610,6 +641,7 @@ pub(super) fn has_builtin(name: &str, target: Target) -> bool {
             Supply::Library(_) => false,
             Supply::Aarch64(_) => target.is_aarch64(),
             Supply::Wasm(_) => target.is_wasm(),
+            Supply::VaList(..) => target.is_x86_64(),
             _ => true,
         },
         None => {

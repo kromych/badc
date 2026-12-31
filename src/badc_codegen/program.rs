@@ -3,6 +3,9 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::badc_codegen::init_table::InitTable;
+use crate::badc_codegen::library_fns::LibraryFn;
+
 /// One `#pragma export(<name>)` resolved against the
 /// compiled program: the externally visible name plus the
 /// function's `ent_pc` identifier. Shared-object writers
@@ -45,6 +48,16 @@ pub struct InitFunc {
     pub priority: Option<u32>,
     /// `true` for `((destructor))`, `false` for `((constructor))`.
     pub is_destructor: bool,
+}
+
+impl InitFunc {
+    /// The table that the function's entry joins.
+    pub fn table(&self) -> InitTable {
+        match self.is_destructor {
+            true => InitTable::Fini(self.priority),
+            false => InitTable::Init(self.priority),
+        }
+    }
 }
 
 /// Where an alias symbol's binding comes from.
@@ -230,8 +243,20 @@ pub struct TypedefLayout {
 /// decide whether to print, ignore, or treat them as errors.
 /// `DW_AT_language` of a C unit.
 pub const DW_LANG_C99: u8 = 0x0c;
+/// `DW_AT_language` of a Rust unit.
+pub const DW_LANG_RUST: u8 = 0x1c;
 /// `DW_AT_language` of a Zig unit (std's `dwarf/LANG.zig`).
 pub const DW_LANG_ZIG: u8 = 0x27;
+
+/// What a program knows of its own frames, for a panic that leaves them and for a backtrace.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FrameTables {
+    /// The functions, by their entry PCs, that have the table of the frames of the code in their
+    /// section in place of their own code.
+    pub tables: Vec<usize>,
+    /// The names of functions by their entry PCs, if the program can show a backtrace.
+    pub names: alloc::collections::BTreeMap<usize, String>,
+}
 
 #[derive(Debug, Clone)]
 pub struct Program {
@@ -240,6 +265,9 @@ pub struct Program {
     /// the SSA interpreter, which otherwise has to guess the host and
     /// would lower a cross-target unit under the wrong data model.
     pub target: crate::badc_codegen::target::Target,
+    /// For the same consumer: accesses are no wider than their places are aligned for
+    /// (`-mstrict-align`), and the interpreter checks that.
+    pub strict_align: bool,
     pub data: Vec<u8>,
     /// File-scope `asm("...")` templates in source order, parse-time
     /// validated to hold section data directives only. The native
@@ -334,6 +362,7 @@ pub struct Program {
     /// at scope exit).
     pub data_align_marks: Vec<(i64, i64)>,
     pub entry_pc: usize,
+    pub frames: FrameTables,
     /// Every cataloged diagnostic the front end reported, with the
     /// level it resolved to. `Diagnostic` prints itself, so a caller
     /// that only dumps them needs to know nothing more.
@@ -563,6 +592,9 @@ pub struct Program {
     /// `-ffreestanding`: an `_Atomic` object takes the freestanding layout
     /// ([`crate::badc_codegen::types::atomic_layout`]).
     pub freestanding: bool,
+    /// The library functions whose names have their reserved meaning in the unit (C17 7.1.3p1).
+    /// `-ffreestanding` and `-fno-builtin` leave none, `-fno-builtin-<name>` leaves out one.
+    pub library_fns: Vec<LibraryFn>,
     /// The x86 extensions the unit targets (`-m<ext>`, `-march=`), which
     /// decide the vector widths its operations lower at.
     pub x86_features: crate::badc_codegen::X86Features,
@@ -571,8 +603,6 @@ pub struct Program {
     pub no_fp_regs: bool,
     /// `-msimd128`: 16-byte vectors and the vectorizer use Wasm `v128`.
     pub wasm_simd128: bool,
-    /// `-fno-builtin` leaves a call to the C library `strlen` foldable.
-    pub strlen_folds: bool,
     /// Source-declared Windows subsystem. Set by
     /// `#pragma subsystem(<kind>)`; `None` falls back to the
     /// PE writer's default (`Console`). Read only by the PE
@@ -620,6 +650,7 @@ impl Program {
     pub(crate) fn empty(target: crate::badc_codegen::Target) -> Program {
         Program {
             target,
+            strict_align: false,
             data: Vec::new(),
             file_asm: Vec::new(),
             asm_weak_names: Vec::new(),
@@ -638,6 +669,7 @@ impl Program {
             data_pad_ranges: Vec::new(),
             data_align_marks: Vec::new(),
             entry_pc: 0,
+            frames: Default::default(),
             warnings: Vec::new(),
             diag_control: Default::default(),
             notes: Vec::new(),
@@ -678,10 +710,10 @@ impl Program {
             linker_directives: Vec::new(),
             auto_includes: Vec::new(),
             freestanding: false,
+            library_fns: Vec::new(),
             x86_features: crate::badc_codegen::X86Features::NONE,
             no_fp_regs: false,
             wasm_simd128: false,
-            strlen_folds: false,
             data_align: 8,
             image_align_error: None,
             subsystem: None,
@@ -691,6 +723,15 @@ impl Program {
             init_funcs: Vec::new(),
             function_aliases: Vec::new(),
         }
+    }
+
+    /// The entry pcs of the functions that code outside the unit calls: the
+    /// startup code, the users of an export, and the loader.
+    pub fn called_from_outside(&self) -> impl Iterator<Item = usize> + '_ {
+        let entry = self.entry_name.is_some().then_some(self.entry_pc);
+        (self.init_funcs.iter().map(|f| f.ent_pc))
+            .chain(self.exports.iter().map(|e| e.ent_pc))
+            .chain(entry)
     }
 
     /// The notes of the references left undefined, by link name.
@@ -1131,6 +1172,7 @@ impl DataOffsets for Program {
     fn remap_data_offsets(&mut self, r: &dyn DataRemap) {
         let Self {
             target: _,
+            strict_align: _,
             data: _, // the bytes the offsets index; the pass replaces them wholesale
             file_asm: _,
             asm_weak_names: _,
@@ -1151,6 +1193,7 @@ impl DataOffsets for Program {
             data_pad_ranges,
             data_align_marks,
             entry_pc: _,
+            frames: _,
             warnings: _,
             diag_control: _,
             notes: _,
@@ -1191,10 +1234,10 @@ impl DataOffsets for Program {
             linker_directives: _,
             auto_includes: _,
             freestanding: _,
+            library_fns: _,
             x86_features: _,
             no_fp_regs: _,
             wasm_simd128: _,
-            strlen_folds: _,
             subsystem: _,
             bodies,
             symbols,
@@ -1479,7 +1522,8 @@ mod data_offset_tests {
             label_data_relocs: alloc::vec![LabelDataReloc {
                 data_offset: 104,
                 block: 0,
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         f.remap_data_offsets(&DropAll);

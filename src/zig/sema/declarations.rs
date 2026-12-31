@@ -303,6 +303,7 @@ impl Sema {
                             callconv,
                         });
                         self.extern_fn_by_link.insert(fname, id);
+                        self.extern_fn_decls.insert(id, (file, fdecl.proto.span));
                         id
                     };
                     Some(DeclBinding::ExternFn { id, ty: fn_ty })
@@ -365,11 +366,14 @@ impl Sema {
                     // Container-level `const`: evaluate at comptime
                     if let Some(init_expr) = vdecl.init {
                         let env = BTreeMap::new();
+                        let name = |s: &Self| {
+                            let parent = s.types.type_name(s.containers[cid.0 as usize].ty);
+                            format!("{parent}.{}", vdecl.name)
+                        };
                         let cv = if self.is_container_expr(file, init_expr) {
-                            let parent = self.types.type_name(self.containers[cid.0 as usize].ty);
-                            let name = format!("{parent}.{}", vdecl.name);
-                            self.named_container(file, cid, &env, init_expr, name)
+                            self.named_container(file, cid, &env, init_expr, name(self))
                         } else {
+                            self.name_reified(file, init_expr, name);
                             self.eval_initializer(file, cid, init_expr, explicit_ty, stop)?
                         };
                         let at = self.files[file.0 as usize].ast.expr(init_expr).span;
@@ -461,8 +465,14 @@ impl Sema {
                         return None;
                     }
                     let coerced = self.coerce_comptime(file, vdecl.span, cv, ty);
-                    let (bytes, relocs) = self.serialize_value(ty, &coerced.val, file, vdecl.span);
-                    (ty, HirGlobalInit::Bytes { bytes, relocs })
+                    if matches!(coerced.val, ComptimeVal::Undef) {
+                        self.ensure_type_laid_out(ty);
+                        (ty, HirGlobalInit::Zero)
+                    } else {
+                        let (bytes, relocs) =
+                            self.serialize_value(ty, &coerced.val, file, vdecl.span);
+                        (ty, HirGlobalInit::Bytes { bytes, relocs })
+                    }
                 };
                 let section = (vdecl.linksection)
                     .and_then(|e| self.link_section((file, cid), &BTreeMap::new(), e, false));
@@ -664,13 +674,13 @@ impl Sema {
                 };
                 fields.push(v);
             }
-            vals.push(ComptimeVal::Struct(fields));
+            vals.push(ComptimeVal::Struct(fields.into()));
         }
         let arr_ty = self.types.intern_array(vals.len() as u64, test_fn_ty, None);
         let val = ComptimeVal::Slice {
             len: vals.len(),
             ptr: ComptimePtr::Const {
-                val: Box::new(ComptimeVal::Array(vals)),
+                val: Box::new(ComptimeVal::Array(vals.into())),
                 ty: arr_ty,
             },
         };

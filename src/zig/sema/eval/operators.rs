@@ -1,14 +1,15 @@
 //! Compile-time scalar and vector operators, equality, and comparisons.
 
 use super::super::comptime_val::*;
-use super::super::{EvalSite, Sema};
-use super::{EvalFlow, EvalFrame, cat_sentinel, exact_small};
+use super::super::{EvalSite, Peer, Sema};
+use super::{EvalFlow, EvalFrame, EvalLoc, cat_sentinel, exact_small};
 use crate::badc_codegen::bigint::BigInt;
 use crate::badc_codegen::softfloat::{F128, Format};
 use crate::zig::ast::*;
 use crate::zig::span::Span;
 use crate::zig::types::*;
 use alloc::format;
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
@@ -55,7 +56,7 @@ impl Sema {
             (self.types.get(val.ty), &val.val)
             && op != UnaryOp::AddrOf
         {
-            return self.eval_unary_lanes(file, span, op, (vt.len, vt.child), elems.clone());
+            return self.eval_unary_lanes(file, span, op, (vt.len, vt.child), elems.to_vec());
         }
         match op {
             UnaryOp::Not => match val.val.as_bool() {
@@ -136,7 +137,7 @@ impl Sema {
             }
         }
         let ty = self.types.intern_vector(len, elem_ty);
-        EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::Vector(out)))
+        EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::Vector(out.into())))
     }
 
     /// A known count can fit `Log2Int` and still reach the bit width of a
@@ -194,7 +195,7 @@ impl Sema {
         op: BinaryOp,
         lhs_expr: ExprId,
         rhs_expr: ExprId,
-        target_ty: Option<TypeId>,
+        rl: &EvalLoc,
     ) -> EvalFlow {
         let EvalSite { file, cid, span } = site;
         // Short-circuit operators first.
@@ -251,19 +252,24 @@ impl Sema {
                     TypeKind::Null => None,
                     _ => Some(lv.ty),
                 };
+                let payload_ty = inner_ty.unwrap_or(lv.ty);
                 return match lv.val {
                     ComptimeVal::Optional(Some(inner)) => {
-                        EvalFlow::Value(TypedComptime::new(inner_ty.unwrap_or(lv.ty), *inner))
+                        self.give(file, span, TypedComptime::new(payload_ty, *inner), rl)
                     }
                     // The handler of a comptime-known null keeps its own type.
                     ComptimeVal::Optional(None) | ComptimeVal::Null => {
-                        self.eval_expr_flow(file, cid, frame, rhs_expr, target_ty)
+                        self.eval_flow_in(file, cid, frame, rhs_expr, rl, false)
                     }
-                    ComptimeVal::RuntimeValue => EvalFlow::Value(TypedComptime::new(
-                        inner_ty.unwrap_or(lv.ty),
-                        ComptimeVal::RuntimeValue,
-                    )),
-                    _ => EvalFlow::Value(lv),
+                    ComptimeVal::RuntimeValue if frame.mode.type_only => {
+                        let payload = (lhs_expr, payload_ty);
+                        self.typeof_handled((file, cid), frame, payload, None, rhs_expr, rl)
+                    }
+                    ComptimeVal::RuntimeValue => {
+                        let v = TypedComptime::new(payload_ty, ComptimeVal::RuntimeValue);
+                        self.give(file, span, v, rl)
+                    }
+                    _ => self.give(file, span, lv, rl),
                 };
             }
             _ => {}
@@ -285,7 +291,8 @@ impl Sema {
             EvalFlow::Value(v) => v,
             other => return other,
         };
-        self.eval_binary_values(file, span, op, lv, rv)
+        let at = [lhs_expr, rhs_expr].map(|e| self.expr_span(file, e));
+        self.eval_binary_at(file, (span, at), op, lv, rv)
     }
 
     /// The comparison of a run-time integer with an integer constant that
@@ -379,6 +386,168 @@ impl Sema {
         self.err(file, span, msg);
     }
 
+    /// What Zig says of the operand types `l` and `r` of `op` before it looks
+    /// for the type of both, in `analyzeArithmetic` and `zirCmpEq`.
+    pub(in crate::zig::sema) fn operand_fault(
+        &self,
+        op: BinaryOp,
+        l: TypeId,
+        r: TypeId,
+    ) -> Option<String> {
+        let t = &self.types;
+        let size = |ty| match t.get(ty) {
+            TypeKind::Pointer(p) => Some(p.size),
+            _ => None,
+        };
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+            let other = match (l == TypeId::NULL, r == TypeId::NULL) {
+                (true, false) => r,
+                (false, true) => l,
+                _ => return None,
+            };
+            let nullable = matches!(t.get(other), TypeKind::Optional(_) | TypeKind::Undefined)
+                || matches!(size(other), Some(PtrSize::C));
+            let name = t.type_name(other);
+            return (!nullable).then(|| format!("comparison of `{name}` with null"));
+        }
+        if !op.is_arithmetic() {
+            return None;
+        }
+        let offset = matches!(op, BinaryOp::Add | BinaryOp::Sub);
+        match (size(l)?, size(r)) {
+            (PtrSize::Slice, Some(_)) | (_, Some(PtrSize::Slice)) => None,
+            (_, Some(_)) if op == BinaryOp::Sub => None,
+            (_, Some(_)) => Some("invalid pointer-pointer arithmetic operator".into()),
+            (PtrSize::Many | PtrSize::C, None) if offset => None,
+            (PtrSize::Many | PtrSize::C, None) => {
+                Some("invalid pointer-integer arithmetic operator".into())
+            }
+            (PtrSize::One | PtrSize::Slice, None) => {
+                let (l, r) = (t.type_name(l), t.type_name(r));
+                Some(format!("incompatible types: `{l}` and `{r}`"))
+            }
+        }
+    }
+
+    /// What Zig says of the operands of the types `l` and `r` of `op`, whose
+    /// common type is `peer`, in `checkArithmeticOp`, `zirBitwise`, and
+    /// `analyzeCmp`.
+    pub(in crate::zig::sema) fn peer_fault(
+        &self,
+        op: BinaryOp,
+        (l, r): (TypeId, TypeId),
+        peer: TypeId,
+    ) -> Option<String> {
+        let t = &self.types;
+        let scalar = t.scalar_type(peer);
+        let (is_int, is_float) = (t.is_int(scalar), t.is_float(scalar));
+        let is_plain = matches!(
+            op,
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem
+        );
+        let kind = match op {
+            _ if peer == TypeId::NORETURN || peer == TypeId::UNDEFINED => return None,
+            _ if op.is_arithmetic() && !(is_int || is_float && is_plain) => "",
+            BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor
+                if !(is_int || scalar == TypeId::BOOL) =>
+            {
+                "bitwise "
+            }
+            BinaryOp::Eq | BinaryOp::Ne if !t.equality_comparable(peer) => {
+                return Some(self.not_comparable(op, peer));
+            }
+            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+                if !(is_int
+                    || is_float
+                    || matches!(t.get(peer), TypeKind::Pointer(p) if p.size == PtrSize::C)) =>
+            {
+                return Some(self.not_comparable(op, peer));
+            }
+            _ => return None,
+        };
+        let (l, r) = (t.type_name(l), t.type_name(r));
+        Some(format!(
+            "invalid operands to binary {kind}expression: `{l}` and `{r}`"
+        ))
+    }
+
+    fn not_comparable(&self, op: BinaryOp, ty: TypeId) -> String {
+        let symbol = match op {
+            BinaryOp::Eq => "==",
+            BinaryOp::Ne => "!=",
+            BinaryOp::Lt => "<",
+            BinaryOp::Le => "<=",
+            BinaryOp::Gt => ">",
+            _ => ">=",
+        };
+        let name = self.types.type_name(ty);
+        format!("operator {symbol} not allowed for type `{name}`")
+    }
+
+    /// Whether the operands `l` and `r` take `op`; an error says why not.
+    fn check_operands(
+        &mut self,
+        file: FileId,
+        span: Span,
+        op: BinaryOp,
+        l: &TypedComptime,
+        r: &TypedComptime,
+    ) -> bool {
+        let t = &self.types;
+        let number = |ty| t.is_int(ty) || t.is_float(ty);
+        let is_bitwise = matches!(op, BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor);
+        let is_equality = matches!(op, BinaryOp::Eq | BinaryOp::Ne);
+        let is_order = matches!(
+            op,
+            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+        );
+        if t.is_int(l.ty) && t.is_int(r.ty)
+            || (is_equality || is_order) && number(l.ty) && number(r.ty)
+            || !(op.is_arithmetic() || is_bitwise || is_equality || is_order)
+        {
+            return true;
+        }
+        if let Some(msg) = self.operand_fault(op, l.ty, r.ty) {
+            self.err(file, span, msg);
+            return false;
+        }
+        let t = &self.types;
+        let is_pointer = |ty| matches!(t.get(ty), TypeKind::Pointer(p) if p.size != PtrSize::Slice);
+        let is_vector = |ty| matches!(t.get(ty), TypeKind::Vector(_));
+        // Those that Zig compares, or offsets, without a common type.
+        let apart = match (t.get(l.ty), t.get(r.ty)) {
+            _ if op.is_arithmetic() && is_pointer(l.ty) => true,
+            _ if is_vector(l.ty) != is_vector(r.ty) => true,
+            (TypeKind::Null | TypeKind::Undefined, _)
+            | (_, TypeKind::Null | TypeKind::Undefined) => true,
+            (TypeKind::Union(_), TypeKind::Enum(_) | TypeKind::EnumLiteral)
+            | (TypeKind::Enum(_) | TypeKind::EnumLiteral, TypeKind::Union(_)) => is_equality,
+            (
+                TypeKind::ErrorSet(_) | TypeKind::AnyError | TypeKind::ErrorUnion { .. },
+                TypeKind::ErrorSet(_) | TypeKind::AnyError,
+            )
+            | (TypeKind::ErrorSet(_) | TypeKind::AnyError, TypeKind::ErrorUnion { .. }) => {
+                is_equality
+            }
+            _ => false,
+        };
+        if apart {
+            return true;
+        }
+        let cp = self.checkpoint();
+        let peer = self.peer_type_at(file, span, Peer::valued(l, None), Peer::valued(r, None));
+        if self.reported_since(cp) {
+            return false;
+        }
+        match self.peer_fault(op, (l.ty, r.ty), peer) {
+            Some(msg) => {
+                self.err(file, span, msg);
+                false
+            }
+            None => true,
+        }
+    }
+
     /// `lv op rv` over comptime values, for every operator but the
     /// short-circuiting ones and `orelse`.
     pub(crate) fn eval_binary_values(
@@ -389,6 +558,58 @@ impl Sema {
         lv: TypedComptime,
         rv: TypedComptime,
     ) -> EvalFlow {
+        self.eval_binary_at(file, (span, [span; 2]), op, lv, rv)
+    }
+
+    /// The numbers `l` and `r` at `at` coerced to the type of both, as Zig
+    /// does before it computes anything. `None` when one does not fit, which
+    /// is reported.
+    pub(in crate::zig::sema) fn coerce_operands(
+        &mut self,
+        file: FileId,
+        at: [Span; 2],
+        l: TypedComptime,
+        r: TypedComptime,
+    ) -> Option<(TypedComptime, TypedComptime)> {
+        let number = |ty| {
+            let t = self.types.scalar_type(ty);
+            self.types.is_int(t) || self.types.is_float(t)
+        };
+        if l.ty == r.ty || !(number(l.ty) && number(r.ty)) {
+            return Some((l, r));
+        }
+        let cp = self.checkpoint();
+        let peers = (Peer::valued(&l, Some(at[0])), Peer::valued(&r, Some(at[1])));
+        let ty = self.peer_type_at(file, at[1], peers.0, peers.1);
+        let l = self.coerce_comptime(file, at[0], l, ty);
+        let r = self.coerce_comptime(file, at[1], r, ty);
+        (!self.reported_since(cp)).then_some((l, r))
+    }
+
+    /// `eval_binary_values` for the operator at `span` with operands at `at`.
+    fn eval_binary_at(
+        &mut self,
+        file: FileId,
+        (span, at): (Span, [Span; 2]),
+        op: BinaryOp,
+        lv: TypedComptime,
+        rv: TypedComptime,
+    ) -> EvalFlow {
+        if !self.check_operands(file, span, op, &lv, &rv) {
+            return EvalFlow::Err;
+        }
+        let (mut lv, mut rv) = (lv, rv);
+        if op.is_arithmetic() || matches!(op, BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor)
+        {
+            let Some((l, r)) = self.coerce_operands(file, at, lv.clone(), rv.clone()) else {
+                return EvalFlow::Err;
+            };
+            // The rules for a division look at the types that run-time operands have.
+            let unknown = |v: &TypedComptime| matches!(v.val, ComptimeVal::RuntimeValue);
+            if !(unknown(&lv) || unknown(&rv)) {
+                (lv, rv) = (l, r);
+            }
+        }
         let (mut lv, mut rv) = match op {
             BinaryOp::Eq | BinaryOp::Ne => (self.null_tested(lv), self.null_tested(rv)),
             _ => (lv, rv),
@@ -432,7 +653,7 @@ impl Sema {
                 self.ensure_pointee_layout(lv.ty);
                 self.types.offset_ptr(lv.ty, index)
             } else {
-                self.peer_type_at(file, span, (lv.ty, None), (rv.ty, None))
+                self.peer_type_at(file, span, Peer::valued(&lv, None), Peer::valued(&rv, None))
             };
             let operands = [(lv.ty, Some(&lv.val)), (rv.ty, Some(&rv.val))];
             if !self.check_runtime_division(file, span, op, operands, res_ty) {
@@ -492,7 +713,9 @@ impl Sema {
                 let elem = match (self.is_tuple(lv.ty), self.is_tuple(rv.ty)) {
                     (true, _) => re,
                     (_, true) => le,
-                    _ => self.peer_type_at(file, span, (le, None), (re, None)),
+                    _ => {
+                        self.peer_type_at(file, span, Peer::typed(le, None), Peer::typed(re, None))
+                    }
                 };
                 (elem, cat_sentinel(ls, rs), lp || rp)
             } else {
@@ -508,12 +731,9 @@ impl Sema {
             };
             let bytes = match count {
                 _ if elem_ty != TypeId::U8 => None,
-                Some(k) => lv
-                    .val
-                    .as_bytes(&self.heap, &self.types)
-                    .map(|ba| ba.repeat(k)),
-                None => (lv.val.as_bytes(&self.heap, &self.types))
-                    .zip(rv.val.as_bytes(&self.heap, &self.types))
+                Some(k) => lv.as_bytes(&self.heap, &self.types).map(|ba| ba.repeat(k)),
+                None => (lv.as_bytes(&self.heap, &self.types))
+                    .zip(rv.as_bytes(&self.heap, &self.types))
                     .map(|(ba, bb)| [ba, bb].concat()),
             };
             if let Some(ba) = bytes {
@@ -521,11 +741,11 @@ impl Sema {
                     .types
                     .intern_array(ba.len() as u64, TypeId::U8, sentinel);
                 return EvalFlow::Value(if !by_ptr {
-                    TypedComptime::new(arr_ty, ComptimeVal::Bytes(ba))
+                    TypedComptime::new(arr_ty, ComptimeVal::Bytes(ba.into()))
                 } else if matches!(sentinel, None | Some(Sentinel::ZERO)) {
                     let ptr_ty = self.types.intern_one_ptr(arr_ty, true);
                     let bytes = ComptimePtr::Bytes {
-                        bytes: ba,
+                        bytes: ba.into(),
                         offset: 0,
                         nul_terminated: sentinel.is_some(),
                         within: None,
@@ -617,7 +837,7 @@ impl Sema {
             return EvalFlow::Value(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(result)));
         }
         // Arithmetic & bitwise on ints/floats.
-        let pty = self.peer_type_at(file, span, (lv.ty, None), (rv.ty, None));
+        let pty = self.peer_type_at(file, span, Peer::valued(&lv, None), Peer::valued(&rv, None));
         if self.types.is_float(pty) {
             let (Some(x), Some(y)) = (self.float_value(&lv, pty), self.float_value(&rv, pty))
             else {
@@ -695,7 +915,7 @@ impl Sema {
         let ty = self.types.intern_vector(len, elem_ty);
         Some(EvalFlow::Value(TypedComptime::new(
             ty,
-            ComptimeVal::Vector(out),
+            ComptimeVal::Vector(out.into()),
         )))
     }
 
@@ -890,7 +1110,7 @@ impl Sema {
             }
             return Some(TypedComptime::new(
                 int_dst.unwrap_or(v.ty),
-                ComptimeVal::Vector(out),
+                ComptimeVal::Vector(out.into()),
             ));
         }
         let rty = if self.types.is_float(v.ty) {
@@ -934,32 +1154,14 @@ impl Sema {
         }
     }
 
-    pub fn comptime_eq(&self, a: &TypedComptime, b: &TypedComptime) -> bool {
+    pub fn comptime_eq(&mut self, a: &TypedComptime, b: &TypedComptime) -> bool {
         // A packed value compares by its backing integer, even when the
         // active fields of two unions differ.
-        if a.ty == b.ty && self.types.is_packed(a.ty) {
-            let image = |v: &TypedComptime| {
-                let (mut bytes, mut relocs) = (Vec::new(), Vec::new());
-                serialize_comptime(
-                    &self.types,
-                    &self.heap,
-                    v.ty,
-                    &v.val,
-                    &mut bytes,
-                    &mut relocs,
-                )?;
-                let n = self.types.bit_size_of(v.ty) as usize;
-                bytes.truncate(n.div_ceil(8));
-                if !n.is_multiple_of(8)
-                    && let Some(last) = bytes.last_mut()
-                {
-                    *last &= (1 << (n % 8)) - 1;
-                }
-                relocs.is_empty().then_some(bytes)
-            };
-            if let (Some(x), Some(y)) = (image(a), image(b)) {
-                return x == y;
-            }
+        if a.ty == b.ty
+            && let Some(x) = self.packed_image(a.ty, &a.val)
+            && let Some(y) = self.packed_image(b.ty, &b.val)
+        {
+            return x == y;
         }
         match (&a.val, &b.val) {
             (ComptimeVal::BigInt(_), ComptimeVal::Int(_) | ComptimeVal::BigInt(_))
@@ -987,13 +1189,10 @@ impl Sema {
                         origin == key && bound.iter().all(Option::is_none)
                     })
             }
-            (ComptimeVal::Ptr(a), ComptimeVal::Ptr(b)) => {
-                match (
-                    self.heap.pointer_place(&self.types, a),
-                    self.heap.pointer_place(&self.types, b),
-                ) {
+            (ComptimeVal::Ptr(x), ComptimeVal::Ptr(y)) => {
+                match (self.pointer_place(x), self.pointer_place(y)) {
                     (Some(x), Some(y)) => x == y,
-                    _ => a.to_key() == b.to_key(),
+                    _ => self.value_key(a.ty, &a.val) == self.value_key(b.ty, &b.val),
                 }
             }
             (ComptimeVal::Type(ta), ComptimeVal::Type(tb)) => ta == tb,
@@ -1065,7 +1264,7 @@ impl Sema {
                 };
                 int_eq(&self.types, self.types.tag_int_ty(tag_ty), f.tag(), v)
             }
-            _ => a.val.to_key() == b.val.to_key(),
+            _ => self.value_key(a.ty, &a.val) == self.value_key(b.ty, &b.val),
         }
     }
 

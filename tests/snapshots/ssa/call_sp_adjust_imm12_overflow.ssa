@@ -2371,267 +2371,267 @@ fn ent_pc=0 n_params=261 variadic=false locals=516
     v2365 Binop { op=add, lhs=v2356, rhs=v2364 }           -> x0
     v2366 Imm(0)                                           -> -
     v2367 Imm(0)                                           -> -
-    v2368 LifetimeEnd(-2)                                  -> -
-    v2369 LifetimeEnd(-4)                                  -> -
-    v2370 LifetimeEnd(-6)                                  -> -
-    v2371 LifetimeEnd(-8)                                  -> -
-    v2372 LifetimeEnd(-10)                                 -> -
-    v2373 LifetimeEnd(-12)                                 -> -
-    v2374 LifetimeEnd(-14)                                 -> -
-    v2375 LifetimeEnd(-16)                                 -> -
-    v2376 LifetimeEnd(-18)                                 -> -
-    v2377 LifetimeEnd(-20)                                 -> -
-    v2378 LifetimeEnd(-22)                                 -> -
-    v2379 LifetimeEnd(-24)                                 -> -
-    v2380 LifetimeEnd(-26)                                 -> -
-    v2381 LifetimeEnd(-28)                                 -> -
-    v2382 LifetimeEnd(-30)                                 -> -
-    v2383 LifetimeEnd(-32)                                 -> -
-    v2384 LifetimeEnd(-34)                                 -> -
-    v2385 LifetimeEnd(-36)                                 -> -
-    v2386 LifetimeEnd(-38)                                 -> -
-    v2387 LifetimeEnd(-40)                                 -> -
-    v2388 LifetimeEnd(-42)                                 -> -
-    v2389 LifetimeEnd(-44)                                 -> -
-    v2390 LifetimeEnd(-46)                                 -> -
-    v2391 LifetimeEnd(-48)                                 -> -
-    v2392 LifetimeEnd(-50)                                 -> -
-    v2393 LifetimeEnd(-52)                                 -> -
-    v2394 LifetimeEnd(-54)                                 -> -
-    v2395 LifetimeEnd(-56)                                 -> -
-    v2396 LifetimeEnd(-58)                                 -> -
-    v2397 LifetimeEnd(-60)                                 -> -
-    v2398 LifetimeEnd(-62)                                 -> -
-    v2399 LifetimeEnd(-64)                                 -> -
-    v2400 LifetimeEnd(-66)                                 -> -
-    v2401 LifetimeEnd(-68)                                 -> -
-    v2402 LifetimeEnd(-70)                                 -> -
-    v2403 LifetimeEnd(-72)                                 -> -
-    v2404 LifetimeEnd(-74)                                 -> -
-    v2405 LifetimeEnd(-76)                                 -> -
-    v2406 LifetimeEnd(-78)                                 -> -
-    v2407 LifetimeEnd(-80)                                 -> -
-    v2408 LifetimeEnd(-82)                                 -> -
-    v2409 LifetimeEnd(-84)                                 -> -
-    v2410 LifetimeEnd(-86)                                 -> -
-    v2411 LifetimeEnd(-88)                                 -> -
-    v2412 LifetimeEnd(-90)                                 -> -
-    v2413 LifetimeEnd(-92)                                 -> -
-    v2414 LifetimeEnd(-94)                                 -> -
-    v2415 LifetimeEnd(-96)                                 -> -
-    v2416 LifetimeEnd(-98)                                 -> -
-    v2417 LifetimeEnd(-100)                                -> -
-    v2418 LifetimeEnd(-102)                                -> -
-    v2419 LifetimeEnd(-104)                                -> -
-    v2420 LifetimeEnd(-106)                                -> -
-    v2421 LifetimeEnd(-108)                                -> -
-    v2422 LifetimeEnd(-110)                                -> -
-    v2423 LifetimeEnd(-112)                                -> -
-    v2424 LifetimeEnd(-114)                                -> -
-    v2425 LifetimeEnd(-116)                                -> -
-    v2426 LifetimeEnd(-118)                                -> -
-    v2427 LifetimeEnd(-120)                                -> -
-    v2428 LifetimeEnd(-122)                                -> -
-    v2429 LifetimeEnd(-124)                                -> -
-    v2430 LifetimeEnd(-126)                                -> -
-    v2431 LifetimeEnd(-128)                                -> -
-    v2432 LifetimeEnd(-130)                                -> -
-    v2433 LifetimeEnd(-132)                                -> -
-    v2434 LifetimeEnd(-134)                                -> -
-    v2435 LifetimeEnd(-136)                                -> -
-    v2436 LifetimeEnd(-138)                                -> -
-    v2437 LifetimeEnd(-140)                                -> -
-    v2438 LifetimeEnd(-142)                                -> -
-    v2439 LifetimeEnd(-144)                                -> -
-    v2440 LifetimeEnd(-146)                                -> -
-    v2441 LifetimeEnd(-148)                                -> -
-    v2442 LifetimeEnd(-150)                                -> -
-    v2443 LifetimeEnd(-152)                                -> -
-    v2444 LifetimeEnd(-154)                                -> -
-    v2445 LifetimeEnd(-156)                                -> -
-    v2446 LifetimeEnd(-158)                                -> -
-    v2447 LifetimeEnd(-160)                                -> -
-    v2448 LifetimeEnd(-162)                                -> -
-    v2449 LifetimeEnd(-164)                                -> -
-    v2450 LifetimeEnd(-166)                                -> -
-    v2451 LifetimeEnd(-168)                                -> -
-    v2452 LifetimeEnd(-170)                                -> -
-    v2453 LifetimeEnd(-172)                                -> -
-    v2454 LifetimeEnd(-174)                                -> -
-    v2455 LifetimeEnd(-176)                                -> -
-    v2456 LifetimeEnd(-178)                                -> -
-    v2457 LifetimeEnd(-180)                                -> -
-    v2458 LifetimeEnd(-182)                                -> -
-    v2459 LifetimeEnd(-184)                                -> -
-    v2460 LifetimeEnd(-186)                                -> -
-    v2461 LifetimeEnd(-188)                                -> -
-    v2462 LifetimeEnd(-190)                                -> -
-    v2463 LifetimeEnd(-192)                                -> -
-    v2464 LifetimeEnd(-194)                                -> -
-    v2465 LifetimeEnd(-196)                                -> -
-    v2466 LifetimeEnd(-198)                                -> -
-    v2467 LifetimeEnd(-200)                                -> -
-    v2468 LifetimeEnd(-202)                                -> -
-    v2469 LifetimeEnd(-204)                                -> -
-    v2470 LifetimeEnd(-206)                                -> -
-    v2471 LifetimeEnd(-208)                                -> -
-    v2472 LifetimeEnd(-210)                                -> -
-    v2473 LifetimeEnd(-212)                                -> -
-    v2474 LifetimeEnd(-214)                                -> -
-    v2475 LifetimeEnd(-216)                                -> -
-    v2476 LifetimeEnd(-218)                                -> -
-    v2477 LifetimeEnd(-220)                                -> -
-    v2478 LifetimeEnd(-222)                                -> -
-    v2479 LifetimeEnd(-224)                                -> -
-    v2480 LifetimeEnd(-226)                                -> -
-    v2481 LifetimeEnd(-228)                                -> -
-    v2482 LifetimeEnd(-230)                                -> -
-    v2483 LifetimeEnd(-232)                                -> -
-    v2484 LifetimeEnd(-234)                                -> -
-    v2485 LifetimeEnd(-236)                                -> -
-    v2486 LifetimeEnd(-238)                                -> -
-    v2487 LifetimeEnd(-240)                                -> -
-    v2488 LifetimeEnd(-242)                                -> -
-    v2489 LifetimeEnd(-244)                                -> -
-    v2490 LifetimeEnd(-246)                                -> -
-    v2491 LifetimeEnd(-248)                                -> -
-    v2492 LifetimeEnd(-250)                                -> -
-    v2493 LifetimeEnd(-252)                                -> -
-    v2494 LifetimeEnd(-254)                                -> -
-    v2495 LifetimeEnd(-256)                                -> -
-    v2496 LifetimeEnd(-258)                                -> -
-    v2497 LifetimeEnd(-260)                                -> -
-    v2498 LifetimeEnd(-262)                                -> -
-    v2499 LifetimeEnd(-264)                                -> -
-    v2500 LifetimeEnd(-266)                                -> -
-    v2501 LifetimeEnd(-268)                                -> -
-    v2502 LifetimeEnd(-270)                                -> -
-    v2503 LifetimeEnd(-272)                                -> -
-    v2504 LifetimeEnd(-274)                                -> -
-    v2505 LifetimeEnd(-276)                                -> -
-    v2506 LifetimeEnd(-278)                                -> -
-    v2507 LifetimeEnd(-280)                                -> -
-    v2508 LifetimeEnd(-282)                                -> -
-    v2509 LifetimeEnd(-284)                                -> -
-    v2510 LifetimeEnd(-286)                                -> -
-    v2511 LifetimeEnd(-288)                                -> -
-    v2512 LifetimeEnd(-290)                                -> -
-    v2513 LifetimeEnd(-292)                                -> -
-    v2514 LifetimeEnd(-294)                                -> -
-    v2515 LifetimeEnd(-296)                                -> -
-    v2516 LifetimeEnd(-298)                                -> -
-    v2517 LifetimeEnd(-300)                                -> -
-    v2518 LifetimeEnd(-302)                                -> -
-    v2519 LifetimeEnd(-304)                                -> -
-    v2520 LifetimeEnd(-306)                                -> -
-    v2521 LifetimeEnd(-308)                                -> -
-    v2522 LifetimeEnd(-310)                                -> -
-    v2523 LifetimeEnd(-312)                                -> -
-    v2524 LifetimeEnd(-314)                                -> -
-    v2525 LifetimeEnd(-316)                                -> -
-    v2526 LifetimeEnd(-318)                                -> -
-    v2527 LifetimeEnd(-320)                                -> -
-    v2528 LifetimeEnd(-322)                                -> -
-    v2529 LifetimeEnd(-324)                                -> -
-    v2530 LifetimeEnd(-326)                                -> -
-    v2531 LifetimeEnd(-328)                                -> -
-    v2532 LifetimeEnd(-330)                                -> -
-    v2533 LifetimeEnd(-332)                                -> -
-    v2534 LifetimeEnd(-334)                                -> -
-    v2535 LifetimeEnd(-336)                                -> -
-    v2536 LifetimeEnd(-338)                                -> -
-    v2537 LifetimeEnd(-340)                                -> -
-    v2538 LifetimeEnd(-342)                                -> -
-    v2539 LifetimeEnd(-344)                                -> -
-    v2540 LifetimeEnd(-346)                                -> -
-    v2541 LifetimeEnd(-348)                                -> -
-    v2542 LifetimeEnd(-350)                                -> -
-    v2543 LifetimeEnd(-352)                                -> -
-    v2544 LifetimeEnd(-354)                                -> -
-    v2545 LifetimeEnd(-356)                                -> -
-    v2546 LifetimeEnd(-358)                                -> -
-    v2547 LifetimeEnd(-360)                                -> -
-    v2548 LifetimeEnd(-362)                                -> -
-    v2549 LifetimeEnd(-364)                                -> -
-    v2550 LifetimeEnd(-366)                                -> -
-    v2551 LifetimeEnd(-368)                                -> -
-    v2552 LifetimeEnd(-370)                                -> -
-    v2553 LifetimeEnd(-372)                                -> -
-    v2554 LifetimeEnd(-374)                                -> -
-    v2555 LifetimeEnd(-376)                                -> -
-    v2556 LifetimeEnd(-378)                                -> -
-    v2557 LifetimeEnd(-380)                                -> -
-    v2558 LifetimeEnd(-382)                                -> -
-    v2559 LifetimeEnd(-384)                                -> -
-    v2560 LifetimeEnd(-386)                                -> -
-    v2561 LifetimeEnd(-388)                                -> -
-    v2562 LifetimeEnd(-390)                                -> -
-    v2563 LifetimeEnd(-392)                                -> -
-    v2564 LifetimeEnd(-394)                                -> -
-    v2565 LifetimeEnd(-396)                                -> -
-    v2566 LifetimeEnd(-398)                                -> -
-    v2567 LifetimeEnd(-400)                                -> -
-    v2568 LifetimeEnd(-402)                                -> -
-    v2569 LifetimeEnd(-404)                                -> -
-    v2570 LifetimeEnd(-406)                                -> -
-    v2571 LifetimeEnd(-408)                                -> -
-    v2572 LifetimeEnd(-410)                                -> -
-    v2573 LifetimeEnd(-412)                                -> -
-    v2574 LifetimeEnd(-414)                                -> -
-    v2575 LifetimeEnd(-416)                                -> -
-    v2576 LifetimeEnd(-418)                                -> -
-    v2577 LifetimeEnd(-420)                                -> -
-    v2578 LifetimeEnd(-422)                                -> -
-    v2579 LifetimeEnd(-424)                                -> -
-    v2580 LifetimeEnd(-426)                                -> -
-    v2581 LifetimeEnd(-428)                                -> -
-    v2582 LifetimeEnd(-430)                                -> -
-    v2583 LifetimeEnd(-432)                                -> -
-    v2584 LifetimeEnd(-434)                                -> -
-    v2585 LifetimeEnd(-436)                                -> -
-    v2586 LifetimeEnd(-438)                                -> -
-    v2587 LifetimeEnd(-440)                                -> -
-    v2588 LifetimeEnd(-442)                                -> -
-    v2589 LifetimeEnd(-444)                                -> -
-    v2590 LifetimeEnd(-446)                                -> -
-    v2591 LifetimeEnd(-448)                                -> -
-    v2592 LifetimeEnd(-450)                                -> -
-    v2593 LifetimeEnd(-452)                                -> -
-    v2594 LifetimeEnd(-454)                                -> -
-    v2595 LifetimeEnd(-456)                                -> -
-    v2596 LifetimeEnd(-458)                                -> -
-    v2597 LifetimeEnd(-460)                                -> -
-    v2598 LifetimeEnd(-462)                                -> -
-    v2599 LifetimeEnd(-464)                                -> -
-    v2600 LifetimeEnd(-466)                                -> -
-    v2601 LifetimeEnd(-468)                                -> -
-    v2602 LifetimeEnd(-470)                                -> -
-    v2603 LifetimeEnd(-472)                                -> -
-    v2604 LifetimeEnd(-474)                                -> -
-    v2605 LifetimeEnd(-476)                                -> -
-    v2606 LifetimeEnd(-478)                                -> -
-    v2607 LifetimeEnd(-480)                                -> -
-    v2608 LifetimeEnd(-482)                                -> -
-    v2609 LifetimeEnd(-484)                                -> -
-    v2610 LifetimeEnd(-486)                                -> -
-    v2611 LifetimeEnd(-488)                                -> -
-    v2612 LifetimeEnd(-490)                                -> -
-    v2613 LifetimeEnd(-492)                                -> -
-    v2614 LifetimeEnd(-494)                                -> -
-    v2615 LifetimeEnd(-496)                                -> -
-    v2616 LifetimeEnd(-498)                                -> -
-    v2617 LifetimeEnd(-500)                                -> -
-    v2618 LifetimeEnd(-502)                                -> -
-    v2619 LifetimeEnd(-504)                                -> -
-    v2620 LifetimeEnd(-506)                                -> -
-    v2621 LifetimeEnd(-508)                                -> -
-    v2622 LifetimeEnd(-510)                                -> -
-    v2623 LifetimeEnd(-512)                                -> -
-    v2624 LifetimeEnd(-514)                                -> -
-    v2625 LifetimeEnd(-516)                                -> -
-    v2626 LifetimeEnd(0)                                   -> -
-    v2627 LifetimeEnd(0)                                   -> -
-    v2628 LifetimeEnd(0)                                   -> -
+    v2368 Imm(0)                                           -> -
+    v2369 Imm(0)                                           -> -
+    v2370 Imm(0)                                           -> -
+    v2371 Imm(0)                                           -> -
+    v2372 Imm(0)                                           -> -
+    v2373 Imm(0)                                           -> -
+    v2374 Imm(0)                                           -> -
+    v2375 Imm(0)                                           -> -
+    v2376 Imm(0)                                           -> -
+    v2377 Imm(0)                                           -> -
+    v2378 Imm(0)                                           -> -
+    v2379 Imm(0)                                           -> -
+    v2380 Imm(0)                                           -> -
+    v2381 Imm(0)                                           -> -
+    v2382 Imm(0)                                           -> -
+    v2383 Imm(0)                                           -> -
+    v2384 Imm(0)                                           -> -
+    v2385 Imm(0)                                           -> -
+    v2386 Imm(0)                                           -> -
+    v2387 Imm(0)                                           -> -
+    v2388 Imm(0)                                           -> -
+    v2389 Imm(0)                                           -> -
+    v2390 Imm(0)                                           -> -
+    v2391 Imm(0)                                           -> -
+    v2392 Imm(0)                                           -> -
+    v2393 Imm(0)                                           -> -
+    v2394 Imm(0)                                           -> -
+    v2395 Imm(0)                                           -> -
+    v2396 Imm(0)                                           -> -
+    v2397 Imm(0)                                           -> -
+    v2398 Imm(0)                                           -> -
+    v2399 Imm(0)                                           -> -
+    v2400 Imm(0)                                           -> -
+    v2401 Imm(0)                                           -> -
+    v2402 Imm(0)                                           -> -
+    v2403 Imm(0)                                           -> -
+    v2404 Imm(0)                                           -> -
+    v2405 Imm(0)                                           -> -
+    v2406 Imm(0)                                           -> -
+    v2407 Imm(0)                                           -> -
+    v2408 Imm(0)                                           -> -
+    v2409 Imm(0)                                           -> -
+    v2410 Imm(0)                                           -> -
+    v2411 Imm(0)                                           -> -
+    v2412 Imm(0)                                           -> -
+    v2413 Imm(0)                                           -> -
+    v2414 Imm(0)                                           -> -
+    v2415 Imm(0)                                           -> -
+    v2416 Imm(0)                                           -> -
+    v2417 Imm(0)                                           -> -
+    v2418 Imm(0)                                           -> -
+    v2419 Imm(0)                                           -> -
+    v2420 Imm(0)                                           -> -
+    v2421 Imm(0)                                           -> -
+    v2422 Imm(0)                                           -> -
+    v2423 Imm(0)                                           -> -
+    v2424 Imm(0)                                           -> -
+    v2425 Imm(0)                                           -> -
+    v2426 Imm(0)                                           -> -
+    v2427 Imm(0)                                           -> -
+    v2428 Imm(0)                                           -> -
+    v2429 Imm(0)                                           -> -
+    v2430 Imm(0)                                           -> -
+    v2431 Imm(0)                                           -> -
+    v2432 Imm(0)                                           -> -
+    v2433 Imm(0)                                           -> -
+    v2434 Imm(0)                                           -> -
+    v2435 Imm(0)                                           -> -
+    v2436 Imm(0)                                           -> -
+    v2437 Imm(0)                                           -> -
+    v2438 Imm(0)                                           -> -
+    v2439 Imm(0)                                           -> -
+    v2440 Imm(0)                                           -> -
+    v2441 Imm(0)                                           -> -
+    v2442 Imm(0)                                           -> -
+    v2443 Imm(0)                                           -> -
+    v2444 Imm(0)                                           -> -
+    v2445 Imm(0)                                           -> -
+    v2446 Imm(0)                                           -> -
+    v2447 Imm(0)                                           -> -
+    v2448 Imm(0)                                           -> -
+    v2449 Imm(0)                                           -> -
+    v2450 Imm(0)                                           -> -
+    v2451 Imm(0)                                           -> -
+    v2452 Imm(0)                                           -> -
+    v2453 Imm(0)                                           -> -
+    v2454 Imm(0)                                           -> -
+    v2455 Imm(0)                                           -> -
+    v2456 Imm(0)                                           -> -
+    v2457 Imm(0)                                           -> -
+    v2458 Imm(0)                                           -> -
+    v2459 Imm(0)                                           -> -
+    v2460 Imm(0)                                           -> -
+    v2461 Imm(0)                                           -> -
+    v2462 Imm(0)                                           -> -
+    v2463 Imm(0)                                           -> -
+    v2464 Imm(0)                                           -> -
+    v2465 Imm(0)                                           -> -
+    v2466 Imm(0)                                           -> -
+    v2467 Imm(0)                                           -> -
+    v2468 Imm(0)                                           -> -
+    v2469 Imm(0)                                           -> -
+    v2470 Imm(0)                                           -> -
+    v2471 Imm(0)                                           -> -
+    v2472 Imm(0)                                           -> -
+    v2473 Imm(0)                                           -> -
+    v2474 Imm(0)                                           -> -
+    v2475 Imm(0)                                           -> -
+    v2476 Imm(0)                                           -> -
+    v2477 Imm(0)                                           -> -
+    v2478 Imm(0)                                           -> -
+    v2479 Imm(0)                                           -> -
+    v2480 Imm(0)                                           -> -
+    v2481 Imm(0)                                           -> -
+    v2482 Imm(0)                                           -> -
+    v2483 Imm(0)                                           -> -
+    v2484 Imm(0)                                           -> -
+    v2485 Imm(0)                                           -> -
+    v2486 Imm(0)                                           -> -
+    v2487 Imm(0)                                           -> -
+    v2488 Imm(0)                                           -> -
+    v2489 Imm(0)                                           -> -
+    v2490 Imm(0)                                           -> -
+    v2491 Imm(0)                                           -> -
+    v2492 Imm(0)                                           -> -
+    v2493 Imm(0)                                           -> -
+    v2494 Imm(0)                                           -> -
+    v2495 Imm(0)                                           -> -
+    v2496 Imm(0)                                           -> -
+    v2497 Imm(0)                                           -> -
+    v2498 Imm(0)                                           -> -
+    v2499 Imm(0)                                           -> -
+    v2500 Imm(0)                                           -> -
+    v2501 Imm(0)                                           -> -
+    v2502 Imm(0)                                           -> -
+    v2503 Imm(0)                                           -> -
+    v2504 Imm(0)                                           -> -
+    v2505 Imm(0)                                           -> -
+    v2506 Imm(0)                                           -> -
+    v2507 Imm(0)                                           -> -
+    v2508 Imm(0)                                           -> -
+    v2509 Imm(0)                                           -> -
+    v2510 Imm(0)                                           -> -
+    v2511 Imm(0)                                           -> -
+    v2512 Imm(0)                                           -> -
+    v2513 Imm(0)                                           -> -
+    v2514 Imm(0)                                           -> -
+    v2515 Imm(0)                                           -> -
+    v2516 Imm(0)                                           -> -
+    v2517 Imm(0)                                           -> -
+    v2518 Imm(0)                                           -> -
+    v2519 Imm(0)                                           -> -
+    v2520 Imm(0)                                           -> -
+    v2521 Imm(0)                                           -> -
+    v2522 Imm(0)                                           -> -
+    v2523 Imm(0)                                           -> -
+    v2524 Imm(0)                                           -> -
+    v2525 Imm(0)                                           -> -
+    v2526 Imm(0)                                           -> -
+    v2527 Imm(0)                                           -> -
+    v2528 Imm(0)                                           -> -
+    v2529 Imm(0)                                           -> -
+    v2530 Imm(0)                                           -> -
+    v2531 Imm(0)                                           -> -
+    v2532 Imm(0)                                           -> -
+    v2533 Imm(0)                                           -> -
+    v2534 Imm(0)                                           -> -
+    v2535 Imm(0)                                           -> -
+    v2536 Imm(0)                                           -> -
+    v2537 Imm(0)                                           -> -
+    v2538 Imm(0)                                           -> -
+    v2539 Imm(0)                                           -> -
+    v2540 Imm(0)                                           -> -
+    v2541 Imm(0)                                           -> -
+    v2542 Imm(0)                                           -> -
+    v2543 Imm(0)                                           -> -
+    v2544 Imm(0)                                           -> -
+    v2545 Imm(0)                                           -> -
+    v2546 Imm(0)                                           -> -
+    v2547 Imm(0)                                           -> -
+    v2548 Imm(0)                                           -> -
+    v2549 Imm(0)                                           -> -
+    v2550 Imm(0)                                           -> -
+    v2551 Imm(0)                                           -> -
+    v2552 Imm(0)                                           -> -
+    v2553 Imm(0)                                           -> -
+    v2554 Imm(0)                                           -> -
+    v2555 Imm(0)                                           -> -
+    v2556 Imm(0)                                           -> -
+    v2557 Imm(0)                                           -> -
+    v2558 Imm(0)                                           -> -
+    v2559 Imm(0)                                           -> -
+    v2560 Imm(0)                                           -> -
+    v2561 Imm(0)                                           -> -
+    v2562 Imm(0)                                           -> -
+    v2563 Imm(0)                                           -> -
+    v2564 Imm(0)                                           -> -
+    v2565 Imm(0)                                           -> -
+    v2566 Imm(0)                                           -> -
+    v2567 Imm(0)                                           -> -
+    v2568 Imm(0)                                           -> -
+    v2569 Imm(0)                                           -> -
+    v2570 Imm(0)                                           -> -
+    v2571 Imm(0)                                           -> -
+    v2572 Imm(0)                                           -> -
+    v2573 Imm(0)                                           -> -
+    v2574 Imm(0)                                           -> -
+    v2575 Imm(0)                                           -> -
+    v2576 Imm(0)                                           -> -
+    v2577 Imm(0)                                           -> -
+    v2578 Imm(0)                                           -> -
+    v2579 Imm(0)                                           -> -
+    v2580 Imm(0)                                           -> -
+    v2581 Imm(0)                                           -> -
+    v2582 Imm(0)                                           -> -
+    v2583 Imm(0)                                           -> -
+    v2584 Imm(0)                                           -> -
+    v2585 Imm(0)                                           -> -
+    v2586 Imm(0)                                           -> -
+    v2587 Imm(0)                                           -> -
+    v2588 Imm(0)                                           -> -
+    v2589 Imm(0)                                           -> -
+    v2590 Imm(0)                                           -> -
+    v2591 Imm(0)                                           -> -
+    v2592 Imm(0)                                           -> -
+    v2593 Imm(0)                                           -> -
+    v2594 Imm(0)                                           -> -
+    v2595 Imm(0)                                           -> -
+    v2596 Imm(0)                                           -> -
+    v2597 Imm(0)                                           -> -
+    v2598 Imm(0)                                           -> -
+    v2599 Imm(0)                                           -> -
+    v2600 Imm(0)                                           -> -
+    v2601 Imm(0)                                           -> -
+    v2602 Imm(0)                                           -> -
+    v2603 Imm(0)                                           -> -
+    v2604 Imm(0)                                           -> -
+    v2605 Imm(0)                                           -> -
+    v2606 Imm(0)                                           -> -
+    v2607 Imm(0)                                           -> -
+    v2608 Imm(0)                                           -> -
+    v2609 Imm(0)                                           -> -
+    v2610 Imm(0)                                           -> -
+    v2611 Imm(0)                                           -> -
+    v2612 Imm(0)                                           -> -
+    v2613 Imm(0)                                           -> -
+    v2614 Imm(0)                                           -> -
+    v2615 Imm(0)                                           -> -
+    v2616 Imm(0)                                           -> -
+    v2617 Imm(0)                                           -> -
+    v2618 Imm(0)                                           -> -
+    v2619 Imm(0)                                           -> -
+    v2620 Imm(0)                                           -> -
+    v2621 Imm(0)                                           -> -
+    v2622 Imm(0)                                           -> -
+    v2623 Imm(0)                                           -> -
+    v2624 Imm(0)                                           -> -
+    v2625 Imm(0)                                           -> -
+    v2626 Imm(0)                                           -> -
+    v2627 Imm(0)                                           -> -
+    v2628 Imm(0)                                           -> -
     terminator Return(v2365)
 ; --- SSA dump (ok=true) ent_pc=2 ---
 ; name=main
@@ -2657,7 +2657,7 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v17  Store { addr=v16, disp=0, value=v10, kind=I64 }  -> -
     v18  Imm(0)                                           -> -
     v19  BinopI { op=shl, lhs=v10, rhs_imm=4 }            -> -
-    v20  Binop { op=add, lhs=v8, rhs=v15 }                -> -
+    v20  Binop { op=add, lhs=v8, rhs=v19 }                -> -
     v21  BinopI { op=add, lhs=v16, rhs_imm=8 }            -> -
     v22  Imm(2)                                           -> -
     v23  BinopI { op=shl, lhs=v10, rhs_imm=1 }            -> x6
@@ -3205,10 +3205,10 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v558 Load { addr=v28, disp=64, kind=I64 pc_rel }      -> x14
     v559 Load { addr=v28, disp=72, kind=I64 pc_rel }      -> x15
     v560 AggParts { desc=0, parts=[v550, v551], fp_mask=0x0 } -> -
-    v561 AggParts { desc=1, parts=[v552, v553], fp_mask=0x0 } -> -
-    v562 AggParts { desc=2, parts=[v554, v555], fp_mask=0x0 } -> -
-    v563 AggParts { desc=3, parts=[v556, v557], fp_mask=0x0 } -> -
-    v564 AggParts { desc=4, parts=[v558, v559], fp_mask=0x0 } -> -
+    v561 AggParts { desc=0, parts=[v552, v553], fp_mask=0x0 } -> -
+    v562 AggParts { desc=0, parts=[v554, v555], fp_mask=0x0 } -> -
+    v563 AggParts { desc=0, parts=[v556, v557], fp_mask=0x0 } -> -
+    v564 AggParts { desc=0, parts=[v558, v559], fp_mask=0x0 } -> -
     v565 Call { target_pc=0, args=[v560, v561, v562, v563, v564, v39, v41, v43, v45, v47, v49, v51, v53, v55, v57, v59, v61, v63, v65, v67, v69, v71, v73, v75, v77, v79, v81, v83, v85, v87, v89, v91, v93, v95, v97, v99, v101, v103, v105, v107, v109, v111, v113, v115, v117, v119, v121, v123, v125, v127, v129, v131, v133, v135, v137, v139, v141, v143, v145, v147, v149, v151, v153, v155, v157, v159, v161, v163, v165, v167, v169, v171, v173, v175, v177, v179, v181, v183, v185, v187, v189, v191, v193, v195, v197, v199, v201, v203, v205, v207, v209, v211, v213, v215, v217, v219, v221, v223, v225, v227, v229, v231, v233, v235, v237, v239, v241, v243, v245, v247, v249, v251, v253, v255, v257, v259, v261, v263, v265, v267, v269, v271, v273, v275, v277, v279, v281, v283, v285, v287, v289, v291, v293, v295, v297, v299, v301, v303, v305, v307, v309, v311, v313, v315, v317, v319, v321, v323, v325, v327, v329, v331, v333, v335, v337, v339, v341, v343, v345, v347, v349, v351, v353, v355, v357, v359, v361, v363, v365, v367, v369, v371, v373, v375, v377, v379, v381, v383, v385, v387, v389, v391, v393, v395, v397, v399, v401, v403, v405, v407, v409, v411, v413, v415, v417, v419, v421, v423, v425, v427, v429, v431, v433, v435, v437, v439, v441, v443, v445, v447, v449, v451, v453, v455, v457, v459, v461, v463, v465, v467, v469, v471, v473, v475, v477, v479, v481, v483, v485, v487, v489, v491, v493, v495, v497, v499, v501, v503, v505, v507, v509, v511, v513, v515, v517, v519, v521, v523, v525, v527, v529, v531, v533, v535, v537, v539, v541, v543, v545, v547, v549], fixed_args=261, fp_return=false, fp_arg_mask=0x0 } -> x0
     v566 BinopI { op=ne, lhs=v565, rhs_imm=101790 }       -> x0
     terminator Bz { cond=v566, target=b5, fall=b4 }
@@ -4012,11 +4012,11 @@ fn ent_pc=2 n_params=0 variadic=false locals=0
     v1361 Load { addr=v831, disp=56, kind=I64 pc_rel }     -> x3
     v1362 Load { addr=v831, disp=64, kind=I64 pc_rel }     -> x14
     v1363 Load { addr=v831, disp=72, kind=I64 pc_rel }     -> x15
-    v1364 AggParts { desc=261, parts=[v1354, v1355], fp_mask=0x0 } -> -
-    v1365 AggParts { desc=262, parts=[v1356, v1357], fp_mask=0x0 } -> -
-    v1366 AggParts { desc=263, parts=[v1358, v1359], fp_mask=0x0 } -> -
-    v1367 AggParts { desc=264, parts=[v1360, v1361], fp_mask=0x0 } -> -
-    v1368 AggParts { desc=265, parts=[v1362, v1363], fp_mask=0x0 } -> -
+    v1364 AggParts { desc=0, parts=[v1354, v1355], fp_mask=0x0 } -> -
+    v1365 AggParts { desc=0, parts=[v1356, v1357], fp_mask=0x0 } -> -
+    v1366 AggParts { desc=0, parts=[v1358, v1359], fp_mask=0x0 } -> -
+    v1367 AggParts { desc=0, parts=[v1360, v1361], fp_mask=0x0 } -> -
+    v1368 AggParts { desc=0, parts=[v1362, v1363], fp_mask=0x0 } -> -
     v1369 Call { target_pc=0, args=[v1364, v1365, v1366, v1367, v1368, v842, v844, v846, v848, v850, v852, v854, v856, v858, v860, v862, v864, v866, v868, v870, v872, v874, v876, v878, v880, v882, v884, v886, v888, v890, v892, v894, v896, v898, v900, v902, v904, v906, v908, v910, v912, v914, v916, v918, v920, v922, v924, v926, v928, v930, v932, v934, v936, v938, v940, v942, v944, v946, v948, v950, v952, v954, v956, v958, v960, v962, v964, v966, v968, v970, v972, v974, v976, v978, v980, v982, v984, v986, v988, v990, v992, v994, v996, v998, v1000, v1002, v1004, v1006, v1008, v1010, v1012, v1014, v1016, v1018, v1020, v1022, v1024, v1026, v1028, v1030, v1032, v1034, v1036, v1038, v1040, v1042, v1044, v1046, v1048, v1050, v1052, v1054, v1056, v1058, v1060, v1062, v1064, v1066, v1068, v1070, v1072, v1074, v1076, v1078, v1080, v1082, v1084, v1086, v1088, v1090, v1092, v1094, v1096, v1098, v1100, v1102, v1104, v1106, v1108, v1110, v1112, v1114, v1116, v1118, v1120, v1122, v1124, v1126, v1128, v1130, v1132, v1134, v1136, v1138, v1140, v1142, v1144, v1146, v1148, v1150, v1152, v1154, v1156, v1158, v1160, v1162, v1164, v1166, v1168, v1170, v1172, v1174, v1176, v1178, v1180, v1182, v1184, v1186, v1188, v1190, v1192, v1194, v1196, v1198, v1200, v1202, v1204, v1206, v1208, v1210, v1212, v1214, v1216, v1218, v1220, v1222, v1224, v1226, v1228, v1230, v1232, v1234, v1236, v1238, v1240, v1242, v1244, v1246, v1248, v1250, v1252, v1254, v1256, v1258, v1260, v1262, v1264, v1266, v1268, v1270, v1272, v1274, v1276, v1278, v1280, v1282, v1284, v1286, v1288, v1290, v1292, v1294, v1296, v1298, v1300, v1302, v1304, v1306, v1308, v1310, v1312, v1314, v1316, v1318, v1320, v1322, v1324, v1326, v1328, v1330, v1332, v1334, v1336, v1338, v1340, v1342, v1344, v1346, v1348, v1350, v1352], fixed_args=261, fp_return=false, fp_arg_mask=0x0 } -> x0
     v1370 BinopI { op=ne, lhs=v1369, rhs_imm=101790 }      -> x0
     terminator Bz { cond=v1370, target=b7, fall=b6 }
@@ -4037,124 +4037,70 @@ fn ent_pc=0 n_params=1 variadic=false locals=0
     v3   Imm(0)                                           -> -
     v4   CallExt { binding_idx=0, args=[v1], fp_arg_mask=0x0 } -> x0
     terminator Return
-; --- SSA dump (ok=true) ent_pc=2 ---
-; name=__c5_fini_trampoline
-fn ent_pc=2 n_params=1 variadic=false locals=0
-  spill_count=0 gpr_used=[3] fp_used=[]
-  block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(0, kind=I64)                            -> x7
-    v2   Imm(0)                                           -> -
-    v3   Imm(0)                                           -> -
-    v4   ImmData(0)                                       -> x3
-    terminator Jmp(b2)
-  block 1  start_pc=0
-    v8   BinopI { op=add, lhs=v5, rhs_imm=-8 }            -> x3
-    v9   Load { addr=v8, disp=0, kind=I64 }               -> x0
-    v10  CallIndirect { target=v9, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
-    terminator Jmp(b2)
-  block 2  start_pc=0
-    v5   Phi { incoming=[b0:v4, b1:v8], kind=I64 }        -> x3
-    v6   ImmData(0)                                       -> x0
-    v7   Binop { op=ne, lhs=v5, rhs=v6 }                  -> x0
-    terminator Bz { cond=v7, target=b3, fall=b1 }
-  block 3  start_pc=0
-    terminator Return
-; --- SSA dump (ok=true) ent_pc=4 ---
+; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=__c5_run_init_array
-fn ent_pc=4 n_params=0 variadic=false locals=0
+fn ent_pc=1 n_params=0 variadic=false locals=0
   spill_count=0 gpr_used=[3] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
-    v1   ImmData(0)                                       -> x0
-    v2   ImmData(0)                                       -> x1
-    v3   Binop { op=ne, lhs=v1, rhs=v2 }                  -> x0
-    terminator Bz { cond=v3, target=b2, fall=b1 }
+    v1   Undef                                            -> -
+    v2   Imm(0)                                           -> -
+    v3   ImmData(0)                                       -> x3
+    v4   Imm(0)                                           -> -
+    terminator Jmp(b2)
   block 1  start_pc=0
-    v4   ImmCode(ent_pc=2)                                -> -
-    v5   Imm(0)                                           -> -
-    v6   CallExt { binding_idx=1, args=[v4, v5, v5], fp_arg_mask=0x0 } -> x0
+    v9   Imm(0)                                           -> -
+    v10  Load { addr=v5, disp=0, kind=I64 }               -> x0
+    v11  CallIndirect { target=v10, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v12  Imm(0)                                           -> -
+    v13  BinopI { op=add, lhs=v5, rhs_imm=8 }             -> x3
+    v14  Imm(0)                                           -> -
     terminator Jmp(b2)
   block 2  start_pc=0
-    v7   Undef                                            -> -
-    v8   Imm(0)                                           -> -
-    v9   ImmData(0)                                       -> x3
-    v10  Imm(0)                                           -> -
-    terminator Jmp(b4)
+    v5   Phi { incoming=[b0:v3, b1:v13], kind=I64 }       -> x3
+    v6   Imm(0)                                           -> -
+    v7   ImmData(0)                                       -> x0
+    v8   Binop { op=ne, lhs=v5, rhs=v7 }                  -> x0
+    terminator Bz { cond=v8, target=b3, fall=b1 }
   block 3  start_pc=0
-    v15  Imm(0)                                           -> -
-    v16  Load { addr=v11, disp=0, kind=I64 }              -> x0
-    v17  CallIndirect { target=v16, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v18  Imm(0)                                           -> -
-    v19  BinopI { op=add, lhs=v11, rhs_imm=8 }            -> x3
-    v20  Imm(0)                                           -> -
-    terminator Jmp(b4)
-  block 4  start_pc=0
-    v11  Phi { incoming=[b2:v9, b3:v19], kind=I64 }       -> x3
-    v12  Imm(0)                                           -> -
-    v13  ImmData(0)                                       -> x0
-    v14  Binop { op=ne, lhs=v11, rhs=v13 }                -> x0
-    terminator Bz { cond=v14, target=b5, fall=b3 }
-  block 5  start_pc=0
     terminator Return
-; --- SSA dump (ok=true) ent_pc=5 ---
+; --- SSA dump (ok=true) ent_pc=2 ---
 ; name=__c5_entry
-fn ent_pc=5 n_params=2 variadic=false locals=0
-  spill_count=0 gpr_used=[3, 5, 14, 15] fp_used=[]
+fn ent_pc=2 n_params=3 variadic=false locals=0
+  spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   ParamRef(0, kind=I64)                            -> x7
     v2   Imm(0)                                           -> -
     v3   ParamRef(1, kind=I64)                            -> x6
     v4   Imm(0)                                           -> -
-    v5   Imm(0)                                           -> -
+    v5   ParamRef(2, kind=I64)                            -> x9
     v6   Imm(0)                                           -> -
     v7   Imm(0)                                           -> -
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
-    v10  Load { addr=v1, disp=0, kind=I64 }               -> x0
-    v11  Extend { value=v10, kind=I32 }                   -> x5
-    v12  Imm(0)                                           -> -
-    v13  Imm(8)                                           -> -
-    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x14
-    v15  Imm(0)                                           -> -
-    v16  Imm(0)                                           -> -
+    v10  Imm(0)                                           -> -
+    v11  Imm(0)                                           -> -
+    v12  Load { addr=v1, disp=0, kind=I64 }               -> x0
+    v13  Extend { value=v12, kind=I32 }                   -> x6
+    v14  Imm(0)                                           -> -
+    v15  Imm(8)                                           -> -
+    v16  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x2
     v17  Imm(0)                                           -> -
-    v18  BinopI { op=shl, lhs=v11, rhs_imm=3 }            -> x0
-    v19  Binop { op=add, lhs=v14, rhs=v18 }               -> x0
-    v20  BinopI { op=add, lhs=v19, rhs_imm=8 }            -> x15
-    v21  Imm(0)                                           -> -
-    v22  ImmData(0)                                       -> x0
+    v18  Imm(0)                                           -> -
+    v19  Imm(0)                                           -> -
+    v20  BinopI { op=shl, lhs=v13, rhs_imm=3 }            -> x0
+    v21  Binop { op=add, lhs=v16, rhs=v20 }               -> x0
+    v22  BinopI { op=add, lhs=v21, rhs_imm=8 }            -> x0
     v23  Imm(0)                                           -> -
-    v24  Store { addr=v22, disp=0, value=v20, kind=I64 }  -> -
-    v25  ImmData(0)                                       -> x0
-    v26  ImmData(0)                                       -> x1
-    v27  Binop { op=ne, lhs=v25, rhs=v26 }                -> x0
-    terminator Bz { cond=v27, target=b2, fall=b1 }
-  block 1  start_pc=0
-    v35  ImmCode(ent_pc=2)                                -> -
-    v36  Imm(0)                                           -> -
-    v37  CallExt { binding_idx=1, args=[v35, v36, v36], fp_arg_mask=0x0 } -> x0
-    terminator Jmp(b2)
-  block 2  start_pc=0
-    v38  ImmData(0)                                       -> x3
-    terminator Jmp(b4)
-  block 3  start_pc=0
-    v42  Load { addr=v39, disp=0, kind=I64 }              -> x0
-    v43  CallIndirect { target=v42, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v44  BinopI { op=add, lhs=v39, rhs_imm=8 }            -> x3
-    terminator Jmp(b4)
-  block 4  start_pc=0
-    v39  Phi { incoming=[b2:v38, b3:v44], kind=I64 }      -> x3
-    v40  ImmData(0)                                       -> x0
-    v41  Binop { op=ne, lhs=v39, rhs=v40 }                -> x0
-    terminator Bz { cond=v41, target=b5, fall=b3 }
-  block 5  start_pc=0
+    v24  ImmData(0)                                       -> x1
+    v25  Imm(0)                                           -> -
+    v26  Store { addr=v24, disp=0, value=v22, kind=I64 }  -> -
+    v27  ImmCode(ent_pc=4)                                -> -
     v28  Imm(0)                                           -> -
     v29  Imm(0)                                           -> -
-    v30  Imm(0)                                           -> -
-    v31  Call { target_pc=7, args=[v11, v14, v20], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x7
-    v32  Extend { value=v31, kind=I32 }                   -> -
-    v33  Extend { value=v31, kind=I32 }                   -> -
-    v34  CallExt { binding_idx=0, args=[v31], fp_arg_mask=0x0 } -> x0
+    v30  ImmCode(ent_pc=1)                                -> -
+    v31  Imm(0)                                           -> -
+    v32  Imm(0)                                           -> -
+    v33  CallExt { binding_idx=1, args=[v27, v13, v16, v30, v11, v5, v1], fp_arg_mask=0x0 } -> x0
     terminator Return

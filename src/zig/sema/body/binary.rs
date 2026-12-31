@@ -114,7 +114,7 @@ impl<'a> FnAnalyzer<'a> {
                     ComptimeVal::Optional(Some(_))
                 )
             {
-                return self.check_branch(l, rl.ty());
+                return self.give(l, rl);
             }
             if let Some(taken) = self.unwrap_taken_branch(&l, None, rhs_expr, rl, span, true) {
                 return Self::after_operand(l, taken);
@@ -138,24 +138,18 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             };
             let unwrapped = self.payload_hir(held.clone(), inner_ty, c_ptr, span);
-            let unwrapped = self.check_branch(unwrapped, rl.ty());
+            let unwrapped = self.give(unwrapped, rl);
             let inner_ty = unwrapped.ty;
-            let r = self.check_expr_rl(rhs_expr, rl);
+            let r = self.under(self.condition(span), |s| s.check_expr_rl(rhs_expr, rl));
             let r = self.check_branch(r, rl.ty());
-            let discard = *rl == ResultLoc::Discard;
-            let res_ty = if discard {
-                TypeId::VOID
-            } else if r.ty == TypeId::NORETURN {
+            let res_ty = if r.ty == TypeId::NORETURN {
                 inner_ty
             } else {
-                let l_at = Some(self.expr_span(lhs_expr));
-                let r_at = Some(self.expr_span(rhs_expr));
-                self.merge_type(target_ty, span, (inner_ty, l_at), (r.ty, r_at))
+                let l_peer = self.peer_of(&unwrapped, self.expr_span(lhs_expr));
+                let r_peer = self.peer_of(&r, self.expr_span(rhs_expr));
+                self.merge_type(target_ty, span, l_peer, r_peer)
             };
-            let unwrap = match discard {
-                true => self.discard_value(unwrapped),
-                false => self.coerce_hir(unwrapped, res_ty),
-            };
+            let unwrap = self.coerce_hir(unwrapped, res_ty);
             let r_coerced = if r.ty == TypeId::NORETURN {
                 r
             } else {
@@ -278,7 +272,12 @@ impl<'a> FnAnalyzer<'a> {
                 } else {
                     Some(lv.ty)
                 };
-            let mut rv = self.check_expr(rhs_expr, rhs_target);
+            let mut rv = match logical {
+                true => self.under(self.condition(self.expr_span(lhs_expr)), |s| {
+                    s.check_expr(rhs_expr, rhs_target)
+                }),
+                false => self.check_expr(rhs_expr, rhs_target),
+            };
             // A comptime-known right operand of `and` and `or` is a constant
             // operand, whose value decides the result in `binary_hir`.
             if logical
@@ -453,8 +452,6 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
         }
-        let l = self.known_int_operand(l, r.ty);
-        let r = self.known_int_operand(r, l.ty);
         // Optional == null or null == Optional
         if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
             let l_null = l.ty == TypeId::NULL || self.is_null_literal(lhs_expr);
@@ -508,12 +505,13 @@ impl<'a> FnAnalyzer<'a> {
             if number(l.ty) && number(r.ty) {
                 return self.binary_hir(op, l, r, span);
             }
+            if let Some(msg) = self.sema.operand_fault(op, l.ty, r.ty) {
+                self.sema.err(self.file, span, msg);
+                return self.void_expr(span);
+            }
             let (l_at, r_at) = (self.expr_span(lhs_expr), self.expr_span(rhs_expr));
-            let pty = self.peer(span, (l.ty, Some(l_at)), (r.ty, Some(r_at)));
-            if !self.sema.types.equality_comparable(pty) {
-                let sym = if op == BinaryOp::Eq { "==" } else { "!=" };
-                let name = self.sema.types.type_name(pty);
-                let msg = format!("operator {sym} not allowed for type `{name}`");
+            let pty = self.peer(span, self.peer_of(&l, l_at), self.peer_of(&r, r_at));
+            if let Some(msg) = self.sema.peer_fault(op, (l.ty, r.ty), pty) {
                 self.sema.err(self.file, span, msg);
                 return HirExpr {
                     kind: HirExprKind::Bool(false),
@@ -536,6 +534,7 @@ impl<'a> FnAnalyzer<'a> {
         if matches!(op, BinaryOp::Add | BinaryOp::Sub)
             && self.sema.is_non_slice_ptr(l.ty)
             && !self.sema.is_non_slice_ptr(r.ty)
+            && self.sema.operand_fault(op, l.ty, r.ty).is_none()
         {
             let r = self.coerce_hir(r, TypeId::USIZE);
             return self.binary_hir(op, l, r, span);
@@ -629,6 +628,10 @@ impl<'a> FnAnalyzer<'a> {
             }
         };
 
+        if let Some(msg) = self.sema.operand_fault(op, l.ty, r.ty) {
+            self.sema.err(self.file, span, msg);
+            return self.void_expr(span);
+        }
         if hop == HirBinOp::Sub
             && self.sema.is_non_slice_ptr(l.ty)
             && self.sema.is_non_slice_ptr(r.ty)
@@ -707,9 +710,13 @@ impl<'a> FnAnalyzer<'a> {
         };
         let pty = match cmp.then(|| self.sema.int_cmp_type(l.ty, r.ty)).flatten() {
             Some(t) => t,
-            None => self.peer(span, (l.ty, Some(l.span)), (r.ty, Some(r.span))),
+            None => self.peer(span, self.peer_of(&l, l.span), self.peer_of(&r, r.span)),
         };
         let operands = (l.ty, r.ty);
+        if let Some(msg) = self.sema.peer_fault(op, operands, pty) {
+            self.sema.err(self.file, span, msg);
+            return self.void_expr(span);
+        }
         let l = self.coerce_hir(l, pty);
         let r = self.coerce_hir(r, pty);
         if !cmp && let Some(h) = self.fold_numeric(op, &l, &r, span) {

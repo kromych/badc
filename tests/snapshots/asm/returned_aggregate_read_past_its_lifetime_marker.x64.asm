@@ -28,15 +28,15 @@ Disassembly of section .text:
 <k>:
                	movswq	%si, %rsi
                	movsbq	%dl, %rdx
-               	movl	$0x3, %eax
                	movb	$0x0, <rip> # <addr>
+               	movl	$0x3, %eax
                	retq
 
 <main>:
                	movq	<rip>, %rdx # <addr>
-               	movl	$0x3, %ecx
                	xorl	%eax, %eax
                	movb	%al, <rip> # <addr>
+               	movl	$0x3, %ecx
                	movq	%rcx, (%rdx)
                	movl	$0x1, %ecx
                	cmpq	$0x3, <rip> # <addr>

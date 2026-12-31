@@ -5,9 +5,8 @@
 // (`INT_MAX`, `LONG_MAX`, ...) which depend on the data model:
 //
 //   * `int` is 4 bytes on every supported target.
-//   * `long` is 8 bytes on LP64 (Linux / macOS), 4 bytes on
-//     LLP64 (Windows). The LONG_* values branch on
-//     `__BADC_WINDOWS__` accordingly.
+//   * `long` is 8 bytes on LP64 (ELF targets, macOS), 4 bytes on
+//     LLP64 (PE targets) and ILP32.
 //   * `long long` is 8 bytes everywhere.
 //
 // Programs that want a target-independent 64-bit limit should
@@ -46,7 +45,7 @@
 #define INT_MAX     2147483647
 #define UINT_MAX    4294967295
 
-#if defined(__BADC_WINDOWS__) || __SIZEOF_LONG__ == 4
+#if __SIZEOF_LONG__ == 4
 // LLP64 / ILP32: long is 32 bits, same range as int.
 #define LONG_MIN  INT_MIN
 #define LONG_MAX  INT_MAX

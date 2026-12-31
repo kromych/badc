@@ -99,7 +99,8 @@ mod tests {
         f.label_data_relocs = vec![LabelDataReloc {
             data_offset: 0,
             block: 3,
-        }];
+        }]
+        .into();
         f
     }
 

@@ -114,6 +114,8 @@ pub(crate) enum SourceKind {
     },
     #[cfg(feature = "zig")]
     Zig,
+    #[cfg(feature = "rust")]
+    Rust,
     #[cfg(feature = "fortran")]
     Fortran {
         form: badc::fortran::SourceForm,
@@ -143,6 +145,8 @@ impl SourceKind {
             "c3i" => SourceKind::C3 { interface: true },
             #[cfg(feature = "zig")]
             "zig" => SourceKind::Zig,
+            #[cfg(feature = "rust")]
+            "rs" => SourceKind::Rust,
             #[cfg(feature = "fortran")]
             ext if let Some((form, cpp)) = badc::fortran::SourceForm::for_extension(ext) => {
                 SourceKind::Fortran { form, cpp }
@@ -199,6 +203,11 @@ impl SourceKind {
     #[cfg(feature = "zig")]
     pub(crate) fn is_zig(self) -> bool {
         matches!(self, SourceKind::Zig)
+    }
+
+    #[cfg(feature = "rust")]
+    pub(crate) fn is_rust(self) -> bool {
+        matches!(self, SourceKind::Rust)
     }
 
     #[cfg(feature = "fortran")]

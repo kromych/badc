@@ -82,7 +82,7 @@ BCRT_CAS_SIZES(acq_rel, 4, 2)
 
 #endif // __aarch64__
 
-#if defined(_WIN32) && defined(__x86_64__)
+#if (defined(_WIN32) || defined(__UEFI__)) && defined(__x86_64__)
 
 __asm__(".text\n"
         ".globl __chkstk\n"
@@ -107,9 +107,9 @@ __asm__(".text\n"
         "  popq %rcx\n"
         "  ret\n");
 
-#endif // _WIN32 && __x86_64__
+#endif // (_WIN32 || __UEFI__) && __x86_64__
 
-#if defined(_WIN32) && defined(__aarch64__)
+#if (defined(_WIN32) || defined(__UEFI__)) && defined(__aarch64__)
 
 __asm__(".text\n"
         ".globl __chkstk\n"
@@ -123,9 +123,9 @@ __asm__(".text\n"
         "  b.gt 1b\n"
         "  ret\n");
 
-#endif // _WIN32 && __aarch64__
+#endif // (_WIN32 || __UEFI__) && __aarch64__
 
-#if defined(_WIN32) && defined(__BADC_EFI__)
+#if defined(__UEFI__) || (defined(_WIN32) && defined(__BADC_EFI__))
 
 // The language handler a `__try` scope table names. A UEFI image runs under
 // no exception dispatcher that calls it, and imports nothing; it continues
@@ -135,7 +135,7 @@ int __C_specific_handler(void *record, void *frame, void *context, void *dispatc
     return 1;
 }
 
-#endif // _WIN32 && __BADC_EFI__
+#endif // __UEFI__ || (_WIN32 && __BADC_EFI__)
 
 #ifdef __linux__
 

@@ -97,7 +97,7 @@ impl RegBanks {
                     .unwrap_or(self.callee_gprs.len());
                 self.callee_gprs.insert(pos, 5);
             }
-        } else if target == Target::LinuxAarch64 && !fixed.has_gpr(29) {
+        } else if matches!(target, Target::ElfAarch64(_)) && !fixed.has_gpr(29) {
             self.callee_gprs.push(29);
         }
         self
@@ -166,11 +166,11 @@ impl RegBanks {
 /// System V.
 pub(crate) fn fp_callee_saved(target: Target, r: u8) -> bool {
     match target {
-        Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_) => {
             (8..=15).contains(&r)
         }
-        Target::WindowsX64 => (6..=15).contains(&r),
-        Target::LinuxX64
+        Target::PeX64(_) => (6..=15).contains(&r),
+        Target::ElfX64(_)
         | Target::Wasm32
         | Target::Wasm32Wasi
         | Target::Wasm64
@@ -184,7 +184,7 @@ pub(crate) fn fp_callee_saved(target: Target, r: u8) -> bool {
 pub(crate) fn callee_saved_keeps(target: Target, width: VecWidth) -> bool {
     match width {
         VecWidth::Scalar => (0..32).any(|r| fp_callee_saved(target, r)),
-        VecWidth::V128 => target == Target::WindowsX64,
+        VecWidth::V128 => matches!(target, Target::PeX64(_)),
         _ => false,
     }
 }
@@ -211,7 +211,7 @@ pub(crate) fn naked_kept_regs(func: &FunctionSsa, target: Target) -> (u32, u32) 
     let (mut gpr, mut fpr) = preserved_regs(row, FixedRegs::NONE);
     let int_mask = |regs: &[u8]| regs.iter().fold(0u32, |m, &r| m | 1 << r);
     if func.is_variadic {
-        gpr |= int_mask(abi.int_arg_regs) | u32::from(row == Target::LinuxX64);
+        gpr |= int_mask(abi.int_arg_regs) | u32::from(matches!(row, Target::ElfX64(_)));
         fpr |= (1u32 << if abi.position_indexed_args { 4 } else { 8 }) - 1;
     }
     if func.indirect_result_slot != 0 {
@@ -262,7 +262,7 @@ pub(crate) fn used_volatile_gprs(
     let mut used = 0;
     let abi = row.abi();
     if func.is_variadic {
-        used |= mask(abi.int_arg_regs) | u32::from(row == Target::LinuxX64);
+        used |= mask(abi.int_arg_regs) | u32::from(matches!(row, Target::ElfX64(_)));
     }
     if func.indirect_result_slot != 0 {
         used |= if arm {
@@ -736,7 +736,7 @@ impl Rows {
     /// decisions.
     fn for_target(target: Target) -> Self {
         match target {
-            Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => Self {
+            Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_) => Self {
                 // AAPCS64 caller-saved (volatile) registers: x0..x7
                 // are the arg / return regs, x8 is the indirect-return
                 // slot, x9..x15 are general scratch. A single flat
@@ -767,7 +767,7 @@ impl Rows {
                 caller_fprs: &[],
                 fp_scratch: &[],
             },
-            Target::LinuxX64 => Self {
+            Target::ElfX64(_) => Self {
                 // System V x86_64. Callee-saved: rbx, r12, r13, r14,
                 // r15. Caller-saved: rax, the argument registers rdi,
                 // rsi, rdx, rcx, r8, r9, and r10 and r11 last, which a
@@ -781,7 +781,7 @@ impl Rows {
                 // join the caller-saved bank (`RegBanks::new`).
                 fp_scratch: &[14, 15, 8, 9, 10, 11, 12, 13],
             },
-            Target::WindowsX64 => Self {
+            Target::PeX64(_) => Self {
                 // Win64 callee-saved GPRs: rbx, rsi, rdi, r12, r13, r14,
                 // r15. Caller-saved: rax, the argument registers rcx,
                 // rdx, r8, r9, and r10 and r11 last, as on System V.
@@ -822,6 +822,16 @@ pub struct ScratchSites {
     /// The general registers a lowering may write: the convention's
     /// caller-saved ones and the callee-saved ones the prologue saves.
     pub writable: u16,
+}
+
+impl ScratchSites {
+    /// The registers no value holds that the site of `v` may write as its
+    /// scratch: the first two of the order the emitter plans the site from.
+    pub(super) fn unheld_scratch(&self, v: usize) -> u16 {
+        let held = self.masks.touched[v] | self.masks.through[v];
+        let unheld = (X86_SCRATCH_ORDER.iter()).filter(|&&r| (self.writable & !held) >> r & 1 != 0);
+        unheld.take(2).fold(0, |m, &r| m | 1 << r)
+    }
 }
 
 /// The x86-64 registers a lowering takes first as scratch

@@ -31,8 +31,11 @@ use alloc::vec::Vec;
 
 use crate::badc_codegen::diag::{Code, Diagnostic, Sink};
 use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::init_table::{InitTable, init_order};
 use crate::badc_codegen::ir::{FunctionSsa, Inst};
+use crate::badc_codegen::passes::mem_calls;
 use crate::badc_codegen::program::{AliasBind, Program};
+use crate::badc_codegen::ssa::pipeline::Pass;
 use crate::badc_codegen::symbol::Linkage;
 use crate::badc_codegen::symbol::SymbolClass;
 use crate::badc_codegen::target::Target;
@@ -45,6 +48,15 @@ use encode::{MemArg, ValType, WasmEncoder, desc};
 use reloc::{
     WasmInitFunc, WasmReloc, WasmSegInfo, WasmSym, reloc_type, seg_flag, sym_flag, sym_kind,
 };
+
+/// The -O passes of this target, ahead of the last shared ones.
+static PASSES: &[Pass] = &[Pass {
+    name: "passes::mem_calls::expand_blocks",
+    when: |_, _| true,
+    run: |_, funcs| {
+        crate::badc_codegen::ssa::pool::for_each_mut(funcs, mem_calls::expand_blocks);
+    },
+}];
 
 /// Default shadow-stack reservation (1 MiB, matching WASI SDK default).
 pub const DEFAULT_STACK_SIZE: u32 = 1_048_576;
@@ -344,7 +356,6 @@ fn emit_unit_data_segments<'a>(
                 let mut bytes = u.program.tls_data.clone();
                 patch_relocs(
                     ctx,
-                    uid,
                     u.program,
                     &mut bytes,
                     &u.program.tls_data_relocs,
@@ -479,7 +490,7 @@ pub fn lower_unit(
         None,
         LowerMode::Full,
         "wasm32",
-        &[],
+        PASSES,
         &mut sink,
     )?;
 
@@ -791,20 +802,23 @@ pub fn lower_unit(
     // 5. Constructors and destructors: record `WASM_INIT_FUNCS` in a `.o`, or
     // synthesize `__wasm_call_ctors`.
     let (ctors_idx, mut init_funcs) = if relocatable {
-        let mut inits = Vec::new();
-        for f in &program.init_funcs {
-            if !f.is_destructor
-                && let Some(&wasm_idx) = ctx.func_by_ent_pc.get(&(0, f.ent_pc))
-                && let Some(&sym_index) = ctx.reloc.fn_sym_by_wasm_idx.get(&wasm_idx)
-            {
-                inits.push(WasmInitFunc {
-                    priority: f.priority.unwrap_or(65535),
-                    sym_index,
-                });
-            }
+        let (mut inits, mut dtors) = (Vec::new(), Vec::new());
+        for (table, wasm_idx) in ctx.init_entries() {
+            let Some(&sym_index) = ctx.reloc.fn_sym_by_wasm_idx.get(&wasm_idx) else {
+                continue;
+            };
+            let (entries, priority) = match table {
+                InitTable::Init(priority) => (&mut inits, priority),
+                InitTable::Fini(priority) => (&mut dtors, priority),
+                InitTable::Crt(_) => continue,
+            };
+            entries.push(WasmInitFunc {
+                priority: priority.unwrap_or(65535),
+                sym_index,
+            });
         }
         if target.is_wasi() {
-            synthesize_wasi_dtor_reg(&mut ctx, program, &mut wasm_funcs, &mut inits);
+            synthesize_wasi_dtor_reg(&mut ctx, dtors, &mut wasm_funcs, &mut inits);
         }
         (None, inits)
     } else {
@@ -1023,10 +1037,12 @@ fn pull_compiler_rt(
     if undefined.is_empty() {
         return Ok(Vec::new());
     }
-    // Quick bail-out when no unresolved symbol could belong to freestanding compiler-rt.
+    // Quick bail-out when no unresolved symbol could belong to freestanding compiler-rt:
+    // its own names, and those of the functions that libc/lib/mem.c defines.
+    const MEMORY: [&str; 6] = ["bcmp", "memcmp", "memcpy", "memmove", "memset", "strlen"];
     let maybe_rt = undefined
         .iter()
-        .any(|n| n.starts_with("__") || n.ends_with('q'));
+        .any(|n| n.starts_with("__") || n.ends_with('q') || MEMORY.contains(&n.as_str()));
     if !maybe_rt {
         return Ok(Vec::new());
     }
@@ -1047,7 +1063,7 @@ fn pull_compiler_rt(
             None,
             LowerMode::Full,
             "wasm32",
-            &[],
+            PASSES,
             &mut rt_sink,
         )?;
         let own: BTreeSet<String> = m.strong.iter().chain(&m.weak).cloned().collect();
@@ -1445,10 +1461,7 @@ fn collect_imports(
         }
     }
 
-    if ctx.relocatable
-        && target.is_wasi()
-        && units[0].program.init_funcs.iter().any(|f| f.is_destructor)
-    {
+    if ctx.relocatable && target.is_wasi() && units[0].program.has_destructors() {
         let atexit_sig = WasmFuncType {
             params: vec![ctx.ptr_ty()],
             results: vec![encode::ValType::I32],
@@ -1641,32 +1654,23 @@ fn synthesize_table_addends(
 /// an init function, so a WASI module runs them when `exit` does.
 fn synthesize_wasi_dtor_reg(
     ctx: &mut ModuleCtx<'_>,
-    program: &Program,
+    mut dtors: Vec<WasmInitFunc>,
     wasm_funcs: &mut Vec<WasmFunc>,
     inits: &mut Vec<WasmInitFunc>,
 ) {
-    let mut dtors: Vec<(u32, usize, u32)> = Vec::new();
-    for (ord, f) in program.init_funcs.iter().enumerate() {
-        if f.is_destructor
-            && let Some(&wasm_idx) = ctx.func_by_ent_pc.get(&(0, f.ent_pc))
-            && let Some(&sym_idx) = ctx.reloc.fn_sym_by_wasm_idx.get(&wasm_idx)
-        {
-            dtors.push((f.priority.unwrap_or(65535), ord, sym_idx));
-        }
-    }
     if dtors.is_empty() {
         return;
     }
     let Some(&atexit_sym) = ctx.reloc.fn_sym_by_name.get("atexit") else {
         return;
     };
-    dtors.sort_by_key(|&(prio, ord, _)| (prio, ord));
+    dtors.sort_by_key(|f| f.priority);
 
     let is_64 = ctx.is_wasm64();
     let mut enc = WasmEncoder::new();
     let mut relocs = Vec::new();
     ctx.reloc.ensure_indirect_table_sym();
-    for &(_, _, dtor_sym) in &dtors {
+    for dtor in &dtors {
         if is_64 {
             let check_off = enc.i64_const_padded10(0);
             relocs.push(WasmReloc {
@@ -1682,7 +1686,7 @@ fn synthesize_wasi_dtor_reg(
             relocs.push(WasmReloc {
                 kind: reloc_type::TABLE_INDEX_SLEB64,
                 offset: arg_off,
-                index: dtor_sym,
+                index: dtor.sym_index,
                 addend: 0,
             });
         } else {
@@ -1698,7 +1702,7 @@ fn synthesize_wasi_dtor_reg(
             relocs.push(WasmReloc {
                 kind: reloc_type::TABLE_INDEX_SLEB,
                 offset: arg_off,
-                index: dtor_sym,
+                index: dtor.sym_index,
                 addend: 0,
             });
         }
@@ -1743,32 +1747,30 @@ fn synthesize_wasi_dtor_reg(
     });
 }
 
-fn synthesize_ctors(
-    ctx: &mut ModuleCtx<'_>,
-    units: &[UnitInput<'_>],
+fn synthesize_ctors<'a>(
+    ctx: &mut ModuleCtx<'a>,
+    units: &[UnitInput<'a>],
     wasm_funcs: &mut Vec<WasmFunc>,
 ) -> Option<u32> {
-    let mut ctors: Vec<(Option<u32>, usize, usize)> = Vec::new();
+    let mut entries = Vec::new();
     for (uid, u) in units.iter().enumerate() {
-        for f in &u.program.init_funcs {
-            if !f.is_destructor {
-                ctors.push((f.priority, uid, f.ent_pc));
-            }
-        }
+        (ctx.unit_idx, ctx.program) = (uid, u.program);
+        entries.extend(ctx.init_entries());
     }
+    let ctors = init_order(entries).init;
     if ctors.is_empty() {
         return None;
     }
-    ctors.sort_by_key(|&(p, _, _)| (p.is_none(), p.unwrap_or(0)));
     let mut enc = WasmEncoder::new();
-    for &(_, uid, pc) in &ctors {
-        if let Some(&wasm_idx) = ctx.func_by_ent_pc.get(&(uid, pc)) {
-            enc.call(wasm_idx);
-            if let Some(abi) = ctx.func_abis.get(&(uid, pc)) {
-                for _ in &abi.sig.results {
-                    enc.drop_();
-                }
-            }
+    for idx in ctors {
+        enc.call(idx);
+        let own = (idx as usize).checked_sub(ctx.imports.len());
+        let ty = own.map_or_else(
+            || ctx.imports[idx as usize].type_idx,
+            |own| wasm_funcs[own].type_idx,
+        );
+        for _ in &ctx.types[ty as usize].results {
+            enc.drop_();
         }
     }
     let type_idx = ctx.intern_type(WasmFuncType {
@@ -1849,7 +1851,6 @@ fn build_data_segments(
         let mut bytes = program.data.clone();
         patch_relocs(
             ctx,
-            unit_idx,
             program,
             &mut bytes,
             &program.data_relocs,
@@ -1884,7 +1885,6 @@ fn build_data_segments(
         let mut bytes = program.tls_data.clone();
         patch_relocs(
             ctx,
-            unit_idx,
             program,
             &mut bytes,
             &program.tls_data_relocs,
@@ -1972,7 +1972,6 @@ fn synthesize_init_tls(
 #[allow(clippy::too_many_arguments)]
 fn patch_relocs(
     ctx: &mut ModuleCtx<'_>,
-    unit_idx: usize,
     program: &Program,
     bytes: &mut [u8],
     data_relocs: &[crate::badc_codegen::program::DataReloc],
@@ -1996,16 +1995,7 @@ fn patch_relocs(
     }
     for r in code_relocs {
         let at = r.data_offset as usize;
-        let wasm_idx = if let Some(&(_, bi)) = program
-            .sys_trampolines
-            .iter()
-            .find(|t| t.0 == r.target_ent_pc)
-        {
-            ctx.import_by_binding.get(&(unit_idx, bi)).map(|&(i, _)| i)
-        } else {
-            ctx.resolve_code_pc(r.target_ent_pc as usize)
-        };
-        let slot = match wasm_idx {
+        let slot = match ctx.function_of(r) {
             Some(idx) => ctx.table_slot_for(idx),
             None => 0,
         };
@@ -2276,7 +2266,7 @@ fn populate_reloc_state(
     };
 
     // Imported function symbols (`0..imports.len()`).
-    let has_destructor = program.init_funcs.iter().any(|f| f.is_destructor);
+    let has_destructor = program.has_destructors();
     for (i, imp) in ctx.imports.iter().enumerate() {
         let wasm_idx = i as u32;
         let sym = sidx
@@ -2618,16 +2608,7 @@ fn collect_reloc_data_entries(
     for r in code_relocs {
         let at = r.data_offset as usize;
         bytes[at..at + ptr_width].fill(0);
-        let wasm_idx = if let Some(&(_, bi)) = program
-            .sys_trampolines
-            .iter()
-            .find(|t| t.0 == r.target_ent_pc)
-        {
-            ctx.import_by_binding.get(&(0, bi)).map(|&(i, _)| i)
-        } else {
-            ctx.resolve_code_pc(r.target_ent_pc as usize)
-        };
-        if let Some(idx) = wasm_idx {
+        if let Some(idx) = ctx.function_of(r) {
             let _ = ctx.reloc.ensure_indirect_table_sym();
             let sym_idx = (ctx.code_pc_symbol(r.target_ent_pc as usize))
                 .unwrap_or_else(|| ctx.reloc.fn_sym_by_wasm_idx[&idx]);

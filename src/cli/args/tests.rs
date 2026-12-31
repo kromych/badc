@@ -189,6 +189,51 @@ fn include_paths_keep_the_two_scopes_apart() {
     );
 }
 
+fn lib(name: &str) -> LinkMarker {
+    let (name, is_weak) = (name.to_string(), false);
+    LinkMarker::Lib { name, is_weak }
+}
+
+/// ld64's options for libraries that may be missing when the program starts
+/// keep their place among the inputs; a link of another format refuses them, as
+/// it refuses `-ObjC`.
+#[test]
+fn weak_libraries_and_objc_are_for_mach_o_images() {
+    let options = "-weak-lx,-weak_library,dir/liby.dylib,-weak_framework,Z,-framework,W";
+    let options = format!("-Wl,{options}");
+    let cli = parse(&["--target=macos-aarch64", "a.c", &options]);
+    let named = |name: &str, is_weak| LinkMarker::Framework {
+        name: name.to_string(),
+        is_weak,
+    };
+    let x = LinkMarker::Lib {
+        name: "x".to_string(),
+        is_weak: true,
+    };
+    let y = LinkMarker::WeakPath("dir/liby.dylib".to_string());
+    assert_eq!(
+        cli.link.markers,
+        [x, y, named("Z", true), named("W", false)].map(|m| (2, m))
+    );
+    let elf = parse(&[X64, "a.c", "-Wl,-weak-lx"]);
+    let refusal = elf.link_refusal(false);
+    assert!(refusal.is_some_and(|(what, _)| what.contains("-weak-l")));
+    // The compiler's option of this name is another one.
+    assert!(
+        parse(&["--target=macos-aarch64", "a.c", "-Wl,-ObjC"])
+            .link
+            .objc_members
+    );
+    assert!(reject(&["a.c", "-ObjC"]).0.contains("-ObjC"));
+    let elf = parse(&[X64, "a.c", "-Wl,-ObjC"]);
+    assert!(
+        elf.link_refusal(false)
+            .is_some_and(|(what, _)| what == "-ObjC")
+    );
+    let missing = "badc: error: -weak_framework requires a framework name";
+    assert_eq!(reject(&["a.c", "-Wl,-weak_framework"]).0, missing);
+}
+
 #[test]
 fn libraries_take_both_spellings() {
     let cli = parse(&["-Ldir", "-L", "dir2", "-lm", "-l", "c", "a.c"]);
@@ -196,13 +241,7 @@ fn libraries_take_both_spellings() {
         cli.link.library_paths,
         vec!["dir".to_string(), "dir2".to_string()]
     );
-    assert_eq!(
-        cli.link.markers,
-        [
-            (1, LinkMarker::Lib("m".to_string())),
-            (1, LinkMarker::Lib("c".to_string()))
-        ]
-    );
+    assert_eq!(cli.link.markers, [(1, lib("m")), (1, lib("c"))]);
     assert_eq!(
         reject(&["-L"]),
         ("badc: error: -L requires a directory".to_string(), 1)
@@ -663,6 +702,33 @@ fn explain_takes_a_name_an_alias_or_a_code() {
         assert!(text.starts_with("B7001 unknown-argument\n"), "{selector}");
     }
     assert!(catalog(&["--explain=B7001"]).starts_with("B7001 unknown-argument\n"));
+}
+
+/// The error for an option of rustc names the one of badc.
+#[cfg(feature = "rust")]
+#[test]
+fn options_of_rustc_get_a_hint() {
+    let hint = |args: &[&str]| {
+        let (message, _) = reject(args);
+        let hint = message.split_once("; rustc's option is ");
+        hint.map(|(_, hint)| String::from(hint))
+    };
+    let cases: &[(&[&str], &str)] = &[
+        (&["-C", "opt-level=3", "a.rs"], "`-O`"),
+        (&["-Copt-level=0", "a.rs"], "`-O0`"),
+        (&["--codegen=debuginfo=2", "a.rs"], "`-g`"),
+        (
+            &["--codegen", "panic=abort", "a.rs"],
+            "`--rust-panic=abort`",
+        ),
+        (&["--test", "a.rs"], "`--rust-test`"),
+        (&["-V"], "`--version`"),
+    ];
+    for (args, want) in cases {
+        assert_eq!(hint(args), Some(format!("{want} here")), "{args:?}");
+    }
+    assert_eq!(hint(&["-C", "lto", "a.rs"]), None);
+    assert_eq!(hint(&["--no-such-option", "a.rs"]), None);
 }
 
 #[test]
@@ -1902,6 +1968,39 @@ fn ld64_stack_size_parses_and_applies_to_a_main_executable() {
     );
 }
 
+/// The linker's arguments take link.exe's options, in any case, for what badc's own options say
+/// as well. An absolute path is an input.
+#[test]
+fn linker_arguments_take_the_options_of_link_exe() {
+    const WIN: &str = "--target=windows-arm64";
+    let cli = parse(&[
+        WIN,
+        "a.c",
+        "-Wl,/STACK:0x200000",
+        "-Xlinker",
+        "/stack:8388608,65536",
+        "-Wl,/SUBSYSTEM:WINDOWS,/ENTRY:start,/OPT:REF,/INCLUDE:kept,/NOLOGO,/DYNAMICBASE",
+        "-Wl,/DelayLoad:user32.dll,/IMPLIB:a.lib,/LIBPATH:/libs,/guard:cf,/INTEGRITYCHECK",
+        "-Wl,/DEF:a.def,/opt/lib/b.lib",
+    ]);
+    let link = &cli.link;
+    assert_eq!(link.pe.stack, Some((8 << 20, 1 << 16)));
+    assert_eq!(link.subsystem, Some(badc::Subsystem::Windows));
+    assert_eq!(link.entry.as_deref(), Some("start"));
+    assert_eq!(link.gc_sections, Some(true));
+    assert_eq!(link.required, ["kept"]);
+    assert_eq!(link.delay_load, ["user32.dll"]);
+    assert_eq!(
+        link.out_implib.as_deref(),
+        Some(std::path::Path::new("a.lib"))
+    );
+    assert_eq!(link.library_paths, ["/libs"]);
+    assert!(link.pe.guard_cf && link.pe.force_integrity);
+    assert_eq!(cli.positional[1..], ["a.c", "a.def", "/opt/lib/b.lib"]);
+    let (message, _) = reject(&[WIN, "a.c", "-Wl,/STACK:many"]);
+    assert!(message.contains("reserve[,commit]"), "{message}");
+}
+
 /// `-Wl,` and `-Xlinker` hand their arguments to the link options
 /// one by one, an operand possibly from the next group; an argument
 /// that is no option is an input in its place; the linker's `-O1`
@@ -1944,8 +2043,8 @@ fn linker_arguments_reach_the_link_options() {
             "badc: error: unsupported linker option `--version-script=v.map`",
         ),
         (
-            &[X64, "-Wl,-rpath,/opt/lib", "a.c"][..],
-            "badc: error: unsupported linker option `-rpath`",
+            &[X64, "a.c", "-Wl,-rpath"][..],
+            "badc: error: -rpath requires a directory",
         ),
         (
             &[X64, "a.c", "-Wl,-z"][..],
@@ -2384,12 +2483,12 @@ fn link_markers_keep_their_place_among_the_positionals() {
         cli.link.markers,
         [
             (2, LinkMarker::WholeArchive(true)),
-            (3, LinkMarker::Lib("x".to_string())),
+            (3, lib("x")),
             (3, LinkMarker::WholeArchive(false)),
             (3, LinkMarker::Group(true)),
-            (3, LinkMarker::Lib("y".to_string())),
+            (3, lib("y")),
             (4, LinkMarker::Group(false)),
-            (4, LinkMarker::Lib("z".to_string())),
+            (4, lib("z")),
         ]
     );
     for (args, msg) in [
@@ -2521,7 +2620,8 @@ fn an_unknown_target_is_a_command_line_error() {
         (
             "badc: error: unknown target `linux-x86` (--target=); badc targets \
                  `macos-aarch64`, `linux-aarch64`, `linux-x64`, `windows-x64`, \
-                 `windows-arm64`, `wasm32`, `wasm32-wasi`, `wasm64`, `wasm64-wasi`"
+                 `windows-arm64`, `corgos-aarch64`, `corgos-x64`, `uefi-aarch64`, \
+                 `uefi-x64`, `wasm32`, `wasm32-wasi`, `wasm64`, `wasm64-wasi`"
                 .to_string(),
             1
         )

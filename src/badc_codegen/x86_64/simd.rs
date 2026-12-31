@@ -93,6 +93,15 @@ fn in_bank(o: &Concrete, base: u8, count: u8) -> Option<u8> {
     }
 }
 
+/// Whether the instruction `name` has a vector or an opmask register among its
+/// operands.
+pub(crate) fn has_vectors(name: &str) -> bool {
+    let is_vector = |p: &VPat| !matches!(p, VPat::R(_) | VPat::RM(..) | VPat::M(_) | VPat::Imm8);
+    let mut simd = by_name(name).into_iter().flat_map(|m| m.forms());
+    simd.any(|f| f.ops.iter().any(is_vector))
+        || evex_forms(name).iter().any(|f| f.ops.iter().any(is_vector))
+}
+
 pub(crate) fn takes_mask(m: SMnem) -> bool {
     m.forms()
         .iter()
@@ -540,11 +549,13 @@ fn evex_fits(f: &EForm, ops: &[Concrete], d: Decor, width: Option<u8>) -> bool {
             .zip(ops)
             .all(|(&p, o)| MemRm::of(o).is_none() || mem_width(p) == Some(w))
     });
+    // What a store leaves out keeps its value in memory.
+    let zeroes = d.mask != 0 && f.masking == 2 && MemRm::of(&ops[0]).is_none();
     fits && stated
         && rc_fits
         && (!vsib_form || (d.mask != 0 && !d.zeroing))
         && (d.mask == 0 || f.masking >= 1)
-        && (!d.zeroing || (d.mask != 0 && f.masking == 2))
+        && (!d.zeroing || zeroes)
         && (d.bcast == 0 || (f.bcast != 0 && mem.is_some_and(|m| m / f.bcast == d.bcast)))
 }
 

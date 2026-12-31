@@ -4,6 +4,7 @@
 use super::access::{load_kind_for, seg_copy_bytes, store_kind_for};
 use super::types::{arg_width, is_floating_scalar, sve_kind_of};
 use super::*;
+use crate::badc_codegen::ssa::bodies::BodyOptions;
 use crate::badc_codegen::target::CallConv;
 use crate::badc_codegen::types::StructDef;
 use crate::badc_codegen::{ArgAgg, CallPlan};
@@ -21,13 +22,17 @@ pub(crate) fn walk_function(
     symbols: &[Symbol],
     structs: &[StructDef],
     quals: &crate::badc_codegen::types::QualifierTable,
-    target: Target,
-    optimize: bool,
-    jump_tables: bool,
+    options: BodyOptions,
     named_refs: crate::badc_codegen::NamedRefs,
     freestanding: bool,
     (x86, no_fp_regs, wasm_simd128): (crate::badc_codegen::X86Features, bool, bool),
 ) -> Result<(FunctionSsa, alloc::vec::Vec<FunctionSsa>), WalkError> {
+    let BodyOptions {
+        target,
+        optimize,
+        jump_tables,
+        strict_align,
+    } = options;
     let ast = &fun.ast;
     // C99 6.8: the frame holds the declared locals, alloca and VLA
     // storage being carved from the stack at runtime. With alloca the
@@ -97,6 +102,7 @@ pub(crate) fn walk_function(
         naked: fun.is_naked,
         optimize,
         jump_tables,
+        strict_align,
         named_refs,
         freestanding,
         x86,
@@ -170,12 +176,27 @@ impl ReturnAbi {
             let slot = b.alloc_synthetic_local();
             b.set_indirect_result_slot(slot);
         }
+        if outptr {
+            b.set_result_param();
+        }
         Self {
             outptr,
             in_regs: matches!(abi, StructReturnAbi::Regs(_)),
             indirect,
         }
     }
+}
+
+/// Size and alignment of a parameter of type `ty` that is passed as an object
+/// or as the address of one: an aggregate, or a `long double` wider than
+/// `double`.
+fn param_object(structs: &[StructDef], target: Target, ty: i64) -> Option<(i64, u32)> {
+    if is_struct_value_ty(ty) {
+        let s = structs.get(struct_id_of(ty))?;
+        return Some((s.size as i64, s.align.max(1) as u32));
+    }
+    let ld = target.long_double();
+    (is_long_double_scalar(ty) && ld.computes_wide()).then(|| (ld.size() as i64, ld.align() as u32))
 }
 
 /// Where each declared parameter arrives and which frame slot the body
@@ -234,8 +255,8 @@ impl<'a> ParamEntry<'a> {
         let hidden = ret_outptr
             && matches!(
                 abi_target,
-                Target::LinuxX64
-                    | Target::WindowsX64
+                Target::ElfX64(_)
+                    | Target::PeX64(_)
                     | Target::Wasm32
                     | Target::Wasm32Wasi
                     | Target::Wasm64
@@ -295,9 +316,7 @@ impl<'a> ParamEntry<'a> {
             (ret_outptr && !hidden) || (fun.is_variadic && abi_target.abi().variadic_int_only);
         if !int_only {
             for (i, &pty) in param_tys.iter().enumerate() {
-                let stripped = strip_unsigned(pty);
-                let agg = arg_aggs.get(shift + i).is_some_and(Option::is_some);
-                if (stripped == Ty::Float as i64 || stripped == Ty::Double as i64) && !agg {
+                if is_floating_scalar(pty) && param_object(structs, target, pty).is_none() {
                     b.mark_param_fp(shift + i);
                 }
             }
@@ -395,7 +414,7 @@ impl<'a> ParamEntry<'a> {
                 }
                 continue;
             }
-            if is_struct_value_ty(pty) {
+            if param_object(self.structs, self.target, pty).is_some() {
                 // The register of one passed by address holds the address
                 // `emit_entry_copies` reads.
                 if self.aggs.get(self.shift + i).copied().flatten().is_none()
@@ -462,12 +481,11 @@ impl<'a> ParamEntry<'a> {
         sve
     }
 
-    /// Copy each by-address aggregate parameter into the body local the
-    /// parser reserved for it -- the c5 convention passes the source's
-    /// address in the parameter's argument cell -- narrow each `float`
-    /// parameter into its narrow-storage local, and widen each `long
-    /// double` passed as binary64 into its local of the platform format. A
-    /// negative `param_local_slots` entry marks all three kinds.
+    /// Copy each by-address parameter into the body local the parser
+    /// reserved for it -- the c5 convention passes the source's address in the
+    /// parameter's argument cell -- and narrow each `float` parameter into
+    /// its narrow-storage local. A negative `param_local_slots` entry marks
+    /// both kinds.
     fn emit_entry_copies(&self, b: &mut SsaBuilder, sve: &[Option<ValueId>]) {
         for i in 0..self.param_tys.len() {
             let pty = self.param_tys[i];
@@ -500,24 +518,20 @@ impl<'a> ParamEntry<'a> {
                 b.intrinsic(store as i64, alloc::vec![at, value]);
                 continue;
             }
-            if is_struct_value_ty(pty) {
+            if let Some((size, align)) = param_object(self.structs, self.target, pty) {
                 // A host-ABI register-passed aggregate takes no entry
                 // copy: the backend writes the incoming registers
                 // straight into this body local.
                 if self.aggs.get(self.shift + i).copied().flatten().is_some() {
                     continue;
                 }
-                let id = struct_id_of(pty);
-                if id >= self.structs.len() {
-                    continue;
-                }
-                let size = self.structs[id].size as i64;
-                let align = self.structs[id].align.max(1) as u32;
                 // The caller's copy is the callee's to read and write
                 // (AAPCS64 B.4, Microsoft x64), which `owned_params` may use
-                // in place of this one.
+                // in place of this one where it has the alignment of the type
+                // (C17 6.7.5).
                 if self.no_seh
                     && !is_volatile_ty(pty)
+                    && i64::from(align) <= self.target.by_reference_align(self.conv)
                     && crate::c5::compiler::passes_by_reference(
                         self.structs,
                         self.target,
@@ -546,19 +560,6 @@ impl<'a> ParamEntry<'a> {
                 } else {
                     b.mcpy(dst, src, size, align);
                 }
-                continue;
-            }
-            if is_long_double_scalar(pty) {
-                // One passed as its image arrives the way an aggregate does.
-                if self.aggs.get(self.shift + i).copied().flatten().is_some() {
-                    continue;
-                }
-                let val = if self.host_abi && self.in_fp_reg(i) {
-                    b.param_ref((self.shift + i) as u32, LoadKind::F64)
-                } else {
-                    b.load_local(arg_slot, LoadKind::F64)
-                };
-                b.store_local(local_slot, val, store_kind_for(pty, self.target));
                 continue;
             }
             if stripped != Ty::Float as i64 {

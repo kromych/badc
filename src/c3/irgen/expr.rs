@@ -65,9 +65,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 let addr = self.emit_global_addr(*gid);
                 self.emit_load_scalar(addr, ty)
             }
-            TypedExprKind::FnRef(fid) | TypedExprKind::ExternFnRef(fid) => {
-                self.emit_any_fn_ref(*fid)
-            }
+            TypedExprKind::FnRef(fid) => self.emit_any_fn_ref(*fid),
             TypedExprKind::Deref(ptr) => {
                 let p = self.emit_scalar_expr(ptr);
                 if self.terminated {
@@ -1893,7 +1891,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     ) -> ValueId {
         let sz = self.m.typed.types.size_of(ty) as i64;
         let al = self.m.typed.types.align_of(ty).max(1) as i64;
-        let copy_al = if self.m.target == Target::WindowsX64 {
+        let copy_al = if matches!(self.m.target, Target::PeX64(_)) {
             al.max(16)
         } else {
             al
@@ -2442,7 +2440,11 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 } else {
                     v
                 };
-                let unsigned = self.m.typed.types.int_info(ut).is_some_and(|(_, s)| !s);
+                let target = self.m.typed.types.int_info(ut);
+                if target == Some((32, true)) {
+                    return self.b.fp_to_fitting_int(v64);
+                }
+                let unsigned = target.is_some_and(|(_, s)| !s);
                 let kind = if unsigned {
                     FpCastKind::UFpToInt
                 } else {
@@ -3766,8 +3768,7 @@ fn may_write(e: &TypedExpr) -> bool {
         | K::BytesLit(_)
         | K::Local(_)
         | K::Global(_)
-        | K::FnRef(_)
-        | K::ExternFnRef(_) => false,
+        | K::FnRef(_) => false,
         K::Deref(x)
         | K::AddrOf(x)
         | K::Field { base: x, .. }

@@ -74,8 +74,9 @@ Disassembly of section .text:
                	retq
 
 <copy_nonzero>:
-               	movq	$0x1, (%rdi)
-               	movq	$0x2, 0x8(%rdi)
+               	leaq	<rip>, %rax
+               	movups	(%rax), %xmm14
+               	movups	%xmm14, (%rdi)
                	retq
 
 <zero_local>:

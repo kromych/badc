@@ -22,6 +22,10 @@ pub(crate) enum Mnem {
     Adcx,
     Add,
     Adox,
+    Aesdecwide128kl,
+    Aesdecwide256kl,
+    Aesencwide128kl,
+    Aesencwide256kl,
     And,
     Aor,
     Arpl,
@@ -104,6 +108,8 @@ pub(crate) enum Mnem {
     Encls,
     Enclu,
     Enclv,
+    Encodekey128,
+    Encodekey256,
     Endbr32,
     Endbr64,
     Enter,
@@ -420,6 +426,10 @@ pub(crate) static FORMS: &[Form] = &[
     Form { mnem: Add, mnemonic: "add", ops: &[Reg(W::B), Rm(W::B)], pp: &[], map: Map::Legacy, opcode: &[0x02], plus_r: false, rexw: W0, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // add r8 r8/m8
     Form { mnem: Add, mnemonic: "add", ops: &[Reg(W::V), Rm(W::V)], pp: &[], map: Map::Legacy, opcode: &[0x03], plus_r: false, rexw: ByWidth, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // add rv rv/mv
     Form { mnem: Adox, mnemonic: "adox", ops: &[Reg(W::Y), Rm(W::Y)], pp: &[0xF3], map: Map::Op0F38, opcode: &[0xF6], plus_r: false, rexw: ByWidth, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // adox ry ry/my
+    Form { mnem: Aesdecwide128kl, mnemonic: "aesdecwide128kl", ops: &[MemAny], pp: &[0xF3], map: Map::Op0F38, opcode: &[0xD8], plus_r: false, rexw: W0, reg: Ext(1), rm: 0, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // aesdecwide128kl mem
+    Form { mnem: Aesdecwide256kl, mnemonic: "aesdecwide256kl", ops: &[MemAny], pp: &[0xF3], map: Map::Op0F38, opcode: &[0xD8], plus_r: false, rexw: W0, reg: Ext(3), rm: 0, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // aesdecwide256kl mem
+    Form { mnem: Aesencwide128kl, mnemonic: "aesencwide128kl", ops: &[MemAny], pp: &[0xF3], map: Map::Op0F38, opcode: &[0xD8], plus_r: false, rexw: W0, reg: Ext(0), rm: 0, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // aesencwide128kl mem
+    Form { mnem: Aesencwide256kl, mnemonic: "aesencwide256kl", ops: &[MemAny], pp: &[0xF3], map: Map::Op0F38, opcode: &[0xD8], plus_r: false, rexw: W0, reg: Ext(2), rm: 0, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // aesencwide256kl mem
     Form { mnem: And, mnemonic: "and", ops: &[Fixed(0, W::B), Imm(ImmC::Ib)], pp: &[], map: Map::Legacy, opcode: &[0x24], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: Some(ImmC::Ib), imm_op: 1, imm2: None, legacy: false, width: 0 },  // and al imm8
     Form { mnem: And, mnemonic: "and", ops: &[Fixed(0, W::Wd), Imm(ImmC::Iw)], pp: &[0x66], map: Map::Legacy, opcode: &[0x25], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: Some(ImmC::Iw), imm_op: 1, imm2: None, legacy: false, width: 0 },  // and ax imm16
     Form { mnem: And, mnemonic: "and", ops: &[Fixed(0, W::L), Imm(ImmC::Id)], pp: &[], map: Map::Legacy, opcode: &[0x25], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: Some(ImmC::Id), imm_op: 1, imm2: None, legacy: false, width: 0 },  // and eax imm32
@@ -536,6 +546,8 @@ pub(crate) static FORMS: &[Form] = &[
     Form { mnem: Encls, mnemonic: "encls", ops: &[], pp: &[], map: Map::Op0F, opcode: &[0x01, 0xCF], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // encls
     Form { mnem: Enclu, mnemonic: "enclu", ops: &[], pp: &[], map: Map::Op0F, opcode: &[0x01, 0xD7], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // enclu
     Form { mnem: Enclv, mnemonic: "enclv", ops: &[], pp: &[], map: Map::Op0F, opcode: &[0x01, 0xC0], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // enclv
+    Form { mnem: Encodekey128, mnemonic: "encodekey128", ops: &[Reg(W::L), Reg(W::L)], pp: &[0xF3], map: Map::Op0F38, opcode: &[0xFA], plus_r: false, rexw: W0, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // encodekey128 r32 r32
+    Form { mnem: Encodekey256, mnemonic: "encodekey256", ops: &[Reg(W::L), Reg(W::L)], pp: &[0xF3], map: Map::Op0F38, opcode: &[0xFB], plus_r: false, rexw: W0, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // encodekey256 r32 r32
     Form { mnem: Endbr32, mnemonic: "endbr32", ops: &[], pp: &[0xF3], map: Map::Op0F, opcode: &[0x1E, 0xFB], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // endbr32
     Form { mnem: Endbr64, mnemonic: "endbr64", ops: &[], pp: &[0xF3], map: Map::Op0F, opcode: &[0x1E, 0xFA], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // endbr64
     Form { mnem: Enter, mnemonic: "enter", ops: &[Imm(ImmC::Iw), Imm(ImmC::Ib)], pp: &[], map: Map::Legacy, opcode: &[0xC8], plus_r: false, rexw: Default64, reg: NoReg, rm: 255, imm: Some(ImmC::Iw), imm_op: 0, imm2: Some(ImmC::Ib), legacy: false, width: 0 },  // enter imm16 imm8
@@ -787,7 +799,7 @@ pub(crate) static FORMS: &[Form] = &[
     Form { mnem: Rdtsc, mnemonic: "rdtsc", ops: &[], pp: &[], map: Map::Op0F, opcode: &[0x31], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // rdtsc edx eax
     Form { mnem: Rdtscp, mnemonic: "rdtscp", ops: &[], pp: &[], map: Map::Op0F, opcode: &[0x01, 0xF9], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // rdtscp edx eax ecx
     Form { mnem: Ret, mnemonic: "ret", ops: &[], pp: &[], map: Map::Legacy, opcode: &[0xC3], plus_r: false, rexw: Default64, reg: NoReg, rm: 255, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // ret
-    Form { mnem: Retf, mnemonic: "retf", ops: &[], pp: &[], map: Map::Legacy, opcode: &[0xCB], plus_r: false, rexw: Default64, reg: NoReg, rm: 255, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // retf
+    Form { mnem: Retf, mnemonic: "retf", ops: &[], pp: &[], map: Map::Legacy, opcode: &[0xCB], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // retf
     Form { mnem: Rmpadjust, mnemonic: "rmpadjust", ops: &[], pp: &[0xF3], map: Map::Op0F, opcode: &[0x01, 0xFE], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // rmpadjust
     Form { mnem: Rmpquery, mnemonic: "rmpquery", ops: &[], pp: &[0xF3], map: Map::Op0F, opcode: &[0x01, 0xFD], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // rmpquery rax rcx rdx
     Form { mnem: Rmpupdate, mnemonic: "rmpupdate", ops: &[], pp: &[0xF2], map: Map::Op0F, opcode: &[0x01, 0xFE], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // rmpupdate

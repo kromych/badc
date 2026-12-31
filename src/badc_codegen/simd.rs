@@ -8,6 +8,8 @@
 
 use crate::badc_codegen::types::Ty;
 
+pub mod x86;
+
 /// The first op id of the AArch64 rows; the x86 rows number from 0, so one
 /// id names a row of either table.
 pub(crate) const A64_BASE: u32 = 1 << 16;
@@ -134,6 +136,9 @@ pub enum Form {
     V,
     /// `v128 = op(v128, int)`.
     Shift,
+    /// `v = op(v, v128)`: every lane shifted by the low quadword of the
+    /// second operand (`vpslld ymm, ymm, xmm`).
+    Count,
     /// `v128 = *p`, unaligned.
     Load,
     /// `*p = v128`, unaligned.
@@ -148,6 +153,12 @@ pub enum Form {
     RdRand,
     /// `int` or `long long` = the low lane of v128 converted.
     ToInt,
+    /// `v128 = op(v128, int)`: the integer converted into the low lane
+    /// (`cvtsi2ss`).
+    FromInt,
+    /// `int = op(v, v)`: whether the condition holds that the instruction's
+    /// flags tell (`ptest`).
+    Flag,
     /// `part = op(v, imm8)`: part imm8 of `v`, `int_width` bytes each
     /// (`vextracti128`); part 0 is the low bytes of the register.
     Narrow,
@@ -367,6 +378,33 @@ pub(crate) fn sve_narrow_result(op: u32) -> Option<crate::badc_codegen::ir::Load
     }
 }
 
+/// The bits that the integer result of x86 row `op` can have, all others of
+/// its 64-bit register being zero: a flag, a sign mask, or a lane.
+pub(crate) fn int_bits(op: u32) -> Option<u32> {
+    let row = get(op);
+    let bits = match (row.form, row.sem) {
+        _ if op >= A64_BASE => return None,
+        (Form::Flag, _) => 1,
+        (Form::MoveMask, Sem::SignBits(w)) => row.bytes / w,
+        (Form::MoveMask, _) => row.bytes,
+        (Form::Extract, _) => 8 * row.int_width,
+        _ => return None,
+    };
+    (bits < 64).then_some(u32::from(bits))
+}
+
+/// The x86 condition code under which the [`Form::Flag`] row `op` holds
+/// after its instruction: ZF for no bit in both operands, CF for none in
+/// the second alone.
+pub(crate) fn flag_condition(op: u32) -> Option<u8> {
+    match get(op).sem {
+        Sem::Test(TestFlag::Zero, _) => Some(4),
+        Sem::Test(TestFlag::Carry, _) => Some(2),
+        Sem::Test(TestFlag::Neither, _) => Some(7),
+        _ => None,
+    }
+}
+
 /// The element kind of the vectors SVE row `op` gives where it is not its
 /// operands' (ACLE): an unsigned count of bits (svcnt, svclz, svcls), or
 /// a conversion's type.
@@ -582,6 +620,36 @@ pub enum Sem {
     AlignR,
     /// Double-precision element select from two sources.
     ShufPd,
+    /// Two lanes of the first operand, then two of the second, as the pairs
+    /// of bits of imm8 select them (`shufps`).
+    ShufPs,
+    /// Lane `i` of each 128-bit part is the lane of the part that imm8 bit
+    /// `i` selects, the bits counted through all parts (`vpermilpd` by an
+    /// immediate).
+    PermilImm,
+    /// The low lane of each pair of lanes of the width in both of them, or
+    /// the high one when `true` (`movsldup`, `movshdup`, `movddup`).
+    DupPair(u8, bool),
+    /// Lane 0 of the source in every lane of the result (`vpbroadcastb`).
+    Broadcast(u8),
+    /// Lane 0 of the source, the other lanes zero (`movq`).
+    Low(u8),
+    /// The two 16-byte sources as the halves of a 32-byte vector.
+    Concat,
+    /// The sign bit of each lane of the width, for [`Form::MoveMask`]
+    /// (`movmskps`).
+    SignBits(u8),
+    /// A flag that `ptest` sets for all bits of the operands, the width 0, or
+    /// `vtestps` and `vtestpd` for the sign bits of the lanes of the width.
+    Test(TestFlag, u8),
+    /// A step of SHA-1 or SHA-256 (`sha1msg1`, `sha256msg2`, ...).
+    Sha(ShaStep),
+    /// The product of bytes in GF(2^8) (`gf2p8mulb`).
+    GfMul,
+    /// Each byte of the first operand, or its inverse in GF(2^8) when `true`,
+    /// times the bit matrix in the same quadword of the second, plus imm8
+    /// (`gf2p8affineqb`, `gf2p8affineinvqb`).
+    GfAffine(bool),
     /// Carry-less multiply of the selected quads.
     ClMul,
     AesEnc,
@@ -669,8 +737,24 @@ pub enum Sem {
     /// A floating-point comparison by the imm8 predicate (0 eq, 1 lt, 2 le,
     /// 3 unord, 4 neq, 5 nlt, 6 nle, 7 ord): a lane of ones where it holds.
     FloatCmp(u8, bool),
+    /// The difference of the floating lanes in the even ones, the sum in the
+    /// odd ones (`addsubps`).
+    AddSub(u8),
+    /// An approximation of the reciprocal of each `float` lane, or of its
+    /// square root when `root`; the scalar form computes lane 0 alone
+    /// (`rcpps`, `rsqrtss`).
+    Approx {
+        root: bool,
+        scalar: bool,
+    },
     /// A conversion between integer and floating lanes.
     Convert(Cvt),
+    /// [`Sem::Convert`] of lane 0 of the second operand, the other lanes from
+    /// the first (`cvtsd2ss`).
+    ConvertLow(Cvt),
+    /// An integer converted into the floating lane 0 of the width, for
+    /// [`Form::FromInt`].
+    FromInt(u8),
     /// The low lane of the width converted to an integer of the row's
     /// `int_width`, by the rounding direction or truncating.
     ToInt(u8, bool),
@@ -764,6 +848,10 @@ pub enum Sem {
     /// plus the accumulator with the sign [`Addend`] gives each lane, rounded
     /// once (`fmla`, `fmls`, `vfmadd231ps` and the other FMA forms).
     FloatFma(u8, bool, Addend),
+    /// The product of the first two operands, negated when `true`, plus the
+    /// third with the sign [`Addend`] gives, rounded once, in lane 0; the
+    /// others from the first operand (`vfmadd213ss`).
+    FloatFmaLow(u8, bool, Addend),
     /// Lanes of the source width, signed when the first flag is set, taken
     /// from the low half of their 16 bytes or from the high half when the
     /// second is: `op` of each pair into a lane twice as wide (`saddl`,
@@ -969,6 +1057,27 @@ pub enum NarrowKind {
     SatSignedToUns,
 }
 
+/// The condition that [`Sem::Test`] asks for: no bit of `a & b` is set, no bit
+/// of `!a & b` is, or neither of these holds.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TestFlag {
+    Zero,
+    Carry,
+    Neither,
+}
+
+/// An instruction of the SHA extension, by its place in the hash.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ShaStep {
+    Sha1Msg1,
+    Sha1Msg2,
+    Sha1NextE,
+    /// Four rounds with the function and the constant that imm8 selects.
+    Sha1Rounds,
+    Sha256Msg1,
+    Sha256Msg2,
+}
+
 impl Sem {
     /// Whether the integer operation gives the same result with its two
     /// operands swapped, so a lowering may name either first.
@@ -1092,6 +1201,11 @@ pub enum Cvt {
         w: u8,
         signed: bool,
     },
+    /// Every half-precision lane (`vcvtph2ps`).
+    HalfToSingle,
+    /// Every `float` lane to half precision, rounded as imm8 says
+    /// (`vcvtps2ph`).
+    SingleToHalf,
 }
 
 /// The floating-point environment a row's lanes compute in, which rounds in
@@ -1147,7 +1261,23 @@ pub struct SimdOp {
     pub bytes: u8,
 }
 
+impl Sem {
+    /// Whether the operation computes lane 0 of its one operand alone and
+    /// keeps the other lanes (`sqrtss`).
+    pub(crate) fn is_scalar(self) -> bool {
+        matches!(
+            self,
+            Sem::Float(_, _, true) | Sem::Approx { scalar: true, .. }
+        )
+    }
+}
+
 impl SimdOp {
+    /// Whether the instruction writes to memory that an operand points to.
+    pub fn writes_memory(&self) -> bool {
+        matches!(self.form, Form::Store | Form::MaskStore | Form::RdRand)
+    }
+
     /// The stores the instruction performs, as `(operand index, bytes)`:
     /// the result through the destination address -- 16 bytes for a
     /// vector, 4 for an `int`, 8 for a `long long` -- and for `RdRand` the
@@ -1177,6 +1307,7 @@ impl Form {
         match self {
             Form::V | Form::Load | Form::MoveMask | Form::RdRand | Form::ToInt | Form::Zext => 1,
             Form::Vv | Form::VI | Form::Shift | Form::Store | Form::Extract | Form::Narrow => 2,
+            Form::Count | Form::FromInt | Form::Flag => 2,
             Form::VvI
             | Form::Insert
             | Form::Vvv
@@ -1248,6 +1379,8 @@ impl Form {
                 | Form::VI
                 | Form::V
                 | Form::Shift
+                | Form::Count
+                | Form::FromInt
                 | Form::Load
                 | Form::Insert
                 | Form::Narrow
@@ -1291,7 +1424,13 @@ impl SimdOp {
         }
         match (self.form, self.base_sem()) {
             (Form::Widen, _) if i == 1 => self.int_width,
-            (Form::V, Sem::Convert(Cvt::IntToDouble)) if self.bytes == 32 => 16,
+            (Form::Count, _) if i == 1 => 16,
+            (_, Sem::Broadcast(_) | Sem::Concat) => 16,
+            (
+                Form::V,
+                Sem::Extend(..)
+                | Sem::Convert(Cvt::IntToDouble | Cvt::SingleToDouble | Cvt::HalfToSingle),
+            ) if self.bytes == 32 => 16,
             (Form::Zext, _) => self.int_width,
             (_, Sem::Wide(..) | Sem::LongAcc(..)) if i == 0 => 16,
             // The table is a full register whatever the index width.
@@ -1634,7 +1773,9 @@ pub(crate) fn eval_constant_int(op: u32, imm: Option<u8>, a: &[u8; 16]) -> Optio
     let row = get(op);
     match (row.form, row.bytes) {
         (Form::Extract, 16) => Some(eval_extract(a, row.int_width, imm.unwrap_or(0)) as i64),
-        (Form::MoveMask, 16) => Some(eval_movemask(a) as i64),
+        (Form::MoveMask, 16) if !matches!(row.sem, Sem::SignBits(_)) => {
+            Some(eval_movemask(a) as i64)
+        }
         _ => None,
     }
 }
@@ -2023,6 +2164,14 @@ pub fn eval(sem: Sem, a: &[u8; 16], b: &[u8; 16], imm: u8, count: u64) -> [u8; 1
         | Sem::ShufHi
         | Sem::ShufLo
         | Sem::ShufB => return eval_shuffle(sem, a, b, imm, count),
+        Sem::ShufPs
+        | Sem::PermilImm
+        | Sem::DupPair(..)
+        | Sem::Broadcast(_)
+        | Sem::Low(_)
+        | Sem::Sha(_)
+        | Sem::GfMul
+        | Sem::GfAffine(_) => o = x86::eval(sem, a, b, imm).unwrap_or(o),
         Sem::Abs(w) => {
             for i in 0..16 / w as usize {
                 set_lane(&mut o, w, i, slane(a, w, i).unsigned_abs() & mask(w));
@@ -2268,6 +2417,9 @@ pub fn eval(sem: Sem, a: &[u8; 16], b: &[u8; 16], imm: u8, count: u64) -> [u8; 1
         Sem::RoundInt(..) | Sem::RoundIntN(..) | Sem::SatRoundingDoublingMulAcc(..) => {}
         Sem::ByElement(..) | Sem::Dot(..) | Sem::MatMul(..) | Sem::FloatAbsRel(..) => {}
         Sem::RecipExponent(_) => {}
+        Sem::AddSub(_) | Sem::Approx { .. } | Sem::ConvertLow(_) | Sem::FloatFmaLow(..) => {}
+        // `x86` has these for forms of their own.
+        Sem::FromInt(_) | Sem::SignBits(_) | Sem::Test(..) | Sem::Concat => {}
         Sem::Perm4x64
         | Sem::PermVar32
         | Sem::Perm2x128
@@ -2823,6 +2975,10 @@ pub fn eval_wide(
                 o[4 * i..4 * i + 4].copy_from_slice(&a[4 * s..4 * s + 4]);
             }
         }
+        Sem::Concat => {
+            o[..16].copy_from_slice(&a[..16]);
+            o[16..32].copy_from_slice(&b[..16]);
+        }
         Sem::Perm2x128 => {
             for h in 0..2 {
                 let sel = imm >> (4 * h) & 0xF;
@@ -2880,7 +3036,14 @@ pub fn eval_wide(
             }
         }
         _ => {
-            for k in (0..n).step_by(16) {
+            // Each part has immediate bits of its own in some.
+            let own = match sem {
+                Sem::ShufPd | Sem::PermilImm => 2,
+                Sem::MpSad => 3,
+                _ => 0,
+            };
+            for (i, k) in (0..n).step_by(16).enumerate() {
+                let imm = imm >> (own * i);
                 o[k..k + 16].copy_from_slice(&eval(sem, &part(a, k), &part(b, k), imm, count));
             }
         }
@@ -3277,6 +3440,9 @@ pub fn eval_float_in(
     bytes: usize,
 ) -> Option<[u8; 16]> {
     use core::cmp::Ordering::{Equal, Greater, Less};
+    if let Some(o) = x86::eval_float(env, sem, a, b) {
+        return Some(o);
+    }
     let mut o = *a;
     let lanes = |w: u8, scalar: bool| if scalar { 1 } else { bytes / w as usize };
     let (imm, cmp) = match sem {
@@ -3475,6 +3641,13 @@ pub fn eval_float_in(
                     let x = env.widen(flane(a, 4, from + i));
                     set_flane(&mut o, 8, i, x);
                 }),
+                Cvt::HalfToSingle | Cvt::SingleToHalf => {
+                    let mut whole = [0u8; 64];
+                    whole[..16].copy_from_slice(a);
+                    if let Some(r) = x86::eval_resized(env, sem, &whole, imm, 16) {
+                        o.copy_from_slice(&r[..16]);
+                    }
+                }
                 Cvt::DoubleToSingleOdd => (0..2).for_each(|i| {
                     let x = env.narrow_odd(flane(a, 8, i));
                     set_flane(&mut o, 4, i, x);
@@ -3516,14 +3689,17 @@ pub fn eval_float_in(
 }
 
 /// A form that accumulates into its first operand in `env`, over the low
-/// `bytes` of the operands ([`Sem::FloatFma`]); `None` for another
-/// semantics.
+/// `bytes` of the operands ([`Sem::FloatFma`], [`Sem::FloatFmaLow`]); `None`
+/// for another semantics.
 pub fn eval_float_acc(
     env: &mut impl FloatEnv,
     sem: Sem,
     (acc, a, b): (&[u8; 16], &[u8; 16], &[u8; 16]),
     bytes: usize,
 ) -> Option<[u8; 16]> {
+    if let Sem::FloatFmaLow(w, negate, addend) = sem {
+        return Some(x86::eval_fma_low(env, (w, negate, addend), (acc, a, b)));
+    }
     let Sem::FloatFma(w, negate, addend) = sem else {
         return None;
     };

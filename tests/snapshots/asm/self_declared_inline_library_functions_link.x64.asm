@@ -79,14 +79,6 @@ Disassembly of section .text:
                	movl	$0x4, %eax
                	popq	%r11
                	retq
-               	movss	<rip>, %xmm0
-               	callq	<addr>
-               	ucomiss	<rip>, %xmm0
-               	jp	<addr>
-               	je	<addr>
-               	movl	$0x5, %eax
-               	popq	%r11
-               	retq
                	xorl	%eax, %eax
                	popq	%r11
                	retq

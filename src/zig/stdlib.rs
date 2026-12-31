@@ -211,6 +211,10 @@ pub(crate) fn target_tags(
         Target::LinuxAarch64 => ("aarch64", "linux", "gnu", "elf"),
         Target::WindowsX64 => ("x86_64", "windows", "msvc", "coff"),
         Target::WindowsAarch64 => ("aarch64", "windows", "msvc", "coff"),
+        Target::CorgosX64 => ("x86_64", "other", "none", "elf"),
+        Target::CorgosAarch64 => ("aarch64", "other", "none", "elf"),
+        Target::UefiX64 => ("x86_64", "uefi", "msvc", "coff"),
+        Target::UefiAarch64 => ("aarch64", "uefi", "msvc", "coff"),
         Target::Wasm32 => ("wasm32", "freestanding", "none", "wasm"),
         Target::Wasm32Wasi => ("wasm32", "wasi", "musl", "wasm"),
         Target::Wasm64 => ("wasm64", "freestanding", "none", "wasm"),
@@ -274,50 +278,101 @@ pub const omit_frame_pointer = false;
     )
 }
 
-/// Bundled pure-Zig `std` library loaded on demand for `@import("std")`.
-pub const BUNDLED_STD_SOURCE: &str = concat!(
-    "\n",
-    include_str!("std/builtin.zig"),
-    "\n",
-    include_str!("std/system.zig"),
-    "\n",
-    include_str!("std/memory.zig"),
-    "\n\n",
-    include_str!("std/collections.zig"),
-    "\n",
-    include_str!("std/math.zig"),
-    "\n",
-    include_str!("std/text.zig"),
-    "\n",
-    include_str!("std/meta.zig"),
-    "\n",
-    include_str!("std/fmt.zig"),
-    "\n",
-    include_str!("std/testing.zig"),
-    "\n",
-    include_str!("std/time.zig"),
-    "\n",
-    include_str!("std/random.zig"),
-    "\n",
-    include_str!("std/io.zig"),
-    "\n",
-    include_str!("std/zig.zig"),
-);
+/// The name of the bundled `std` in messages. Its other files have paths below it.
+pub const BUNDLED_STD_PATH: &str = "<std>";
+
+/// The root of the bundled `std`, which `@import("std")` loads.
+pub const BUNDLED_STD_SOURCE: &str = include_str!("std/std.zig");
+
+macro_rules! std_files {
+    ($($path:literal),* $(,)?) => {
+        &[$(($path, concat!("<std>/", $path), include_str!(concat!("std/", $path)))),*]
+    };
+}
+
+/// The files that the root of the bundled `std` imports, directly or not: the
+/// path from it, the name in messages, and the text. The analysis of a program
+/// parses those that it reaches.
+pub const BUNDLED_STD_FILES: &[(&str, &str, &str)] = std_files![
+    "array_list.zig",
+    "ascii.zig",
+    "c.zig",
+    "crypto.zig",
+    "debug.zig",
+    "fmt.zig",
+    "fmt/float.zig",
+    "fmt/parse_float.zig",
+    "fs.zig",
+    "hash_map.zig",
+    "heap.zig",
+    "heap/ArenaAllocator.zig",
+    "heap/SafeAllocator.zig",
+    "Io.zig",
+    "Io/Dir.zig",
+    "Io/File.zig",
+    "Io/Writer.zig",
+    "lang.zig",
+    "log.zig",
+    "math.zig",
+    "mem.zig",
+    "meta.zig",
+    "os.zig",
+    "process.zig",
+    "process/Args.zig",
+    "process/Environ.zig",
+    "process/Preopens.zig",
+    "Random.zig",
+    "start.zig",
+    "Target.zig",
+    "testing.zig",
+    "time.zig",
+    "unicode.zig",
+    "unicode/utf16.zig",
+    "zig.zig",
+];
+
+/// Whether `path` names a file of the bundled `std` in messages.
+pub fn is_bundled_std(path: &str) -> bool {
+    path.strip_prefix(BUNDLED_STD_PATH)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::zig::graph::module_sub_path;
     use crate::zig::sema::BuildMode;
     use crate::zig::{
         CompileOptions, OutputMode, added_module, analyze_graph, collect_ast_imports, parse,
         root_graph,
     };
 
-    /// The bundled `std` and each target's and mode's `builtin` parse.
+    /// The bundled `std` and each target's and mode's `builtin` parse and pass
+    /// the checks of locals and labels, which a program that imports them
+    /// leaves out.
     #[test]
-    fn the_bundled_modules_parse() {
-        let std = parse(BUNDLED_STD_SOURCE).expect("bundled std");
-        assert!(!std.root_members.is_empty());
+    fn the_bundled_modules_parse_and_pass_the_checks() {
+        let check = |name: &str, source: &str| {
+            let ast = parse(source).expect(name);
+            assert!(!ast.root_members.is_empty(), "{name}");
+            let errors: Vec<_> = (ast.astgen_errors.iter())
+                .map(|e| (source[..e.span.start as usize].lines().count(), &e.message))
+                .collect();
+            assert!(errors.is_empty(), "{name}: {errors:?}");
+        };
+        let root = ("std.zig", BUNDLED_STD_PATH, BUNDLED_STD_SOURCE);
+        for (sub_path, name, source) in [&root].into_iter().chain(BUNDLED_STD_FILES) {
+            check(name, source);
+            let (imports, _) = collect_ast_imports(&parse(source).expect(name));
+            for import in imports.iter().filter(|i| i.ends_with(".zig")) {
+                let path = module_sub_path(sub_path, import);
+                assert!(
+                    BUNDLED_STD_FILES.iter().any(|f| f.0 == path),
+                    "{name}: {import}"
+                );
+            }
+        }
+        check("compiler_rt", COMPILER_RT_SOURCE);
         for target in Target::ALL {
             for mode in [BuildMode::Debug, BuildMode::ReleaseFast] {
                 for test_mode in [false, true] {
@@ -325,14 +380,10 @@ mod tests {
                         .with_target(target)
                         .with_test_mode(test_mode)
                         .with_build_mode(mode);
-                    parse(&builtin_source(&base)).expect("builtin");
+                    check("builtin", &builtin_source(&base));
                     for output in [OutputMode::Exe, OutputMode::Obj, OutputMode::DynamicLib] {
-                        let opts = CompileOptions::default()
-                            .with_target(target)
-                            .with_test_mode(test_mode)
-                            .with_build_mode(mode)
-                            .with_output_mode(output);
-                        parse(&upstream_builtin_source(&opts)).expect("upstream builtin");
+                        let opts = base.clone().with_output_mode(output);
+                        check("upstream builtin", &upstream_builtin_source(&opts));
                     }
                 }
             }
@@ -394,7 +445,7 @@ mod tests {
         let want = "no module named 'std' available within module 'root'";
         assert_eq!(errs[0].message, want);
         let (path, source) = added_module("std", &opts).expect("std");
-        assert_eq!((path, &*source), ("<std>", BUNDLED_STD_SOURCE));
+        assert_eq!((path, &*source), (BUNDLED_STD_PATH, BUNDLED_STD_SOURCE));
         assert!(added_module("std", &opts.clone().with_stdlib(false)).is_none());
         let quotients = "const std = @import(\"std\");\ncomptime {\n\
             if ((std.math.divCeil(i32, 7, -2) catch unreachable) != -3) @compileError(\"7 / -2\");\n\

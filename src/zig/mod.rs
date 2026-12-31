@@ -36,20 +36,21 @@ use crate::badc_codegen::program::Program;
 use crate::badc_codegen::target::Target;
 
 pub use diag::{Phase, SourceRef, ZigError, ZigNote};
-pub use graph::{GraphBuilder, GraphError, Loaded, LoadedGraph, Loader};
+pub use graph::{FilePaths, GraphBuilder, GraphError, Loaded, LoadedGraph, Loader};
 pub use hir::HirProgram;
 pub use irgen::{LowerOptions, lower_to_program};
+use parser::parse_own_module;
 pub use parser::{parse, parse_zon};
 pub use sema::{BuildMode, SemaConfig, SourceFile, analyze, fit_comptime_depth_to_stack};
 pub use span::{LineCol, LineMap, Span};
 pub use types::FileId;
 
-/// Reads the file `@embedFile(path)` names in a file, for a path that only
+/// Reads the file `@embedFile(name)` takes in a file, for a name that only
 /// comptime evaluation gives.
 #[derive(Clone)]
 pub struct EmbedLoader(pub Rc<EmbedFn>);
 
-/// The bytes of the file a path names, read relative to the file with the id.
+/// The bytes a name takes in the file with the id ([`FilePaths::embed_target`]).
 pub type EmbedFn = dyn Fn(FileId, &str) -> Option<Vec<u8>>;
 
 impl core::fmt::Debug for EmbedLoader {
@@ -216,7 +217,8 @@ pub fn analyze_graph(
         if !graph.named_modules.contains_key(name)
             && let Some((path, source)) = added_module(name, opts)
         {
-            add_module(&mut graph, name, path, &source)?;
+            let ast = parse_own_module(&source)?;
+            add_module(&mut graph, name, path, &source, ast);
         }
     }
     let config = SemaConfig {
@@ -224,6 +226,7 @@ pub fn analyze_graph(
         test_mode: opts.test_mode,
         test_filter: opts.test_filter.clone(),
         build_mode: opts.build_mode,
+        output_mode: opts.output_mode,
         named_modules: graph.named_modules,
         module_deps: graph.module_deps,
         file_modules: graph.file_modules,
@@ -252,32 +255,49 @@ pub fn added_module(
             };
             Some(("<builtin>", Cow::Owned(source)))
         }
-        "std" if opts.include_stdlib => Some(("<std>", Cow::Borrowed(stdlib::BUNDLED_STD_SOURCE))),
+        "std" if opts.include_stdlib => Some((
+            stdlib::BUNDLED_STD_PATH,
+            Cow::Borrowed(stdlib::BUNDLED_STD_SOURCE),
+        )),
         _ => None,
     }
 }
 
-/// Adds the module `name` rooted at `source`. Every file imports `root`,
-/// `std` and `builtin`; another module is imported by the modules that
-/// bind it as a dependency.
+/// The path and the text of each file that `analyze_graph` can add to a graph
+/// that names neither `builtin` nor `std`, for diagnostics that point into it.
+pub fn added_sources(opts: &CompileOptions) -> Vec<(&'static str, Cow<'static, str>)> {
+    let mut sources: Vec<_> = (["builtin", "std"].into_iter())
+        .filter_map(|name| added_module(name, opts))
+        .collect();
+    if opts.include_stdlib {
+        let files = stdlib::BUNDLED_STD_FILES.iter();
+        sources.extend(files.map(|&(_, path, text)| (path, Cow::Borrowed(text))));
+    }
+    sources
+}
+
+/// Adds the module `name` rooted at `source`, which was parsed to `ast`.
+/// Every file imports `root`, `std` and `builtin`; another module is imported
+/// by the modules that bind it as a dependency.
 fn add_module(
     graph: &mut ModuleGraph,
     name: &str,
     path: &str,
     source: &str,
-) -> Result<FileId, Vec<ZigError>> {
+    ast: ast::AstFile,
+) -> FileId {
     let id = FileId(graph.files.len() as u32);
     graph.files.push(SourceFile {
         name: String::from(name),
         path: String::from(path),
         sub_path: format!("{name}.zig"),
-        ast: parse(source)?,
+        ast,
         line_map: LineMap::new(source),
     });
     if is_global_module(name) {
         graph.named_modules.insert(String::from(name), id);
     }
-    Ok(id)
+    id
 }
 
 /// Lets the files of the module rooted at `module` import the module rooted

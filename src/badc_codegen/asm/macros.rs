@@ -22,6 +22,27 @@ struct AsmMacro {
     params: MacroParams,
     body: alloc::vec::Vec<alloc::string::String>,
     lines: alloc::vec::Vec<u32>,
+    /// How often it has been invoked.
+    count: u32,
+}
+
+/// What the counters of a body stand for where it is expanded.
+#[derive(Clone, Copy)]
+struct Counters {
+    /// `\@`, which only a macro has.
+    instance: Option<u32>,
+    /// `\+`, the earlier invocations of the macro, or the earlier turns of the repetition.
+    earlier: usize,
+}
+
+impl Counters {
+    /// Those of a repetition's body after `earlier` turns.
+    fn turn(earlier: usize) -> Self {
+        Self {
+            instance: None,
+            earlier,
+        }
+    }
 }
 
 /// An error that ends the expansion, recorded in the state's list.
@@ -598,6 +619,7 @@ fn expand_statements(
                                 params,
                                 body,
                                 lines,
+                                count: 0,
                             },
                         );
                     }
@@ -632,10 +654,11 @@ fn expand_statements(
                         continue;
                     }
                 };
-                for val in &values {
+                for (earlier, val) in values.iter().enumerate() {
                     let mut map = alloc::collections::BTreeMap::new();
                     map.insert(var.clone(), val.clone());
-                    let (lines, expanded) = subst_body(&body, body_lines, &map, None);
+                    let turn = Counters::turn(earlier);
+                    let (lines, expanded) = subst_body(&body, body_lines, &map, turn);
                     expand_body(&expanded, &lines, false, st, out, inst_width, depth + 1)?;
                 }
             }
@@ -658,9 +681,17 @@ fn expand_statements(
                                 super::section::MAX_SECTION_BYTES
                             )));
                         }
-                        for _ in 0..n.max(0) {
+                        let none = alloc::collections::BTreeMap::new();
+                        let counts = body.iter().any(|s| s.contains("\\+"));
+                        for earlier in 0..n.max(0) as usize {
                             let d = depth + 1;
-                            expand_body(&body, body_lines, false, st, out, inst_width, d)?;
+                            if !counts {
+                                expand_body(&body, body_lines, false, st, out, inst_width, d)?;
+                                continue;
+                            }
+                            let turn = Counters::turn(earlier);
+                            let (lines, turned) = subst_body(&body, body_lines, &none, turn);
+                            expand_body(&turned, &lines, false, st, out, inst_width, d)?;
                         }
                     }
                     // A count over labels (`(662b-661b) / 4`) defers to the
@@ -795,10 +826,19 @@ fn expand_statements(
                     // Bind arguments to parameters, then expand and re-process
                     // the body (which may define, invoke, or purge st.macros).
                     // Each invocation takes a fresh `\@` instance number.
+                    let counters = st.macros.get_mut(tok).map_or(Counters::turn(0), |def| {
+                        def.count += 1;
+                        Counters {
+                            instance: Some(next_asm_instance()),
+                            earlier: def.count as usize - 1,
+                        }
+                    });
                     let def = &st.macros[tok];
-                    let map = bind_macro_args(&def.params, rest, st.altmacro);
-                    let inst = next_asm_instance();
-                    let (lines, expanded) = subst_body(&def.body, &def.lines, &map, Some(inst));
+                    let equ = |t: &str| st.equ.get(t).map(|v| alloc::format!("{v}"));
+                    let evaluate = |e: &str| eval_const_expr(&subst_asm_idents_text(e, &equ));
+                    let evaluate = st.altmacro.then_some(&evaluate as Evaluate<'_>);
+                    let map = bind_macro_args(&def.params, rest, evaluate);
+                    let (lines, expanded) = subst_body(&def.body, &def.lines, &map, counters);
                     expand_body(&expanded, &lines, true, st, out, inst_width, depth + 1)?;
                 } else {
                     // A pass-through line. Resolve any `.equ` symbol and
@@ -1002,6 +1042,9 @@ fn unquote_arg(a: &str) -> &str {
         .unwrap_or(a)
 }
 
+/// Gives an absolute expression its value.
+type Evaluate<'a> = &'a dyn Fn(&str) -> Option<i64>;
+
 /// Bind a macro invocation's arguments to its parameters. A `key=value`
 /// argument whose key names a parameter binds by keyword; the rest fill the
 /// still-unbound parameters positionally, in order. An enclosing quote pair
@@ -1011,14 +1054,15 @@ fn unquote_arg(a: &str) -> &str {
 fn bind_macro_args(
     params: &MacroParams,
     rest: &str,
-    altmacro: bool,
+    evaluate: Option<Evaluate<'_>>,
 ) -> alloc::collections::BTreeMap<alloc::string::String, alloc::string::String> {
     let args = split_macro_args(rest);
-    // Under `.altmacro` a `%`-led argument is an expression evaluated at the
-    // invocation and bound as its decimal value. A `:vararg` parameter takes
-    // the raw text, so this applies only where a single argument binds.
-    let value = |a: &str| match altmacro.then(|| a.strip_prefix('%')).flatten() {
-        Some(e) => match eval_const_expr(e) {
+    // Under `.altmacro` a `%`-led argument is an expression that `evaluate`
+    // gives the value of at the invocation, bound as its decimal value. A
+    // `:vararg` parameter takes the raw text, so this applies only where a
+    // single argument binds.
+    let value = |a: &str| match evaluate.zip(a.strip_prefix('%')) {
+        Some((evaluate, e)) => match evaluate(e) {
             Some(v) => alloc::format!("{v}"),
             None => alloc::string::String::from(unquote_arg(a)),
         },
@@ -1214,11 +1258,11 @@ fn subst_body(
     body: &[alloc::string::String],
     lines: &[u32],
     map: &alloc::collections::BTreeMap<alloc::string::String, alloc::string::String>,
-    instance: Option<u32>,
+    counters: Counters,
 ) -> (alloc::vec::Vec<u32>, alloc::vec::Vec<alloc::string::String>) {
     let mut out = (alloc::vec::Vec::new(), alloc::vec::Vec::new());
     for (&at, stmt) in lines.iter().zip(body) {
-        let stmt = subst_params(stmt, map, instance);
+        let stmt = subst_params(stmt, map, counters);
         if stmt.contains(';') {
             for s in split_asm_statements(&stmt) {
                 out.0.push(at);
@@ -1233,12 +1277,12 @@ fn subst_body(
 }
 
 /// Substitute `\param` in a macro / `.irp` body with its bound value. `\()`
-/// is an empty name separator; `\@` is the macro-instance counter when one
-/// is given (a macro invocation); an unbound `\name` stays verbatim.
+/// is an empty name separator; `\@` and `\+` are `counters`; an unbound
+/// `\name` stays verbatim.
 fn subst_params(
     line: &str,
     map: &alloc::collections::BTreeMap<alloc::string::String, alloc::string::String>,
-    instance: Option<u32>,
+    counters: Counters,
 ) -> alloc::string::String {
     if !line.contains('\\') {
         return alloc::string::String::from(line);
@@ -1253,9 +1297,14 @@ fn subst_params(
             continue;
         }
         if let Some(tail) = after.strip_prefix('@')
-            && let Some(n) = instance
+            && let Some(n) = counters.instance
         {
             out.push_str(&alloc::format!("{n}"));
+            rest = tail;
+            continue;
+        }
+        if let Some(tail) = after.strip_prefix('+') {
+            out.push_str(&alloc::format!("{}", counters.earlier));
             rest = tail;
             continue;
         }

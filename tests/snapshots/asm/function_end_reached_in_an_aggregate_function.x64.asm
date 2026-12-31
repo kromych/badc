@@ -26,15 +26,14 @@ Disassembly of section .text:
                	int3
 
 <memory>:
+               	movq	%rdi, %rax
                	testl	%esi, %esi
                	je	<addr>
-               	subq	$0x18, %rsp
-               	movq	%rdi, (%rsp)
-               	movq	(%rsp), %rax
-               	movq	$0x1, (%rax)
-               	movq	$0x2, 0x8(%rax)
-               	movq	$0x3, 0x10(%rax)
-               	addq	$0x18, %rsp
+               	leaq	<rip>, %rcx
+               	movups	(%rcx), %xmm14
+               	movups	%xmm14, (%rax)
+               	movq	0x10(%rcx), %r10
+               	movq	%r10, 0x10(%rax)
                	retq
                	xorl	%eax, %eax
                	retq
@@ -47,18 +46,11 @@ Disassembly of section .text:
                	retq
 
 <floating>:
-               	subq	$0x18, %rsp
                	testl	%edi, %edi
                	je	<addr>
-               	leaq	(%rsp), %rax
-               	leaq	<rip>, %rcx
-               	movups	(%rcx), %xmm14
-               	movups	%xmm14, (%rax)
-               	movsd	(%rsp), %xmm0
-               	movsd	0x8(%rsp), %xmm1
-               	addq	$0x18, %rsp
+               	movsd	<rip>, %xmm0
+               	movsd	<rip>, %xmm1
                	retq
-               	addq	$0x18, %rsp
                	retq
 
 <main>:

@@ -21,6 +21,33 @@ fn walked_names(src: &str, target: Target) -> alloc::vec::Vec<alloc::string::Str
     lowered(src, target).expect("walk")
 }
 
+/// A function with internal linkage is marked so, unless something other than
+/// the unit's calls keeps it: `used`, an alias, or the list of constructors or
+/// destructors.
+#[test]
+fn a_function_that_another_caller_reaches_is_not_internal() {
+    let src = "static int last;\n\
+static void plain(int n) { last ^= n; }\n\
+static __attribute__((constructor)) void starts(void) { last = 1; }\n\
+static __attribute__((destructor)) void ends(void) { last = 2; }\n\
+static __attribute__((used)) void named(int n) { last += n; }\n\
+static void aliased(int n) { last -= n; }\n\
+void other(int n) __attribute__((alias(\"aliased\")));\n\
+void exported(void) { plain(1); starts(); ends(); named(2); aliased(3); }\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let opts = crate::c5::compiler::CompileOptions::default().with_no_entry_point(true);
+        let program = Compiler::with_options(src.into(), target, opts)
+            .compile()
+            .expect("compile");
+        let funcs = produce_ssa_funcs(&program, target, false, true).expect("walk");
+        let internal: alloc::vec::Vec<&str> = (funcs.iter())
+            .filter(|f| f.is_internal)
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(internal, ["plain"], "{target:?}");
+    }
+}
+
 #[test]
 fn returns_twice_only_guards_indirect_calls_when_the_address_is_taken() {
     let target = Target::LinuxX64;
@@ -72,14 +99,20 @@ fn returns_twice_only_guards_indirect_calls_when_the_address_is_taken() {
 
 #[cfg(any(feature = "c3", feature = "fortran", feature = "hare"))]
 fn check_returns_twice_import(program: &crate::Program) {
-    for optimize in [false, true] {
-        let funcs = produce_ssa_funcs(program, Target::LinuxX64, optimize, true).expect("lower");
+    use crate::badc_codegen::ssa::shadow::prune_ssa_funcs;
+
+    let target = Target::LinuxX64;
+    let lowered = |optimize| produce_ssa_funcs(program, target, optimize, true).expect("lower");
+    let taken = program.clone().bodies.take().expect("bodies in SSA");
+    let taken = prune_ssa_funcs(taken, &ReachGraph::new(program, target), target);
+    for (way, funcs) in [
+        ("-O0", lowered(false)),
+        ("-O", lowered(true)),
+        ("taken", taken),
+    ] {
         for (name, twice) in [("fork_child", true), ("once", false)] {
             let f = funcs.iter().find(|f| f.name == name).expect(name);
-            assert_eq!(
-                f.has_returns_twice_call, twice,
-                "{name} optimize={optimize}"
-            );
+            assert_eq!(f.has_returns_twice_call, twice, "{name} {way}");
         }
     }
 }
@@ -312,6 +345,7 @@ fn ast_reachability_keeps_what_the_unpruned_walk_keeps() {
                 target,
                 optimize,
                 jump_tables: true,
+                strict_align: false,
             };
             let (funcs, failed) = program.bodies.lower(&program, opts, &every);
             let unwalked = failed.iter().map(|&(pc, _)| pc).collect();

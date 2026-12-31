@@ -1,9 +1,7 @@
+use super::target::VaListX64;
+
 /// Compiler-builtin intrinsic discriminant. Each lowering target
 /// dispatches on this value to emit the per-arch sequence.
-/// Keep the discriminants stable -- the `.o` SSA-body wire
-/// format serializes `Inst::Intrinsic { kind, .. }` verbatim, so
-/// an archive built with an older c5 would mis-decode the
-/// operand if these reshuffle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i64)]
 pub enum Intrinsic {
@@ -278,6 +276,11 @@ pub enum Intrinsic {
     BuiltinArgFp = 112,
     /// The optional second hash ahead of an extended function prefix.
     FunctionBounds = 113,
+    /// `memory.copy` of WebAssembly: the destination, the source, and the
+    /// number of bytes, whose ranges may overlap.
+    WasmMemoryCopy = 114,
+    /// `memory.fill`: the destination, the byte, and the number of bytes.
+    WasmMemoryFill = 115,
 }
 
 /// The low half of [`Intrinsic::FunctionPrefix`] for a function that
@@ -290,7 +293,7 @@ pub(crate) const FUNCTION_BOUNDS_SIGNATURE: u32 = FUNCTION_PREFIX_SIGNATURE | 1;
 
 /// The first hash compares compatible shapes. A second compares bounds
 /// where both units supplied them (C17 6.7.6.2p6).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct FunctionTypeHash {
     pub class: u32,
     pub bounds: Option<u32>,
@@ -308,13 +311,13 @@ impl FunctionTypeHash {
 }
 
 /// The type operand of [`Intrinsic::VaArg`], one constant packed as
-/// `eightbytes << 29 | elements << 26 | by_ref << 25 | (align == 16) << 24 |
-/// kind << 16 | size`.
+/// `list << 53 | eightbytes << 49 | elements << 46 | by_ref << 45 |
+/// log2(align / 8) << 40 | kind << 32 | size`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VaArgDesc {
     pub size: u32,
     pub kind: u8,
-    /// The alignment the call site places the argument by, 8 or 16.
+    /// The alignment the call site places the argument by, at least 8.
     pub align: u32,
     /// The argument's slot holds the address of a copy, not its bytes.
     pub by_ref: bool,
@@ -324,6 +327,9 @@ pub struct VaArgDesc {
     /// bits apiece from the first: 0 for none, else [`Self::EB_INTEGER`],
     /// [`Self::EB_SSE`] or [`Self::EB_SSEUP`].
     pub eightbytes: u8,
+    /// The form of the list, where it is not the one of the function's
+    /// convention.
+    pub list: Option<VaListX64>,
 }
 
 impl VaArgDesc {
@@ -353,22 +359,34 @@ impl VaArgDesc {
     }
 
     pub fn pack(self) -> i64 {
-        (i64::from(self.eightbytes & 0xf) << 29)
-            | (i64::from(self.elements & 7) << 26)
-            | (i64::from(self.by_ref) << 25)
-            | (i64::from(self.align > 8) << 24)
-            | (i64::from(self.kind) << 16)
-            | i64::from(self.size & 0xffff)
+        let list = match self.list {
+            None => 0,
+            Some(VaListX64::SysV) => 1,
+            Some(VaListX64::Ms) => 2,
+        };
+        let align = self.align.max(8).next_power_of_two().ilog2() - 3;
+        (list << 53)
+            | (i64::from(self.eightbytes & 0xf) << 49)
+            | (i64::from(self.elements & 7) << 46)
+            | (i64::from(self.by_ref) << 45)
+            | (i64::from(align) << 40)
+            | (i64::from(self.kind) << 32)
+            | i64::from(self.size)
     }
 
     pub fn unpack(d: i64) -> Self {
         Self {
-            size: (d & 0xffff) as u32,
-            kind: ((d >> 16) & 0xff) as u8,
-            align: if (d >> 24) & 1 != 0 { 16 } else { 8 },
-            by_ref: (d >> 25) & 1 != 0,
-            elements: ((d >> 26) & 7) as u8,
-            eightbytes: ((d >> 29) & 0xf) as u8,
+            size: d as u32,
+            kind: (d >> 32) as u8,
+            align: 8 << ((d >> 40) & 0x1f),
+            by_ref: (d >> 45) & 1 != 0,
+            elements: ((d >> 46) & 7) as u8,
+            eightbytes: ((d >> 49) & 0xf) as u8,
+            list: match (d >> 53) & 3 {
+                1 => Some(VaListX64::SysV),
+                2 => Some(VaListX64::Ms),
+                _ => None,
+            },
         }
     }
 }
@@ -477,6 +495,8 @@ impl Intrinsic {
             111 => Some(Intrinsic::WasmMemoryGrow),
             112 => Some(Intrinsic::BuiltinArgFp),
             113 => Some(Intrinsic::FunctionBounds),
+            114 => Some(Intrinsic::WasmMemoryCopy),
+            115 => Some(Intrinsic::WasmMemoryFill),
             _ => None,
         }
     }

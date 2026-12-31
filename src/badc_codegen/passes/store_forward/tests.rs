@@ -3,6 +3,7 @@ use crate::badc_codegen::ir::CallOperands;
 use crate::badc_codegen::ir::{
     Block, FpCastKind, FunctionSsa, IndexExt, Inst, LoadKind, StoreKind, Terminator,
 };
+use crate::badc_codegen::ssa::reg_alloc::BankCapacity;
 use alloc::vec::Vec;
 
 fn fresh(insts: Vec<Inst>, term: Terminator) -> FunctionSsa {
@@ -11,10 +12,10 @@ fn fresh(insts: Vec<Inst>, term: Terminator) -> FunctionSsa {
         use_counts: Default::default(),
         settled: Default::default(),
         cfg: Default::default(),
-        seh_scopes: Vec::new(),
-        block_seh: Vec::new(),
-        predicted: Vec::new(),
-        funclet_slots: Vec::new(),
+        seh_scopes: Default::default(),
+        block_seh: Default::default(),
+        predicted: Default::default(),
+        funclet_slots: Default::default(),
         name: alloc::string::String::new(),
         ent_pc: 0,
         end_pc: 0,
@@ -26,6 +27,7 @@ fn fresh(insts: Vec<Inst>, term: Terminator) -> FunctionSsa {
         is_always_inline: false,
         is_noinline: false,
         is_naked: false,
+        on_frames: Default::default(),
         is_noreturn: false,
         conv: crate::badc_codegen::target::CallConv::Target,
         general_regs_only: false,
@@ -39,11 +41,12 @@ fn fresh(insts: Vec<Inst>, term: Terminator) -> FunctionSsa {
         is_internal: false,
         const_params: 0,
         restrict_params: 0,
+        param_objects: Default::default(),
         inst_src: alloc::vec![crate::badc_codegen::ir::InstSrc::default(); n],
         f32_values: alloc::vec![false; n].into(),
         cmp32: Vec::new().into(),
         div32: Vec::new().into(),
-        low_word_tests: Vec::new(),
+        low_word_tests: Default::default(),
         param_fp_mask: crate::badc_codegen::ir::FpMask::EMPTY,
         param_widths: crate::badc_codegen::ir::ArgWidths::default(),
         agg_descs: alloc::vec::Vec::new(),
@@ -55,23 +58,25 @@ fn fresh(insts: Vec<Inst>, term: Terminator) -> FunctionSsa {
         ret_type_tag: None,
         indirect_result_slot: 0,
         computed_goto_targets: Default::default(),
-        label_data_relocs: Vec::new(),
+        label_data_relocs: Default::default(),
         jump_tables: Default::default(),
-        synthetic_base: 0,
         multi_cell_slots: Vec::new(),
-        array_slots: Vec::new(),
-        vector_objects: Vec::new(),
-        owned_params: Vec::new(),
+        array_slots: Default::default(),
+        vector_objects: Default::default(),
+        owned_params: Default::default(),
+        synthetic_base: 0,
+        unshared: Default::default(),
+        result_param: false,
         over_aligned: Default::default(),
         frame_align: 0,
         realign_region_bytes: 0,
         has_returns_twice_call: false,
-        did_unroll: false,
         did_inline: false,
         frees_rbp: false,
         edges_split: false,
         fenv_access: false,
         ret_low_word: false,
+        short_addresses: false,
         insts: insts.into(),
         blocks: alloc::vec![Block {
             start_pc: 0,
@@ -80,11 +85,11 @@ fn fresh(insts: Vec<Inst>, term: Terminator) -> FunctionSsa {
             terminator: term,
         }]
         .into(),
-        extern_call_refs: Vec::new(),
-        extern_imm_code_refs: Vec::new(),
-        extern_imm_data_refs: Vec::new(),
-        extern_tls_refs: Vec::new(),
-        extra_param_widths: alloc::vec::Vec::new(),
+        extern_call_refs: Default::default(),
+        extern_imm_code_refs: Default::default(),
+        extern_imm_data_refs: Default::default(),
+        extern_tls_refs: Default::default(),
+        extra_param_widths: Default::default(),
     }
 }
 
@@ -603,6 +608,186 @@ fn a_zero_fill_is_a_store_to_overwrite() {
     assert!(first_goes(store(StoreKind::I32), zero(8)));
 }
 
+/// Between two stores to one element of a local array, a read keeps the first
+/// if it may be of that element: one of the array with an unknown subscript,
+/// one through a pointer from memory, or a copy of the element. One of another
+/// array, of the data image, or of what a parameter points to does not.
+#[test]
+fn a_read_of_another_object_keeps_no_store() {
+    let survives = |between: Inst| {
+        let store = |value| Inst::StoreLocal {
+            off: -4,
+            disp: 8,
+            value,
+            kind: StoreKind::I64,
+            volatile: false,
+            nsw: false,
+        };
+        let insts = alloc::vec![
+            Inst::ParamRef {
+                idx: 0,
+                kind: LoadKind::I64
+            },
+            Inst::ParamRef {
+                idx: 1,
+                kind: LoadKind::U8
+            },
+            Inst::LocalAddr(-4),
+            Inst::LocalAddr(-8),
+            Inst::ImmData(64),
+            Inst::Load {
+                addr: 0,
+                disp: 0,
+                kind: LoadKind::I64,
+                volatile: false,
+                align: 0,
+                pc_rel: false,
+            },
+            store(0),
+            between,
+            store(1),
+        ];
+        let mut f = fresh(insts, Terminator::Return(Some(7)));
+        f.multi_cell_slots = alloc::vec![(-4, 4), (-8, 4)];
+        super::drop_overwritten_stores(&mut f, true);
+        matches!(f.insts[6], Inst::StoreLocal { .. })
+    };
+    let element = |base| Inst::LoadIndexed {
+        base,
+        index: 1,
+        index_ext: crate::badc_codegen::ir::IndexExt::None,
+        scale: 8,
+        disp: 0,
+        kind: LoadKind::I64,
+        abs_base: false,
+    };
+    assert!(!survives(element(3)));
+    assert!(!survives(element(4)));
+    assert!(!survives(element(0)));
+    assert!(survives(element(2)));
+    assert!(survives(element(5)));
+    let copy = |src, size| Inst::Mcpy {
+        dst: 0,
+        src,
+        size,
+        align: 8,
+    };
+    assert!(!survives(copy(3, 32)));
+    assert!(!survives(copy(2, 8)));
+    assert!(survives(copy(2, 16)));
+    assert!(survives(copy(5, 8)));
+}
+
+/// A copy reads its source ahead of the bytes it writes: a store to what it
+/// reads stays, also where the copy then writes the same bytes.
+#[test]
+fn a_copy_keeps_the_stores_to_what_it_reads() {
+    let kept = |at: i32, dst: i64, src: i64| {
+        let param = |idx| Inst::ParamRef {
+            idx,
+            kind: LoadKind::I64,
+        };
+        let at_offset = |rhs_imm| Inst::BinopI {
+            op: BinOp::Add,
+            lhs: 0,
+            rhs_imm,
+        };
+        let insts = alloc::vec![
+            param(0),
+            param(1),
+            at_offset(dst),
+            at_offset(src),
+            Inst::Store {
+                addr: 0,
+                disp: at,
+                value: 1,
+                kind: StoreKind::I64,
+                volatile: false,
+                align: 0,
+                pc_rel: false,
+            },
+            Inst::Mcpy {
+                dst: 2,
+                src: 3,
+                size: 16,
+                align: 8,
+            },
+        ];
+        let mut f = fresh(insts, Terminator::Return(None));
+        super::drop_overwritten_stores(&mut f, true);
+        matches!(f.insts[4], Inst::Store { .. })
+    };
+    assert!(!kept(32, 32, 48));
+    assert!(!kept(40, 32, 48));
+    assert!(kept(48, 32, 48));
+    assert!(kept(40, 32, 40));
+    assert!(kept(48, 32, 40));
+    assert!(kept(40, 40, 32));
+}
+
+/// The slots of two 16-byte members of the over-aligned region can be
+/// neighbors, and the bytes of the members are not. A write through the
+/// address of a member is one of its bytes, and a read through a pointer that
+/// may lead to it keeps the store.
+#[test]
+fn a_member_of_the_region_keeps_the_stores_to_another() {
+    let store = |off, disp| Inst::StoreLocal {
+        off,
+        disp,
+        value: 0,
+        kind: StoreKind::I64,
+        volatile: false,
+        nsw: false,
+    };
+    let through = |addr, disp| Inst::Store {
+        addr,
+        disp,
+        value: 0,
+        kind: StoreKind::I64,
+        volatile: false,
+        align: 0,
+        pc_rel: false,
+    };
+    let read = |addr| Inst::Load {
+        addr,
+        disp: 8,
+        kind: LoadKind::I64,
+        volatile: false,
+        align: 0,
+        pc_rel: false,
+    };
+    let kept_beside = |first: Inst, between: Inst, second: Inst| {
+        let param = Inst::ParamRef {
+            idx: 0,
+            kind: LoadKind::I64,
+        };
+        let address = Inst::LocalAddr(-4);
+        let insts = alloc::vec![param, address, read(0), first, between, second];
+        let mut f = fresh(insts, Terminator::Return(Some(4)));
+        f.multi_cell_slots = alloc::vec![(-4, 2), (-3, 2)];
+        let member = |slot, off| crate::badc_codegen::ir::RegionMember {
+            slot,
+            off,
+            align: 16,
+            size: 16,
+        };
+        f.over_aligned = alloc::vec![member(-4, 0), member(-3, 16)].into();
+        super::drop_overwritten_stores(&mut f, true);
+        !matches!(f.insts[3], Inst::Imm(0))
+    };
+    let kept = |first, second| kept_beside(first, Inst::Imm(0), second);
+    assert!(kept(store(-3, 0), store(-4, 8)));
+    assert!(kept(store(-4, 8), store(-3, 0)));
+    assert!(!kept(store(-3, 8), store(-3, 8)));
+    assert!(kept(store(-3, 0), through(1, 8)));
+    assert!(kept(through(1, 8), store(-3, 0)));
+    assert!(!kept(store(-4, 8), through(1, 8)));
+    assert!(!kept(through(1, 8), store(-4, 8)));
+    assert!(kept_beside(store(-4, 8), read(2), through(1, 8)));
+    assert!(kept_beside(store(-4, 8), read(1), through(1, 8)));
+    assert!(!kept_beside(store(-4, 0), read(1), through(1, 0)));
+}
+
 /// A copy of the bytes one store just wrote whole stores that value at
 /// the destination, and its value is the destination address; a copy
 /// wider than the store stays.
@@ -899,6 +1084,7 @@ fn inline_asm_barrier_blocks_forwarding() {
         operands: Vec::new(),
         clobber_regs: 0,
         clobber_fp_regs: 0,
+        late_clobbers: (0, 0),
         clobber_memory: true,
         basic: false,
         volatile: true,
@@ -1314,14 +1500,16 @@ fn store_local_does_not_forward_across_call() {
                     low_word_args: 0,
                     arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                     callee_conv: crate::badc_codegen::target::CallConv::Target,
-                    arg_aggs: Vec::new(),
+                    arg_aggs: Default::default(),
                     ret_agg: None,
                     ret_slot_local: 0,
                     parts: Vec::new(),
                     pack: false,
-                    extra_arg_widths: alloc::vec::Vec::new(),
+                    extra_arg_widths: Default::default(),
                     ret_type_tag: None,
                     must_tail: false,
+                    on_panic: Default::default(),
+                    cells_around: 0,
                 }
                 .into()
             },
@@ -1536,14 +1724,16 @@ fn call_ret_slot_does_not_forward() {
                     low_word_args: 0,
                     arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                     callee_conv: crate::badc_codegen::target::CallConv::Target,
-                    arg_aggs: Vec::new(),
+                    arg_aggs: Default::default(),
                     ret_agg: Some(0),
                     ret_slot_local: -2,
                     parts: Vec::new(),
                     pack: false,
-                    extra_arg_widths: alloc::vec::Vec::new(),
+                    extra_arg_widths: Default::default(),
                     ret_type_tag: None,
                     must_tail: false,
+                    on_panic: Default::default(),
+                    cells_around: 0,
                 }
                 .into()
             },
@@ -1734,6 +1924,7 @@ fn indexed_forward_stops_at_every_possible_write() {
         operands: Vec::new(),
         clobber_regs: 0,
         clobber_fp_regs: 0,
+        late_clobbers: (0, 0),
         clobber_memory: true,
         basic: false,
         volatile: true,
@@ -1771,7 +1962,7 @@ fn indexed_forward_stops_at_every_possible_write() {
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                 fp_return: false,
-                arg_aggs: Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 ..Default::default()
@@ -2071,7 +2262,7 @@ fn live_filler(start: ValueId) -> Vec<Inst> {
 
 #[test]
 fn a_long_store_forward_needs_register_headroom() {
-    for (params, gprs, forward) in [(2u8, 14, true), (2, 4, false), (10, 14, false)] {
+    for (params, gprs, forward) in [(2u8, 9, true), (2, 4, false), (10, 9, false)] {
         let mut insts: Vec<_> = (0..params).map(param).collect();
         insts.push(store_at(1, StoreKind::I64));
         insts.extend(live_filler(insts.len() as ValueId));
@@ -2092,11 +2283,79 @@ fn a_long_store_forward_needs_register_headroom() {
         }
         let ret = insts.len() as ValueId - 1;
         let mut f = fresh(insts, Terminator::Return(Some(ret)));
-        super::run_one_with(&mut f, &[], &super::CallSummaries::empty(), gprs);
+        let banks = BankCapacity {
+            total: [gprs, 32],
+            callee: [0, 8],
+        };
+        super::run_one_with(&mut f, &[], &super::CallSummaries::empty(), Some(banks));
         let Inst::Binop { rhs, .. } = f.insts[reload as usize + 1] else {
             panic!()
         };
         assert_eq!(rhs, if forward { 1 } else { reload });
+    }
+}
+
+/// Past the distance a constant always serves; another value not across a call,
+/// nor where the function would have to save a register for it.
+#[test]
+fn a_far_forward_takes_no_saved_register() {
+    let call = || Inst::Call {
+        target_pc: 0,
+        call: Default::default(),
+    };
+    let double = Inst::ParamRef {
+        idx: 1,
+        kind: LoadKind::F64,
+    };
+    for (value, call, callee, is_kept) in [
+        (Inst::Imm(5), None, 8, true),
+        (param(1), None, 0, true),
+        (param(1), Some(call()), 0, false),
+        (param(1), None, 8, false),
+        (double.clone(), None, 0, true),
+        (double, None, 8, false),
+    ] {
+        let is_fp = matches!(
+            value,
+            Inst::ParamRef {
+                kind: LoadKind::F64,
+                ..
+            }
+        );
+        let (stored, kind) = match is_fp {
+            true => (StoreKind::F64, LoadKind::F64),
+            false => (StoreKind::I64, LoadKind::I64),
+        };
+        let mut insts = alloc::vec![param(0), value];
+        insts.push(Inst::StoreLocal {
+            off: -1,
+            disp: 0,
+            value: 1,
+            kind: stored,
+            volatile: false,
+            nsw: false,
+        });
+        insts.extend(live_filler(3));
+        insts.extend(call);
+        let read = insts.len() as ValueId;
+        insts.push(Inst::LoadLocal {
+            off: -1,
+            disp: 0,
+            kind,
+            volatile: false,
+        });
+        insts.push(store_at(read, stored));
+        let mut f = fresh(insts, Terminator::Return(Some(read - 1)));
+        f.locals = 1;
+        let banks = BankCapacity {
+            total: [9, 9],
+            callee: [callee; 2],
+        };
+        super::run_one_with(&mut f, &[], &super::CallSummaries::empty(), Some(banks));
+        let &Inst::Store { value, .. } = &f.insts[read as usize + 1] else {
+            panic!()
+        };
+        assert_eq!(value == 1, is_kept, "{:?}", f.insts);
     }
 }
 

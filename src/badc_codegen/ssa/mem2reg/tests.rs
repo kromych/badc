@@ -1,5 +1,7 @@
 use super::*;
-use crate::badc_codegen::ir::{Block, FpCastKind, Inst, LoadKind, NO_VALUE, StoreKind, Terminator};
+use crate::badc_codegen::ir::{
+    Block, CallOperands, FpCastKind, Inst, LoadKind, NO_VALUE, StoreKind, Terminator,
+};
 
 fn empty_block(term: Terminator) -> Block {
     Block {
@@ -56,6 +58,33 @@ fn the_held_dominator_tree_follows_the_blocks() {
     assert_eq!(check_held_cfg(&f), Ok(()));
 }
 
+/// The loops and the depths in them are held under that key as well.
+#[test]
+fn the_held_loops_follow_the_blocks() {
+    use crate::badc_codegen::passes::layout::{loop_depths, natural_loops};
+    let mut f = FunctionSsa {
+        blocks: alloc::vec![
+            empty_block(Terminator::Jmp(1)),
+            empty_block(Terminator::Bnz {
+                cond: 0,
+                target: 1,
+                fall_through: 2,
+            }),
+            empty_block(Terminator::Return(None)),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    let first = natural_loops(&f);
+    assert!(alloc::sync::Arc::ptr_eq(&first, &natural_loops(&f)));
+    assert_eq!((first.len(), &first[0].body[..]), (1, &[1][..]));
+    assert_eq!(*loop_depths(&f), [0, 1, 0]);
+    f.blocks[1].terminator = Terminator::Jmp(2);
+    assert!(natural_loops(&f).is_empty());
+    assert_eq!(*loop_depths(&f), [0, 0, 0]);
+    assert_eq!(check_held_cfg(&f), Ok(()));
+}
+
 /// Give every `LocalAddr` a reader, a store through it at the end of
 /// the last block, so its slot escapes.
 fn with_read_addresses(mut insts: Vec<Inst>, mut blocks: Vec<Block>) -> (Vec<Inst>, Vec<Block>) {
@@ -87,10 +116,10 @@ fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         use_counts: Default::default(),
         settled: Default::default(),
         cfg: Default::default(),
-        seh_scopes: Vec::new(),
-        block_seh: Vec::new(),
-        predicted: Vec::new(),
-        funclet_slots: Vec::new(),
+        seh_scopes: Default::default(),
+        block_seh: Default::default(),
+        predicted: Default::default(),
+        funclet_slots: Default::default(),
         name: alloc::string::String::new(),
         ent_pc: 0,
         end_pc: 0,
@@ -102,6 +131,7 @@ fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         is_always_inline: false,
         is_noinline: false,
         is_naked: false,
+        on_frames: Default::default(),
         is_noreturn: false,
         conv: crate::badc_codegen::target::CallConv::Target,
         general_regs_only: false,
@@ -115,11 +145,12 @@ fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         is_internal: false,
         const_params: 0,
         restrict_params: 0,
+        param_objects: Default::default(),
         inst_src: alloc::vec![crate::badc_codegen::ir::InstSrc::default(); insts.len()],
         f32_values: alloc::vec![false; insts.len()].into(),
         cmp32: Vec::new().into(),
         div32: Vec::new().into(),
-        low_word_tests: Vec::new(),
+        low_word_tests: Default::default(),
         param_fp_mask: crate::badc_codegen::ir::FpMask::EMPTY,
         param_widths: crate::badc_codegen::ir::ArgWidths::default(),
         agg_descs: alloc::vec::Vec::new(),
@@ -131,30 +162,32 @@ fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         ret_type_tag: None,
         indirect_result_slot: 0,
         computed_goto_targets: Default::default(),
-        label_data_relocs: Vec::new(),
+        label_data_relocs: Default::default(),
         jump_tables: Default::default(),
-        synthetic_base: 0,
         multi_cell_slots: Vec::new(),
-        array_slots: Vec::new(),
-        vector_objects: Vec::new(),
-        owned_params: Vec::new(),
+        array_slots: Default::default(),
+        vector_objects: Default::default(),
+        owned_params: Default::default(),
+        synthetic_base: 0,
+        unshared: Default::default(),
+        result_param: false,
         over_aligned: Default::default(),
         frame_align: 0,
         realign_region_bytes: 0,
         has_returns_twice_call: false,
-        did_unroll: false,
         did_inline: false,
         frees_rbp: false,
         edges_split: false,
         fenv_access: false,
         ret_low_word: false,
+        short_addresses: false,
         insts: insts.into(),
         blocks: blocks.into(),
-        extern_call_refs: Vec::new(),
-        extern_imm_code_refs: Vec::new(),
-        extern_imm_data_refs: Vec::new(),
-        extern_tls_refs: Vec::new(),
-        extra_param_widths: alloc::vec::Vec::new(),
+        extern_call_refs: Default::default(),
+        extern_imm_code_refs: Default::default(),
+        extern_imm_data_refs: Default::default(),
+        extern_tls_refs: Default::default(),
+        extra_param_widths: Default::default(),
     }
 }
 
@@ -303,6 +336,64 @@ fn volatile_slot_is_not_promotable() {
         !address_free_slots(&f).contains(&-1),
         "volatile-accessed slot -1 must stay memory-resident"
     );
+}
+
+/// A call writes its result over the value stored before it, in the same block
+/// and in a later one, so the load after it reads memory.
+#[test]
+fn a_store_does_not_reach_past_a_call_that_writes_its_slot() {
+    let call = Inst::Call {
+        target_pc: 0,
+        call: CallOperands {
+            ret_agg: Some(0),
+            ret_slot_local: -1,
+            ..Default::default()
+        }
+        .into(),
+    };
+    let insts = alloc::vec![
+        Inst::Imm(5),
+        Inst::StoreLocal {
+            disp: 0,
+            off: -1,
+            value: 0,
+            kind: StoreKind::I64,
+            volatile: false,
+            nsw: false,
+        },
+        call,
+        Inst::LoadLocal {
+            disp: 0,
+            off: -1,
+            kind: LoadKind::I64,
+            volatile: false,
+        },
+    ];
+    let block = |inst_range, terminator| Block {
+        start_pc: 0,
+        term_src: Default::default(),
+        inst_range,
+        terminator,
+    };
+    let result = Terminator::Return(Some(3));
+    let one = alloc::vec![block(0..4, result)];
+    let two = alloc::vec![block(0..2, Terminator::Jmp(1)), block(2..4, result)];
+    for blocks in [one, two] {
+        let mut f = func_with(insts.clone(), blocks);
+        f.locals = 1;
+        run(&mut f);
+        assert!(
+            matches!(f.insts[3], Inst::LoadLocal { off: -1, .. }),
+            "{:?}",
+            f.insts
+        );
+        assert!(
+            matches!(f.insts[1], Inst::StoreLocal { off: -1, .. }),
+            "{:?}",
+            f.insts
+        );
+        assert_eq!(f.blocks.last().unwrap().terminator, result);
+    }
 }
 
 #[test]
@@ -511,6 +602,65 @@ fn a_phi_naming_its_later_predecessor_first_reads_each_object() {
         "{:?}",
         f.insts
     );
+}
+
+/// `x = param; p = &x; q = &p; return **q`: once `q` is a value, `p` is read
+/// at its address, and then `x` is.
+#[test]
+fn an_object_behind_a_promoted_pointer_is_promoted() {
+    let store = |off, value| Inst::StoreLocal {
+        disp: 0,
+        off,
+        value,
+        kind: StoreKind::I64,
+        volatile: false,
+        nsw: false,
+    };
+    let load = |addr| Inst::Load {
+        addr,
+        disp: 0,
+        kind: LoadKind::I64,
+        volatile: false,
+        align: 0,
+        pc_rel: false,
+    };
+    let insts = alloc::vec![
+        Inst::ParamRef {
+            idx: 0,
+            kind: LoadKind::I64
+        },
+        store(-1, 0),
+        Inst::LocalAddr(-1),
+        store(-2, 2),
+        Inst::LocalAddr(-2),
+        store(-3, 4),
+        Inst::LoadLocal {
+            disp: 0,
+            off: -3,
+            kind: LoadKind::I64,
+            volatile: false,
+        },
+        load(6),
+        load(7),
+    ];
+    let blocks = alloc::vec![Block {
+        start_pc: 0,
+        term_src: Default::default(),
+        inst_range: 0..9,
+        terminator: Terminator::Return(Some(8)),
+    }];
+    let mut f = func_with(insts, blocks);
+    f.locals = 3;
+    let mut promoted = run(&mut f);
+    promoted.sort_unstable();
+    assert_eq!(promoted, [-3, -2, -1]);
+    let Terminator::Return(Some(mut r)) = f.blocks[0].terminator else {
+        panic!("{:?}", f.blocks[0].terminator)
+    };
+    while let Inst::Copy { value, .. } = f.insts[r as usize] {
+        r = value;
+    }
+    assert_eq!(r, 0, "{:?}", f.insts);
 }
 
 /// Block 0 branches to blocks 1 and 2; block 1 stores 7 in object -1
@@ -1326,6 +1476,54 @@ fn run_sign_extends_signed_narrow_load() {
     assert!(matches!(f.insts[1], Inst::Imm(0)), "store neutralized");
 }
 
+/// The mark of a store states that the value fits the type of the store. A
+/// slot that is read through a narrower type extends less of it, which the
+/// value need not fit.
+#[test]
+fn a_marked_store_marks_an_extension_of_its_own_width() {
+    let marked_as = |kind| {
+        let insts = alloc::vec![
+            Inst::ParamRef {
+                idx: 0,
+                kind: LoadKind::I32,
+            },
+            Inst::StoreLocal {
+                disp: 0,
+                off: -1,
+                value: 0,
+                kind: StoreKind::I32,
+                volatile: false,
+                nsw: true,
+            },
+            Inst::LoadLocal {
+                disp: 0,
+                off: -1,
+                kind,
+                volatile: false,
+            },
+        ];
+        let blocks = alloc::vec![Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range: 0..3,
+            terminator: Terminator::Return(Some(2)),
+        }];
+        let mut f = func_with(insts, blocks);
+        run(&mut f);
+        match f.insts[1] {
+            Inst::Extend {
+                value: 0,
+                kind: k,
+                nsw,
+            } if k == kind => nsw,
+            ref other => panic!("{other:?}"),
+        }
+    };
+    assert!(marked_as(LoadKind::I32));
+    assert!(!marked_as(LoadKind::I16));
+    assert!(!marked_as(LoadKind::I8));
+}
+
 #[test]
 fn run_masks_unsigned_narrow_load() {
     // An unsigned char (U8) slot promotes: the load becomes a mask
@@ -1761,12 +1959,12 @@ fn insert_phis_remaps_extern_reloc_value_ids() {
     ];
     let mut f = func_with(insts, blocks);
     // Extern data reloc on the ImmData at id 6 (parser symbol 42).
-    f.extern_imm_data_refs = alloc::vec![(6, 42)];
+    f.extern_imm_data_refs = alloc::vec![(6, 42)].into();
     // The other three tables move the same way. An entry past the
     // tape names nothing and is dropped.
-    f.extern_call_refs = alloc::vec![(6, 43), (9, 40)];
-    f.extern_imm_code_refs = alloc::vec![(6, 44)];
-    f.extern_tls_refs = alloc::vec![(6, 45)];
+    f.extern_call_refs = alloc::vec![(6, 43), (9, 40)].into();
+    f.extern_imm_code_refs = alloc::vec![(6, 44)].into();
+    f.extern_tls_refs = alloc::vec![(6, 45)].into();
     let promotable = BTreeSet::from([-1i64]);
     let idom = dominators(&f);
     let df = dominance_frontiers(&f, &idom);
@@ -2025,7 +2223,7 @@ fn a_parameter_cell_or_a_filled_local_read_on_an_unstored_path_stays_in_memory()
             low_word_args: 0,
             arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
             fp_return: false,
-            arg_aggs: Vec::new(),
+            arg_aggs: Default::default(),
             ret_agg: None,
             ret_slot_local: -1,
             ..Default::default()
@@ -2094,6 +2292,51 @@ fn a_load_no_store_reaches_becomes_undefined_and_zero_where_read() {
     ));
     zero_read_undefs(&mut f);
     assert!(matches!(f.insts[0], Inst::Imm(0)));
+}
+
+/// A stored vector with one lane written has a value in the other. An insert
+/// that writes the other lane replaces the undefined vector below only where
+/// something reads that insert.
+#[test]
+fn an_undefined_vector_below_an_unread_insert_is_zero() {
+    let below_stored = |stored: ValueId| {
+        let insert = |vec, off| Inst::VecInsert {
+            vec,
+            value: 0,
+            off,
+            kind: StoreKind::I64,
+            bytes: 16,
+        };
+        let insts = alloc::vec![
+            Inst::ParamRef {
+                idx: 0,
+                kind: LoadKind::I64,
+            },
+            Inst::Undef,
+            insert(1, 0),
+            insert(2, 8),
+            Inst::Store {
+                addr: 0,
+                disp: 0,
+                value: stored,
+                kind: StoreKind::V128,
+                volatile: false,
+                align: 0,
+                pc_rel: false,
+            },
+        ];
+        let blocks = alloc::vec![Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range: 0..5,
+            terminator: Terminator::Return(None),
+        }];
+        let mut f = func_with(insts, blocks);
+        zero_read_undefs(&mut f);
+        f.insts[1].clone()
+    };
+    assert!(matches!(below_stored(2), Inst::Imm(0)));
+    assert!(matches!(below_stored(3), Inst::Undef));
 }
 
 #[test]

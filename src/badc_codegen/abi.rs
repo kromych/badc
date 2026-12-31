@@ -139,11 +139,14 @@ pub struct CallPlan {
     /// matches `arg_count`.
     pub placements: alloc::vec::Vec<ArgPlacement>,
     /// Total bytes the caller must subtract from SP before
-    /// writing stack args, rounded up to a 16-byte multiple to
-    /// keep SP 16-aligned at the call. Includes `shadow_space`
+    /// writing stack args, rounded up to a multiple of `sp_align`
+    /// to keep SP aligned at the call. Includes `shadow_space`
     /// (Win64 reserves 32 bytes for the callee to spill its
     /// register args; AAPCS64 / SysV reserve 0).
     pub scratch_bytes: u32,
+    /// The alignment of SP at the call: 16, or more where a stack argument
+    /// needs it ([`Abi::stack_arg_align`]).
+    pub sp_align: u32,
     /// AAPCS64 NGRN and NSRN after the arguments, and their unrounded stack bytes.
     pub next_gpr: usize,
     pub next_fpr: usize,
@@ -286,9 +289,25 @@ pub struct ArgAgg {
     pub align: u32,
     /// `abi_classify::arg_align`; `align` still bounds the transfer width.
     pub arg_align: u32,
-    /// A narrow vector on AArch64, passed as a 32-bit integer
-    /// ([`abi_classify::is_narrow_vector`]).
-    pub int32: bool,
+    /// Alignment and bytes of its stack slot as a named argument, where the
+    /// platform's compilers depart from AAPCS64 6.8.2 ([`named_slot`]).
+    pub named_slot: Option<(u32, u32)>,
+}
+
+/// The slot of a named argument of type `desc` that no vector register
+/// takes. clang for Apple targets packs a homogeneous aggregate as its
+/// elements and a narrow vector as the 32-bit integer it crosses as; cl for
+/// Windows starts a homogeneous aggregate at any multiple of 8.
+fn named_slot(desc: &crate::badc_codegen::ir::AggDesc, abi: Abi) -> Option<(u32, u32)> {
+    if abi.packed_stack_args {
+        if abi_classify::is_narrow_vector(desc) {
+            return Some((4, 4));
+        }
+        return desc.homogeneous.map(|h| (h.width(), desc.size));
+    }
+    let composite = desc.kind == crate::badc_codegen::ir::AggKind::Composite;
+    (abi.win_arm64_variadic() && composite && desc.homogeneous.is_some())
+        .then(|| (8, desc.size.next_multiple_of(8)))
 }
 
 impl ArgAgg {
@@ -300,7 +319,7 @@ impl ArgAgg {
             size: 8,
             align: 8,
             arg_align: 8,
-            int32: false,
+            named_slot: None,
         }
     }
 
@@ -311,19 +330,20 @@ impl ArgAgg {
             size: desc.size,
             align: desc.align,
             arg_align: abi_classify::arg_align(desc.align, desc.member_align, abi),
-            int32: abi.arch == Arch::Aarch64 && abi_classify::is_narrow_vector(desc),
+            named_slot: named_slot(desc, abi),
         }
     }
 }
 
-/// Byte offset of an aggregate's outgoing-stack slot. Both ABIs place a
-/// memory argument at an address respecting the argument's own
-/// alignment (System V AMD64 psABI 3.2.3, AAPCS64 6.4.2 C.6 / C.12),
-/// which for a 16-byte vector or a `long double` member is wider than
-/// the 8-byte stride. The stack pointer is 16-aligned at the call, so
-/// 16 is the widest alignment the slot can be given.
-fn agg_stack_off(stack_used: u32, align: u32) -> u32 {
-    stack_used.next_multiple_of(align.clamp(8, 16).next_power_of_two())
+impl crate::badc_codegen::ir::CallOperands {
+    /// The placement of the arguments under `abi`, the callee's convention, with
+    /// `aggs` the aggregates among them.
+    pub(crate) fn plan(&self, aggs: &[Option<ArgAgg>], abi: Abi) -> CallPlan {
+        let n = self.args.len();
+        let named = named_args(abi, self.callee_variadic, self.fixed_args.min(n), n);
+        let (mask, widths) = (&self.fp_arg_mask, self.arg_widths);
+        plan_call_args_aggs(n, named, mask, abi, aggs, false, widths)
+    }
 }
 
 /// C.10: the next general register, rounded up to even for a 16-aligned `agg`.
@@ -369,6 +389,18 @@ pub(crate) fn plan_call_args_aggs(
         let off = stack_used.next_multiple_of(bytes);
         *stack_used = off + bytes;
         off
+    };
+    let mut sp_align = 16;
+    let mut agg_slot = |stack_used: &mut u32, agg: &ArgAgg| {
+        let align = abi.stack_arg_align(agg.arg_align);
+        sp_align = sp_align.max(align);
+        let off = stack_used.next_multiple_of(align);
+        *stack_used = off + agg.size.next_multiple_of(8);
+        ArgPlacement::StructStack {
+            off,
+            size: agg.size,
+            align: agg.align,
+        }
     };
     let mut pred_idx = 0u8;
     for i in 0..arg_count {
@@ -418,13 +450,7 @@ pub(crate) fn plan_call_args_aggs(
             }
             let aligned = (agg.size + 7) & !7;
             if i >= fixed_args && abi.variadic_on_stack {
-                let off = agg_stack_off(stack_used, agg.arg_align);
-                stack_used = off + aligned;
-                placements.push(ArgPlacement::StructStack {
-                    off,
-                    size: agg.size,
-                    align: agg.align,
-                });
+                placements.push(agg_slot(&mut stack_used, agg));
                 continue;
             }
             // Win64 (Microsoft x64) places arguments positionally: each
@@ -450,13 +476,7 @@ pub(crate) fn plan_call_args_aggs(
                         align: agg.align,
                     }
                 } else {
-                    let off = agg_stack_off(stack_used, agg.arg_align);
-                    stack_used = off + aligned;
-                    ArgPlacement::StructStack {
-                        off,
-                        size: agg.size,
-                        align: agg.align,
-                    }
+                    agg_slot(&mut stack_used, agg)
                 };
                 placements.push(placement);
                 continue;
@@ -512,13 +532,7 @@ pub(crate) fn plan_call_args_aggs(
                             align: agg.align,
                         }
                     } else {
-                        let off = agg_stack_off(stack_used, agg.arg_align);
-                        stack_used = off + aligned;
-                        ArgPlacement::StructStack {
-                            off,
-                            size: agg.size,
-                            align: agg.align,
-                        }
+                        agg_slot(&mut stack_used, agg)
                     }
                 };
                 placements.push(placement);
@@ -593,30 +607,18 @@ pub(crate) fn plan_call_args_aggs(
                                 int_idx = int_max;
                             }
                         }
-                        // Apple packs a named argument at its own size and
-                        // alignment, a narrow vector as the 32-bit integer
-                        // it crosses as.
-                        let packed = match (need_int, agg.int32) {
-                            (_, true) => Some((4, 4)),
-                            (0, false) => Some((agg.arg_align.max(1), agg.size)),
-                            _ => None,
-                        };
-                        let off = if let Some((align, bytes)) = packed
-                            && abi.packed_stack_args
+                        if let Some((align, bytes)) = agg.named_slot
                             && i < fixed_args
                         {
                             let off = stack_used.next_multiple_of(align);
                             stack_used = off + bytes;
-                            off
+                            ArgPlacement::StructStack {
+                                off,
+                                size: agg.size,
+                                align: agg.align,
+                            }
                         } else {
-                            let off = agg_stack_off(stack_used, agg.arg_align);
-                            stack_used = off + aligned;
-                            off
-                        };
-                        ArgPlacement::StructStack {
-                            off,
-                            size: agg.size,
-                            align: agg.align,
+                            agg_slot(&mut stack_used, agg)
                         }
                     }
                 }
@@ -632,27 +634,10 @@ pub(crate) fn plan_call_args_aggs(
                         ArgPlacement::Stack(off)
                     }
                 }
-                AggClass::ByStack => {
-                    let off = agg_stack_off(stack_used, agg.arg_align);
-                    stack_used = off + aligned;
-                    ArgPlacement::StructStack {
-                        off,
-                        size: agg.size,
-                        align: agg.align,
-                    }
-                }
+                // `ReturnIndirect` is no classification of an argument;
+                // treat it as by-stack defensively.
+                AggClass::ByStack | AggClass::ReturnIndirect => agg_slot(&mut stack_used, agg),
                 AggClass::Scalable { .. } => unreachable!("placed above"),
-                AggClass::ReturnIndirect => {
-                    // Not an argument classification; treat as
-                    // by-stack defensively.
-                    let off = agg_stack_off(stack_used, agg.arg_align);
-                    stack_used = off + aligned;
-                    ArgPlacement::StructStack {
-                        off,
-                        size: agg.size,
-                        align: agg.align,
-                    }
-                }
             };
             placements.push(placement);
             continue;
@@ -711,7 +696,7 @@ pub(crate) fn plan_call_args_aggs(
     // into). Add it to the reservation so the
     // `[sp + offset]` writes from `Stack(offset)` land past it.
     let raw = stack_used + abi.shadow_space;
-    let scratch_bytes = (raw + 15) & !15;
+    let scratch_bytes = raw.next_multiple_of(sp_align);
     // Per `Stack(offset)` semantics, the caller writes each arg
     // at `[sp + shadow_space + offset]`. Rebase the offsets so
     // the emitter can use them directly without re-adding
@@ -730,6 +715,7 @@ pub(crate) fn plan_call_args_aggs(
         fp_mirrors: alloc::vec::Vec::new(),
         placements,
         scratch_bytes,
+        sp_align,
         next_gpr: int_idx,
         next_fpr: fp_idx,
         stack_bytes: stack_used,
@@ -997,6 +983,19 @@ impl Abi {
         matches!(self.arch, Arch::Aarch64) && self.variadic_int_only
     }
 
+    /// The alignment of the stack slot of an argument whose type has the
+    /// alignment `align`. System V AMD64 (3.2.3) takes the type's own, which SP
+    /// at the call then has as well. AAPCS64 takes 8 or 16 (6.8.2, stages B.6
+    /// and C.4), and Microsoft x64 passes a more aligned type by reference.
+    pub(crate) fn stack_arg_align(self, align: u32) -> u32 {
+        let most = if self.sysv_host_variadic() {
+            u32::MAX
+        } else {
+            16
+        };
+        align.max(8).next_power_of_two().min(most)
+    }
+
     /// True when the thread's stack bounds are the TEB's `NT_TIB`
     /// `StackBase` and `StackLimit`, which stack probes and unwinding check
     /// the stack pointer against: the Windows targets, the ones with a
@@ -1030,8 +1029,8 @@ impl Target {
     /// relocation shapes or type widths changes.
     pub fn abi_row(self, conv: CallConv) -> Target {
         match (self, conv) {
-            (Target::LinuxX64 | Target::WindowsX64, CallConv::Ms) => Target::WindowsX64,
-            (Target::LinuxX64 | Target::WindowsX64, CallConv::SysV) => Target::LinuxX64,
+            (Target::ElfX64(_) | Target::PeX64(_), CallConv::Ms) => Target::WindowsX64,
+            (Target::ElfX64(_) | Target::PeX64(_), CallConv::SysV) => Target::LinuxX64,
             _ => self,
         }
     }
@@ -1039,6 +1038,19 @@ impl Target {
     /// [`Self::abi`] for a function or call site following `conv`.
     pub fn abi_for(self, conv: CallConv) -> Abi {
         self.abi_row(conv).abi()
+    }
+
+    /// The most alignment that every caller of a function with the convention
+    /// `conv` gives the copy of an argument passed by reference. AAPCS64 asks
+    /// for 16 (6.8.2, stage B.6), which is what gcc gives. For an `ms_abi`
+    /// function gcc stops at 32. The compilers of the other platforms align
+    /// the copy to its type.
+    pub fn by_reference_align(self, conv: CallConv) -> i64 {
+        match (self, conv) {
+            (Target::ElfAarch64(_), _) => 16,
+            (Target::ElfX64(_), CallConv::Ms) => 32,
+            _ => i64::MAX,
+        }
     }
 
     /// ABI description for this target. Used by both the
@@ -1084,7 +1096,7 @@ impl Target {
                 sibling_calls: true,
                 fixed_regs: FixedRegs::NONE,
             },
-            Target::LinuxAarch64 => Abi {
+            Target::ElfAarch64(_) => Abi {
                 arch: Arch::Aarch64,
                 int_arg_regs: AARCH64_INT_ARGS,
                 shadow_space: 0,
@@ -1104,7 +1116,7 @@ impl Target {
                 sibling_calls: true,
                 fixed_regs: FixedRegs::NONE,
             },
-            Target::LinuxX64 => Abi {
+            Target::ElfX64(_) => Abi {
                 arch: Arch::X86_64,
                 int_arg_regs: SYSV_INT_ARGS,
                 shadow_space: 0,
@@ -1124,7 +1136,7 @@ impl Target {
                 sibling_calls: true,
                 fixed_regs: FixedRegs::NONE,
             },
-            Target::WindowsX64 => Abi {
+            Target::PeX64(_) => Abi {
                 arch: Arch::X86_64,
                 int_arg_regs: WIN64_INT_ARGS,
                 shadow_space: 32,
@@ -1144,7 +1156,7 @@ impl Target {
                 sibling_calls: true,
                 fixed_regs: FixedRegs::NONE,
             },
-            Target::WindowsAarch64 => Abi {
+            Target::PeAarch64(_) => Abi {
                 arch: Arch::Aarch64,
                 int_arg_regs: AARCH64_INT_ARGS,
                 shadow_space: 0,
@@ -1195,10 +1207,10 @@ impl Target {
     /// macOS) -- 8 bytes; LLP64 (Windows) and ILP32 (Wasm32) -- 4 bytes.
     pub fn long_width_bytes(self) -> usize {
         match self {
-            Target::WindowsX64 | Target::WindowsAarch64 | Target::Wasm32 | Target::Wasm32Wasi => 4,
+            Target::PeX64(_) | Target::PeAarch64(_) | Target::Wasm32 | Target::Wasm32Wasi => 4,
             Target::MacOSAarch64
-            | Target::LinuxAarch64
-            | Target::LinuxX64
+            | Target::ElfAarch64(_)
+            | Target::ElfX64(_)
             | Target::Wasm64
             | Target::Wasm64Wasi => 8,
         }

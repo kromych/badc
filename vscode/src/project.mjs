@@ -1,9 +1,11 @@
 // The files a request sends: the active file, its siblings or the
 // workspace's sources, and the files they include, each under a project
-// path, with unsaved editor text in place of the file's.
+// path, with unsaved editor text in place of the file's. A project has one
+// Rust crate, from which only files that its root reaches are sent.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { LANGUAGES, isProjectPath, languageIdForPath } from "./languages.mjs";
+import { commonDirectory, crateBeside, crateFiles, crateRoot } from "./rustCrate.mjs";
 
 const IGNORED_DIRS = new Set(["node_modules", "target", "dist", "build", "out", "__pycache__"]);
 
@@ -52,6 +54,16 @@ function listSources(dir, recurse, out) {
   }
 }
 
+// The text at `abs`, an unsaved buffer's before the file's; null for none.
+function readText(abs, dirty) {
+  if (dirty.has(abs)) return dirty.get(abs);
+  try {
+    return statSync(abs).isFile() ? readFileSync(abs, "utf8") : null;
+  } catch {
+    return null;
+  }
+}
+
 class Project {
   constructor(baseDir, { maxFiles, maxBytes, dirty }) {
     this.baseDir = baseDir;
@@ -65,21 +77,12 @@ class Project {
     this.dirty = dirty;
   }
 
-  read(abs) {
-    if (this.dirty.has(abs)) return this.dirty.get(abs);
-    try {
-      return statSync(abs).isFile() ? readFileSync(abs, "utf8") : null;
-    } catch {
-      return null;
-    }
-  }
-
   // Add the file at `abs` as `vpath`; false if it cannot be read or is not
   // a source, and recorded in `skipped` if it does not fit the caps.
   add(abs, vpath) {
     if (this.fsToVirtual.has(abs)) return true;
     if (!vpath || this.virtualToFs.has(vpath)) return false;
-    const text = this.read(abs);
+    const text = readText(abs, this.dirty);
     if (text === null) return false;
     if (path.extname(abs).toLowerCase() === ".mod" && !isModula2Text(text)) return false;
     const size = Buffer.byteLength(text, "utf8");
@@ -104,7 +107,7 @@ class Project {
       const cur = queue.shift();
       if (seen.has(cur)) continue;
       seen.add(cur);
-      const text = this.read(cur);
+      const text = readText(cur, this.dirty);
       if (text === null) continue;
       const lang = languageIdForPath(cur);
       for (const { re, quotedOnly, langs } of REFERENCES) {
@@ -141,6 +144,8 @@ class Project {
 // The project of a request. `activeFilePath` is null for an unsaved buffer
 // in `languageId`; `scope` is "directory", "singleFile" or "workspace";
 // `explicitFiles` replace the scope's; `dirtyBuffers` maps a path to text.
+// The active file of a request in Rust is the root of its crate, as a module
+// does not compile alone; `crateRoot` is the path of the root.
 export function collectProject({
   activeFilePath = null,
   activeContent = null,
@@ -168,19 +173,25 @@ export function collectProject({
   }
   if (activeContent !== null && activeContent !== undefined) dirty.set(activeAbs, activeContent);
 
-  const baseDir = scope === "workspace" && workspaceRoot ? path.resolve(workspaceRoot) : path.dirname(activeAbs);
-  const project = new Project(baseDir, { maxFiles, maxBytes, dirty });
-  const candidates = [activeAbs];
+  const read = (abs) => readText(abs, dirty);
+  const isRust = (abs) => languageIdForPath(abs) === "rust";
+  const lead = isRust(activeAbs) ? crateRoot(activeAbs, read) : activeAbs;
+  const scopeDir = scope === "workspace" && workspaceRoot ? path.resolve(workspaceRoot) : path.dirname(lead);
+  const sources = [lead];
   if (explicitFiles?.length) {
-    candidates.push(...explicitFiles.map((f) => path.resolve(baseDir, f)));
+    sources.push(...explicitFiles.map((f) => path.resolve(scopeDir, f)));
   } else if (scope !== "singleFile") {
-    listSources(baseDir, scope === "workspace", candidates);
+    listSources(scopeDir, scope === "workspace", sources);
     for (const abs of dirty.keys()) {
-      const inside = scope === "workspace" ? projectPath(baseDir, abs) : path.dirname(abs) === baseDir;
-      if (inside && isProjectPath(abs)) candidates.push(abs);
+      const inside = scope === "workspace" ? projectPath(scopeDir, abs) : path.dirname(abs) === scopeDir;
+      if (inside && isProjectPath(abs)) sources.push(abs);
     }
   }
-  for (const abs of candidates) {
+  const root = isRust(lead) ? lead : crateBeside(sources.filter(isRust));
+  const crate = root ? crateFiles(root, read) : [];
+  const baseDir = commonDirectory(scopeDir, crate);
+  const project = new Project(baseDir, { maxFiles, maxBytes, dirty });
+  for (const abs of [lead, ...crate, ...sources.filter((f) => !isRust(f))]) {
     project.add(abs, projectPath(baseDir, abs) || path.basename(abs).replace(/[^A-Za-z0-9._+\- ]/g, "_"));
   }
   const dirs = includePaths.filter((p) => typeof p === "string" && p.trim()).map((p) => path.resolve(p));
@@ -188,7 +199,8 @@ export function collectProject({
 
   return {
     baseDir,
-    activeFile: project.fsToVirtual.get(activeAbs) || project.files[0]?.name || null,
+    activeFile: project.fsToVirtual.get(lead) || project.files[0]?.name || null,
+    crateRoot: root,
     files: project.files,
     virtualToFs: project.virtualToFs,
     fsToVirtual: project.fsToVirtual,

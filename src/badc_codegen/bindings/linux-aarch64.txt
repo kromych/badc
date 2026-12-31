@@ -98,6 +98,9 @@ __ppoll_chk __ppoll_chk
 __pread64_chk __pread64_chk
 __pread_chk __pread_chk
 __printf_chk __printf_chk
+__pthread_register_cancel __pthread_register_cancel
+__pthread_unregister_cancel __pthread_unregister_cancel
+__pthread_unwind_next __pthread_unwind_next
 __ptsname_r_chk __ptsname_r_chk
 __read_chk __read_chk
 __readlink_chk __readlink_chk
@@ -107,6 +110,7 @@ __recv_chk __recv_chk
 __recvfrom_chk __recvfrom_chk
 __register_atfork __register_atfork
 __sigsetjmp __sigsetjmp
+__sigsetjmp_cancel __sigsetjmp
 __snprintf_chk __snprintf_chk
 __sprintf_chk __sprintf_chk
 __stpcpy_chk __stpcpy_chk

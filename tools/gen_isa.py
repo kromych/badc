@@ -64,13 +64,20 @@ OPERAND_FIX = {
 # they are operandless members of the 0F 01 group, like the SVM ones beside
 # them, and so is `wrpkru`, whose read form `rdpkru` the database carries.
 # The database gives `rsm` to 16- and 32-bit mode only; the SDM lists it valid
-# in 64-bit mode.
+# in 64-bit mode. It names no mode for the instructions of Key Locker that take
+# their vectors in fixed registers.
 EXTRA = (
     ('encls', '0F 01 CF'),
     ('enclu', '0F 01 D7'),
     ('enclv', '0F 01 C0'),
     ('wrpkru', '0F 01 EF'),
     ('rsm', '0F AA'),
+    ('encodekey128 r32, r32', '[RM] F3 0F 38 FA /r'),
+    ('encodekey256 r32, r32', '[RM] F3 0F 38 FB /r'),
+    ('aesencwide128kl mem', 'F3 0F 38 D8 /0'),
+    ('aesdecwide128kl mem', 'F3 0F 38 D8 /1'),
+    ('aesencwide256kl mem', 'F3 0F 38 D8 /2'),
+    ('aesdecwide256kl mem', 'F3 0F 38 D8 /3'),
 )
 # Rows of 16- and 32-bit mode absent from the database: `aad` / `aam` without
 # an operand take base 10, and `salc` is the undocumented D6.
@@ -90,7 +97,7 @@ ACCESS = re.compile(r'^[a-zA-Z]:')
 # Rows whose operand size is 64-bit by opcode in long mode, so REX.W is not
 # part of the encoding: the stack / near-branch group, whose operand size
 # outside long mode is the mode's own.
-DEFAULT64 = {'push', 'pop', 'call', 'jmp', 'leave', 'ret', 'retf', 'enter',
+DEFAULT64 = {'push', 'pop', 'call', 'jmp', 'leave', 'ret', 'enter',
              'pushf', 'popf', 'pushfq', 'popfq', 'int3'}
 # Rows whose register is 64-bit in long mode and 32-bit outside it whatever
 # the operand-size attribute (SDM), so neither REX.W nor `66` selects it.
@@ -450,6 +457,11 @@ def simd_pattern(raw, lx, wy):
 ROW_ERRORS = []
 
 
+def check_rows():
+    if ROW_ERRORS:
+        sys.exit('database rows the generator cannot place:\n  ' + '\n  '.join(ROW_ERRORS))
+
+
 def simd_forms(d):
     forms = []
     for g in d['instructions']:
@@ -458,8 +470,7 @@ def simd_forms(d):
             if enc and (g['category'] in SIMD_CATS
                         or g['category'] in CATS and enc.partition(':')[2].split()[0].startswith('VEX.')):
                 forms += simd_row(it['inst'], enc)
-    if ROW_ERRORS:
-        sys.exit('database rows the generator cannot place:\n  ' + '\n  '.join(ROW_ERRORS))
+    check_rows()
     forms += simd_length_aliases(forms)
     # `movd` / `vmovd` with a 64-bit general register is `movq` / `vmovq`.
     forms += [dict(f, mnem=f['mnem'][:-1] + 'd') for f in forms
@@ -589,7 +600,7 @@ def emit_simd(forms, out):
     start.append(at)
     lines.append('/// Every mnemonic of [`FORMS`], in its order.')
     lines.append('#[derive(Debug, Clone, Copy, PartialEq, Eq)]')
-    lines.append('pub(crate) enum SMnem {')
+    lines.append('pub enum SMnem {')
     lines += [f'    {n[0].upper() + n[1:]},' for n in names]
     lines += ['}', '']
     lines.append('/// [`SMnem`]\'s variants, in order.')
@@ -619,14 +630,26 @@ def emit_simd(forms, out):
 EVEX_CATS = ('AVX512 SIMD', 'AVX512 SIMD CRYPTO_HASH', 'AVX512 MASK')
 EVEX_MAP = {'0F': 1, '0F38': 2, '0F3A': 3, 'MAP5': 5, 'MAP6': 6}
 # `vandnps` is `NP 0F 55` and `vmovntps` `NP 0F 2B`; the database gives both
-# the `66` prefix, and the first no map. A row with no W field (`vpabsb`,
-# `vpminub`) ignores W. A row tagged `rm` with three register operands
-# (`vgetmantss`, `vpshufbitqmb`) reads its middle one from EVEX.vvvv.
+# the `66` prefix, and the first no map. It tags four rows of two operands
+# `rvm`. A row with no W field (`vpabsb`, `vpminub`) ignores W. A row tagged
+# `rm` with three register operands (`vgetmantss`, `vpshufbitqmb`) reads its
+# middle one from EVEX.vvvv.
 EVEX_FIXES = {'vandnps': ('EVEX.xyz.66.W0', 'EVEX.xyz.0F.W0'),
-              'vmovntps': ('EVEX.xyz.66.0F.W0', 'EVEX.xyz.0F.W0')}
+              'vmovntps': ('EVEX.xyz.66.0F.W0', 'EVEX.xyz.0F.W0'),
+              'vmovshdup': ('rvm:', 'rm :'), 'vmovsldup': ('rvm:', 'rm :'),
+              'vpcompressb': ('rvm:', 'mr :'), 'vpcompressw': ('rvm:', 'mr :')}
+# What the SDM lets a row take beside its operands, where the database has
+# another thing or nothing: the opmask of a scalar store, and `{sae}`. An
+# exact conversion has no rounding mode.
+EVEX_DECORATIONS = {'vcvtps2pd': ('{er}', '{sae}'), 'vcvtudq2pd': ('{er}', ''),
+                    'vmovsd': ('W:m64,', 'W:m64 {k},'), 'vmovss': ('W:m32,', 'W:m32 {k},'),
+                    'vmovsh': ('W:m16,', 'W:m16 {k},'),
+                    **{f'vreduce{t}': ('imm8', 'imm8 {sae}') for t in ('pd', 'ps', 'sd', 'ss')}}
 # Rows the database lets take an opmask they have none of; the qword
 # `vpconflictq`, whose broadcast element it gives as a dword; the GF2^8
-# affine transforms, whose `m64bcst` it leaves out.
+# affine transforms, whose `m64bcst` it leaves out. A 32-bit integer is a
+# `double` exactly, so these have a rounding mode for 64-bit ones alone.
+EVEX_EXACT_32 = ('vcvtsi2sd', 'vcvtusi2sd')
 EVEX_UNMASKED = ('vmovw', 'vpinsrb', 'vpinsrd', 'vpinsrq', 'vpinsrw')
 EVEX_BCAST = {'vpconflictq': 8, 'vgf2p8affineqb': 8, 'vgf2p8affineinvqb': 8}
 
@@ -640,6 +663,7 @@ def evex_forms(d):
             enc = it.get('any') or it.get('x64')
             if enc and enc.partition(':')[2].split()[0].startswith('EVEX.'):
                 forms += evex_row(it['inst'], enc, it.get('tt', ''))
+    check_rows()
     forms.sort(key=lambda f: f['mnem'])
     return forms
 
@@ -648,6 +672,9 @@ def evex_row(sig, enc, tt):
     mnem, ops = sig_ops(sig)
     if mnem in EVEX_FIXES:
         enc = enc.replace(*EVEX_FIXES[mnem])
+    if mnem in EVEX_DECORATIONS:
+        sig = sig.replace(*EVEX_DECORATIONS[mnem])
+        ops = sig_ops(sig)[1]
     tag, _, enc = enc.partition(':')
     roles = SIMD_TAGS.get(tag.strip())
     if roles is None or roles[3] is not None:
@@ -718,6 +745,8 @@ def evex_row(sig, enc, tt):
                 reg = f'EXT | {ext}' if ext else 'EXT'
             if mnem in EVEX_UNMASKED:
                 masking = 0
+            if mnem in EVEX_EXACT_32 and w == 4:
+                rc = 0
             bcast = EVEX_BCAST.get(mnem, bcast)
             mems = [int(m) for p in pats for m in re.findall(r'(?:VM|RM|KM)\(\d+, (\d+)\)|M\((\d+)\)', p) for m in m if m]
             n = mems[0] if mems else 1

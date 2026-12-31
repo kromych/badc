@@ -53,11 +53,6 @@ Disassembly of section .text:
                	movl	$0x24, %eax
                	addq	$0x18, %rsp
                	retq
-               	cmpq	$-0x1, %rax
-               	jbe	<addr>
-               	movl	$0x28, %eax
-               	addq	$0x18, %rsp
-               	retq
                	rorxq	$0x7, %rax, %rcx
                	movabsq	$-0x21fdb97530eca865, %r11 # imm = 0xDE02468ACF13579B
                	cmpq	%r11, %rcx

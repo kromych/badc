@@ -14,6 +14,9 @@ use super::super::runtime::ensure_str_copy;
 use super::super::{load_store_for_scalar, load_store_for_scalar_on};
 use super::{FuncIrGen, LocalRep};
 
+/// The largest object, in bytes, that `ALLOCATE` fills with zeros itself.
+const SMALL_OBJECT: i64 = 64;
+
 impl<'a, 'm> FuncIrGen<'a, 'm> {
     pub(crate) fn is_expr_allocatable(&self, expr: &HirExpr) -> bool {
         match &expr.kind {
@@ -943,7 +946,14 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             } else {
                 let sz = self.m.hir.types.base_size_of(obj.target.ty.base).max(8) as i64;
                 let sz_v = self.b.imm(sz);
-                let mem = self.emit_calloc(sz_v);
+                // The stores to a small object take the place of most of the
+                // zeros, which `calloc` would write.
+                let is_small = sz <= SMALL_OBJECT;
+                let mem = if is_small {
+                    self.emit_malloc(sz_v)
+                } else {
+                    self.emit_calloc(sz_v)
+                };
                 let fail_bb = self.b.new_block();
                 let ok_bb = self.b.new_block();
                 let done_bb = self.b.new_block();
@@ -955,6 +965,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 }
                 self.b.jmp(done_bb);
                 self.b.switch_to(ok_bb);
+                if is_small {
+                    self.b.mzero(mem, sz, 8);
+                }
                 self.b.store(lhs_ptr, mem, StoreKind::I64);
                 if copy_from_source && let Some((ref trv, ref tty)) = tmpl_eval {
                     let coerced = self.coerce_rval_base(trv.clone(), tty.base, obj.target.ty.base);

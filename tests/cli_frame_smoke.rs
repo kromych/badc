@@ -242,7 +242,10 @@ fn clear_call_used_registers_keeps_results_and_reserved_registers() {
             );
             assert_eq!(cleared(&flags, void), volatile, "{target} {o}");
             assert_eq!(cleared(&flags, fp), volatile, "{target} {o}");
-            assert_eq!(cleared(&flags, big), volatile & !1, "{target} {o}");
+            // rax holds the address of a result in memory (System V ABI 3.2.3), and no
+            // register does for AAPCS64 6.9.
+            let address = if x86 { 1 } else { 0 };
+            assert_eq!(cleared(&flags, big), volatile & !address, "{target} {o}");
             assert_eq!(
                 cleared(&[o, USED, reserved], call),
                 volatile & !1 & !(1 << 9),
@@ -1649,4 +1652,73 @@ fn a_long_operator_chain_compiles_and_one_past_the_limit_is_refused() {
             && stderr.contains("[B4002]"),
         "{stderr}"
     );
+}
+
+/// Over all fixtures the packed frames need a few cells more at most than the
+/// estimate by which the inliner bounds them.
+#[test]
+fn packed_frames_stay_near_the_inliners_estimate() {
+    if !cfg!(feature = "codegen_test") {
+        return;
+    }
+    const MOST_OVER: i64 = 16;
+    let dir = tempdir("estimate");
+    let fixtures = std::fs::read_dir("tests/fixtures/c").expect("the fixtures");
+    let sources: Vec<PathBuf> = (fixtures.map(|e| e.expect("a fixture").path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "c"))
+        .collect();
+    let cells = |line: &str, before: &str, after: &str| -> Option<(String, i64)> {
+        let (name, rest) = line.strip_prefix(before)?.rsplit_once(": ")?;
+        let numbers = rest
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|n| !n.is_empty());
+        rest.ends_with(after).then(|| {
+            (
+                name.into(),
+                numbers.map(|n| n.parse::<i64>().unwrap()).sum(),
+            )
+        })
+    };
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let (over, checked) = (
+        std::sync::Mutex::new(Vec::new()),
+        std::sync::atomic::AtomicUsize::new(0),
+    );
+    let check = || {
+        while let Some(src) = sources.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            for target in ["linux-x64", "linux-aarch64"] {
+                let stem = src.file_stem().unwrap().to_string_lossy();
+                let out = badc()
+                    .env("BADC_LOG_INLINE", "1")
+                    .args(["-q", "-w", "-O", "-c"])
+                    .arg(format!("--target={target}"))
+                    .arg(src)
+                    .arg("-o")
+                    .arg(dir.join(format!("{stem}.{target}.o")))
+                    .output()
+                    .expect("run badc");
+                let log = String::from_utf8_lossy(&out.stderr);
+                let mut estimates = std::collections::HashMap::new();
+                for line in log.lines() {
+                    if let Some((name, estimate)) = cells(line, "[inline] frame of ", " of bodies")
+                    {
+                        estimates.insert(name, estimate);
+                    } else if let Some((name, packed)) =
+                        cells(line, "[inline] packed frame of ", " cells")
+                        && let Some(&estimate) = estimates.get(&name)
+                    {
+                        checked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if packed > estimate + MOST_OVER {
+                            let line = format!("{target} {stem} {name}: {packed}, not {estimate}");
+                            over.lock().unwrap().push(line);
+                        }
+                    }
+                }
+            }
+        }
+    };
+    std::thread::scope(|s| (0..4).for_each(|_| drop(s.spawn(check))));
+    let over = over.into_inner().unwrap();
+    assert!(over.is_empty(), "{}", over.join("\n"));
+    assert!(checked.into_inner() > 1000);
 }

@@ -96,6 +96,8 @@ pub(crate) fn run() {
         Err(e) => e.report(),
     };
     super::diag::set_color(cli.color);
+    #[cfg(all(target_os = "macos", feature = "rust"))]
+    super::rust::return_freed_memory(&cli);
     super::compile::set_thread_budget(cli.jobs);
     if let Some(n) = cli.backend_threads {
         badc::set_backend_threads(n);
@@ -319,6 +321,11 @@ fn dispatch(cli: Cli) {
     ))]
     if let Some(run) = super::programs::select(&cli, &inputs) {
         return run(cli, inputs, &StdinSource::default(), Default::default());
+    }
+    #[cfg(feature = "rust")]
+    if (inputs.sources.iter()).any(|s| cli.front.source_kind(s).is_rust()) {
+        let stdin = StdinSource::default();
+        return super::rust::run_rust(cli, inputs, &stdin);
     }
     // The VM has no assembler: it walks SSA and never sees an assembled
     // section, so an asm unit would run as an empty program. Refuse it

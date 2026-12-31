@@ -172,10 +172,10 @@ pub(super) fn populate_call_result_hints(
 ) {
     let (ret_int, ret_fp) = match target {
         Target::MacOSAarch64
-        | Target::LinuxAarch64
-        | Target::WindowsAarch64
-        | Target::LinuxX64
-        | Target::WindowsX64 => (0u8, 0u8),
+        | Target::ElfAarch64(_)
+        | Target::PeAarch64(_)
+        | Target::ElfX64(_)
+        | Target::PeX64(_) => (0u8, 0u8),
         Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => return,
     };
     for (idx, inst) in func.insts.iter().enumerate() {
@@ -225,10 +225,10 @@ pub(super) fn populate_return_hints(
     let has_call = func.insts.iter().any(call);
     let (ret_int, ret_fp) = match target {
         Target::MacOSAarch64
-        | Target::LinuxAarch64
-        | Target::WindowsAarch64
-        | Target::LinuxX64
-        | Target::WindowsX64 => (0u8, 0u8),
+        | Target::ElfAarch64(_)
+        | Target::PeAarch64(_)
+        | Target::ElfX64(_)
+        | Target::PeX64(_) => (0u8, 0u8),
         Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => return,
     };
 
@@ -463,7 +463,6 @@ pub(super) fn compute_param_incoming_forbid(
 /// and `al` for a System V variadic call, whose XMM count the marshal
 /// writes just before the branch.
 pub(super) fn compute_call_target_forbid(func: &FunctionSsa, target: Target) -> Vec<u64> {
-    use crate::badc_codegen::{plan_call_args_aggs, plan_mirrored_call};
     let mut forbid = alloc::vec![0u64; func.insts.len()];
     for inst in &func.insts {
         let Inst::CallIndirect { target: t, call } = inst else {
@@ -471,11 +470,9 @@ pub(super) fn compute_call_target_forbid(func: &FunctionSsa, target: Target) -> 
         };
         let CallOperands {
             arg_aggs,
-            arg_widths,
             args,
             callee_conv,
             callee_variadic,
-            fixed_args,
             fp_arg_mask,
             ..
         } = &**call;
@@ -485,29 +482,9 @@ pub(super) fn compute_call_target_forbid(func: &FunctionSsa, target: Target) -> 
         }
         let aggs = emit_common::build_call_aggs(func, args, arg_aggs, abi);
         let plan = if target.is_x86_64() && *callee_variadic && abi.position_indexed_args {
-            plan_mirrored_call(args.len(), fp_arg_mask, abi, &aggs)
-        } else if target.is_aarch64() {
-            let named =
-                crate::badc_codegen::named_args(abi, *callee_variadic, *fixed_args, args.len());
-            plan_call_args_aggs(
-                args.len(),
-                named,
-                fp_arg_mask,
-                abi,
-                &aggs,
-                false,
-                *arg_widths,
-            )
+            crate::badc_codegen::plan_mirrored_call(args.len(), fp_arg_mask, abi, &aggs)
         } else {
-            plan_call_args_aggs(
-                args.len(),
-                args.len(),
-                fp_arg_mask,
-                abi,
-                &aggs,
-                false,
-                crate::badc_codegen::ir::ArgWidths::default(),
-            )
+            call.plan(&aggs, abi)
         };
         let mut mask = 0u64;
         for r in plan.int_regs_besides(args, *t) {

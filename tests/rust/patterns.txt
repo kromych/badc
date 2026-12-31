@@ -1,0 +1,991 @@
+== patterns for empty types in memory that may not hold a value
+#![feature(exhaustive_patterns, never_type)]
+enum Void {} enum Kind<'a, T> { One(&'a u8), Two(T) }
+fn f(k: &Kind<'_, Void>) -> u8 { match k { Kind::One(n) => **n } }
+fn g(r: &Result<u8, !>) -> u8 { let Ok(n) = r; *n }
+fn main() { println!("{} {}", f(&Kind::One(&5)), g(&Ok(6))); }
+-- prints
+5 6
+== without the feature the patterns for empty types behind references are needed
+enum Void {} enum Kind<'a, T> { One(&'a u8), Two(T) }
+fn f(k: &Kind<'_, Void>) -> u8 { match k { Kind::One(n) => **n } }
+fn main() { println!("{}", f(&Kind::One(&5))); }
+-- error
+2:40 non-exhaustive patterns: `&Kind::Two(_)` not covered
+== a variable that one alternative lacks
+fn main() { match (1, 2) { (a, 1) | (1, _) => {} _ => {} } }
+-- error
+1:37 variable `a` is not bound in all patterns
+== alternatives inside alternatives share their variables
+enum K { C(u64, u32), F { a: u8, b: u32 }, U } struct I { o: u32, k: K } struct T { x: u64, o: u32, k: K } enum N<'h> { A(&'h I), T(&'h T), B(u8) }
+fn f(n: &N<'_>) -> Option<(u32, u32)> { match n { N::A(I { o, k: K::C(_, b) | K::F { b, .. } }) | N::T(T { o, k: K::C(_, b) | K::F { b, .. }, .. }) => Some((*o, *b)), _ => None } }
+fn g(x: (Option<(u8, u8)>, u8)) -> u8 { let ((Some((a, 1) | (1, a)), b) | (None, a @ b) | (_, a @ b)) = x; a * 10 + b }
+fn main() { for k in [K::C(1, 2), K::F { a: 1, b: 3 }, K::U] { print!("{:?} ", f(&N::A(&I { o: 5, k }))); } for k in [K::C(1, 2), K::F { a: 1, b: 3 }, K::U] { print!("{:?} ", f(&N::T(&T { x: 1, o: 7, k }))); } println!("{} {} {} {}", g((Some((7, 1)), 3)), g((Some((1, 8)), 3)), g((None, 4)), g((Some((2, 2)), 5))); }
+-- prints
+Some((5, 2)) Some((5, 3)) None Some((7, 2)) Some((7, 3)) None 73 83 44 55
+== a variable that only a later alternative has
+fn main() { match (1, 2) { (1, _) | (a, 1) => {} _ => {} } }
+-- error
+1:28 variable `a` is not bound in all patterns
+== a mutable binding in a pattern that borrows
+fn main() {
+    let [x, mut y] = &[(), ()];
+}
+-- error
+2:13 cannot mutably bind by value within an implicitly-borrowing pattern
+== an explicit reference in a pattern that borrows
+fn main() {
+    let [ref x] = &[()];
+}
+-- error
+2:10 cannot explicitly borrow within an implicitly-borrowing pattern
+== an explicit mutable reference in a pattern that borrows
+fn main() {
+    let [ref mut x] = &mut [()];
+}
+-- error
+2:10 cannot explicitly borrow within an implicitly-borrowing pattern
+== a reference pattern in a pattern that borrows
+fn main() {
+    let [&x] = &[&()];
+}
+-- error
+2:10 cannot explicitly dereference within an implicitly-borrowing pattern
+== the rest of a slice by reference in a pattern that borrows
+fn main() {
+    let [x, ref y @ ..] = &[1, 2, 3];
+}
+-- error
+2:13 cannot explicitly borrow within an implicitly-borrowing pattern
+== binding modes of the edition 2021, edition 2021
+fn main() {
+    let [x, mut y] = &[1, 2];
+    y += *x;
+    let [&z] = &[&3];
+    let (ref a, b) = &(String::from("a"), 5);
+    let [first, ref rest @ ..] = &[1, 2, 3];
+    println!("{y} {z} {a} {b} {first} {rest:?}");
+}
+-- prints
+3 3 a 5 1 [2, 3]
+== binding modes that a pattern states outside
+fn main() {
+    let &(ref a, mut b) = &(String::from("a"), 5);
+    b += 1;
+    let (&c, [d, ref e @ ..]) = (&7, [8, 9]);
+    if let Some(&x) = [3, 4].iter().find(|&&x| x > 3) {
+        println!("{a} {b} {c} {d} {e:?} {x}");
+    }
+}
+-- prints
+a 6 7 8 [9] 4
+== names for the rest of a slice
+struct Loud(u8);
+impl Drop for Loud {
+    fn drop(&mut self) {
+        print!("d{} ", self.0);
+    }
+}
+fn make(n: u8) -> [Loud; 3] { [Loud(n), Loud(n + 1), Loud(n + 2)] }
+fn main() {
+    // The names bind parts of temporaries, which live as long as the names.
+    let [first, ref rest @ ..] = [10u32, 20, 30];
+    let [ref mut changed @ .., last] = [1u8, 2, 3];
+    changed[0] += 40;
+    let (&c, [d, ref e @ ..]) = (&7, [8, 9]);
+    println!("{first} {rest:?} {changed:?} {last} {c} {d} {e:?}");
+    // By value, and mutable.
+    let [head, mut tail @ ..] = [4u16, 5, 6];
+    tail[1] *= 2;
+    println!("{head} {tail:?}");
+    let [a, middle @ .., z] = [String::from("a"), String::from("b"), String::from("c")];
+    println!("{a} {middle:?} {z}");
+    let text = [1, 2, 3, 4];
+    if let [x, y @ .., 4] = &text[..] {
+        println!("{x} {y:?}");
+    }
+    let mut numbers = vec![1, 2, 3];
+    if let [one, others @ ..] = &mut numbers[..] {
+        *one = others.len();
+        others.reverse();
+    }
+    println!("{numbers:?}");
+    {
+        let [ref kept @ ..] = make(1);
+        println!("{}", kept.len());
+    }
+    println!("| temporary");
+    {
+        let [_, rest @ ..] = make(4);
+        println!("{}", rest.len());
+    }
+    println!("| moved");
+}
+-- prints
+10 [20, 30] [41, 2] 3 7 8 [9]
+4 [5, 12]
+a ["b"] c
+1 [2, 3]
+[2, 3, 2]
+3
+d1 d2 d3 | temporary
+d4 2
+d5 d6 | moved
+== destructors of values whose parts have names
+struct Loud(u8);
+impl Drop for Loud { fn drop(&mut self) { print!("d{} ", self.0); } }
+struct Two { a: Loud, b: Loud }
+fn make(n: u8) -> [Loud; 3] { [Loud(n), Loud(n + 1), Loud(n + 2)] }
+fn one(n: u8) -> Loud { Loud(n) }
+fn two(n: u8) -> (Loud, Loud) { (Loud(n), Loud(n + 1)) }
+fn st(n: u8) -> Two { Two { a: Loud(n), b: Loud(n + 1) } }
+fn main() {
+    { let [ref k @ ..] = make(1); print!("{} ", k.len()); } println!("| whole rest");
+    { let [ref a, ..] = make(1); print!("{} ", a.0); } println!("| first");
+    { let [ref a, _, _] = make(1); print!("{} ", a.0); } println!("| first of three");
+    { let [ref a, ref r @ ..] = make(1); print!("{} {} ", a.0, r.len()); } println!("| first and rest");
+    { let [a, ref r @ ..] = make(1); print!("{} {} ", a.0, r.len()); } println!("| first moved and rest");
+    { let ref a = make(1); print!("{} ", a.len()); } println!("| ref");
+    { let a = &make(1); print!("{} ", a.len()); } println!("| borrow");
+    { let (ref a, _) = two(1); print!("{} ", a.0); } println!("| tuple");
+    { let (a, ref b) = two(1); print!("{} {} ", a.0, b.0); } println!("| tuple moved");
+    { let Two { ref a, .. } = st(1); print!("{} ", a.0); } println!("| struct");
+    { let Two { a, ref b } = st(1); print!("{} {} ", a.0, b.0); } println!("| struct moved");
+    { let [ref k @ ..] = [one(1), one(2)]; print!("{} ", k.len()); } println!("| whole rest of an array expression");
+    { let [ref a, _] = [one(1), one(2)]; print!("{} ", a.0); } println!("| array expression");
+    { let [k @ ..] = &make(1); print!("{} ", k.len()); } println!("| whole rest by mode");
+    { let [k @ ..] = make(1); print!("{} ", k.len()); } println!("| whole rest by value");
+    { let v = make(1); let [ref k @ ..] = v; print!("{} ", k.len()); } println!("| whole rest of a variable");
+    { if let [ref k @ ..] = make(1) { print!("{} ", k.len()); } print!("x "); } println!("| if let");
+    { match make(1) { [ref k @ ..] => print!("{} ", k.len()) } print!("x "); } println!("| match");
+    { let [ref k @ ..] = make(1) else { return }; print!("{} ", k.len()); } println!("| let else");
+}
+-- prints
+3 d1 d2 d3 | whole rest
+1 d1 d2 d3 | first
+1 d1 d2 d3 | first of three
+1 2 d1 d2 d3 | first and rest
+1 2 d1 d2 d3 | first moved and rest
+3 d1 d2 d3 | ref
+3 d1 d2 d3 | borrow
+1 d1 d2 | tuple
+1 2 d1 d2 | tuple moved
+1 d1 d2 | struct
+1 2 d1 d2 | struct moved
+2 d1 d2 | whole rest of an array expression
+1 d1 d2 | array expression
+3 d1 d2 d3 | whole rest by mode
+3 d1 d2 d3 | whole rest by value
+3 d1 d2 d3 | whole rest of a variable
+3 d1 d2 d3 x | if let
+3 d1 d2 d3 x | match
+3 d1 d2 d3 | let else
+== the rest of a slice by reference
+struct D(u32); impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+fn mk(n: u32) -> [D; 3] { [D(n), D(n + 1), D(n + 2)] }
+fn main() {
+    let [_, ref rest @ ..] = mk(1);
+    println!("rest {}", rest.len());
+    let [_, ref mut more @ ..] = mk(10);
+    more[0].0 = 77;
+    println!("more {}", more[0].0);
+    let mut v = vec![1, 2, 3];
+    if let [first, ref mut others @ ..] = v[..] { others[0] = first + 100; }
+    println!("{v:?}");
+    let mut b = Box::new([1, 2, 3]);
+    let [_, ref mut tail @ ..] = *b;
+    tail[1] = 9;
+    println!("{b:?}");
+    match mk(20) { [ref a, ref z @ ..] => println!("{} {}", a.0, z.len()) }
+}
+-- prints
+rest 2
+more 77
+[1, 101, 3]
+[1, 2, 9]
+20 2
+drop 20
+drop 21
+drop 22
+drop 10
+drop 77
+drop 12
+drop 1
+drop 2
+drop 3
+== the rest of a slice by mutable reference needs a place that can change
+fn a() { let v = vec![1, 2, 3]; if let [first, ref mut others @ ..] = v[..] { others[0] = 1; } }
+fn b() { let b = Box::new([1, 2, 3]); let [_, ref mut tail @ ..] = *b; tail[1] = 9; }
+fn c() { let b = [1, 2, 3]; let [_, ref mut tail @ ..] = b; tail[1] = 9; }
+fn d(b: &[u32; 3]) { let [_, ref mut tail @ ..] = *b; tail[1] = 9; }
+fn main() {}
+-- errors
+1:* cannot borrow `v` as mutable, as it is not declared as mutable
+2:* *
+3:* *
+4:* *
+== a guard runs for each alternative that matches
+use std::cell::Cell;
+fn main() {
+    let n = Cell::new(0);
+    let r = match (1, 2) { (1, _) | (_, 2) if { n.set(n.get() + 1); false } => 1, _ => 2 }; println!("{r} {}", n.get()); n.set(0);
+    let r = match (1, 2) { (1, x) | (x, 2) if { n.set(n.get() + 1); x == 1 } => x, _ => 9 }; println!("{r} {}", n.get()); n.set(0);
+    let r = match Some(3) { Some(1 | 3) | Some(2..=5) | Some(_) if { n.set(n.get() + 1); n.get() == 3 } => 1, _ => 2 }; println!("{r} {}", n.get()); n.set(0);
+    let r = match (1, (2, 3)) { (1 | 1, (2 | _, 3 | _)) if { n.set(n.get() + 1); n.get() == 7 } => 1, _ => 2 }; println!("{r} {}", n.get()); n.set(0);
+    let r = match 5 { 5 | 5 if { n.set(n.get() + 1); false } => 1, 5 if { n.set(n.get() + 10); false } => 3, _ => 2 }; println!("{r} {}", n.get()); n.set(0);
+    let r = matches!((1, 2), (1, _) | (_, 2) if { n.set(n.get() + 1); n.get() == 2 }); println!("{r} {}", n.get());
+}
+-- prints
+2 2
+1 2
+1 3
+1 7
+2 12
+true 2
+== slice patterns do not look through smart pointers
+fn a(b: Box<[i32]>) -> i32 { match b { [1, ..] => 0, _ => 1 } }
+fn b(b: std::rc::Rc<[i32]>) -> i32 { match b { [1, ..] => 0, _ => 1 } }
+fn c(b: Box<[i32]>) -> i32 { match *b { [1, ..] => 0, _ => 1 } }
+fn main() {}
+-- errors
+1:40 expected an array or slice, found `Box<[i32]>`
+2:48 expected an array or slice, found `Rc<[i32]>`
+== a constant of bytes is one of the values of a slice
+const C: &[u8] = b"\x00";
+const D: &[u8; 2] = b"ab";
+fn a(x: &[u8]) -> u8 { match x { &[] => 0, &[1..=255] => 1, C => 2, &[_, _, ..] => 3 } }
+fn b(x: &[u8; 2]) -> u8 { match x { D => 0, [b'a', _] => 1, [_, b'b'] => 2, _ => 3 } }
+fn main() {
+    println!("{} {} {} {}", a(b""), a(b"x"), a(b"\0"), a(b"xyz"));
+    println!("{} {} {} {}", b(b"ab"), b(b"ax"), b(b"xb"), b(b"xy"));
+}
+-- prints
+0 1 2 3
+0 1 2 3
+== a macro can take the rest of a list as a pattern
+macro_rules! drop_pat { ($p:pat) => { 0 } }
+macro_rules! first { ($p:pat, $e:expr) => { { let (x, $p) = $e; x } } }
+macro_rules! last { ($p:pat, $e:expr) => { { let [$p, x] = $e; x } } }
+fn main() {
+    println!("{}", drop_pat!(..) + drop_pat!(.. | ..) + drop_pat!(&..) + drop_pat!(x @ ..) + drop_pat!((.., P, ..)) + drop_pat!([a @ .., ..]) + drop_pat!(A(.., ..)));
+    println!("{} {}", first!(.., (1, 2, 3)), last!(.., [1, 2, 3]));
+    println!("{}", last!(y @ .., [1, 2, 3]));
+}
+-- prints
+0
+1 3
+3
+== names around and inside of a pattern bind the same value
+struct A { s: String, n: u8 }
+fn a(v: Option<A>) { match v { Some(x @ A { s: ref y, .. }) => {} _ => {} } }
+fn b(v: Option<A>) { match v { Some(ref x @ A { s: y, .. }) => {} _ => {} } }
+fn c(v: Option<A>) { match v { Some(x @ A { s: y, .. }) => {} _ => {} } }
+fn d(mut v: Option<A>) { match v { Some(ref x @ A { s: ref mut y, .. }) => {} _ => {} } }
+fn e(mut v: Option<A>) { match v { Some(ref mut x @ A { s: ref y, .. }) => {} _ => {} } }
+fn f(mut v: Option<A>) { match v { Some(ref mut x @ A { s: ref mut y, .. }) => {} _ => {} } }
+fn g() { let x @ (y, z) = (String::new(), 1); }
+fn h(x @ [y, ..]: [String; 2]) {}
+fn i(v: Option<A>) { match v { Some(ref x @ A { s: ref y, n }) => {} _ => {} } }
+fn main() {}
+-- errors
+2:37 borrow of moved value
+3:37 cannot move out of value because it is borrowed
+4:37 use of partially moved value
+5:41 cannot borrow value as mutable because it is also borrowed as immutable
+6:41 cannot borrow value as immutable because it is also borrowed as mutable
+7:41 cannot borrow value as mutable more than once at a time
+8:14 use of partially moved value
+9:6 use of partially moved value
+== the rest of a list is no pattern of its own
+fn a() { let ..; }
+fn b() { let .. = 1; }
+fn c() { match 1 { .. => {} } }
+fn d() { let &.. = &1; }
+fn e() { let x @ .. = 1; }
+fn f() { let (.., a, ..) = (1, 2); }
+fn g() { let [.., a, ..] = [1, 2]; }
+struct T(u8, u8);
+fn h() { let T(.., ..) = T(1, 2); }
+fn main() {}
+-- errors
+1:14 `..` patterns are not allowed here
+2:14 `..` patterns are not allowed here
+3:20 `..` patterns are not allowed here
+4:15 `..` patterns are not allowed here
+5:18 `..` patterns are not allowed here
+6:22 `..` can only be used once per tuple pattern
+7:22 `..` can only be used once per slice pattern
+9:20 `..` can only be used once per tuple struct pattern
+== what the inner pattern copies is read before the name takes the whole
+#[derive(Clone, Copy, Debug)] struct C(i32);
+#[derive(Debug)] struct B { a: i32, b: C, s: String }
+fn make(a: i32) -> Option<B> { Some(B { a, b: C(a + 1), s: format!("s{a}") }) }
+fn main() {
+    let v = make(1);
+    match v { Some(x @ B { a, b: y, .. }) => println!("{x:?} {a} {y:?}"), None => {} }
+    let v = make(2);
+    if let Some(x @ B { b: mut y @ C(z), .. }) = v { y.0 += 10; println!("{x:?} {y:?} {z}"); }
+    let v = make(3);
+    let Some(x @ B { b, .. }) = v else { panic!() };
+    println!("{} {b:?}", x.s);
+    let v = [make(4), make(5)];
+    for w in v { if let Some(x @ B { a: 5, b: C(c), .. }) = w { println!("{} {c}", x.s); } }
+    let v = make(6);
+    if let Some(ref x @ B { ref s, a, .. }) = v { println!("{} {s} {a}", x.a); }
+    let mut v = (1, [2, 3]);
+    let (ref mut p, ref q @ [r, ..]) = v; *p += r; println!("{p} {q:?}");
+    println!("{v:?}");
+}
+-- prints
+B { a: 1, b: C(2), s: "s1" } 1 C(2)
+B { a: 2, b: C(3), s: "s2" } C(13) 3
+s3 C(4)
+s5 6
+6 s6 6
+3 [2, 3]
+(3, [2, 3])
+== patterns for a value that never arrives
+fn stop(n: u8) -> ! { println!("stop {n}"); std::process::exit(0) }
+fn a(n: u8) -> u8 {
+    if n == 1 { let (a, b): (u8, String) = panic!(); return a + b.len() as u8; }
+    if n == 2 { let (a, b) = todo!(); let c: u8 = a; let d: u8 = b; return c + d; }
+    if n == 3 { match unreachable!() { Some(x) => { let y: u8 = x; return y } None => {} } }
+    if n == 4 { if let Some((x, (1u8, y))) = panic!() { let (z, w): (u8, u8) = (x, y); return z + w; } }
+    if n == 5 { let x: u8 = match { return 7 } { &1 => 2, _ => 3 }; return x; }
+    match stop(n) { 1 => 1, _ => 2 }
+}
+const F: &&u32 = &&42;
+fn f(n: u8) -> u8 { match { return n } { &&42 => 1, F => 2, _ => 3 } }
+fn main() { println!("{} {}", a(5), f(9)); a(0); }
+-- prints
+7 9
+stop 0
+== a guard sees the matched parts by reference
+use std::cell::Cell;
+
+fn main() {
+    let x: Option<Option<u8>> = Some(Some(1));
+    match x {
+        Some(mut y) if let Some(ref z) = y => {
+            y = None;
+            println!("{z} {y:?}");
+        }
+        _ => {}
+    }
+    let x: Option<[u8; 3]> = Some([1, 2, 3]);
+    match x {
+        Some(mut y) if let [ref a, ref rest @ ..] = y => {
+            y = [7, 8, 9];
+            println!("{a} {rest:?} {y:?}");
+        }
+        _ => {}
+    }
+    let x: Option<Cell<u8>> = Some(Cell::new(1));
+    match x {
+        Some(y) if y.replace(5) == 1 && y.get() == 6 => println!("never"),
+        Some(y) if y.get() == 5 => println!("{}", y.get()),
+        _ => println!("other"),
+    }
+    match (3u8, 4u8) {
+        (mut a, b) if let r = &a && *r == 3 => {
+            a = 9;
+            println!("{a} {b} {r}");
+        }
+        _ => {}
+    }
+    match Some(String::from("abc")) {
+        Some(y) if let n = y.len() && n == 3 => println!("{y} {n}"),
+        _ => {}
+    }
+    match (Cell::new(1), Cell::new(2)) {
+        (a, _) | (_, a) if a.replace(7) == 2 => println!("{}", a.get()),
+        (a, b) => println!("{} {}", a.get(), b.get()),
+    }
+    match [1u8, 2, 3, 4] {
+        [first, mut rest @ .., last] if let seen = &rest && seen.len() == 2 => {
+            rest = [0, 0];
+            println!("{first} {seen:?} {rest:?} {last}");
+        }
+        _ => {}
+    }
+}
+-- prints
+1 None
+1 [2, 3] [7, 8, 9]
+5
+9 4 3
+abc 3
+7
+1 [2, 3] [0, 0] 4
+== a value that moves after its guard is dropped once
+struct Loud(u8);
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+impl Loud {
+    fn is(&self, n: u8) -> bool {
+        println!("look {}", self.0);
+        self.0 == n
+    }
+}
+
+fn pick(x: (Loud, Loud), n: u8) {
+    match x {
+        (a, _) if a.is(n) => println!("first {}", a.0),
+        (_, b) if b.is(n) => println!("second {}", b.0),
+        (a, b) if a.is(n) || b.is(n + 1) => println!("both {} {}", a.0, b.0),
+        _ => println!("none"),
+    }
+}
+
+fn main() {
+    pick((Loud(1), Loud(2)), 1);
+    pick((Loud(1), Loud(3)), 3);
+    pick((Loud(1), Loud(5)), 4);
+    pick((Loud(1), Loud(7)), 9);
+}
+-- prints
+look 1
+first 1
+drop 1
+drop 2
+look 1
+look 3
+second 3
+drop 3
+drop 1
+look 1
+look 5
+look 1
+look 5
+both 1 5
+drop 5
+drop 1
+look 1
+look 7
+look 1
+look 7
+none
+drop 1
+drop 7
+== a mutable reference to a part of an annotated value
+fn main() {
+    let mut pair: (&'static str, u8) = ("a", 1);
+    let (ref mut name, ref number): (&'static str, u8) = pair;
+    *name = "b";
+    println!("{number}");
+    println!("{pair:?}");
+    let mut word: &'static str = "c";
+    let ref mut place: &'static str = word;
+    *place = "d";
+    println!("{word}");
+    let mut list = [1, 2, 3];
+    let [ref mut first, .., last]: [i32; 3] = list;
+    *first += last;
+    println!("{list:?}");
+}
+-- prints
+1
+("b", 1)
+d
+[4, 2, 3]
+== no repetition evaluates no constant
+struct Loud(&'static str);
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+const fn never() -> Loud {
+    panic!()
+}
+
+fn repeat<const N: usize>() -> [Option<Loud>; N] {
+    [const { None }; N]
+}
+
+fn main() {
+    let none: [Loud; 0] = [const { never() }; 0];
+    println!("{}", none.len());
+    let once: [Loud; 0] = [Loud("value"); 0];
+    println!("{}", once.len());
+    println!("{} {}", repeat::<0>().len(), repeat::<3>().len());
+}
+-- prints
+0
+drop value
+0
+0 3
+== what a guard makes for each alternative is dropped
+struct D(u8);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+fn f(x: Result<u8, u8>) {
+    match x {
+        Ok(v) | Err(v) if let p = std::pin::pin!(D(v)) && p.0 > 0 => println!("arm {v}"),
+        _ => println!("other"),
+    }
+}
+fn main() {
+    f(Ok(1));
+    f(Err(2));
+    f(Err(0));
+}
+-- prints unlike rustc
+arm 1
+drop 1
+arm 2
+drop 2
+drop 0
+other
+== matches that look at several values
+use std::fmt::Debug;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind { A, B(u8), C { x: i16, y: Option<bool> }, D }
+
+fn pairs(a: Kind, b: Kind) -> u32 {
+    match (a, b) {
+        (Kind::A, Kind::A) => 1,
+        (Kind::B(m), Kind::B(n)) if m == n => 2,
+        (Kind::B(0 | 1), Kind::B(_)) => 3,
+        (Kind::C { x, y: Some(true) }, Kind::B(n)) | (Kind::B(n), Kind::C { x, y: None }) => 100 + x as u32 + n as u32,
+        (Kind::C { .. }, Kind::D) | (Kind::D, Kind::C { .. }) => 5,
+        (_, Kind::B(7..)) => 6,
+        (Kind::D, _) => 7,
+        _ => 8,
+    }
+}
+
+fn ranges(n: i32, c: char) -> &'static str {
+    match (n, c) {
+        (i32::MIN..=-1, 'a'..='z') => "negative, small",
+        (0, _) => "zero",
+        (1..=9, 'a'..='m' | '0'..='9') => "digit, first half",
+        (1..=9 | 90..=99, _) => "digit or nineties",
+        (10.., 'z') => "large, z",
+        (_, '\0'..='\u{D7FF}' | '\u{E000}'..='\u{10FFFF}') => "other",
+    }
+}
+
+fn slices(s: &[u8]) -> String {
+    match s {
+        [] => "none".into(),
+        [1, .., 1] => "ones at the ends".into(),
+        [a, b] => format!("two: {a} {b}"),
+        [first @ 0..=9, rest @ .., last] => format!("{first} {rest:?} {last}"),
+        b"xyz" | b"xy" => "text".into(),
+        [.., last] => format!("ends with {last}"),
+    }
+}
+
+fn words(s: &str, n: Option<&str>) -> i32 {
+    match (s, n) {
+        ("as", None) => 1,
+        ("break" | "const", Some("x")) => 2,
+        ("break", _) => 3,
+        ("while" | "where" | "union", _) => 4,
+        ("", Some(t)) => t.len() as i32,
+        (_, Some("")) => 6,
+        _ => 7,
+    }
+}
+
+fn wide(n: i128, f: f64) -> u8 {
+    match (n, f) {
+        (i128::MIN, _) => 1,
+        (0x1_0000_0000_0000_0000, 0.0) => 2,
+        (-5..=5, 0.5..=1.5 | 9.0) => 3,
+        (_, ..=0.0) => 4,
+        _ => 5,
+    }
+}
+
+fn nested(r: &Result<&Option<Box<i32>>, (String, u8)>) -> i32 {
+    match r {
+        Ok(Some(b)) if **b > 5 => **b,
+        Ok(None) => -1,
+        Err((s, 0)) => s.len() as i32,
+        Err((_, n @ (1 | 3 | 5))) => 10 * *n as i32,
+        Ok(Some(_)) => -2,
+        Err(_) => -3,
+    }
+}
+
+fn all<T: Copy, R: Debug>(values: &[T], f: impl Fn(T, T) -> R) {
+    for &a in values {
+        println!("{:?}", values.iter().map(|&b| f(a, b)).collect::<Vec<_>>());
+    }
+}
+
+fn main() {
+    let c = |x, y| Kind::C { x, y };
+    all(&[Kind::A, Kind::B(0), Kind::B(7), Kind::B(9), c(3, None), c(4, Some(true)), Kind::D], pairs);
+    for n in [i32::MIN, -1, 0, 1, 9, 10, 95, i32::MAX] {
+        println!("{:?}", ['a', 'n', 'z', '5', 'é'].map(|c| ranges(n, c)));
+    }
+    let lists: [&[u8]; 9] = [&[], &[1], &[1, 1], &[1, 2], &[3, 4, 5, 6], b"xyz", b"xy", &[50, 60, 70], &[1, 0, 1]];
+    println!("{:?}", lists.map(slices));
+    for n in [None, Some("x"), Some(""), Some("four")] {
+        println!("{:?}", ["as", "break", "const", "while", "union", "", "?"].map(|s| words(s, n)));
+    }
+    for n in [i128::MIN, 1 << 64, 0, 77] {
+        println!("{:?}", [-0.0, 1.0, 9.0, f64::NAN, 2.0].map(|f| wide(n, f)));
+    }
+    let (none, five, nine) = (None, Some(Box::new(5)), Some(Box::new(9)));
+    let e = |n| Err((String::from("abc"), n));
+    println!("{:?}", [Ok(&none), Ok(&five), Ok(&nine), e(0), e(1), e(2), e(5)].each_ref().map(nested));
+}
+-- prints
+[1, 8, 6, 6, 8, 8, 8]
+[8, 2, 3, 3, 103, 8, 8]
+[8, 8, 2, 6, 110, 8, 8]
+[8, 8, 6, 2, 112, 8, 8]
+[8, 8, 6, 6, 8, 8, 5]
+[8, 104, 111, 113, 8, 8, 5]
+[7, 7, 6, 6, 5, 5, 7]
+["negative, small", "negative, small", "negative, small", "other", "other"]
+["negative, small", "negative, small", "negative, small", "other", "other"]
+["zero", "zero", "zero", "zero", "zero"]
+["digit, first half", "digit or nineties", "digit or nineties", "digit, first half", "digit or nineties"]
+["digit, first half", "digit or nineties", "digit or nineties", "digit, first half", "digit or nineties"]
+["other", "other", "large, z", "other", "other"]
+["digit or nineties", "digit or nineties", "digit or nineties", "digit or nineties", "digit or nineties"]
+["other", "other", "large, z", "other", "other"]
+["none", "ends with 1", "ones at the ends", "two: 1 2", "3 [4, 5] 6", "text", "two: 120 121", "ends with 70", "ones at the ends"]
+[1, 3, 7, 4, 4, 7, 7]
+[7, 2, 2, 4, 4, 1, 7]
+[6, 3, 6, 4, 4, 0, 6]
+[7, 3, 7, 4, 4, 4, 7]
+[1, 1, 1, 1, 1]
+[2, 5, 5, 5, 5]
+[4, 3, 3, 5, 5]
+[4, 5, 5, 5, 5]
+[-1, -2, 9, 3, 10, -3, 50]
+== constants of generic types whose values do not depend on the parameters
+struct Level<T>(T);
+impl<T> Level<T> {
+    const LOW: u8 = 1;
+    const HIGH: u8 = Self::LOW + 4;
+    const WIDTH: usize = std::mem::size_of::<u32>();
+    const RANGE: (u8, char) = (Self::HIGH, 'x');
+    fn name(x: u8) -> &'static str {
+        match x { Self::LOW => "low", Self::HIGH => "high", _ => "other" }
+    }
+    fn is_width(n: usize) -> bool { matches!(n, Self::WIDTH) }
+    fn is_range(r: (u8, char)) -> bool { matches!(r, Self::RANGE) }
+}
+trait Kind { const CODE: u32; const ALL: u32 = 0; }
+impl<T: Copy> Kind for Vec<T> { const CODE: u32 = 7; }
+impl<T, const N: usize> Kind for [T; N] { const CODE: u32 = 8; }
+fn kind<T: Copy, const N: usize>(code: u32) -> &'static str {
+    match code { <Vec<T>>::CODE => "vector", <[T; N]>::CODE => "array", _ => "none" }
+}
+fn main() {
+    println!("{} {} {}", Level::<u8>::name(1), Level::<String>::name(5), Level::<()>::name(9));
+    println!("{} {}", Level::<u8>::is_width(4), Level::<u8>::is_range((5, 'x')));
+    println!("{} {} {}", kind::<u8, 1>(7), kind::<u8, 2>(8), kind::<(), 0>(9));
+}
+-- prints
+low high other
+true true
+vector array none
+== constants whose values depend on the parameters are no patterns
+trait Kind { const CODE: u32; const BASE: u32 = 0; }
+impl<T: Kind> Kind for Option<T> { const CODE: u32 = T::CODE + 1; }
+struct Of<T>(T);
+impl<T> Of<T> {
+    const SIZE: usize = std::mem::size_of::<T>();
+    const TWICE: usize = Self::SIZE * 2;
+    fn is_size(n: usize) -> bool {
+        matches!(n, Self::SIZE)
+    }
+    fn is_twice(n: usize) -> bool {
+        matches!(n, Self::TWICE)
+    }
+}
+fn is_code<T: Kind>(n: u32) -> bool {
+    matches!(n, T::CODE)
+}
+fn is_next<T: Kind>(n: u32) -> bool {
+    matches!(n, <Option<T>>::CODE)
+}
+fn main() {}
+-- errors
+8:21 constant pattern cannot depend on generic parameters
+11:21 constant pattern cannot depend on generic parameters
+15:17 constant pattern cannot depend on generic parameters
+18:17 constant pattern cannot depend on generic parameters
+== constants of types that are compared by a written impl
+#[derive(PartialEq)]
+enum Thing<T> {
+    A(T),
+    B,
+}
+struct Incomparable;
+impl PartialEq for Thing<Incomparable> {
+    fn eq(&self, _: &Self) -> bool {
+        false
+    }
+}
+const WRITTEN: Thing<Incomparable> = Thing::B;
+const DERIVED: Thing<u8> = Thing::A(3);
+#[derive(PartialEq)]
+struct Pair<A, B>(A, B);
+const BOTH: Pair<Thing<u8>, Thing<Incomparable>> = Pair(Thing::B, Thing::B);
+struct Own(u8);
+impl PartialEq for Own {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+const OWN: Own = Own(1);
+fn written(a: Thing<Incomparable>) {
+    if let WRITTEN = a {}
+}
+fn derived(a: Thing<u8>) {
+    if let DERIVED = a {}
+}
+fn both(a: Pair<Thing<u8>, Thing<Incomparable>>) {
+    if let BOTH = a {}
+}
+fn own(a: Own) {
+    if let OWN = a {}
+}
+fn main() {}
+-- errors
+25:12 constant of non-structural type `Thing<Incomparable>` in a pattern
+31:12 constant of non-structural type `Thing<Incomparable>` in a pattern
+34:12 constant of non-structural type `Own` in a pattern
+== literals that do not fit into their types
+fn patterns(x: u8, y: i8) -> u8 {
+    let first = match x {
+        256 => 1,
+        _ => 3,
+    };
+    match y {
+        -129 => 1,
+        128 => 2,
+        -128 => 4,
+        _ => first,
+    }
+}
+fn numbers() -> (u8, i8, i8, i8, f32, i64, u64) {
+    (
+        256,
+        128,
+        -128,
+        -129,
+        1e40,
+        0x8000_0000_0000_0000,
+        0xFFFF_FFFF_FFFF_FFFF,
+    )
+}
+fn floats() -> f64 {
+    let a = 1e400;
+    let b = 3.5e38_f32;
+    a + b as f64 + 0xFFi8 as f64 + -0x80i8 as f64
+}
+fn main() {}
+-- errors
+3:9 literal out of range for `u8`
+7:9 literal out of range for `i8`
+8:9 literal out of range for `i8`
+15:9 literal out of range for `u8`
+16:9 literal out of range for `i8`
+18:9 literal out of range for `i8`
+19:9 literal out of range for `f32`
+20:9 literal out of range for `i64`
+25:13 literal out of range for `f64`
+26:13 literal out of range for `f32`
+27:20 literal out of range for `i8`
+== range patterns with literals that do not fit
+#![allow(overflowing_literals)]
+fn unsigned(x: u8) -> u8 {
+    match x {
+        251..257 => 1,
+        _ => 3,
+    }
+}
+fn signed(x: i8) -> u8 {
+    match x {
+        -129..=5 => 1,
+        _ => 2,
+    }
+}
+fn whole(x: i8) -> u8 {
+    match x {
+        -128..=127 => 1,
+    }
+}
+fn main() {}
+-- errors
+4:14 literal out of range for `u8`
+10:9 literal out of range for `i8`
+== bindings with the names of variants
+#![allow(unreachable_patterns, unused)]
+enum Tone {
+    Low,
+    High,
+    Other(u8),
+}
+fn by_value(t: Tone) -> u8 {
+    match t {
+        Low => 1,
+    }
+}
+fn by_reference(t: &Tone) -> u8 {
+    match t {
+        Tone::High => 1,
+        Low => 2,
+    }
+}
+fn other_shapes(t: Tone) -> u8 {
+    match t {
+        Other => 1,
+    }
+}
+fn main() {
+    let Low = Tone::Low;
+}
+-- errors
+9:9 pattern binding `Low` is named the same as one of the variants of the type `Tone`
+15:9 pattern binding `Low` is named the same as one of the variants of the type `Tone`
+24:9 pattern binding `Low` is named the same as one of the variants of the type `Tone`
+== allowed literals and names of bindings
+#![allow(overflowing_literals, bindings_with_variant_name, unused)]
+enum Tone {
+    Low,
+    High,
+}
+fn name(t: Tone) -> u8 {
+    match t {
+        Low => 7,
+    }
+}
+fn main() {
+    let (a, b, c): (u8, i8, f32) = (257, 0xFF, 1e40);
+    let d = match 0u8 {
+        256 => "cut off",
+        _ => "other",
+    };
+    println!("{a} {b} {c} {d} {}", name(Tone::High));
+}
+-- prints
+1 -1 inf cut off 7
+== a pattern takes a struct apart whose last field is unsized
+struct Bytes([u8]);
+struct Named(u8, str);
+fn sum(bytes: &Bytes) -> u32 {
+    let Bytes(all) = bytes;
+    all.iter().map(|b| u32::from(*b)).sum()
+}
+fn name(named: &Named) -> (u8, &str) {
+    match *named {
+        Named(number, ref name) => (number, name),
+    }
+}
+fn main() {
+    let bytes = unsafe { &*(&[1u8, 2, 39][..] as *const [u8] as *const Bytes) };
+    println!("{}", sum(bytes));
+    let raw = std::ptr::slice_from_raw_parts([7u8, b'h', b'i'].as_ptr(), 2);
+    println!("{:?}", name(unsafe { &*(raw as *const Named) }));
+}
+-- prints
+42
+(7, "hi")
+== a constant in a pattern whose type is known later
+struct Plain;
+#[derive(PartialEq)]
+struct Equal;
+struct Of<T>(T);
+impl<T> Of<T> {
+    const NONE: Option<T> = None;
+}
+
+fn plain(x: Option<Plain>) -> bool {
+    matches!(x, Of::NONE)
+}
+
+fn equal(x: Option<Equal>) -> bool {
+    matches!(x, Of::NONE)
+}
+
+fn later(x: Option<Plain>) {
+    let y = None;
+    if let Of::NONE = y {}
+    let _ = [x, y];
+}
+
+fn main() {
+    println!("{} {}", plain(None), equal(None));
+    later(None);
+}
+-- errors
+10:17 constant of non-structural type `Option<Plain>` in a pattern
+19:12 constant of non-structural type `Option<Plain>` in a pattern
+== a match names variants without values before and after those that have some
+#[derive(Clone, Copy)]
+enum Never {}
+
+#[derive(Clone, Copy)]
+enum Before {
+    Gone(Never, u8),
+    Flag(bool),
+    A,
+    B,
+    C,
+}
+
+#[derive(Clone, Copy)]
+enum Around {
+    Gone(Never),
+    A,
+    Flag(bool),
+    B,
+    C,
+    Lost { of: Never },
+}
+
+#[inline(never)]
+fn before(e: Before) -> u32 {
+    match e {
+        Before::Gone(..) => 1,
+        Before::Flag(true) => 2,
+        Before::A => 3,
+        Before::C => 4,
+        Before::Flag(false) => 5,
+        Before::B => 6,
+    }
+}
+
+#[inline(never)]
+fn around(e: &Around) -> u32 {
+    match e {
+        Around::Lost { .. } => 1,
+        Around::Gone(_) => 2,
+        Around::A => 3,
+        Around::B => 4,
+        Around::Flag(b) => 5 + u32::from(*b),
+        Around::C => 7,
+    }
+}
+
+fn main() {
+    println!("{} {}", size_of::<Around>(), size_of::<Before>());
+    for e in [Before::Flag(true), Before::Flag(false), Before::A, Before::B, Before::C] {
+        print!("{} ", before(e));
+    }
+    for e in [Around::A, Around::Flag(false), Around::Flag(true), Around::B, Around::C] {
+        print!("{} ", around(&e));
+    }
+    println!();
+}
+-- prints
+1 2
+2 5 3 6 4 3 5 6 4 7 

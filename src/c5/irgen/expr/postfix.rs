@@ -117,9 +117,7 @@ impl<'a> Walker<'a> {
                 Some(_) => self.walk_sve_value(b, *a)?,
                 None => self.walk_copy_operand(b, *a)?,
             });
-            if arg_value_ty(self.ast.expr(*a))
-                .is_some_and(|t| self.crosses_in_fp_reg(callee_conv, t))
-            {
+            if arg_value_ty(self.ast.expr(*a)).is_some_and(|t| self.crosses_in_fp_reg(t)) {
                 fp_arg_mask.set(i);
             }
         }
@@ -174,8 +172,8 @@ impl<'a> Walker<'a> {
     fn hidden_result_ptr_is_host(&self, conv: crate::badc_codegen::target::CallConv) -> bool {
         matches!(
             self.target.abi_row(conv),
-            crate::Target::LinuxX64
-                | crate::Target::WindowsX64
+            crate::Target::ElfX64(_)
+                | crate::Target::PeX64(_)
                 | crate::Target::Wasm32
                 | crate::Target::Wasm32Wasi
                 | crate::Target::Wasm64
@@ -206,7 +204,7 @@ impl<'a> Walker<'a> {
             let arg_ty = arg_value_ty(self.ast.expr(*a));
             if hidden {
                 vals.push(self.walk_copy_operand(b, *a)?);
-                if arg_ty.is_some_and(|t| self.crosses_in_fp_reg(conv, t)) {
+                if arg_ty.is_some_and(|t| self.crosses_in_fp_reg(t)) {
                     fp_mask.set(i);
                 }
                 continue;
@@ -311,7 +309,7 @@ impl<'a> Walker<'a> {
             && (abi.variadic_on_stack || abi.sysv_host_variadic() || abi.aarch64_host_variadic())
         {
             self.widen_variadic_fp(b, &mut args, fixed_args);
-            let fp_return = self.crosses_in_fp_reg(conv, ty);
+            let fp_return = self.crosses_in_fp_reg(ty);
             let target_pc = live_fun_val(self.symbols, sym, val);
             let call = emit_direct_call(
                 b, target_pc, sym, args.vals, fixed_args, fp_return, fp_mask, conv,
@@ -334,7 +332,7 @@ impl<'a> Walker<'a> {
         }
         // C99 6.2.5p10: a floating-point return rides the FP return
         // register; tag the call so the codegen reads it there.
-        let fp_return = self.crosses_in_fp_reg(conv, ty);
+        let fp_return = self.crosses_in_fp_reg(ty);
         let target_pc = live_fun_val(self.symbols, sym, val);
         // The aggregate return temp is reserved before the call: its
         // frame slot rides on the call instruction rather than as an SSA
@@ -357,7 +355,8 @@ impl<'a> Walker<'a> {
     /// Tag each by-value aggregate argument with its host-ABI layout, so the
     /// call site marshals it where the callee reads it (AAPCS64 6.8.2 /
     /// System V 3.2.3). The first `named` arguments classify by `proto`'s
-    /// parameters, or by their own types, which the parser narrowed to them;
+    /// parameters, or by their own types, which the parser narrowed to them,
+    /// and which are all that there is without a prototype (C17 6.5.2.2p6);
     /// an all-integer out-pointer callee takes those by address (`named_by_value` false).
     /// A later argument classifies by its own type, and an aggregate of at most
     /// one eightbyte the general-purpose bank carries rides as a loaded integer.
@@ -376,8 +375,9 @@ impl<'a> Walker<'a> {
                 if !named_by_value {
                     continue;
                 }
-                match proto {
-                    Some(sym) => Some(self.symbols[sym as usize].params()[i]),
+                let declared = proto.and_then(|sym| self.symbols[sym as usize].params().get(i));
+                match declared {
+                    Some(ty) => Some(*ty),
                     None => arg_value_ty(self.ast.expr(args.exprs[i])),
                 }
             } else {
@@ -423,13 +423,13 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// Pass argument `i`, an aggregate of `ty` the call's convention passes
-    /// by reference, as the address of a copy the callee owns (AAPCS64 B.4;
+    /// Pass argument `i`, a value of `ty` the call's convention passes by
+    /// reference, as the address of a copy the callee owns (AAPCS64 B.4;
     /// the Microsoft x64 convention, which aligns the copy to 16).
     fn pass_copy(&self, b: &mut SsaBuilder, args: &mut CallArgs<'_>, i: usize, ty: i64) {
-        let size = self.struct_size(ty);
-        let align = self.struct_align(ty);
-        let win64 = matches!(self.target.abi_row(args.conv), crate::Target::WindowsX64);
+        let (size, align) = self.value_size_align(ty);
+        let (size, align) = (size as i64, align as u32);
+        let win64 = matches!(self.target.abi_row(args.conv), crate::Target::PeX64(_));
         let copy_align = if win64 { align.max(16) } else { align };
         let slot = b.alloc_synthetic_struct(size, i64::from(copy_align));
         let dst = b.local_addr(slot);
@@ -621,7 +621,7 @@ impl<'a> Walker<'a> {
         // A floating-point return is FP-classed (C99 6.2.5p10) so the
         // result rides d0 / xmm0 without a GPR bridge.
         let ret_temp = self.call_ret_temp(b, args.conv, ty);
-        let fp_return = self.crosses_in_fp_reg(args.conv, ty);
+        let fp_return = self.crosses_in_fp_reg(ty);
         let call = b.call_ext(val, args.vals, fp_mask, fp_return);
         if callee_variadic {
             b.set_call_variadic(call, nparams.min(args.exprs.len()));
@@ -677,7 +677,7 @@ impl<'a> Walker<'a> {
             Some(t) => t,
             None => self.walk_expr_rvalue(b, callee)?,
         };
-        let fp_return = self.crosses_in_fp_reg(conv, ty);
+        let fp_return = self.crosses_in_fp_reg(ty);
         let out_ptr = self.returns_through_out_ptr(conv, ty);
         let hidden = out_ptr && self.hidden_result_ptr_is_host(conv);
         let arg_aggs = self.call_arg_aggs(b, &mut args, callee_fixed, None, !out_ptr || hidden);
@@ -741,10 +741,6 @@ impl<'a> Walker<'a> {
         if callee_variadic {
             self.widen_variadic_fp(b, &mut args, callee_fixed);
         }
-        // Non-macOS targets keep the c5 cdecl stack-push shape for the
-        // indirect call regardless of `callee_variadic` (`fixed_args` is
-        // unused there); the prototype is passed through so only the macOS
-        // path consults it.
         let call = b.call_indirect(
             target,
             args.vals,
@@ -894,13 +890,16 @@ impl<'a> Walker<'a> {
         // C99 6.3.2.1p3: an array-typed field decays to a pointer to
         // its first element, so the field's address is the rvalue, as
         // it is for a struct-value field.
-        if array_size != 0 || (is_struct_ty(ty) && struct_ptr_depth(ty) == 0) || self.wide_ld(ty) {
+        if array_size != 0 || (is_struct_ty(ty) && struct_ptr_depth(ty) == 0) {
             return Ok(addr);
+        }
+        if self.wide_ld(ty) {
+            return self.read_wide_ld(b, id, addr, ty);
         }
         let kind = load_kind_for(ty, self.target);
         let vol = self.expr_is_volatile(id);
         let seg = self.access_seg(id, ty)?;
-        let align = self.member_align(obj, field_off, u32::from(kind.bytes()));
+        let align = self.lvalue_align(id, u32::from(kind.bytes()));
         Ok(load_place(b, addr, kind, seg, vol, align))
     }
 
@@ -918,12 +917,23 @@ impl<'a> Walker<'a> {
         // C99 6.5.2.1p2 with the address-as-value rule: for a
         // struct-value element `arr[i]` yields the element's address
         // and the enclosing site handles the bytes.
-        if (is_struct_ty(ty) && struct_ptr_depth(ty) == 0) || self.wide_ld(ty) {
+        if is_struct_ty(ty) && struct_ptr_depth(ty) == 0 {
             return Ok(addr);
+        }
+        if self.wide_ld(ty) {
+            return self.read_wide_ld(b, id, addr, ty);
         }
         let kind = load_kind_for(ty, self.target);
         let seg = self.access_seg(id, ty)?;
-        Ok(load_place(b, addr, kind, seg, self.expr_is_volatile(id), 0))
+        let align = self.lvalue_align(id, u32::from(kind.bytes()));
+        Ok(load_place(
+            b,
+            addr,
+            kind,
+            seg,
+            self.expr_is_volatile(id),
+            align,
+        ))
     }
 
     /// The address the subscript node `id` designates, `array` stepped by
@@ -976,9 +986,10 @@ impl<'a> Walker<'a> {
         }
         if self.wide_ld(ty) {
             let dst = self.walk_expr_lvalue(b, lvalue)?;
-            let old = self.ld_snapshot(b, dst);
+            let held = self.read_wide_ld(b, lvalue, dst, ty)?;
+            let old = self.ld_snapshot(b, held);
             let new = self.ld_step(b, old, by);
-            self.ld_copy(b, dst, new);
+            self.ld_copy(b, dst, new, self.lvalue_align(lvalue, 8));
             return Ok(match yields {
                 crate::c5::irgen::Yields::Old => old,
                 crate::c5::irgen::Yields::New => dst,

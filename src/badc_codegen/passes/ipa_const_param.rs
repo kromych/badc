@@ -47,6 +47,7 @@
 use super::value_range::{Range, UNIVERSE};
 use crate::badc_codegen::ir::CallOperands;
 use crate::badc_codegen::ir::{FunctionSsa, Inst, LoadKind, NO_VALUE, ValueId};
+use crate::badc_codegen::symbol::SymbolClass;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
@@ -120,31 +121,63 @@ fn identifier_runs<'a>(texts: &[&'a [u8]]) -> crate::hash::HashSet<&'a [u8]> {
     seen
 }
 
+/// The pairs of bytes that follow one another somewhere in some texts, which
+/// hold a name only if they hold all its pairs.
+struct Pairs(Vec<bool>);
+
+impl Pairs {
+    fn of(texts: &[&[u8]]) -> Self {
+        let mut held = alloc::vec![false; 1 << 16];
+        for pair in texts.iter().flat_map(|t| t.windows(2)) {
+            held[Self::at(pair)] = true;
+        }
+        Self(held)
+    }
+
+    fn at(pair: &[u8]) -> usize {
+        usize::from(pair[0]) << 8 | usize::from(pair[1])
+    }
+
+    fn admit(&self, name: &[u8]) -> bool {
+        name.windows(2).all(|pair| self.0[Self::at(pair)])
+    }
+}
+
 /// Entry PCs whose function can be reached other than through the
 /// `Inst::Call` sites in `funcs`: a body materializes the address, a
-/// static or `_Thread_local` initializer holds it, an alias gives it a
-/// second name, an asm template names it, or a scope table names it for
-/// the language handler. Any of those admits a call the pass cannot see
-/// the arguments of. Assembly names a function as `target` spells it.
+/// static or `_Thread_local` initializer holds it, an alias or the asm label
+/// of another declaration gives it a second name, an asm template names it, a
+/// scope table names it for the language handler, code outside the unit calls
+/// it, or the `used` attribute says that something does. Any of those admits a
+/// call the pass cannot see. Assembly names a function as `target` spells it.
 pub(crate) fn escaping_functions(
     funcs: &[FunctionSsa],
     program: &crate::badc_codegen::program::Program,
     target: crate::badc_codegen::target::Target,
 ) -> BTreeSet<usize> {
+    let used = (program.symbols.iter())
+        .filter(|s| s.is_used && s.defined_here && s.class == SymbolClass::Fun as i64);
     let mut out: BTreeSet<usize> = (program.code_relocs.iter())
         .chain(&program.tls_code_relocs)
         .map(|r| r.target_ent_pc as usize)
+        .chain(program.called_from_outside())
+        .chain(used.map(|s| s.val as usize))
         .collect();
-    let mut named: BTreeSet<&str> = program
-        .function_aliases
-        .iter()
-        .map(|a| a.target.as_str())
+    // What refers to a symbol by name binds to the definition of that name.
+    let relocs = (program.extern_data_relocs.iter()).chain(&program.tls_extern_data_relocs);
+    let mut named: BTreeSet<&str> = (program.function_aliases.iter().map(|a| a.target.as_str()))
+        .chain((program.extern_function_imports.iter()).map(|(_, name)| name.as_str()))
+        .chain(relocs.map(|r| r.symbol_name.as_str()))
         .collect();
     // Assembly reaches a symbol by name, so any template mentioning one
     // is treated as a reference to it.
     let mut asm_texts: Vec<&[u8]> = program.file_asm.iter().map(|s| s.as_bytes()).collect();
     for f in funcs {
         out.extend(f.seh_scopes.iter().filter_map(|s| s.handler.funclet()));
+        let addresses = (f.extern_imm_code_refs.iter()).chain(&f.extern_imm_data_refs);
+        let refs = f.extern_call_refs.iter().chain(addresses);
+        let symbols = refs.filter_map(|&(_, sym)| program.symbols.get(sym as usize));
+        named.extend(symbols.filter(|s| !s.defined_here).map(|s| s.link_name()));
         for inst in &f.insts {
             match inst {
                 Inst::ImmCode(pc) => {
@@ -161,6 +194,7 @@ pub(crate) fn escaping_functions(
     // distinct runs answer that by equality, over far fewer bytes than
     // re-scanning every template once per function.
     let runs = identifier_runs(&asm_texts);
+    let pairs = Pairs::of(&asm_texts);
     let asm_bytes: usize = asm_texts.iter().map(|t| t.len()).sum();
     let format = target.binary_format();
     for f in funcs {
@@ -174,10 +208,11 @@ pub(crate) fn escaping_functions(
             note_search(name.len(), 0);
             runs.contains(name)
         } else {
-            asm_texts.iter().any(|t| {
-                note_search(t.len(), 0);
-                t.windows(name.len()).any(|w| w == name)
-            })
+            pairs.admit(name)
+                && asm_texts.iter().any(|t| {
+                    note_search(t.len(), 0);
+                    t.windows(name.len()).any(|w| w == name)
+                })
         };
         if hit {
             named.insert(f.name.as_str());
@@ -438,6 +473,26 @@ mod tests {
         }
     }
 
+    /// A name with characters that are of no identifier is found in a text
+    /// wherever it stands, and none is looked for in a text without its pairs.
+    #[test]
+    fn a_text_holds_a_name_only_with_all_its_pairs() {
+        let texts: [&[u8]; 2] = [b"call a$b.c", b"jmp x.y"];
+        let pairs = Pairs::of(&texts);
+        for (name, admitted) in [
+            ("a$b.c", true),
+            ("x.y", true),
+            ("$", true),
+            ("b$a", false),
+            // Each pair is somewhere, the whole name nowhere.
+            ("a$b.y", true),
+            // The end of one text and the start of the next are no pair.
+            ("cj", false),
+        ] {
+            assert_eq!(pairs.admit(name.as_bytes()), admitted, "{name}");
+        }
+    }
+
     /// A low-word argument's range bounds a narrow signed parameter read,
     /// which derives the value from the low word, and not a whole-register
     /// one.
@@ -474,14 +529,16 @@ mod tests {
                             low_word_args,
                             arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                             callee_conv: crate::badc_codegen::target::CallConv::Target,
-                            arg_aggs: Vec::new(),
+                            arg_aggs: Default::default(),
                             ret_agg: None,
                             ret_slot_local: 0,
                             parts: Vec::new(),
                             pack: false,
-                            extra_arg_widths: alloc::vec::Vec::new(),
+                            extra_arg_widths: Default::default(),
                             ret_type_tag: None,
                             must_tail: false,
+                            on_panic: Default::default(),
+                            cells_around: 0,
                         }
                         .into()
                     },

@@ -37,7 +37,7 @@ fn run_badc(dir: &Path, args: &[&str]) -> std::process::Output {
 fn must_badc(dir: &Path, args: &[&str]) -> std::process::Output {
     let out = run_badc(dir, args);
     assert!(
-        out.status.success(),
+        out.status.success() && common::signatures_match(&out),
         "badc {:?} failed:\nstdout: {}\nstderr: {}",
         args,
         String::from_utf8_lossy(&out.stdout),
@@ -992,6 +992,93 @@ pub fn main() u8 {
     }
 }
 
+/// `Io.random` asks the WASI runtime. A module without a system has no random
+/// bytes, which is an error where a program asks for them.
+#[test]
+#[cfg(feature = "zig")]
+fn zig_wasi_random_bytes_are_those_of_the_runtime() {
+    let dir = tempdir("zig-random");
+    write_src(&dir, "random.zig", include_str!("cli_zig/random_bytes.zig"));
+    let mut seen = std::collections::HashSet::new();
+    for target in ["--target=wasm32-wasi", "--target=wasm64-wasi"] {
+        let args = [
+            target,
+            "-O",
+            "--verify-ssa",
+            "random.zig",
+            "-o",
+            "random.wasm",
+        ];
+        must_badc(&dir, &args);
+        if common::engine_runs(&dir.join("random.wasm")) {
+            let out = run_wasi(&dir.join("random.wasm"), &["random"], &[], &[]);
+            assert_eq!((out.exit, &*out.stderr), (0, ""), "{target}");
+            assert_eq!(out.stdout.lines().count(), 3, "{target}: {}", out.stdout);
+            for line in out.stdout.lines() {
+                assert!(seen.insert(line.to_string()), "{target}: {line} again");
+            }
+        }
+    }
+    let fail = run_badc(&dir, &["--target=wasm32", "random.zig", "-o", "none.wasm"]);
+    let text = String::from_utf8_lossy(&fail.stderr);
+    let want = "random.zig:18:9: error: this target has no system that gives random bytes";
+    assert!(!fail.status.success() && text.contains(want), "{text}");
+}
+
+/// `std.process.Init` has the arguments, the environment, and the names of the
+/// directories that a WASI runtime gives, and `main` ends the module with what
+/// it returns.
+#[test]
+#[cfg(feature = "zig")]
+fn zig_wasi_main_receives_the_state_of_the_process() {
+    let dir = tempdir("zig-init");
+    write_src(&dir, "init.zig", include_str!("cli_zig/process_init.zig"));
+    write_src(
+        &dir,
+        "preopens.zig",
+        r#"const std = @import("std");
+pub fn main(init: std.process.Init) !void {
+    for (init.preopens.map.keys(), 0..) |name, i| std.log.info("{d}: {s}", .{ i, name });
+    return error.Done;
+}
+"#,
+    );
+    for target in ["--target=wasm32-wasi", "--target=wasm64-wasi"] {
+        for level in ["-O0", "-O"] {
+            must_badc(
+                &dir,
+                &[target, level, "--verify-ssa", "init.zig", "-o", "init.wasm"],
+            );
+            if !common::engine_runs(&dir.join("init.wasm")) {
+                continue;
+            }
+            let args = ["init", "a", "b c", "", "gr\u{fc}n"];
+            let envs = [
+                ("GREETING", "hello there"),
+                ("EMPTY", ""),
+                ("UNICODE", "\u{fc}"),
+            ];
+            let out = run_wasi(&dir.join("init.wasm"), &args, &envs, &[]);
+            let want = "Hello, World!\n1: 'a' 1\n2: 'b c' 3\n3: '' 0\n4: 'gr\u{fc}n' 5\n\
+                 true 9 false\nGREETING [hello there]\nEMPTY []\nUNICODE [\u{fc}]\n\
+                 ABSENT [(none)]\ntrue false false\ngetAlloc [hello there]\n\
+                 EnvironmentVariableMissing\n1 changed true false\na=a c=c d=d 3\n4950 499500\n";
+            assert_eq!(out.stdout, want, "{target} {level}: {}", out.stderr);
+            assert_eq!((out.exit, &*out.stderr), (5, ""), "{target} {level}");
+
+            must_badc(
+                &dir,
+                &[target, level, "preopens.zig", "-o", "preopens.wasm"],
+            );
+            let dirs = [("/data", &*dir as &Path)];
+            let out = run_wasi(&dir.join("preopens.wasm"), &["preopens"], &[], &dirs);
+            let want = "info: 0: stdin\ninfo: 1: stdout\ninfo: 2: stderr\ninfo: 3: /data\n\
+                 error: Done\n";
+            assert_eq!((out.exit, &*out.stderr), (1, want), "{target} {level}");
+        }
+    }
+}
+
 #[test]
 fn zig_wasm_freestanding_wasi_tests_and_c_interop() {
     let dir = tempdir("zig");
@@ -1187,6 +1274,182 @@ test "pointer width" {
             test_run.stdout
         );
     }
+}
+
+/// A crate without `std`: the names of its imports and exports, 4-byte pointers, trait objects,
+/// memory of its own, and a trap at a panic.
+#[test]
+fn rust_wasm_freestanding_module() {
+    let dir = tempdir("rust-free");
+    write_src(&dir, "free.rs", include_str!("cli_wasm_frontends/free.rs"));
+    for opt in ["-O0", "-O"] {
+        let base = ["--target=wasm32", "--no-entry", "--verify-ssa", opt];
+        must_badc(&dir, &[&base[..], &["free.rs", "-o", "free.wasm"]].concat());
+        if !common::requires("node", common::node_runs()) {
+            return;
+        }
+        let run = run_node_raw(
+            &dir.join("free.wasm"),
+            r#"
+            let out = [], memory;
+            const text = (at, n) => Buffer.from(memory.buffer, at, n).toString();
+            const { exports } = new WebAssembly.Instance(mod, {
+                host: { log: (at, n) => out.push(text(at, n)), twice: (n) => 2n * n },
+            });
+            memory = exports.memory;
+            const before = exports.pages();
+            out.push(exports.areas(3), exports.list(2000), exports.element(2));
+            out.push(exports.pages() > before);
+            try { exports.element(3); } catch (e) { out.push(e.constructor.name); }
+            console.log(out.join('; '));
+            "#,
+        );
+        assert_eq!(run.exit, 0, "{opt}: {}", run.stderr);
+        let panic =
+            "panicked at free.rs:N:M:\nindex out of bounds: the len is 3 but the index is 3";
+        let found = run.stdout.trim();
+        let (head, place) = found.split_once("free.rs:").expect("a panic");
+        let place = place.split_once('\n').expect("a message").1;
+        assert_eq!(
+            format!("{head}free.rs:N:M:\n{place}"),
+            format!("square=9; rect=7.5; 16.5; 3998000; 30; true; {panic}; RuntimeError"),
+            "{opt}"
+        );
+    }
+}
+
+/// `std` on WASI Preview 1: arguments, variables, streams, files, times, and random numbers.
+/// Threads and processes are `Unsupported`, and a panic ends the program behind its message.
+#[test]
+fn rust_wasm_std_on_wasi() {
+    let dir = tempdir("rust-hosted");
+    let hosted = include_str!("cli_wasm_frontends/hosted.rs");
+    write_src(&dir, "hosted.rs", hosted);
+    let expect = hosted
+        .lines()
+        .position(|l| l.contains("none.expect"))
+        .expect("a panic")
+        + 1;
+    for opt in ["-O0", "-O"] {
+        let args = [
+            "--target=wasm32-wasi",
+            "--verify-ssa",
+            opt,
+            "hosted.rs",
+            "-o",
+            "h.wasm",
+        ];
+        must_badc(&dir, &args);
+        if !common::requires("node", common::node_runs()) {
+            return;
+        }
+        // Node lists no directories on Windows.
+        let listed = if cfg!(windows) { "skip" } else { "list" };
+        for last in [None, Some("the end")] {
+            let data = TempDir::new("badc-wasm-fe-data");
+            let args: Vec<&str> = ["hosted", listed].into_iter().chain(last).collect();
+            let env = [("GREETING", "hello")];
+            let run = run_wasi(&dir.join("h.wasm"), &args, &env, &[("/data", &data)]);
+            let want = format!(
+                "{:?} Ok(\"hello\")\nwasm32  32\nOk(0) \"\"\n{}\ntrue\n81 100\ntrue\ntrue\ntrue\n2\n",
+                &args[1..],
+                if cfg!(windows) {
+                    "not listed"
+                } else {
+                    "[\"moved.txt\"]"
+                },
+            );
+            assert_eq!(run.stdout, want, "{opt}: {}", run.stderr);
+            let stderr = match last {
+                None => "ends\n".to_string(),
+                Some(m) => {
+                    format!("ends\n\nthread 'main' (1) panicked at hosted.rs:{expect}:14:\n{m}\n")
+                }
+            };
+            assert_eq!(
+                (run.exit, run.stderr),
+                (if last.is_some() { 134 } else { 7 }, stderr)
+            );
+        }
+    }
+}
+
+/// The C calling convention of WebAssembly in both directions, and the tests of a crate.
+#[test]
+fn rust_wasm_c_interop_and_tests() {
+    let dir = tempdir("rust-calls");
+    write_src(&dir, "calls.c", include_str!("cli_wasm_frontends/calls.c"));
+    write_src(
+        &dir,
+        "calls.rs",
+        include_str!("cli_wasm_frontends/calls.rs"),
+    );
+    write_src(
+        &dir,
+        "unit.rs",
+        "#[test]\nfn width() { assert_eq!(usize::BITS, 32); }\n\
+         #[test]\n#[should_panic]\nfn panics() { panic!(); }\n",
+    );
+    for (target, long) in [("wasm32-wasi", 4), ("wasm64-wasi", 8)] {
+        let target = format!("--target={target}");
+        for opt in ["-O0", "-O"] {
+            must_badc(&dir, &[&target, opt, "-c", "calls.c", "-o", "c.o"]);
+            must_badc(
+                &dir,
+                &[
+                    &target,
+                    opt,
+                    "--verify-ssa",
+                    "calls.rs",
+                    "c.o",
+                    "-o",
+                    "calls.wasm",
+                ],
+            );
+            if common::engine_runs(&dir.join("calls.wasm")) {
+                let run = run_wasi(&dir.join("calls.wasm"), &["calls"], &[], &[]);
+                let want = format!(
+                    "15,{} {} -8,126 3.5 -9 [255, 2, 251] 28:7 2.50 word -5 1099511627776 {}\n",
+                    12 + long,
+                    i64::MAX,
+                    2 * long
+                );
+                assert_eq!(
+                    (run.exit, run.stdout),
+                    (0, want),
+                    "{target} {opt}: {}",
+                    run.stderr
+                );
+            }
+        }
+    }
+    let test = [
+        "--rust-test",
+        "--target=wasm32-wasi",
+        "unit.rs",
+        "-o",
+        "unit.wasm",
+    ];
+    must_badc(&dir, &test);
+    if common::requires("node", common::node_runs()) {
+        let run = run_wasi(&dir.join("unit.wasm"), &["unit"], &[], &[]);
+        assert_eq!(run.exit, 0, "{}", run.stderr);
+        assert!(
+            run.stdout.contains("ok. 1 passed; 0 failed; 1 ignored"),
+            "{}",
+            run.stdout
+        );
+    }
+    write_src(&dir, "u.rs", "fn main() {}\n");
+    let out = run_badc(
+        &dir,
+        &["--target=wasm32-wasi", "--rust-panic=unwind", "u.rs"],
+    );
+    let message = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && message.contains("unwind"),
+        "{message}"
+    );
 }
 
 #[test]
@@ -1832,6 +2095,7 @@ fn c3_and_zig_wasm_dynamic_interfaces_callbacks_initializers_and_wide_arity() {
         r#"
 typedef struct { long a; long b; } PairL;
 typedef PairL (*PairCb)(PairL p, int k);
+int c_triple(int x) { return 3 * x; }
 long c_invoke_cb(PairCb cb, PairL p, int k) {
     PairL r = cb(p, k);
     return r.a + r.b;
@@ -1856,6 +2120,13 @@ struct PairL { CLong a; CLong b; }
 alias PairCb = fn PairL(PairL p, int k);
 extern fn CLong c_invoke_cb(PairCb cb, PairL p, int k);
 fn PairL cb_fn(PairL p, int k) => { p.a * (CLong)k, p.b + (CLong)k };
+
+extern fn int c_triple(int x);
+alias IntOp = fn int(int);
+fn int own(int x) => x + 1;
+struct Ops { PairCb pair; IntOp[2] list; }
+IntOp alone = &c_triple;
+Ops ops = { &cb_fn, { &c_triple, &own } };
 
 tlocal int tl_acc = 5;
 fn void init_fn() @init { tl_acc += 10; }
@@ -1896,9 +2167,10 @@ fn int main() {
     int arch_ok = (((int)$$ARCH_TYPE == 47 && env::ARCH_32_BIT)
         || ((int)$$ARCH_TYPE == 48 && env::ARCH_64_BIT)) ? 1 : 0;
     io::printfn(
-        "v1=%d tl=%d any=%d clk=%d cb=%d vec=%d file=%s many=%d arch=%d os=%d",
+        "v1=%d tl=%d any=%d clk=%d cb=%d vec=%d file=%s many=%d arch=%d os=%d fns=%d",
         iface.add_it(8), tl_acc, (a.type == Bias::typeid) ? 1 : 0, (clk > 0) ? 1 : 0,
-        (int)cb_r, v2.x, (String)buf[:n], many, arch_ok, (int)$$OS_TYPE
+        (int)cb_r, v2.x, (String)buf[:n], many, arch_ok, (int)$$OS_TYPE,
+        alone(5) + ops.list[0](4) + ops.list[1](4) + (int)c_invoke_cb(ops.pair, { 1, 2 }, 3)
     );
     return 0;
 }
@@ -1928,7 +2200,7 @@ fn int main() {
             assert_eq!(run.exit, 0, "{tgt} stderr: {}", run.stderr);
             assert_eq!(
                 run.stdout.trim(),
-                "v1=20 tl=15 any=1 clk=1 cb=38 vec=5 file=hello_c3 many=15 arch=1 os=34\nc3_fini"
+                "v1=20 tl=15 any=1 clk=1 cb=38 vec=5 file=hello_c3 many=15 arch=1 os=34 fns=40\nc3_fini"
             );
         }
     }
@@ -2293,6 +2565,7 @@ fn jit_and_interpreter_refuse_wasm_targets_for_every_frontend() {
     write_src(&dir, "r.c3", "fn int main() => 0;\n");
     write_src(&dir, "r.zig", "pub fn main() void {}\n");
     write_src(&dir, "r.f90", "program r\nend program\n");
+    write_src(&dir, "r.rs", "fn main() {}\n");
     let rejected: &[&[&str]] = &[
         &["--hare", "--jit", "--target=wasm32-wasi", "r.ha"],
         &["--hare", "--interp", "--target=wasm32-wasi", "r.ha"],
@@ -2304,6 +2577,8 @@ fn jit_and_interpreter_refuse_wasm_targets_for_every_frontend() {
         &["--interp", "--target=wasm32-wasi", "r.zig"],
         &["--jit", "--target=wasm32-wasi", "r.f90"],
         &["--interp", "--target=wasm32-wasi", "r.f90"],
+        &["--jit", "--target=wasm32-wasi", "r.rs"],
+        &["--interp", "--target=wasm32-wasi", "r.rs"],
     ];
     for args in rejected {
         let out = run_badc(&dir, args);
@@ -2435,6 +2710,140 @@ fn unsupported_mixed_modes_fail_before_emitting_objects() {
         );
         for obj in ["only.o", "one.o", "two.o"] {
             assert!(!dir.join(obj).exists(), "{args:?}: {obj}");
+        }
+    }
+}
+
+/// Each language can declare a C function with another signature than its definition has. The link
+/// of a mixed program in one command says so, with the source file of the caller.
+#[test]
+fn a_foreign_function_with_another_signature_warns_in_every_language() {
+    let dir = tempdir("foreign-signatures");
+    write_src(&dir, "twice.c", "int twice(int x) { return 2 * x; }\n");
+    write_src(
+        &dir,
+        "Wrong.def",
+        "DEFINITION MODULE Wrong;\nPROCEDURE Call(): INTEGER;\nEND Wrong.\n",
+    );
+    write_src(
+        &dir,
+        "CSide.def",
+        "<*+ CSTDLIB *>\n<*+ M2EXTENSIONS *>\nDEFINITION MODULE [\"C\"] CSide;\n\
+         PROCEDURE twice(x: LONGREAL): LONGREAL;\nEND CSide.\n",
+    );
+    let callers = [
+        (
+            "wrong.c",
+            "double twice(double); int call(void) { return (int)twice(21); }\n",
+            "call",
+        ),
+        (
+            "wrong.c3",
+            "module wrong;\nextern fn double twice(double x);\n\
+             fn int call() @export(\"call\") { return (int)twice(21); }\n",
+            "call",
+        ),
+        (
+            "wrong.zig",
+            "extern fn twice(x: f64) f64;\n\
+             export fn call() i32 { return @intFromFloat(twice(21)); }\n",
+            "call",
+        ),
+        (
+            "wrong.rs",
+            "#![no_std]\n#![no_main]\n\
+             #[panic_handler] fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }\n\
+             unsafe extern \"C\" { fn twice(x: f64) -> f64; }\n\
+             #[unsafe(no_mangle)] pub extern \"C\" fn call() -> i32 { unsafe { twice(21.0) as i32 } }\n",
+            "call",
+        ),
+        (
+            "wrong.f90",
+            "integer(c_int) function call() bind(c)\n\
+             use iso_c_binding\n\
+             interface\n\
+             real(c_double) function twice(x) bind(c)\n\
+             use iso_c_binding\n\
+             real(c_double), value :: x\n\
+             end function\n\
+             end interface\n\
+             call = int(twice(21.0d0))\n\
+             end function\n",
+            "call",
+        ),
+        (
+            "wrong.ha",
+            "@symbol(\"twice\") fn twice(x: f64) f64;\n\
+             export @symbol(\"call\") fn call() int = twice(21.0): int;\n",
+            "call",
+        ),
+        (
+            "Wrong.mod",
+            "IMPLEMENTATION MODULE Wrong;\nFROM CSide IMPORT twice;\n\
+             PROCEDURE Call(): INTEGER;\nBEGIN\n  RETURN TRUNC(twice(21.0))\nEND Call;\nEND Wrong.\n",
+            "Wrong__Call",
+        ),
+    ];
+    for (file, source, call) in callers {
+        write_src(&dir, file, source);
+        let export = format!("--export={call}");
+        let args = [
+            "-q",
+            "--target=wasm32",
+            "--no-entry",
+            &export,
+            file,
+            "twice.c",
+            "-o",
+            "wrong.wasm",
+        ];
+        let out = run_badc(&dir, &args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        let text = format!(
+            "function signature mismatch: `twice` is `(i32) -> i32` in `twice.c`, and `{file}` \
+             calls it as `(f64) -> f64`; the call traps"
+        );
+        assert!(out.status.success() && err.contains(&text), "{file}: {err}");
+        if common::requires("node", common::node_runs()) {
+            let js =
+                format!("try {{ inst.exports.{call}(); }} catch (e) {{ console.log(e.message); }}");
+            let run = run_node_js(&dir.join("wrong.wasm"), &js);
+            assert_eq!(run.stdout.trim(), "unreachable", "{file}: {}", run.stderr);
+        }
+    }
+}
+
+/// The error code of a failed test is a variadic argument of the runner's report: an `int`, of four
+/// bytes in the buffer on every target.
+#[test]
+fn zig_wasm_test_runner_reports_the_error_code() {
+    let dir = tempdir("zig-test-code");
+    write_src(
+        &dir,
+        "failing.zig",
+        "const E = error{ One, Two, Three };\ntest \"good\" {}\ntest \"bad\" { return E.Three; }\n",
+    );
+    for target in ["wasm32-wasi", "wasm64-wasi"] {
+        let target = format!("--target={target}");
+        must_badc(
+            &dir,
+            &[
+                "-q",
+                "--zig-test",
+                &target,
+                "failing.zig",
+                "-o",
+                "failing.wasm",
+            ],
+        );
+        if common::engine_runs(&dir.join("failing.wasm")) {
+            let run = run_wasi(&dir.join("failing.wasm"), &["failing"], &[], &[]);
+            assert_eq!(run.exit, 1, "{target}: {}", run.stderr);
+            assert!(
+                run.stdout.contains("[FAIL] bad (error code 3)"),
+                "{target}: {}",
+                run.stdout
+            );
         }
     }
 }

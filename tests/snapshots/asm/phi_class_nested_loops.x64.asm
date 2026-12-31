@@ -45,16 +45,5 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	xorl	%eax, %eax
-               	movq	%rax, %rdi
-               	xorl	%ecx, %ecx
-               	movq	%rcx, %rdx
-               	incl	%ecx
-               	incl	%edx
-               	cmpl	$0x7, %edx
-               	jl	<addr>
-               	addl	%ecx, %eax
-               	incl	%edi
-               	cmpl	$0x7, %edi
-               	jl	<addr>
+               	movl	$0x31, %eax
                	retq

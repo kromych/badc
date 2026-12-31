@@ -3,6 +3,7 @@
 use super::*;
 #[cfg(feature = "std")]
 use crate::badc_codegen::ssa::dump;
+use crate::badc_codegen::ssa::frame_table::{Described, Traced, frame_table};
 use crate::badc_codegen::ssa::{
     alias, cfi, licm, mem2reg, pipeline, pool, pressure, pressure_order, reg_alloc, remat,
     selection, shadow, tape, vector_slots,
@@ -99,6 +100,12 @@ impl LowerState {
             pc_to_native: alloc::vec::Vec::new(),
             rodata: RodataBuild::default(),
         }
+    }
+
+    /// The early return of the function at the offset `begin`, if it has one.
+    pub(crate) fn early_return_at(&self, begin: u32) -> Option<&EarlyReturn> {
+        let found = self.early_returns.binary_search_by_key(&begin, |e| e.begin);
+        found.ok().map(|i| &self.early_returns[i])
     }
 
     /// The emit outputs one function's lowering writes to, as disjoint
@@ -239,6 +246,16 @@ pub(crate) trait LowerTarget {
     /// Settle target-specific per-function output once the walk is done.
     fn after_functions(&mut self, st: &mut LowerState, native: &NativeOptions);
 
+    /// The register and the distance from which the canonical frame address follows at the entry
+    /// of a function, as DWARF numbers it.
+    const FRAME_AT_ENTRY: (u64, i64);
+
+    /// The functions with a frame, by their starts.
+    fn described<'s>(
+        &'s self,
+        st: &'s LowerState,
+    ) -> alloc::collections::BTreeMap<usize, Described<'s>>;
+
     /// The branch fixups the walk recorded, taken out of the target.
     fn take_fixups(&mut self) -> alloc::vec::Vec<Self::Fixup>;
 
@@ -248,6 +265,11 @@ pub(crate) trait LowerTarget {
     fn fixup_target_ent_pc(f: &Self::Fixup) -> usize;
     /// The placeholder is a tail branch rather than a call.
     fn fixup_is_tail(f: &Self::Fixup) -> bool;
+    /// The placeholder forms the callee's address in a register, as
+    /// `pending_func_fixups` do, and branches through it.
+    fn fixup_is_long(_f: &Self::Fixup) -> bool {
+        false
+    }
     /// Whether a placeholder branch at code offset `from` reaches `to`.
     fn fixup_reaches(_from: usize, _to: usize) -> bool {
         true
@@ -471,6 +493,16 @@ fn resolve_call_fixups<B: LowerTarget>(
             let instr_offset = B::fixup_native_offset(&f);
             let target_ent_pc = B::fixup_target_ent_pc(&f);
             let is_tail = B::fixup_is_tail(&f);
+            if B::fixup_is_long(&f) {
+                let is_relocated = extern_pc_lookup.contains_key(&target_ent_pc)
+                    || reloc_ctx.in_named_section(instr_offset)
+                    || (reloc_ctx.reloc_callee(instr_offset, target_ent_pc)).is_some();
+                match is_relocated {
+                    true => st.pending_func_fixups.push((instr_offset, target_ent_pc)),
+                    false => out.push(f),
+                }
+                continue;
+            }
             if let Some(name) = extern_pc_lookup.get(&target_ent_pc) {
                 user_extern_call_sites.push(UserExternCallSite {
                     instr_offset,
@@ -646,6 +678,57 @@ fn entry_offset<B: LowerTarget>(
     )
 }
 
+/// Writes the table of the frames of the functions from `first` on, which are in `section`,
+/// behind them.
+fn write_frame_table<B: LowerTarget>(
+    b: &B,
+    st: &mut LowerState,
+    program: &Program,
+    tables: &[(Option<alloc::string::String>, usize)],
+    (section, first): (&Option<alloc::string::String>, usize),
+) {
+    let Some((_, table)) = tables.iter().find(|t| t.0 == *section) else {
+        return;
+    };
+    let starts = st.func_ent_pcs.iter().map(|&pc| st.pc_to_native[pc]);
+    let ends = starts.zip(st.func_ends.iter().copied()).skip(first);
+    let ends: alloc::vec::Vec<_> = ends.collect();
+    let known = &program.frames.names;
+    let named = |pc: &usize| known.get(pc).map(alloc::string::String::as_str);
+    let names = match known.is_empty() {
+        true => alloc::vec::Vec::new(),
+        false => st.func_ent_pcs[first..].iter().map(named).collect(),
+    };
+    let all_rows = core::mem::take(&mut st.ssa_line_rows);
+    let rows = if known.is_empty() { &[][..] } else { &all_rows };
+    let files = &program.source_files;
+    let traced = Traced { names, rows, files };
+    place_frame_table(b, st, *table, &ends, &traced);
+    st.ssa_line_rows = all_rows;
+}
+
+/// Writes the table for the functions between `ends` as the code of the function `table`.
+fn place_frame_table<B: LowerTarget>(
+    b: &B,
+    st: &mut LowerState,
+    table: usize,
+    ends: &[(usize, usize)],
+    traced: &Traced<'_>,
+) {
+    let end = st.code.len();
+    while !st.code.len().is_multiple_of(4) {
+        st.code.push(0);
+    }
+    let at = st.code.len();
+    if at != end {
+        st.text_data_ranges.push((end, at - end));
+    }
+    let bytes = frame_table(at, B::FRAME_AT_ENTRY, ends, &b.described(st), traced);
+    st.code.extend_from_slice(&bytes);
+    st.text_data_ranges.push((at, bytes.len()));
+    st.pc_to_native[table] = at;
+}
+
 /// Place a function's entry: align it, write the sanitizer prefix ahead of
 /// it, open its patchable no-op area, and record where it starts.
 fn place_entry<B: LowerTarget>(
@@ -816,8 +899,8 @@ fn prepare_for_allocation(
         && !native.pie
         && matches!(
             target,
-            crate::badc_codegen::target::Target::LinuxX64
-                | crate::badc_codegen::target::Target::LinuxAarch64
+            crate::badc_codegen::target::Target::ElfX64(_)
+                | crate::badc_codegen::target::Target::ElfAarch64(_)
         );
     Ok(())
 }
@@ -904,7 +987,7 @@ impl<'a> UnitAllocation<'a> {
         if target.is_x86_64() {
             vector_slots::fp_lane_loads(f);
             f.frees_rbp = crate::badc_codegen::x86_64::emit::frame_pointer_free(f, target, native);
-        } else if target == crate::badc_codegen::target::Target::LinuxAarch64 {
+        } else if matches!(target, crate::badc_codegen::target::Target::ElfAarch64(_)) {
             f.frees_rbp = crate::badc_codegen::aarch64::emit::frame_pointer_free(f, target, native);
         }
         mem2reg::zero_read_undefs(f);
@@ -1027,6 +1110,13 @@ pub fn lower_unit<B: LowerTarget>(
     // `pc_to_native` table holds every reachable PC.
     let pc_extent = pc_extent_for_lowering(program, &ssa_funcs);
     st.pc_to_native = alloc::vec![usize::MAX; pc_extent + 1];
+    // The tables of the frames take the place of their code.
+    let mut frame_tables = alloc::vec::Vec::new();
+    if !program.frames.tables.is_empty() {
+        for f in ssa_funcs.extract_if(.., |f| program.frames.tables.contains(&f.ent_pc)) {
+            frame_tables.push((f.section, f.ent_pc));
+        }
+    }
     b.note_callees(&ssa_funcs);
     {
         let extern_pcs: alloc::collections::BTreeSet<usize> = program
@@ -1098,6 +1188,7 @@ pub fn lower_unit<B: LowerTarget>(
     // dropped with its allocation once emitted.
     let mut pending = ssa_funcs.into_iter();
     let mut run = alloc::vec::Vec::with_capacity(ALLOCATION_RUN);
+    let (mut section, mut described) = (None, 0);
     loop {
         run.extend(pending.by_ref().take(ALLOCATION_RUN));
         if run.is_empty() {
@@ -1117,6 +1208,12 @@ pub fn lower_unit<B: LowerTarget>(
         #[cfg(feature = "std")]
         let start = timed.then(std::time::Instant::now);
         for (func_ssa, alloc_for) in run.drain(..).zip(allocs) {
+            // The functions of a section follow one another.
+            if func_ssa.section != section {
+                write_frame_table(b, &mut st, program, &frame_tables, (&section, described));
+                described = st.func_ent_pcs.len();
+                section.clone_from(&func_ssa.section);
+            }
             let entry = FunctionEntry::of(&func_ssa, &native);
             place_entry(b, &mut st, &func_ssa, &entry, fn_align, &code_aligns);
             let (extern_data_names, extern_tls_names) = extern_symbol_names(program, &func_ssa);
@@ -1167,6 +1264,14 @@ pub fn lower_unit<B: LowerTarget>(
     }
     #[cfg(feature = "std")]
     let start = timed.then(std::time::Instant::now);
+    write_frame_table(b, &mut st, program, &frame_tables, (&section, described));
+    // Those of sections whose functions are all gone are empty.
+    for (_, table) in frame_tables {
+        if st.pc_to_native[table] == usize::MAX {
+            let (names, rows, files) = (alloc::vec::Vec::new(), &[][..], &[][..]);
+            place_frame_table(b, &mut st, table, &[], &Traced { names, rows, files });
+        }
+    }
     b.after_functions(&mut st, &native);
     #[cfg(feature = "std")]
     if let Some(start) = start {
@@ -1345,6 +1450,8 @@ pub fn lower_unit<B: LowerTarget>(
         label_relocs: st.label_relocs,
         output_kind: OutputKind::Executable,
         pic_link: native.pic || native.pic_link,
+        function_sections: native.function_sections,
+        data_sections: native.data_sections,
         code_model: native.code_model,
         elf_class: native.elf_class,
         keep_local_labels: native.keep_local_labels,

@@ -25,7 +25,7 @@ export function launchConfig(vscode, session, doc, config = {}) {
 
 function debuggable(vscode, doc) {
   if (isSupportedDocument(doc) && supports(doc, "debug")) return true;
-  vscode.window.showWarningMessage("badc: open a C, Modula-2, Hare, C3, Zig or Fortran file to debug it; assembly does not run in the interpreter.");
+  vscode.window.showWarningMessage("badc: open a C, C3, Fortran, Hare, Modula-2, Rust, or Zig file to debug it; assembly does not run in the interpreter.");
   return false;
 }
 

@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -60,29 +60,25 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x40
-               	mov	x4, sp
-               	stp	xzr, xzr, [x4]
-               	stp	xzr, xzr, [x4, #0x10]
-               	stp	xzr, xzr, [x4, #0x20]
-               	stp	xzr, xzr, [x4, #0x30]
-               	mov	x1, #0x0                // =0
-               	mov	x0, x1
-               	b	<addr>
-               	str	x3, [x2]
-               	add	x3, x0, x0, lsl #3
-               	strb	w3, [x2, #0x9]
-               	add	x0, x0, #0x1
-               	cmp	w0, #0x4
-               	b.ge	<addr>
-               	add	x2, x4, x0, lsl #4
-               	cmp	w0, #0x3
-               	b.ge	<addr>
-               	add	x3, x0, #0x1
-               	add	x3, x4, x3, lsl #4
-               	b	<addr>
-               	mov	x3, x1
-               	b	<addr>
                	mov	x0, sp
+               	stp	xzr, xzr, [x0]
+               	stp	xzr, xzr, [x0, #0x10]
+               	stp	xzr, xzr, [x0, #0x20]
+               	stp	xzr, xzr, [x0, #0x30]
+               	add	x1, x0, #0x10
+               	str	x1, [sp]
+               	strb	wzr, [sp, #0x9]
+               	add	x1, x0, #0x20
+               	str	x1, [sp, #0x10]
+               	mov	x1, #0x9                // =9
+               	strb	w1, [sp, #0x19]
+               	add	x1, x0, #0x30
+               	str	x1, [sp, #0x20]
+               	mov	x1, #0x12               // =18
+               	strb	w1, [sp, #0x29]
+               	str	xzr, [sp, #0x30]
+               	mov	x1, #0x1b               // =27
+               	strb	w1, [sp, #0x39]
                	bl	<addr>
                	cmp	w0, #0x68
                	b.eq	<addr>

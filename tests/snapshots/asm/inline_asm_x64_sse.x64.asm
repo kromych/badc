@@ -57,8 +57,7 @@ Disassembly of section .text:
                	leaq	0x10(%rsp), %rcx
                	movdqu	(%rcx), %xmm0
                	movdqu	%xmm0, (%rax)
-               	movl	0x20(%rsp), %eax
-               	cmpl	$0x2a, %eax
+               	cmpl	$0x2a, 0x20(%rsp)
                	je	<addr>
                	movl	$0x3, %eax
                	popq	%rbx
@@ -102,17 +101,14 @@ Disassembly of section .text:
                	cvtps2dq	%xmm0, %xmm0
                	shufps	$0x1b, %xmm0, %xmm0     # xmm0 = xmm0[3,2,1,0]
                	movdqu	%xmm0, (%rax)
-               	movl	0x20(%rsp), %eax
-               	cmpl	$0x2a, %eax
+               	cmpl	$0x2a, 0x20(%rsp)
                	je	<addr>
                	movl	$0x7, %eax
                	popq	%rbx
                	addq	$0x30, %rsp
                	retq
-               	leaq	<rip>, %rax # <addr>
-               	movups	(%rax), %xmm0
-               	leaq	<rip>, %rax # <addr>
-               	movups	(%rax), %xmm1
+               	vmovdqu	<rip>, %xmm0 # <addr>
+               	vmovdqu	<rip>, %xmm1 # <addr>
                	movdqa	%xmm0, %xmm7
                	paddd	%xmm1, %xmm7
                	movdqa	%xmm7, %xmm0
@@ -131,10 +127,8 @@ Disassembly of section .text:
                	shrq	$0x1c, %rax
                	testb	$0x1, %al
                	je	<addr>
-               	leaq	<rip>, %rax # <addr>
-               	movups	(%rax), %xmm0
-               	leaq	<rip>, %rax # <addr>
-               	movups	(%rax), %xmm1
+               	vmovdqu	<rip>, %xmm0 # <addr>
+               	vmovdqu	<rip>, %xmm1 # <addr>
                	vpaddd	%xmm1, %xmm0, %xmm0
                	vpextrd	$0x3, %xmm0, %eax
                	movslq	%eax, %rax
@@ -154,8 +148,7 @@ Disassembly of section .text:
                	leaq	0x20(%rsp), %rax
                	vmovdqu	<rip>, %xmm0 # <addr>
                	vmovdqu	%xmm0, (%rax)
-               	leaq	<rip>, %rax # <addr>
-               	movups	(%rax), %xmm1
+               	vmovdqu	<rip>, %xmm1 # <addr>
                	vpaddd	<rip>, %xmm1, %xmm0 # <addr>
                	movl	0x20(%rsp), %eax
                	addl	0x2c(%rsp), %eax
@@ -176,10 +169,8 @@ Disassembly of section .text:
                	shrq	$0x1c, %rax
                	testb	$0x1, %al
                	je	<addr>
-               	leaq	<rip>, %rax # <addr>
-               	movups	(%rax), %xmm0
-               	leaq	<rip>, %rax # <addr>
-               	movups	(%rax), %xmm1
+               	vmovdqu	<rip>, %xmm0 # <addr>
+               	vpbroadcastd	<rip>, %xmm1 # <addr>
                	vpmulld	%xmm1, %xmm0, %xmm0
                	vpshufd	$0x1b, %xmm0, %xmm0     # xmm0 = xmm0[3,2,1,0]
                	vmovd	%xmm0, %eax
@@ -205,12 +196,9 @@ Disassembly of section .text:
                	shrq	$0xc, %rax
                	testb	$0x1, %al
                	je	<addr>
-               	leaq	<rip>, %rax # <addr>
-               	movups	(%rax), %xmm4
-               	leaq	<rip>, %rax # <addr>
-               	movups	(%rax), %xmm5
-               	leaq	<rip>, %rax # <addr>
-               	movups	(%rax), %xmm6
+               	vmovdqu	<rip>, %xmm4 # <addr>
+               	vpbroadcastd	<rip>, %xmm5 # <addr>
+               	vpbroadcastd	<rip>, %xmm6 # <addr>
                	cvtdq2ps	%xmm4, %xmm0
                	cvtdq2ps	%xmm5, %xmm1
                	cvtdq2ps	%xmm6, %xmm2
@@ -266,10 +254,8 @@ Disassembly of section .text:
                	shrq	$0x5, %rax
                	testb	$0x1, %al
                	je	<addr>
-               	leaq	<rip>, %rax # <addr>
-               	movups	(%rax), %xmm0
-               	leaq	<rip>, %rax # <addr>
-               	movups	(%rax), %xmm1
+               	vmovdqu	<rip>, %xmm0 # <addr>
+               	vmovdqu	<rip>, %xmm1 # <addr>
                	vpsllvd	%xmm1, %xmm0, %xmm0
                	vpextrd	$0x3, %xmm0, %eax
                	movslq	%eax, %rax
@@ -294,10 +280,8 @@ Disassembly of section .text:
                	shrq	$0x5, %rax
                	testb	$0x1, %al
                	je	<addr>
-               	leaq	<rip>, %rax # <addr>
-               	movups	(%rax), %xmm0
-               	leaq	<rip>, %rax # <addr>
-               	movups	(%rax), %xmm1
+               	vmovdqu	<rip>, %xmm0 # <addr>
+               	vmovdqu	<rip>, %xmm1 # <addr>
                	vpblendd	$0x8, %xmm1, %xmm0, %xmm0 # xmm0 = xmm0[0,1,2],xmm1[3]
                	vpextrd	$0x3, %xmm0, %eax
                	movslq	%eax, %rax

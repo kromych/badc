@@ -1,0 +1,1025 @@
+== an impl without a method of its trait
+trait Shape {
+    fn area(&self) -> f64;
+    fn name(&self) -> &str;
+    fn sides(&self) -> u32 { 0 }
+}
+struct Square(f64);
+impl Shape for Square {
+    fn area(&self) -> f64 { self.0 * self.0 }
+}
+fn main() {}
+-- error
+7:1 not all trait items implemented, missing: `name`
+== an impl without a type and a constant of its trait
+trait Unit {
+    type Of;
+    const FACTOR: u32;
+    const NAME: &'static str = "unit";
+    fn make() -> Self::Of;
+}
+struct Meter;
+impl Unit for Meter {
+    fn make() -> u32 { 1 }
+}
+fn main() {}
+-- error
+8:1 not all trait items implemented, missing: `Of`, `FACTOR`
+== a method that the trait does not have
+trait Shape {
+    fn area(&self) -> f64;
+}
+mod shapes {
+    pub struct Square;
+}
+impl Shape for shapes::Square {
+    fn area(&self) -> f64 { 1.0 }
+    fn perimeter(&self) -> f64 { 4.0 }
+}
+fn main() {}
+-- error
+9:5 method `perimeter` is not a member of trait `Shape`
+== a type that the trait does not have
+struct S;
+impl std::fmt::Display for S {
+    type Error = ();
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { Ok(()) }
+}
+fn main() {}
+-- error
+3:5 type `Error` is not a member of trait `std::fmt::Display`
+== a constant that the trait does not have
+trait T {}
+impl T for u8 {
+    const N: u8 = 1;
+}
+fn main() {}
+-- error
+3:5 const `N` is not a member of trait `T`
+== a constant where the trait has a method
+trait T {
+    fn n() -> u8;
+}
+impl T for u8 {
+    const n: u8 = 1;
+}
+fn main() {}
+-- error
+5:5 item `n` is an associated const, which doesn't match its trait `T`
+== a method where the trait has a type
+trait T {
+    type N;
+}
+impl T for u8 {
+    fn N() {}
+}
+fn main() {}
+-- error
+5:5 item `N` is an associated method, which doesn't match its trait `T`
+== a receiver that the trait does not declare
+trait T {
+    fn f(x: u8);
+}
+impl T for u8 {
+    fn f(&self, x: u8) {}
+}
+fn main() {}
+-- error
+5:5 method `f` has a `&self` declaration in the impl, but not in the trait
+== a receiver that the impl leaves out
+trait T {
+    fn f(self: Box<Self>);
+}
+impl T for u8 {
+    fn f() {}
+}
+fn main() {}
+-- error
+5:5 method `f` has a `self: Box<Self>` declaration in the trait, but not in the impl
+== a mutable receiver that the impl leaves out
+trait T {
+    fn f(&mut self);
+}
+impl T for u8 {
+    fn f() {}
+}
+fn main() {}
+-- error
+5:5 method `f` has a `&mut self` declaration in the trait, but not in the impl
+== a method with too many type parameters
+trait T {
+    fn f<A>(a: A);
+}
+impl T for u8 {
+    fn f<A, B>(a: A) {}
+}
+fn main() {}
+-- error
+5:10 associated function `f` has 2 type parameters but its trait declaration has 1 type parameter
+== a method without the type parameter
+trait T {
+    fn f<A>();
+}
+impl T for u8 {
+    fn f() {}
+}
+fn main() {}
+-- error
+5:9 associated function `f` has 0 type parameters but its trait declaration has 1 type parameter
+== a method with too few parameters
+trait T {
+    fn f(&self, x: u8, y: u8);
+}
+impl T for u8 {
+    fn f(&self, x: u8) {}
+}
+fn main() {}
+-- error
+5:10 method `f` has 2 parameters but the declaration in trait `T::f` has 3
+== a method with too many parameters
+trait T {
+    fn f();
+}
+impl T for u8 {
+    fn f(x: u8, y: u16, z: u32) {}
+}
+fn main() {}
+-- error
+5:13 method `f` has 3 parameters but the declaration in trait `T::f` has 0
+== a parameter of another type
+trait T {
+    fn f(&self, x: u8, y: Vec<u8>);
+}
+impl T for u8 {
+    fn f(&self, x: u8, y: Vec<u16>) {}
+}
+fn main() {}
+-- error
+5:27 method `f` has an incompatible type for trait
+== a receiver that the impl changes
+trait T {
+    fn f(&self);
+}
+impl T for u8 {
+    fn f(&mut self) {}
+}
+fn main() {}
+-- error
+5:10 method `f` has an incompatible type for trait
+== a result of another type
+trait T {
+    fn f(&self) -> Option<u8>;
+}
+impl T for u8 {
+    fn f(&self) -> Option<i8> { None }
+}
+fn main() {}
+-- error
+5:20 method `f` has an incompatible type for trait
+== a result by an associated type that differs
+struct Count(u32);
+impl Iterator for Count {
+    type Item = u32;
+    fn next(&mut self) -> Option<u64> { None }
+}
+fn main() {}
+-- error
+4:27 method `next` has an incompatible type for trait
+== an unsafe method for a safe one
+trait T {
+    fn f();
+}
+impl T for u8 {
+    unsafe fn f() {}
+}
+fn main() {}
+-- error
+5:5 method `f` has an incompatible type for trait
+== a method with another calling convention
+trait T {
+    extern "C" fn f();
+}
+impl T for u8 {
+    fn f() {}
+}
+fn main() {}
+-- error
+5:5 method `f` has an incompatible type for trait
+== a constant of another type
+trait T {
+    const N: u8;
+}
+impl T for u8 {
+    const N: u16 = 1;
+}
+fn main() {}
+-- error
+5:14 implemented const `N` has an incompatible type for trait
+== two impls for one type
+trait T {}
+struct S;
+impl T for S {}
+impl T for S {}
+fn main() {}
+-- error
+4:1 conflicting implementations of trait `T` for type `S`
+== an impl for all types next to one for a type
+trait T {}
+impl<A> T for A {}
+impl T for i32 {}
+fn main() {}
+-- error
+3:1 conflicting implementations of trait `T` for type `i32`
+== an impl for one type next to one for all types
+trait T {}
+impl T for i32 {}
+impl<A: Clone> T for A {}
+fn main() {}
+-- error
+3:1 conflicting implementations of trait `T` for type `i32`
+== impls of a trait of the library that meet
+struct S;
+impl From<u8> for S { fn from(_: u8) -> S { S } }
+impl From<u16> for S { fn from(_: u16) -> S { S } }
+impl<T> From<T> for S { fn from(_: T) -> S { S } }
+fn main() {}
+-- error
+4:1 conflicting implementations of trait `From<S>` for type `S`
+== an impl next to a derived one
+#[derive(Clone)]
+struct S;
+impl Clone for S {
+    fn clone(&self) -> S { S }
+}
+fn main() {}
+-- error
+* conflicting implementations of trait `Clone` for type `S`
+== impls that differ in an argument of the trait or in a bound
+trait Convert<T> { fn to(&self) -> T; }
+impl Convert<u8> for i32 { fn to(&self) -> u8 { *self as u8 } }
+impl Convert<u16> for i32 { fn to(&self) -> u16 { *self as u16 } }
+trait Marked {}
+struct Plain;
+struct Special;
+impl Marked for Special {}
+trait Describe { fn describe(&self) -> &'static str; }
+impl<T: Marked> Describe for T { fn describe(&self) -> &'static str { "marked" } }
+impl Describe for Plain { fn describe(&self) -> &'static str { "plain" } }
+impl<T> Describe for [T] { fn describe(&self) -> &'static str { "slice" } }
+impl<T, const N: usize> Describe for [T; N] { fn describe(&self) -> &'static str { "array" } }
+fn main() {
+    let (a, b): (u8, u16) = (300.to(), 300.to());
+    println!("{a} {b} {} {}", Special.describe(), Plain.describe());
+    println!("{} {}", [1, 2].describe(), [1, 2][..].describe());
+}
+-- prints
+44 300 marked plain
+array slice
+== an impl can be more general than its trait
+use std::fmt::Debug;
+trait Visitor {
+    type Out: Debug;
+    fn visit<T: Debug + Clone>(&self, value: T) -> Self::Out;
+    fn each<I>(&self, items: I) -> Vec<I::Item> where I: Iterator<Item = u8>;
+    fn show(&self, value: impl Debug) -> String;
+    fn made(&self) -> impl Iterator<Item = u8>;
+}
+struct Show;
+impl Visitor for Show {
+    type Out = String;
+    fn visit<T: Debug>(&self, value: T) -> String { format!("<{value:?}>") }
+    fn each<J>(&self, items: J) -> Vec<u8> where J: Iterator<Item = u8> { items.collect() }
+    fn show(&self, value: impl Debug) -> <Self as Visitor>::Out { format!("[{value:?}]") }
+    fn made(&self) -> std::vec::IntoIter<u8> { vec![1, 2].into_iter() }
+}
+fn main() {
+    let v = Show;
+    println!("{}", v.visit("x"));
+    println!("{:?} {} {}", v.each(0..3), v.show(Some(1)), v.made().sum::<u8>());
+}
+-- prints
+<"x">
+[0, 1, 2] [Some(1)] 3
+== an impl for a type without a size needs no methods for types with one
+trait Measure {
+    fn len(&self) -> usize;
+    fn doubled(self) -> usize where Self: Sized;
+}
+impl Measure for str {
+    fn len(&self) -> usize { self.bytes().count() }
+}
+impl Measure for u8 {
+    fn len(&self) -> usize { 1 }
+    fn doubled(self) -> usize { 2 }
+}
+fn main() {
+    println!("{} {} {}", Measure::len("abc"), Measure::len(&1u8), 1u8.doubled());
+}
+-- prints
+3 1 2
+== a generic impl of a trait with associated types of others
+use std::collections::HashMap;
+use std::hash::Hash;
+trait Store {
+    type Key;
+    type Entry<'a> where Self: 'a;
+    fn put(&mut self, key: Self::Key, n: usize) -> Option<usize>;
+    fn first<'a>(&'a self, key: &Self::Key) -> Option<Self::Entry<'a>>;
+}
+struct Map<K, const N: usize>(HashMap<K, [usize; N]>);
+impl<K: Eq + Hash, const N: usize> Store for Map<K, N> {
+    type Key = K;
+    type Entry<'a> = &'a [usize; N] where K: 'a;
+    fn put(&mut self, key: K, n: usize) -> Option<usize> {
+        self.0.insert(key, [n; N]).map(|old| old.len())
+    }
+    fn first<'a>(&'a self, key: &K) -> Option<&'a [usize; N]> { self.0.get(key) }
+}
+fn main() {
+    let mut m: Map<&str, 2> = Map(HashMap::new());
+    println!("{:?} {:?} {:?}", m.put("a", 5), m.put("a", 6), m.first(&"a"));
+}
+-- prints
+None Some(2) Some([6, 6])
+== a safe method for an unsafe one
+trait T {
+    unsafe fn f();
+}
+impl T for u8 {
+    fn f() {}
+}
+fn main() {}
+-- error
+5:5 method `f` has an incompatible type for trait
+== a method whose generic parameter is a constant in the trait
+trait T {
+    fn f<const N: usize>();
+}
+impl T for u8 {
+    fn f<N>() {}
+}
+fn main() {}
+-- error
+5:10 associated function `f` has an incompatible generic parameter for trait `T`
+== a method with a receiver and too many type parameters
+trait T {
+    fn f(&self);
+}
+impl T for u8 {
+    fn f<A>(&self) {}
+}
+fn main() {}
+-- error
+5:10 method `f` has 1 type parameter but its trait declaration has 0 type parameters
+== an item in a negative impl
+#![feature(negative_impls)]
+trait T {
+    fn f();
+}
+impl !T for u8 {
+    fn f() {}
+}
+fn main() {}
+-- error
+6:5 negative impls cannot have any items
+== a call has the bounds of the trait, not those of the impl
+use std::fmt::Debug;
+trait Show {
+    fn show<T: Debug + Clone>(&self, value: T);
+}
+struct S;
+impl Show for S {
+    fn show<T: Debug>(&self, value: T) { println!("{value:?}"); }
+}
+fn main() {
+    #[derive(Debug)]
+    struct Plain;
+    S.show(1);
+    S.show(Plain);
+}
+-- error
+13:12 the trait bound `Plain: Clone` is not satisfied
+== an impl for all sized arguments next to one for an unsized argument
+struct Either<L, R>(L, R);
+impl<L: AsRef<T>, R: AsRef<T>, T> AsRef<T> for Either<L, R> { fn as_ref(&self) -> &T { self.0.as_ref() } }
+impl<L: AsRef<str>, R: AsRef<str>> AsRef<str> for Either<L, R> { fn as_ref(&self) -> &str { self.1.as_ref() } }
+fn main() {
+    let e = Either("a", String::from("b"));
+    let s: &str = e.as_ref();
+    println!("{s}");
+}
+-- prints
+b
+== a parameter that an impl does not determine
+trait Tr {}
+struct S;
+impl<T> Tr for S {}
+fn main() {}
+-- error
+3:6 the type parameter `T` is not constrained by the impl trait, self type, or predicates
+== a parameter of an inherent impl that only a bound names
+struct S;
+impl<T: Into<S>> S {
+    fn f() {}
+}
+fn main() {}
+-- error
+2:6 the type parameter `T` is not constrained by the impl trait, self type, or predicates
+== a constant parameter that an impl does not determine
+struct S;
+impl<const N: usize> S {
+    const M: usize = N;
+}
+fn main() {}
+-- error
+2:6 the const parameter `N` is not constrained by the impl trait, self type, or predicates
+== a parameter in an associated type of the type of an impl
+trait Tr {}
+impl<I: Iterator> Tr for <I as Iterator>::Item {}
+fn main() {}
+-- error
+2:6 the type parameter `I` is not constrained by the impl trait, self type, or predicates
+== parameters that associated types determine
+struct Ready<T, F: Fn() -> T>(F);
+impl<T, F: Fn() -> T> Ready<T, F> {
+    fn get(&self) -> T { (self.0)() }
+}
+struct Pairs<I, J> where I: Iterator<Item = J> { iter: I }
+impl<I, A, B> Iterator for Pairs<I, (A, B)> where I: Iterator<Item = (A, B)> {
+    type Item = (B, A);
+    fn next(&mut self) -> Option<(B, A)> { self.iter.next().map(|(a, b)| (b, a)) }
+}
+trait Sum2 { fn sum2(self) -> u32; }
+impl<I, T, const N: usize> Sum2 for I where I: Iterator<Item = [T; N]>, T: Into<u32> {
+    fn sum2(self) -> u32 { self.flat_map(|a| a.into_iter()).map(Into::into).sum() }
+}
+fn main() {
+    println!("{}", Ready(|| 5).get());
+    println!("{:?}", Pairs { iter: [(1, 'a'), (2, 'b')].into_iter() }.collect::<Vec<_>>());
+    println!("{}", [[1u8, 2], [3, 4]].into_iter().sum2());
+}
+-- prints
+5
+[('a', 1), ('b', 2)]
+10
+== associated types with other parameters than their trait declares
+trait A { type T<X>; } impl A for u8 { type T = u8; }
+trait B { type T; } impl B for u8 { type T<X> = u8; }
+trait C { type T<'a>; } impl C for u8 { type T = u8; }
+trait D { type T; } impl D for u8 { type T<'a> = &'a u8; }
+trait E { type T<const N: usize>; } impl E for u8 { type T<X> = u8; }
+trait F { type T<'a, X>; } impl F for u8 { type T<'b, Y> = (Y, &'b u8); }
+trait G { fn f<X>(x: X); } impl G for u8 { fn f(x: impl Sized) {} }
+trait H { fn f(x: impl Sized); } impl H for u8 { fn f<X>(x: X) {} }
+fn main() {}
+-- errors
+1:* associated type `T` has 0 type parameters but its trait declaration has 1 type parameter
+2:* associated type `T` has 1 type parameter but its trait declaration has 0 type parameters
+3:* lifetime parameters or bounds on associated type `T` do not match the trait declaration
+4:* lifetime parameters or bounds on associated type `T` do not match the trait declaration
+5:* associated type `T` has
+7:* method `f` has incompatible signature for trait
+8:* method `f` has incompatible signature for trait
+== destructors of types whose bounds tell more parameters
+trait Tr { type A: ?Sized; type B; } trait Tr2 { type C; }
+struct F<T: Tr>(T); impl<T: Tr<A = U>, U: ?Sized> Drop for F<T> { fn drop(&mut self) {} }
+struct G<T: Tr<B: Copy>>(T); impl<T: Tr<B = U>, U: Copy> Drop for G<T> { fn drop(&mut self) {} }
+struct H<T: Tr<B: Tr2>>(T); impl<T, U, V> Drop for H<T> where U: Tr2<C = V>, T: Tr<B = U> { fn drop(&mut self) {} }
+struct I<T: Tr>(T); impl<T: Tr<B = U>, U: Copy> Drop for I<T> { fn drop(&mut self) {} }
+struct J<T: Tr>(T); impl<T: Tr<B = U>, U: 'static> Drop for J<T> { fn drop(&mut self) {} }
+fn main() {}
+-- errors
+5:* `Drop` impl requires
+6:* `Drop` impl requires
+== an item of an impl demands no more than the trait says
+trait T<X> { type A<Y>; fn f<F: Fn()>(f: F); fn g(x: X); fn h<A, B>(a: A, b: B) -> impl Sized; fn i<F: Fn() + Send>(f: F); }
+impl<X> T<X> for u8 {
+    type A<Y> = Vec<Y> where Y: Copy;
+    fn f<F: Fn() + Send>(f: F) {}
+    fn g(x: X) where X: Copy {}
+    fn h<A, B>(a: A, b: B) -> impl Sized where A: PartialEq<B> {}
+    fn i<F: Fn()>(f: F) {}
+}
+impl<X: Copy> T<X> for u16 {
+    type A<Y> = Vec<Y>;
+    fn f<F>(f: F) where F: Fn() + Copy {}
+    fn g(x: X) where X: Copy {}
+    fn h<A, B>(a: A, b: B) -> impl Sized {}
+    fn i<F: Fn() + Send>(f: F) {}
+}
+fn main() {}
+-- errors
+3:33 impl has stricter requirements than trait
+4:20 impl has stricter requirements than trait
+5:25 impl has stricter requirements than trait
+6:51 impl has stricter requirements than trait
+11:35 impl has stricter requirements than trait
+== an impl has to show what the supertraits of its trait demand
+trait Sup: Copy {}
+trait Sub: Sup {}
+impl<T: Sub> Sup for T {}
+impl<T> Sub for Vec<T> {}
+impl Sub for u8 {}
+trait Partial<X: ?Sized>: Copy {}
+trait Complete { type Assoc: Partial<Self>; }
+impl<T: Complete> Partial<T> for T::Assoc {}
+impl<T> Complete for [T; 1] { type Assoc = [T; 1]; }
+fn main() {}
+-- errors
+4:17 the trait bound `Vec<T>: Copy` is not satisfied
+9:44 the trait bound `T: Copy` is not satisfied
+== which crate can have an impl
+use std::fmt::{Display, Formatter, Result};
+struct L; struct M<T>(T); trait Own {}
+impl Display for Vec<u8> { fn fmt(&self, f: &mut Formatter<'_>) -> Result { Ok(()) } }
+impl Display for Box<L> { fn fmt(&self, f: &mut Formatter<'_>) -> Result { Ok(()) } }
+impl Display for Vec<L> { fn fmt(&self, f: &mut Formatter<'_>) -> Result { Ok(()) } }
+impl Display for dyn Own { fn fmt(&self, f: &mut Formatter<'_>) -> Result { Ok(()) } }
+impl<T> PartialEq<L> for Box<T> { fn eq(&self, o: &L) -> bool { true } }
+impl<T> PartialEq<T> for L { fn eq(&self, o: &T) -> bool { true } }
+impl<T> Extend<T> for (L, T) { fn extend<I: IntoIterator<Item = T>>(&mut self, i: I) {} }
+impl<T> Iterator for (L, T) { type Item = T; fn next(&mut self) -> Option<T> { None } }
+impl Copy for i32 {}
+impl Unpin for dyn Own {}
+unsafe impl<T> Send for M<*mut T> {}
+unsafe impl Send for &M<*mut u8> {}
+impl Sized for L {}
+impl<X> Own for Vec<X> {}
+fn main() {}
+-- errors
+3:* *
+5:* *
+7:* *
+9:* *
+10:* *
+11:* *
+12:* *
+14:* *
+15:* *
+== for which types a crate can have inherent impls
+#![allow(dead_code)]
+struct L;
+type Same = L;
+union U { a: u8 }
+trait Tr { type A; }
+impl Tr for u8 { type A = L; }
+type List = Vec<u8>;
+impl L {}
+impl Same {}
+impl U {}
+impl dyn Tr<A = u8> {}
+impl dyn Tr<A = u8> + Send {}
+impl List {}
+impl Box<L> {}
+impl dyn std::fmt::Debug + Send {}
+impl u8 {}
+impl &L {}
+impl (L, L) {}
+impl [L] {}
+impl<T> T {}
+impl <u8 as Tr>::A {}
+fn main() {}
+-- errors
+13:* *
+14:* *
+15:* *
+16:* *
+17:* *
+18:* *
+19:* *
+20:* *
+21:* *
+== derived comparisons of enums
+use std::cmp::Ordering;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Plain { A, B, C, D = 9, E }
+
+#[derive(Debug, Clone, PartialEq, PartialOrd)]
+enum Mixed { None, One(f32), Two { x: u8, y: Option<Box<Mixed>> }, Three(String, i64), Four, Five(()) }
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Single { Only { x: i8, y: i8 } }
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Alone { This }
+
+#[derive(PartialEq, PartialOrd)]
+enum Never {}
+
+#[repr(i8)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
+enum Signed { Low = -5, Zero = 0, High = 7 }
+
+fn none(a: &Never, b: &Never) -> bool { a == b }
+
+fn main() {
+    let plain = [Plain::A, Plain::B, Plain::C, Plain::D, Plain::E];
+    for a in plain {
+        let row: Vec<_> = plain.iter().map(|b| (a == *b) as u8 * 10 + (a.cmp(b) as i8 + 1) as u8).collect();
+        println!("{row:?}");
+    }
+    let two = |x, y| Mixed::Two { x, y };
+    let mixed = [
+        Mixed::None,
+        Mixed::One(1.5),
+        Mixed::One(f32::NAN),
+        two(1, None),
+        two(1, Some(Box::new(Mixed::Four))),
+        two(1, Some(Box::new(Mixed::Three("a".into(), 3)))),
+        Mixed::Three("a".into(), 3),
+        Mixed::Three("b".into(), -3),
+        Mixed::Four,
+        Mixed::Five(()),
+    ];
+    for a in &mixed {
+        let order = |b| match a.partial_cmp(b) {
+            None => '?',
+            Some(Ordering::Less) => '<',
+            Some(Ordering::Equal) => '=',
+            Some(Ordering::Greater) => '>',
+        };
+        let row: String = mixed.iter().map(order).collect();
+        let same: String = mixed.iter().map(|b| if a == b { 'x' } else { '.' }).collect();
+        println!("{row} {same}");
+    }
+    let of = |x, y| Single::Only { x, y };
+    println!("{:?} {:?} {}", of(1, 2).cmp(&of(1, -2)), of(0, 9).cmp(&of(1, 0)), of(1, 1) == of(1, 1));
+    println!("{:?} {}", Alone::This.cmp(&Alone::This), Alone::This == Alone::This);
+    let mut signed = [Signed::High, Signed::Low, Signed::Zero, Signed::Low];
+    signed.sort();
+    println!("{signed:?} {}", none as fn(&Never, &Never) -> bool as usize != 0);
+}
+-- prints
+[11, 0, 0, 0, 0]
+[2, 11, 0, 0, 0]
+[2, 2, 11, 0, 0]
+[2, 2, 2, 11, 0]
+[2, 2, 2, 2, 11]
+=<<<<<<<<< x.........
+>=?<<<<<<< .x........
+>??<<<<<<< ..........
+>>>=<<<<<< ...x......
+>>>>=><<<< ....x.....
+>>>><=<<<< .....x....
+>>>>>>=<<< ......x...
+>>>>>>>=<< .......x..
+>>>>>>>>=< ........x.
+>>>>>>>>>= .........x
+Greater Less true
+Equal true
+[Low, Low, Zero, High] true
+== the most special impl counts
+#![feature(specialization)]
+trait Name {
+    fn name(&self) -> &'static str;
+}
+impl<T> Name for T {
+    default fn name(&self) -> &'static str {
+        "any"
+    }
+}
+impl<T: Clone> Name for T {
+    default fn name(&self) -> &'static str {
+        "Clone"
+    }
+}
+impl<T: Clone, U: Clone> Name for (T, U) {
+    default fn name(&self) -> &'static str {
+        "pair"
+    }
+}
+impl<T: Clone> Name for (T, T) {
+    default fn name(&self) -> &'static str {
+        "two of one type"
+    }
+}
+impl Name for (u8, u8) {
+    fn name(&self) -> &'static str {
+        "two u8"
+    }
+}
+impl Name for Vec<i32> {
+    fn name(&self) -> &'static str {
+        "Vec<i32>"
+    }
+}
+
+struct Plain;
+
+// The caller decides which one it is.
+fn generic<T>(value: T) -> &'static str {
+    value.name()
+}
+
+fn main() {
+    println!("{} {}", Plain.name(), 1u8.name());
+    println!("{} {} {}", (1u8, 'a').name(), ('a', 'b').name(), (1u8, 2u8).name());
+    println!("{} {}", vec![1u8].name(), vec![1].name());
+    println!("{} {} {}", generic(Plain), generic((1u8, 2u8)), generic(("", Plain)));
+}
+-- prints
+any Clone
+pair two of one type two u8
+Clone Vec<i32>
+any two u8 any
+== a special impl has the other items of the general one
+#![feature(specialization)]
+trait Shape {
+    const SIDES: u32;
+    type Unit: Default + std::fmt::Debug;
+    fn area(&self) -> u32;
+    fn name(&self) -> String {
+        format!("{} sides, area {}", Self::SIDES, self.area())
+    }
+}
+impl<T: Copy + Into<u32>> Shape for T {
+    default const SIDES: u32 = 4;
+    default type Unit = u8;
+    default fn area(&self) -> u32 {
+        (*self).into() * (*self).into()
+    }
+}
+impl Shape for u8 {
+    const SIDES: u32 = 3;
+}
+impl Shape for u16 {
+    fn area(&self) -> u32 {
+        7
+    }
+    type Unit = String;
+}
+
+fn unit<T: Shape>(_: T) -> T::Unit {
+    T::Unit::default()
+}
+
+fn main() {
+    println!("{}, {}, {}", 5u8.name(), 5u16.name(), 5u32.name());
+    println!("{:?} {:?} {:?}", unit(1u8), unit(1u16), unit(1u32));
+    // An impl without the item has that of the general one for good.
+    let of_u8: <u8 as Shape>::Unit = 9u8;
+    println!("{of_u8}");
+}
+-- prints
+3 sides, area 25, 4 sides, area 7, 4 sides, area 25
+0 "" 0
+9
+== a default impl implements nothing by itself
+#![feature(specialization)]
+trait Steps {
+    fn first(&self) -> String;
+    fn second(&self) -> String;
+}
+default impl<T> Steps for T {
+    fn first(&self) -> String {
+        format!("first, then {}", self.second())
+    }
+}
+struct Whole;
+impl Steps for Whole {
+    fn second(&self) -> String {
+        "second".into()
+    }
+}
+fn main() {
+    println!("{}", Whole.first());
+}
+-- prints
+first, then second
+== a type has no trait by a default impl
+#![feature(specialization)]
+trait Steps {
+    fn first(&self);
+}
+default impl<T> Steps for T {
+    fn first(&self) {}
+}
+fn needs<T: Steps>(_: T) {}
+fn main() {
+    needs(1u8);
+}
+-- error
+10:11 the trait bound `u8: Steps` is not satisfied
+== an associated type that can be specialized is not known
+#![feature(specialization)]
+trait Of {
+    type Out;
+}
+impl<T> Of for T {
+    default type Out = u8;
+}
+fn make<T>() -> <T as Of>::Out {
+    0u8
+}
+fn main() {
+    make::<u8>();
+}
+-- error
+9:5 mismatched types
+== only default items can be specialized
+#![feature(specialization)]
+trait Name {
+    fn name(&self) {}
+}
+impl<T> Name for T {
+    fn name(&self) {}
+}
+impl Name for u8 {
+    fn name(&self) {}
+}
+fn main() {}
+-- error
+9:5 `name` specializes an item from a parent `impl`, but that item is not marked `default`
+== of two overlapping impls, one has to be more special
+#![feature(specialization)]
+trait Name {
+    fn name(&self);
+}
+impl<T: Clone> Name for T {
+    default fn name(&self) {}
+}
+impl<T: std::fmt::Debug> Name for T {
+    default fn name(&self) {}
+}
+fn main() {}
+-- error
+8:1 conflicting implementations of trait `Name`
+== an unsafe impl of Drop for a lifetime that may dangle
+#![feature(dropck_eyepatch)]
+struct Holds<'a>(&'a str);
+unsafe impl<#[may_dangle] 'a> Drop for Holds<'a> {
+    fn drop(&mut self) {
+        println!("dropped");
+    }
+}
+fn main() {
+    let (_holds, text);
+    text = String::from("text");
+    _holds = Holds(&text);
+}
+-- prints
+dropped
+== a derived Debug does not use the methods of other traits
+#![allow(warnings)]
+use std::fmt;
+trait Takes {
+    fn field(&mut self, _: impl Sized, _: impl Sized) {
+        panic!("field");
+    }
+    fn finish(&mut self) -> fmt::Result {
+        panic!("finish");
+    }
+    fn debug_struct(&mut self, _: impl Sized) -> Self
+    where
+        Self: Sized,
+    {
+        panic!("debug_struct");
+    }
+    fn write_str(&mut self, _: &str) {
+        panic!("write_str");
+    }
+}
+impl<T> Takes for T {}
+
+#[derive(Debug)]
+struct Unit;
+#[derive(Debug)]
+struct Named<T: ?Sized> {
+    r#type: u8,
+    last: T,
+}
+#[derive(Debug)]
+enum Kinds {
+    Unit,
+    Tuple(u8, &'static str),
+    Named { a: Unit },
+}
+#[derive(Debug)]
+#[repr(packed)]
+struct Packed(u8, u32);
+
+fn main() {
+    println!("{:?} {:?}", Unit, Named { r#type: 1, last: "x" });
+    let slice: &Named<[u8]> = &Named { r#type: 2, last: [1, 2] };
+    println!("{slice:?} {:?}", Packed(1, 2));
+    println!("{:?} {:?} {:#?}", Kinds::Unit, Kinds::Tuple(1, "b"), Kinds::Named { a: Unit });
+}
+-- prints
+Unit Named { type: 1, last: "x" }
+Named { type: 2, last: [1, 2] } Packed(1, 2)
+Unit Tuple(1, "b") Named {
+    a: Unit,
+}
+== a parameter of a foreign impl that no type covers
+struct Near<T>(T, T);
+impl<T: Copy + PartialOrd> PartialEq<Near<T>> for T {
+    fn eq(&self, _: &Near<T>) -> bool {
+        true
+    }
+}
+fn main() {}
+-- error
+2:6 type parameter `T` must be covered by another type when it appears before the first local type (`Near<_>`)
+== a parameter of a foreign impl behind an associated type
+struct Near<T>(T, T);
+trait Same {
+    type Is;
+}
+impl<T> Same for T {
+    type Is = T;
+}
+impl<T> PartialEq<Near<T>> for <T as Same>::Is {
+    fn eq(&self, _: &Near<T>) -> bool {
+        true
+    }
+}
+fn main() {}
+-- error unlike rustc
+8:6 type parameter `T` must be covered by another type when it appears before the first local type (`Near<_>`)
+== a parameter of a foreign impl behind an unknown associated type
+struct Near<T>(T, T);
+trait Has {
+    type Part;
+}
+impl<T: Has> PartialEq<Near<T>> for T::Part {
+    fn eq(&self, _: &Near<T>) -> bool {
+        true
+    }
+}
+fn main() {}
+-- error unlike rustc
+5:6 type parameter `T` must be covered by another type when it appears before the first local type (`Near<_>`)
+== associated types behind the first local type of a foreign impl
+struct Near<T: Iterator>(T::Item, T);
+impl<T: Iterator<Item: PartialEq>> PartialEq<T::Item> for Near<T> {
+    fn eq(&self, other: &T::Item) -> bool {
+        self.0 == *other
+    }
+}
+impl<T: Iterator> From<Near<T>> for Vec<Near<T>> {
+    fn from(near: Near<T>) -> Self {
+        vec![near]
+    }
+}
+fn main() {
+    let near = Near(2, 0..3);
+    println!("{} {}", near == 2, Vec::from(near).len());
+}
+-- prints
+true 1
+== a trait that only some modules can implement
+#![feature(impl_restriction)]
+pub mod outer {
+    pub mod inner {
+        pub impl(self) trait Here {}
+        pub impl(super) trait Outer {}
+        pub impl(crate) trait Anywhere {}
+        pub impl(in crate::outer) unsafe trait Path {}
+        impl Here for u8 {}
+        impl Outer for u8 {}
+        impl Anywhere for u8 {}
+        unsafe impl Path for u8 {}
+    }
+    impl inner::Here for u16 {}
+    impl inner::Outer for u16 {}
+    impl inner::Anywhere for u16 {}
+    unsafe impl inner::Path for u16 {}
+}
+impl outer::inner::Here for u32 {}
+impl outer::inner::Outer for u32 {}
+impl outer::inner::Anywhere for u32 {}
+unsafe impl outer::inner::Path for u32 {}
+struct Pair(u8, u8);
+impl (Pair) {
+    fn first(&self) -> u8 { self.0 }
+}
+fn main() {}
+-- errors
+13:5 trait cannot be implemented outside `crate::outer::inner`
+18:1 trait cannot be implemented outside `crate::outer::inner`
+19:1 trait cannot be implemented outside `crate::outer`
+21:1 trait cannot be implemented outside `crate::outer`
+== a restriction of impls needs its feature
+pub impl(crate) trait Closed {}
+fn main() {}
+-- errors
+1:5 `impl` restrictions are experimental
+== the traits of the library that programs cannot implement
+#![feature(unsize, ptr_metadata, discriminant_kind, fn_static)]
+#[derive(Clone, Copy)]
+struct S;
+impl Sized for S {}
+impl std::marker::Unsize<dyn Send> for S {}
+impl std::ptr::Pointee for S { type Metadata = (); }
+impl std::marker::DiscriminantKind for S { type Discriminant = u8; }
+impl std::ops::FnPtr for S { fn addr(self) -> usize { 0 } }
+impl std::io::IsTerminal for S { fn is_terminal(&self) -> bool { true } }
+fn main() {}
+-- errors
+4:1 explicit impls for the `Sized` trait are not permitted
+5:1 explicit impls for the `Unsize` trait are not permitted
+6:1 explicit impls for the `Pointee` trait are not permitted
+7:1 explicit impls for the `DiscriminantKind` trait are not permitted
+8:1 explicit impls for the `FnPtr` trait are not permitted
+9:1 trait cannot be implemented outside `std`

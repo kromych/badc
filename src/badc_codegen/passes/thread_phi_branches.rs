@@ -18,9 +18,11 @@
 //! the phi or the edge's value, merged where both do (`ssa::repair`): a
 //! run-once `for (done = 0; !done; done = 1)` loop whose body assigns a
 //! value read after it leaves through its latch that way. Another value of
-//! the line read past it keeps the edge, unless the edge was the line's
-//! last way in: the line (a loop its entry values skip) then dies with it,
-//! and a surviving reader of a merge phi reads the edge's value.
+//! the line that is read behind one successor alone, as an argument of the
+//! call for a failed check is, keeps the edges that go to it, and one read
+//! elsewhere past the line keeps all, unless the edge was the line's last
+//! way in: the line (a loop its entry values skip) then dies with it, and a
+//! surviving reader of a merge phi reads the edge's value.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
@@ -28,10 +30,22 @@ use alloc::vec::Vec;
 use super::constfold::imm_through_phis;
 use super::constfold_branch::{block_index, edge_truth};
 use super::merge_blocks::reads_alike;
+use super::narrow::{fold_at_width, is_cmp32};
 use super::unroll::{bind_phis_of, eval_value};
-use crate::badc_codegen::ir::{BinOp, BlockId, FunctionSsa, Inst, LoadKind, Terminator, ValueId};
+use super::value_range::Order;
+use crate::badc_codegen::ir::{
+    BinOp, BlockId, FunctionSsa, Inst, LoadKind, Terminator, ValueId, is_int_comparison_op,
+};
 use crate::badc_codegen::ssa::mem2reg::{SuccGraph, predecessors};
 use crate::badc_codegen::ssa::repair;
+use crate::badc_codegen::ssa::tape::{self, Insertion};
+
+/// The blocks in a row through which a reader is followed back to the branch.
+const MOST_STEPS: usize = 8;
+
+/// The frame slots whose lifetimes ended in a line that an edge was moved past,
+/// each with the block at whose end it ends now.
+type Ends = BTreeSet<(BlockId, i64)>;
 
 /// A branch decided per predecessor of the block whose phis it reads.
 struct Site {
@@ -58,14 +72,26 @@ pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
     #[cfg(test)]
     crate::badc_codegen::ssa::thread_state::count(|w| w.thread_phi_runs += 1);
     let mut pending = repair::Pending::new(func);
-    let changed = thread_all(func, &mut pending);
+    let mut ends = Ends::new();
+    let changed = thread_all(func, &mut pending, &mut ends);
     repair::settle(func, pending);
+    let ends: Vec<Insertion> = (ends.into_iter())
+        .map(|(b, slot)| Insertion {
+            at: tape::at_end(func, b),
+            inst: Inst::LifetimeEnd(slot),
+            is_f32: false,
+            copy_of: None,
+        })
+        .collect();
+    if !ends.is_empty() {
+        tape::insert(func, &ends);
+    }
     changed
 }
 
 /// [`run_one`] with the phis its repairs place held in `pending`, past the
 /// tape's end, so no rethread renumbers the values.
-fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
+fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending, ends: &mut Ends) -> bool {
     // Without a two-way branch nothing moves, and no site appears.
     if !func.blocks.iter().any(|blk| {
         matches!(
@@ -142,6 +168,7 @@ fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
             b += 1;
             continue;
         }
+        let all_decided = decided.len() == preds[site.head as usize].len();
         let st = state.get_or_insert_with(|| {
             let readers = repair::Readers::of_function(func);
             let succs = successor_lists(&preds);
@@ -158,12 +185,20 @@ fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
                 cut,
             }
         });
-        let escaping = escaping_phis(func, pending, &block_of, &st.readers, &site);
-        let contained = escaping.as_ref().is_some_and(BTreeSet::is_empty);
+        let places = (&block_of[..], &preds[..], &st.reach.root[..]);
+        let escaping = escaping(func, pending, places, &st.readers, &site);
         let mut next = b + 1;
         for (p, succ) in decided {
-            if contained {
-                if thread(func, pending, &block_of, &mut st.readers, &site, p, succ) {
+            let free = escaping.as_ref().filter(|e| !e.held.contains(&succ));
+            if free.is_some_and(|e| e.phis.is_empty()) {
+                if thread(
+                    func,
+                    pending,
+                    &block_of,
+                    &mut st.readers,
+                    (&site, p, succ),
+                    ends,
+                ) {
                     st.cut
                         .extend(st.reach.moved((&preds, &st.succs), (p, site.head, succ)));
                     move_edge(&mut preds, &mut st.succs, p, site.head, succ);
@@ -193,7 +228,14 @@ fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
                     (p, succ),
                     (&st.reach.live, &dying),
                 )
-                && thread(func, pending, &block_of, &mut st.readers, &site, p, succ)
+                && thread(
+                    func,
+                    pending,
+                    &block_of,
+                    &mut st.readers,
+                    (&site, p, succ),
+                    ends,
+                )
             {
                 forward(func, &mut st.readers, &to);
                 move_edge(&mut preds, &mut st.succs, p, site.head, succ);
@@ -208,15 +250,15 @@ fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
                 b += 1;
                 continue 'blocks;
             }
-            if let Some(phis) = &escaping
+            if let Some(Escaping { phis, .. }) = free
                 && let Some(homes) = rethread(
                     func,
                     (&block_of, &mut st.readers, &mut *pending),
                     (&mut preds, &mut st.succs),
                     &mut st.reach,
                     &site,
-                    (p, succ),
-                    phis,
+                    (p, succ, all_decided),
+                    (phis, ends),
                 )
             {
                 st.cut.extend(died);
@@ -237,15 +279,16 @@ fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
 
 /// Move `p`'s edge to `succ` when head phis are read past the chain: each
 /// read then takes the phi or its incoming from `p`, whichever reaches it.
-/// `preds` follows the edge when it moves.
+/// `preds` follows the edge when it moves. With `all_decided`, each other
+/// edge into the head decides the branch as well.
 fn rethread(
     func: &mut FunctionSsa,
     (block_of, readers, pending): (&[BlockId], &mut repair::Readers, &mut repair::Pending),
     (preds, succs): (&mut [Vec<BlockId>], &mut [Vec<BlockId>]),
     reach: &mut Reach,
     site: &Site,
-    (p, succ): (BlockId, BlockId),
-    phis: &BTreeSet<ValueId>,
+    (p, succ, all_decided): (BlockId, BlockId, bool),
+    (phis, ends): (&BTreeSet<ValueId>, &mut Ends),
 ) -> Option<Vec<BlockId>> {
     // A second edge from `p` would give `succ`'s phis two values from it.
     if preds[succ as usize].contains(&p) {
@@ -267,14 +310,24 @@ fn rethread(
             edges: alloc::vec![(p, succ, v)],
         });
     }
+    // The edge would enter the loop past its header. In any other cycle that
+    // the line is a part of, the header stays on every way in. A test that no
+    // edge needs leaves the loop: its first iteration goes in through `succ`,
+    // and the one block after that becomes the header.
+    let gives_way = |reach: &mut Reach| {
+        let is_back = |reach: &mut Reach, q| reach.heads_loop_of(preds, succs, site.head, q);
+        all_decided
+            && succs[succ as usize].len() == 1
+            && (preds[site.head as usize].iter()).all(|&q| is_back(reach, q) == (q != p))
+    };
+    if reach.heads_loop_of(preds, succs, site.head, succ) && !gives_way(reach) {
+        return None;
+    }
     let head_preds = preds[site.head as usize].clone();
     move_edge(preds, succs, p, site.head, succ);
-    // An edge into a cycle through the head would enter the loop past its
-    // header.
-    let plans = (!reach.reaches(preds, succ, site.head))
-        .then(|| repair::plan(func, (preds, &reach.live), (readers, block_of), &items))
-        .flatten();
-    let Some(plans) = plans.filter(|_| thread(func, pending, block_of, readers, site, p, succ))
+    let plans = repair::plan(func, (preds, &reach.live), (readers, block_of), &items);
+    let Some(plans) =
+        plans.filter(|_| thread(func, pending, block_of, readers, (site, p, succ), ends))
     else {
         move_edge(preds, succs, p, succ, site.head);
         preds[site.head as usize] = head_preds;
@@ -416,31 +469,48 @@ impl Reach {
         }
     }
 
-    /// Whether `from` reaches `to`; a path between them stays in their component.
-    fn reaches(&mut self, preds: &[Vec<BlockId>], from: BlockId, to: BlockId) -> bool {
-        let c = self.comp[to as usize];
-        if self.comp[from as usize] != c {
+    /// Whether `head` is the header of a loop that `b` is in: an edge into
+    /// `head` starts at a block that `head` dominates, and `b` reaches that
+    /// block without `head`. Loops stay in one component.
+    fn heads_loop_of(
+        &mut self,
+        preds: &[Vec<BlockId>],
+        succs: &[Vec<BlockId>],
+        head: BlockId,
+        b: BlockId,
+    ) -> bool {
+        let c = self.comp[head as usize];
+        if self.comp[b as usize] != c {
             return false;
         }
-        let mut stack = alloc::vec![to];
-        let mut visited = Vec::new();
-        let mut found = false;
-        while let Some(b) = stack.pop() {
-            if b == from {
-                found = true;
-                break;
-            }
-            if !core::mem::replace(&mut self.seen[b as usize], true) {
-                visited.push(b);
-                let within = preds[b as usize]
-                    .iter()
-                    .filter(|&&q| self.comp[q as usize] == c);
-                stack.extend(within);
+        let within = |q: BlockId| self.comp[q as usize] == c && self.live[q as usize] && q != head;
+        // The blocks that a way into the component reaches past `head`.
+        let range = self.offsets[c as usize] as usize..self.offsets[c as usize + 1] as usize;
+        let mut stack: Vec<BlockId> = (self.members[range.clone()].iter().copied())
+            .filter(|&m| {
+                let enters = |&q: &BlockId| self.comp[q as usize] != c && self.live[q as usize];
+                within(m) && (self.root[m as usize] || preds[m as usize].iter().any(enters))
+            })
+            .collect();
+        while let Some(m) = stack.pop() {
+            if !core::mem::replace(&mut self.seen[m as usize], true) {
+                stack.extend(succs[m as usize].iter().filter(|&&s| within(s)));
             }
         }
-        count_visits(visited.len());
-        for b in visited {
-            self.seen[b as usize] = false;
+        // The loop: from the edges back into `head`, against the edges.
+        let mut stack: Vec<BlockId> = (preds[head as usize].iter().copied())
+            .filter(|&q| within(q) && !self.seen[q as usize])
+            .collect();
+        let mut found = false;
+        while let Some(m) = stack.pop() {
+            found |= m == b;
+            if !core::mem::replace(&mut self.seen[m as usize], true) {
+                stack.extend(preds[m as usize].iter().filter(|&&q| within(q)));
+            }
+        }
+        count_visits(range.len());
+        for i in range {
+            self.seen[self.members[i] as usize] = false;
         }
         found
     }
@@ -537,11 +607,13 @@ fn branch_test(
         return None;
     }
     let tested = phi_condition(func, cond);
-    let edge_decided = tested.is_none()
-        && preds[b as usize].len() >= 2
-        && preds[b as usize]
-            .iter()
-            .any(|&p| p != b && edge_decides_cond(func, block_of, preds, p, b, cond).is_some());
+    let decides = |&p: &BlockId| {
+        p != b
+            && (edge_decides(func, block_of, preds, (p, b), cond).is_some()
+                || distance_decides(func, block_of, (p, &[b]), cond).is_some())
+    };
+    let edge_decided =
+        tested.is_none() && preds[b as usize].len() >= 2 && preds[b as usize].iter().any(decides);
     (tested.is_some() || edge_decided || takes_constant(func, pending, b, None)).then_some(Branch {
         cond,
         zero,
@@ -622,6 +694,159 @@ fn edge_decides_cond(
     None
 }
 
+/// Whether the branches on the way to the edge `p -> head` decide `cond`,
+/// itself or as a comparison.
+fn edge_decides(
+    func: &FunctionSsa,
+    block_of: &[BlockId],
+    preds: &[Vec<BlockId>],
+    (p, head): (BlockId, BlockId),
+    cond: ValueId,
+) -> Option<bool> {
+    edge_decides_cond(func, block_of, preds, p, head, cond)
+        .or_else(|| edge_compares(func, block_of, preds, (p, head), cond))
+}
+
+/// Whether the comparison `cond` holds on the edge `p -> head`: with what `p`
+/// feeds the phis of `head`, its operands are one value, or a branch among the
+/// last four on the only way to `p` compared the two. The smaller of two
+/// values is at most either that way.
+fn edge_compares(
+    func: &FunctionSsa,
+    block_of: &[BlockId],
+    preds: &[Vec<BlockId>],
+    (p, head): (BlockId, BlockId),
+    cond: ValueId,
+) -> Option<bool> {
+    let &Inst::Binop { op, lhs, rhs } = func.insts.get(cond as usize)? else {
+        return None;
+    };
+    // What `head` computes anew is another value than the one tested before.
+    let fed = |v: ValueId| match func.insts.get(v as usize)? {
+        _ if block_of.get(v as usize) != Some(&head) => Some(v),
+        Inst::Phi { incoming, .. } => Some(incoming.iter().find(|i| i.0 == p)?.1),
+        _ => None,
+    };
+    let (a, b) = (fed(lhs)?, fed(rhs)?);
+    if a == b {
+        return Order::EQUAL.decide(op);
+    }
+    let mut order = Order::ANY;
+    let (mut from, mut to) = (p, head);
+    for _ in 0..4 {
+        let block = func.blocks.get(from as usize)?;
+        if let Terminator::Bz { cond: test, .. } | Terminator::Bnz { cond: test, .. } =
+            block.terminator
+            && let Some(&Inst::Binop {
+                op: tested,
+                lhs,
+                rhs,
+            }) = func.insts.get(test as usize)
+            && ((lhs, rhs) == (a, b) || (lhs, rhs) == (b, a))
+            && is_cmp32(&func.cmp32, test) == is_cmp32(&func.cmp32, cond)
+            && let Some(holds) = edge_truth(func, from, to, test)
+            && let Some(left) = Order::of(tested, holds)
+        {
+            order = order.meet(if (lhs, rhs) == (a, b) {
+                left
+            } else {
+                left.swapped()
+            });
+            if let Some(holds) = order.decide(op) {
+                return Some(holds);
+            }
+        }
+        let [only] = preds[from as usize][..] else {
+            return None;
+        };
+        (from, to) = (only, from);
+    }
+    None
+}
+
+/// What a value is on an edge: another value, if any, plus a number.
+type Distance = (Option<ValueId>, i64);
+
+/// Whether the edge from `p` to the blocks of `line` decides `cond` by how far
+/// apart the values are that it compares. What the line takes from a value can
+/// be all of it: the smaller of a length and a count is the length on one edge.
+fn distance_decides(
+    func: &FunctionSsa,
+    block_of: &[BlockId],
+    (p, line): (BlockId, &[BlockId]),
+    cond: ValueId,
+) -> Option<bool> {
+    let on_edge = |v| on_edge(func, block_of, (p, line), v, 0);
+    let (op, lhs, rhs) = match *func.insts.get(cond as usize)? {
+        Inst::BinopI { op, lhs, rhs_imm } => (op, on_edge(lhs)?, (None, rhs_imm)),
+        Inst::Binop { op, lhs, rhs } => (op, on_edge(lhs)?, on_edge(rhs)?),
+        _ => return None,
+    };
+    if !is_int_comparison_op(op) || lhs.0 != rhs.0 {
+        return None;
+    }
+    let is_equality = matches!(op, BinOp::Eq | BinOp::Ne);
+    let (l, r) = match lhs.0 {
+        None => (lhs.1, rhs.1),
+        // A sum can wrap, so that the order of two is open.
+        Some(_) if is_equality || lhs.1 == rhs.1 => (lhs.1.wrapping_sub(rhs.1), 0),
+        Some(_) => return None,
+    };
+    fold_at_width(op, l, r, is_cmp32(&func.cmp32, cond)).map(|holds| holds != 0)
+}
+
+/// What `v` is on the edge from `p` to the blocks of `line`, followed through at
+/// most four sums that they compute.
+fn on_edge(
+    func: &FunctionSsa,
+    block_of: &[BlockId],
+    (p, line): (BlockId, &[BlockId]),
+    v: ValueId,
+    depth: usize,
+) -> Option<Distance> {
+    let inst = func.insts.get(v as usize)?;
+    if let Inst::Imm(k) = *inst {
+        return Some((None, k));
+    }
+    let block = block_of.get(v as usize)?;
+    if !line.contains(block) {
+        return Some((Some(v), 0));
+    }
+    let next = |v| (depth < 4).then(|| on_edge(func, block_of, (p, line), v, depth + 1))?;
+    match *inst {
+        Inst::Phi {
+            ref incoming,
+            kind: LoadKind::I64,
+        } => {
+            let v = incoming.iter().find(|i| i.0 == p)?.1;
+            match func.insts.get(v as usize)? {
+                Inst::Imm(k) => Some((None, *k)),
+                _ => Some((Some(v), 0)),
+            }
+        }
+        Inst::BinopI {
+            op: BinOp::Add,
+            lhs,
+            rhs_imm,
+        } => next(lhs).map(|(of, by)| (of, by.wrapping_add(rhs_imm))),
+        Inst::BinopI {
+            op: BinOp::Sub,
+            lhs,
+            rhs_imm,
+        } => next(lhs).map(|(of, by)| (of, by.wrapping_sub(rhs_imm))),
+        Inst::Binop {
+            op: BinOp::Sub,
+            lhs,
+            rhs,
+        } => match (next(lhs)?, next(rhs)?) {
+            ((a, by), (b, from)) if a == b => Some((None, by.wrapping_sub(from))),
+            ((a, by), (None, from)) => Some((a, by.wrapping_sub(from))),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Whether a phi of `b` takes an `Imm` from `pred`, or from any predecessor.
 fn takes_constant(
     func: &FunctionSsa,
@@ -641,7 +866,7 @@ fn takes_constant(
 }
 
 /// Whether the chain holds only phis (in `head`), pure values and lifetime
-/// markers, which a threaded edge skips: their objects stay reserved on it.
+/// markers, which a threaded edge takes along ([`Ends`]).
 fn chain_is_pure(func: &FunctionSsa, pending: &repair::Pending, site: &Site) -> bool {
     site.chain.iter().all(|&c| {
         pending
@@ -689,15 +914,38 @@ fn phi_condition(func: &FunctionSsa, cond: ValueId) -> Option<(ValueId, bool)> {
     }
 }
 
-/// The head phis read outside the chain, other than by a successor phi on
-/// the branch block's edge, or `None` when another value of the chain is.
-fn escaping_phis(
+/// What of a chain is read outside of it, other than its head phis by a
+/// successor phi on the branch block's edge.
+struct Escaping {
+    /// The head phis.
+    phis: BTreeSet<ValueId>,
+    /// The successors of the branch that are the only way to a reader of
+    /// another value of the chain, which has no value on a way around it.
+    held: BTreeSet<BlockId>,
+}
+
+/// The [`Escaping`] values of `site`, or `None` when a reader of another
+/// value than the head phis is not behind one successor of the branch alone.
+/// `root` marks the blocks that other ways than the edges enter.
+fn escaping(
     func: &FunctionSsa,
     pending: &repair::Pending,
-    block_of: &[BlockId],
+    (block_of, preds, root): (&[BlockId], &[Vec<BlockId>], &[bool]),
     readers: &repair::Readers,
     site: &Site,
-) -> Option<BTreeSet<ValueId>> {
+) -> Option<Escaping> {
+    // The successor of the branch through which every way to `b` leads.
+    let side_of = |b: BlockId| {
+        let entered_from = |&b: &BlockId| match preds[b as usize][..] {
+            [p] if !root[b as usize] && p != site.branch => Some(p),
+            _ => None,
+        };
+        let first = core::iter::successors(Some(b), entered_from)
+            .take(MOST_STEPS)
+            .last()?;
+        let is_side = preds[first as usize][..] == [site.branch] && !root[first as usize];
+        is_side.then_some(first)
+    };
     let values: Vec<ValueId> = (site.chain.iter())
         .flat_map(|&c| pending.values(func, c))
         .collect();
@@ -706,57 +954,55 @@ fn escaping_phis(
         block_of.get(v as usize) == Some(&site.head)
             && matches!(func.insts.get(v as usize), Some(Inst::Phi { .. }))
     };
-    let mut phis = BTreeSet::new();
+    let (mut phis, mut held) = (BTreeSet::new(), BTreeSet::new());
     // Each reader of a chain value outside the chain.
     for v in values {
+        let is_head_phi = head_phi(v);
+        // Read in `b`, or by a phi of `b` on the branch block's edge.
+        let mut read = |b: BlockId, on_edge: bool| -> Option<()> {
+            if !is_head_phi {
+                held.insert(if on_edge { b } else { side_of(b)? });
+            } else if !on_edge {
+                phis.insert(v);
+            }
+            Some(())
+        };
         for &reader in readers.of(v) {
-            let outside = match reader {
-                repair::Reader::End(b) if in_chain(b) => false,
+            let (b, reads) = match reader {
                 repair::Reader::End(b) => {
-                    let block = &func.blocks[b as usize];
                     let mut reads = false;
+                    let block = &func.blocks[b as usize];
                     block.terminator.for_each_operand(|w| reads |= w == v);
-                    reads
+                    (b, reads)
                 }
                 repair::Reader::Inst(i) => {
                     let b = block_of[i as usize];
+                    let mut reads = false;
                     match &func.insts[i as usize] {
-                        _ if b == BlockId::MAX => false,
+                        _ if b == BlockId::MAX => {}
                         // Read at the end of the predecessor, the chain's own
                         // phis from a latch included.
                         Inst::Phi { incoming, .. } => {
                             let patched = b == site.zero || b == site.nonzero;
-                            let mut outside = false;
-                            for &(pred, w) in incoming.iter().filter(|&&(_, w)| w == v) {
+                            for &(pred, _) in incoming.iter().filter(|&&(_, w)| w == v) {
                                 if pred == site.branch && patched {
-                                    if !head_phi(w) {
-                                        return None;
-                                    }
+                                    read(b, true)?;
                                 } else if !in_chain(pred) {
-                                    outside = true;
+                                    read(pred, false)?;
                                 }
                             }
-                            outside
                         }
-                        _ if in_chain(b) => false,
-                        inst => {
-                            let mut reads = false;
-                            inst.for_each_operand(|w| reads |= w == v);
-                            reads
-                        }
+                        inst => inst.for_each_operand(|w| reads |= w == v),
                     }
+                    (b, reads)
                 }
             };
-            if !outside {
-                continue;
+            if reads && !in_chain(b) {
+                read(b, false)?;
             }
-            if !head_phi(v) {
-                return None;
-            }
-            phis.insert(v);
         }
     }
-    Some(phis)
+    Some(Escaping { phis, held })
 }
 
 /// Whether the branch condition is non-zero on the edge `p -> head`,
@@ -771,7 +1017,10 @@ fn decide(
     p: BlockId,
 ) -> Option<bool> {
     let Some(phi) = site.phi else {
-        if let Some(nz) = edge_decides_cond(func, block_of, preds, p, site.head, site.cond) {
+        if let Some(nz) = edge_decides(func, block_of, preds, (p, site.head), site.cond) {
+            return Some(nz);
+        }
+        if let Some(nz) = distance_decides(func, block_of, (p, &site.chain), site.cond) {
             return Some(nz);
         }
         if !takes_constant(func, pending, site.head, Some(p)) {
@@ -798,6 +1047,7 @@ fn decide(
     let &(_, val) = incoming.iter().find(|&&(pred, _)| pred == p)?;
     let truth = match func.insts.get(val as usize)? {
         Inst::Imm(k) => *k != 0,
+        Inst::NonZero(_) | Inst::LocalAddr(_) => true,
         _ => imm_through_phis(&func.insts, &[], val)
             .map(|k| k != 0)
             .or_else(|| edge_truth(func, p, site.head, val))?,
@@ -901,9 +1151,8 @@ fn thread(
     pending: &repair::Pending,
     block_of: &[BlockId],
     readers: &mut repair::Readers,
-    site: &Site,
-    p: BlockId,
-    succ: BlockId,
+    (site, p, succ): (&Site, BlockId, BlockId),
+    ends: &mut Ends,
 ) -> bool {
     let incoming_from = |func: &FunctionSsa, phi: ValueId, pred: BlockId| -> Option<ValueId> {
         let Inst::Phi { incoming, .. } = &func.insts[phi as usize] else {
@@ -967,6 +1216,19 @@ fn thread(
         if let Inst::Phi { incoming, .. } = &mut func.insts[i as usize] {
             incoming.retain(|&(q, _)| q != p);
         }
+    }
+    // Where `p` has another way out, the objects stay reserved.
+    if let Terminator::Jmp(_) = func.blocks[p as usize].terminator {
+        let insts = |&c: &BlockId| func.blocks[c as usize].inst_range.clone();
+        let of_line = (site.chain.iter().flat_map(insts)).filter_map(|i| {
+            let Inst::LifetimeEnd(slot) = func.insts[i as usize] else {
+                return None;
+            };
+            Some((p, slot))
+        });
+        let moved = ends.iter().filter(|(b, _)| site.chain.contains(b));
+        let of_line: Vec<_> = of_line.chain(moved.map(|&(_, slot)| (p, slot))).collect();
+        ends.extend(of_line);
     }
     true
 }
@@ -1067,18 +1329,152 @@ mod tests {
         assert!(!run_one(&mut f));
     }
 
-    /// An inlined callee's lifetime marker in the chain does not stop it.
+    /// The merge of nothing and of a value that is never zero decides the
+    /// branch on both edges; without that statement of the value only the
+    /// edge with the constant.
     #[test]
-    fn a_lifetime_marker_in_the_chain_is_passed() {
-        let mut f = inlined_check(Inst::LifetimeEnd(-1));
-        f.blocks[4].terminator = Terminator::Bnz {
-            cond: 2,
-            target: 6,
-            fall_through: 5,
+    fn a_value_that_is_never_zero_decides_its_edge() {
+        for (value, decided) in [(Inst::NonZero(0), true), (Inst::Neg(0), false)] {
+            let mut f = inlined_check(Inst::LifetimeEnd(-1));
+            f.insts[3] = value;
+            f.blocks[0].terminator = Terminator::Bnz {
+                cond: 0,
+                target: 1,
+                fall_through: 3,
+            };
+            f.blocks[4].terminator = Terminator::Bnz {
+                cond: 2,
+                target: 6,
+                fall_through: 5,
+            };
+            assert!(run_one(&mut f));
+            assert_eq!(f.blocks[1].terminator, Terminator::Jmp(5));
+            let to = if decided { 6 } else { 2 };
+            assert_eq!(f.blocks[3].terminator, Terminator::Jmp(to));
+        }
+    }
+
+    /// The smaller of a length and a count is taken from the length. What is
+    /// left is nothing on the edge where that is the length itself, and any
+    /// number on the other one.
+    #[test]
+    fn what_is_left_of_a_length_is_nothing_where_all_of_it_goes() {
+        let param = |idx| Inst::ParamRef {
+            idx,
+            kind: LoadKind::I64,
         };
-        assert!(run_one(&mut f));
-        assert_eq!(f.blocks[1].terminator, Terminator::Jmp(5));
-        assert_eq!(f.blocks[3].terminator, Terminator::Jmp(6));
+        let sub = |lhs, rhs| Inst::Binop {
+            op: BinOp::Sub,
+            lhs,
+            rhs,
+        };
+        let sum = Inst::Binop {
+            op: BinOp::Add,
+            lhs: 0,
+            rhs: 3,
+        };
+        // Whether the edges from b0 and from b1 go past the test.
+        for (left, first, second) in [
+            (sub(0, 3), true, false),
+            (sub(3, 0), true, false),
+            (sub(1, 3), false, true),
+            (sum, false, false),
+        ] {
+            let mut f = fresh(
+                vec![
+                    param(0),
+                    param(1),
+                    Inst::Binop {
+                        op: BinOp::Ult,
+                        lhs: 1,
+                        rhs: 0,
+                    },
+                    phi(vec![(0, 0), (1, 1)]),
+                    left,
+                    Inst::BinopI {
+                        op: BinOp::Ult,
+                        lhs: 4,
+                        rhs_imm: 4,
+                    },
+                    Inst::Imm(7),
+                ],
+                vec![
+                    block(
+                        0..3,
+                        Terminator::Bnz {
+                            cond: 2,
+                            target: 1,
+                            fall_through: 2,
+                        },
+                    ),
+                    block(3..3, Terminator::Jmp(2)),
+                    block(
+                        3..6,
+                        Terminator::Bnz {
+                            cond: 5,
+                            target: 4,
+                            fall_through: 3,
+                        },
+                    ),
+                    block(6..6, Terminator::Return(Some(4))),
+                    block(6..7, Terminator::Return(Some(6))),
+                ],
+            );
+            assert_eq!(run_one(&mut f), first || second);
+            let to = |goes| if goes { 4 } else { 2 };
+            let Terminator::Bnz { fall_through, .. } = f.blocks[0].terminator else {
+                panic!("{:?}", f.blocks[0].terminator);
+            };
+            assert_eq!(fall_through, to(first));
+            assert_eq!(f.blocks[1].terminator, Terminator::Jmp(to(second)));
+        }
+    }
+
+    /// An inlined callee's lifetime marker in the chain does not stop it. The
+    /// lifetime ends with a block that goes nowhere else; the edge of a branch
+    /// has no place for the marker.
+    #[test]
+    fn a_lifetime_marker_in_the_chain_goes_along() {
+        let ends = |f: &FunctionSsa, b: usize| {
+            let mut insts = f.blocks[b].inst_range.clone();
+            insts.any(|v| matches!(f.insts[v as usize], Inst::LifetimeEnd(-1)))
+        };
+        for from_branch in [false, true] {
+            let mut f = inlined_check(Inst::LifetimeEnd(-1));
+            f.blocks[4].terminator = Terminator::Bnz {
+                cond: 2,
+                target: 6,
+                fall_through: 5,
+            };
+            if from_branch {
+                // b0 goes to the merge itself, with the constant of b1.
+                f.insts[2] = phi(vec![(0, 1), (3, 3)]);
+                f.blocks[0].inst_range = 0..2;
+                f.blocks[0].terminator = Terminator::Bnz {
+                    cond: 0,
+                    target: 3,
+                    fall_through: 2,
+                };
+                f.blocks[1].inst_range = 2..2;
+                f.blocks[1].terminator = Terminator::Unreachable;
+            }
+            assert!(run_one(&mut f));
+            let (first, end) = match from_branch {
+                false => (1, Terminator::Jmp(5)),
+                true => (
+                    0,
+                    Terminator::Bnz {
+                        cond: 0,
+                        target: 3,
+                        fall_through: 5,
+                    },
+                ),
+            };
+            assert_eq!(f.blocks[first].terminator, end);
+            assert_eq!(ends(&f, first), !from_branch);
+            assert_eq!(f.blocks[3].terminator, Terminator::Jmp(6));
+            assert!(ends(&f, 3));
+        }
     }
 
     #[test]
@@ -1207,34 +1603,37 @@ mod tests {
         assert!(readers.of(4).is_empty());
     }
 
+    /// The value behind phis that take one.
+    fn behind(f: &FunctionSsa, mut v: ValueId) -> &Inst {
+        while let Inst::Phi { incoming, .. } = &f.insts[v as usize]
+            && let [(_, only)] = incoming[..]
+        {
+            v = only;
+        }
+        &f.insts[v as usize]
+    }
+
     #[test]
     fn a_latch_that_decides_the_exit_leaves_the_loop() {
         let mut f = run_once();
         assert!(run_one(&mut f));
-        // The latch leaves for b3. The entry's decided edge into the body
-        // then leaves the header without a way in, and the line dies.
-        assert_eq!(f.blocks[2].terminator, Terminator::Jmp(3));
+        // The entry goes on to the body and the latch to b3, and the header
+        // is left without a way in.
         assert_eq!(f.blocks[0].terminator, Terminator::Jmp(2));
-        // b3 merges the latch's next value and the dead header's `len`,
-        // which reads the entry's; the prune drops the header's.
-        let Terminator::Return(Some(r)) = f.blocks[3].terminator else {
+        assert_eq!(f.blocks[2].terminator, Terminator::Jmp(3));
+        assert!(super::super::prune_unreachable::run_one(&mut f));
+        let Terminator::Return(Some(r)) = f.blocks[2].terminator else {
             panic!("b3 returns");
         };
-        assert_eq!(f.blocks[3].inst_range, r..r + 1);
-        let Inst::Phi { incoming, .. } = &f.insts[r as usize] else {
-            panic!("b3 returns a phi");
+        let Inst::BinopI {
+            op: BinOp::Add,
+            lhs,
+            rhs_imm: 7,
+        } = *behind(&f, r)
+        else {
+            panic!("b3 returns the next length");
         };
-        let next = f.blocks[2].inst_range.end - 1;
-        assert!(matches!(
-            f.insts[next as usize],
-            Inst::BinopI {
-                op: BinOp::Add,
-                lhs: 1,
-                ..
-            }
-        ));
-        assert!(matches!(f.insts[1], Inst::ParamRef { .. }));
-        assert_eq!(incoming, &vec![(1, 1), (2, next)]);
+        assert!(matches!(behind(&f, lhs), Inst::ParamRef { .. }));
     }
 
     /// Two loops in sequence whose latches set `done` and whose entries
@@ -1523,6 +1922,370 @@ mod tests {
         assert_eq!(f.blocks[4].terminator, Terminator::Jmp(1));
         // The compare, not a phi, is read past the loop.
         assert!(!run_one(&mut counted(20, 3)));
+    }
+
+    fn less(lhs: ValueId, rhs_imm: i64) -> Inst {
+        Inst::BinopI {
+            op: BinOp::Lt,
+            lhs,
+            rhs_imm,
+        }
+    }
+
+    fn plus_one(lhs: ValueId) -> Inst {
+        Inst::BinopI {
+            op: BinOp::Add,
+            lhs,
+            rhs_imm: 1,
+        }
+    }
+
+    fn store(value: ValueId) -> Inst {
+        Inst::StoreLocal {
+            disp: 0,
+            off: -1,
+            value,
+            kind: crate::badc_codegen::ir::StoreKind::I64,
+            volatile: false,
+            nsw: false,
+        }
+    }
+
+    /// `while (next(&i, 16))` in a loop: b3 merges 0 and b4 merges 1 into
+    /// b5's flag, beside the counter that the inner header b2 reads next. The
+    /// exit b7 comes back to b5 through both headers, past neither.
+    #[test]
+    fn an_exit_into_an_outer_loop_threads() {
+        let mut f = fresh(
+            vec![
+                Inst::Imm(0),
+                phi(vec![(0, 0), (7, 11)]),
+                less(1, 8),
+                phi(vec![(1, 0), (6, 8)]),
+                less(3, 16),
+                Inst::Imm(1),
+                plus_one(3),
+                phi(vec![(3, 0), (4, 5)]),
+                phi(vec![(3, 3), (4, 6)]),
+                Inst::BinopI {
+                    op: BinOp::Eq,
+                    lhs: 7,
+                    rhs_imm: 1,
+                },
+                store(8),
+                plus_one(1),
+            ],
+            vec![
+                block(0..1, Terminator::Jmp(1)),
+                block(
+                    1..3,
+                    Terminator::Bnz {
+                        cond: 2,
+                        target: 2,
+                        fall_through: 8,
+                    },
+                ),
+                block(
+                    3..5,
+                    Terminator::Bnz {
+                        cond: 4,
+                        target: 4,
+                        fall_through: 3,
+                    },
+                ),
+                block(5..5, Terminator::Jmp(5)),
+                block(5..7, Terminator::Jmp(5)),
+                block(
+                    7..10,
+                    Terminator::Bnz {
+                        cond: 9,
+                        target: 6,
+                        fall_through: 7,
+                    },
+                ),
+                block(10..11, Terminator::Jmp(2)),
+                block(11..12, Terminator::Jmp(1)),
+                block(12..12, Terminator::Return(Some(1))),
+            ],
+        );
+        assert!(run_one(&mut f));
+        assert_eq!(f.blocks[3].terminator, Terminator::Jmp(7));
+        assert_eq!(f.blocks[4].terminator, Terminator::Jmp(6));
+        // The body and the inner header read the stepped counter itself.
+        assert!(matches!(f.insts[10], Inst::StoreLocal { value: 6, .. }));
+        assert!(matches!(&f.insts[3], Inst::Phi { incoming, .. } if incoming.contains(&(6, 6))));
+    }
+
+    /// The merge b4 is the header of a loop in a loop. b2's 0 decides its
+    /// test, but would enter the body b5 past it, and b3's value does not:
+    /// two ways into one loop.
+    #[test]
+    fn an_entry_of_an_inner_loop_keeps_its_header() {
+        let mut f = fresh(
+            vec![
+                Inst::Imm(0),
+                Inst::ParamRef {
+                    idx: 0,
+                    kind: LoadKind::I64,
+                },
+                phi(vec![(0, 0), (6, 8)]),
+                less(2, 8),
+                phi(vec![(2, 0), (3, 1), (5, 6)]),
+                less(4, 16),
+                plus_one(4),
+                store(4),
+                plus_one(2),
+            ],
+            vec![
+                block(0..2, Terminator::Jmp(1)),
+                block(
+                    2..4,
+                    Terminator::Bnz {
+                        cond: 3,
+                        target: 2,
+                        fall_through: 7,
+                    },
+                ),
+                block(
+                    4..4,
+                    Terminator::Bnz {
+                        cond: 1,
+                        target: 3,
+                        fall_through: 4,
+                    },
+                ),
+                block(4..4, Terminator::Jmp(4)),
+                block(
+                    4..6,
+                    Terminator::Bnz {
+                        cond: 5,
+                        target: 5,
+                        fall_through: 6,
+                    },
+                ),
+                block(6..7, Terminator::Jmp(4)),
+                block(7..9, Terminator::Jmp(1)),
+                block(9..9, Terminator::Return(Some(2))),
+            ],
+        );
+        assert!(!run_one(&mut f));
+        assert_eq!(
+            f.blocks[2].terminator,
+            Terminator::Bnz {
+                cond: 1,
+                target: 3,
+                fall_through: 4,
+            }
+        );
+    }
+
+    /// b0 branches on `v0 test v1`; b3 merges v0 of b1 and v1 of b2, compares
+    /// the result with v1 and returns it on either way.
+    fn merged_then_compared(test: BinOp, then: BinOp) -> FunctionSsa {
+        let param = |idx| Inst::ParamRef {
+            idx,
+            kind: LoadKind::I64,
+        };
+        let compare = |op, lhs, rhs| Inst::Binop { op, lhs, rhs };
+        fresh(
+            vec![
+                param(0),
+                param(1),
+                compare(test, 0, 1),
+                phi(vec![(1, 0), (2, 1)]),
+                compare(then, 3, 1),
+                store(3),
+            ],
+            vec![
+                block(
+                    0..3,
+                    Terminator::Bnz {
+                        cond: 2,
+                        target: 1,
+                        fall_through: 2,
+                    },
+                ),
+                block(3..3, Terminator::Jmp(3)),
+                block(3..3, Terminator::Jmp(3)),
+                block(
+                    3..5,
+                    Terminator::Bnz {
+                        cond: 4,
+                        target: 4,
+                        fall_through: 5,
+                    },
+                ),
+                block(5..6, Terminator::Return(Some(3))),
+                block(6..6, Terminator::Return(Some(1))),
+            ],
+        )
+    }
+
+    /// The smaller of two values is at most each of them; what the edges say
+    /// of a test decides others in the same order, and those for equality. Of
+    /// two edges that are decided the last one stays: the test it leads to has
+    /// one outcome then.
+    #[test]
+    fn a_test_of_a_minimum_against_its_operands_is_decided() {
+        let ends = |test, then| {
+            let mut f = merged_then_compared(test, then);
+            run_one(&mut f).then(|| [1, 2].map(|b| f.blocks[b].terminator))
+        };
+        let to = |a, b| Some([a, b].map(Terminator::Jmp));
+        assert_eq!(ends(BinOp::Ult, BinOp::Ule), to(4, 3));
+        assert_eq!(ends(BinOp::Ult, BinOp::Ugt), to(5, 3));
+        assert_eq!(ends(BinOp::Lt, BinOp::Lt), to(4, 3));
+        assert_eq!(ends(BinOp::Ult, BinOp::Ne), to(4, 3));
+        // On the way through b1 v0 may be equal to v1, or less.
+        assert_eq!(ends(BinOp::Ule, BinOp::Ult), to(3, 5));
+        // A signed order says nothing about an unsigned one.
+        assert_eq!(ends(BinOp::Lt, BinOp::Ult), to(3, 5));
+        // Nor does a comparison of the low words about the whole.
+        let mut f = merged_then_compared(BinOp::Ult, BinOp::Ule);
+        f.cmp32 = vec![false, false, true, false, false, false].into();
+        run_one(&mut f);
+        assert_eq!(f.blocks[1].terminator, Terminator::Jmp(3));
+    }
+
+    /// A constant of the merge block that only the code for a failed test reads
+    /// keeps no edge to the other successor.
+    #[test]
+    fn a_value_read_behind_one_successor_keeps_the_edges_to_it() {
+        let moves = |read_in: usize| {
+            let mut f = merged_then_compared(BinOp::Ult, BinOp::Ule);
+            let stored = core::mem::replace(&mut f.insts[5], Inst::Imm(7));
+            f.insts.push(stored);
+            f.inst_src.push(Default::default());
+            f.f32_values.push(false);
+            for (b, insts) in [(3, 3..6), (4, 6..7), (5, 7..7)] {
+                f.blocks[b].inst_range = insts;
+            }
+            f.blocks[read_in].terminator = Terminator::Return(Some(5));
+            run_one(&mut f);
+            f.blocks[1].terminator == Terminator::Jmp(4)
+        };
+        assert!(moves(5));
+        assert!(!moves(4));
+    }
+
+    /// The body of a loop runs because the test held, which decides the next
+    /// test only of an operand that stays the same: not of the counter, nor of
+    /// a value that the header computes from it.
+    #[test]
+    fn a_test_of_the_iteration_before_is_not_the_next_one() {
+        let decided = |tested: ValueId, next: ValueId| {
+            let mut f = counted(0, 2);
+            f.insts[3] = Inst::Extend {
+                value: 2,
+                kind: LoadKind::I32,
+                nsw: false,
+            };
+            f.insts[4] = Inst::Binop {
+                op: BinOp::Lt,
+                lhs: tested,
+                rhs: 1,
+            };
+            f.insts.push(plus_one(3));
+            f.insts[2] = phi(vec![(0, 0), (2, next)]);
+            f.blocks[1] = block(
+                2..5,
+                Terminator::Bnz {
+                    cond: 4,
+                    target: 2,
+                    fall_through: 3,
+                },
+            );
+            f.blocks[2] = block(5..6, Terminator::Jmp(1));
+            let preds = predecessors(&f).to_lists();
+            edge_compares(&f, &block_index(&f), &preds, (2, 1), 4)
+        };
+        assert_eq!(decided(3, 5), None);
+        assert_eq!(decided(2, 5), None);
+        assert_eq!(decided(3, 2), None);
+        assert_eq!(decided(2, 2), Some(true));
+    }
+
+    /// The flag v3 is 1 on the way into the loop and 0 on the way back. b2
+    /// takes the counter as it is, b3 steps it, and b4 tests what they merge.
+    fn first_differs(first_ends: Terminator) -> FunctionSsa {
+        fresh(
+            vec![
+                Inst::Imm(1),
+                Inst::Imm(0),
+                Inst::Imm(5),
+                phi(vec![(0, 0), (5, 1)]),
+                phi(vec![(0, 2), (5, 8)]),
+                Inst::BinopI {
+                    op: BinOp::Add,
+                    lhs: 4,
+                    rhs_imm: 3,
+                },
+                phi(vec![(2, 4), (3, 5)]),
+                less(6, 16),
+                plus_one(6),
+                store(8),
+            ],
+            vec![
+                block(0..3, Terminator::Jmp(1)),
+                block(
+                    3..5,
+                    Terminator::Bnz {
+                        cond: 3,
+                        target: 2,
+                        fall_through: 3,
+                    },
+                ),
+                block(5..5, first_ends),
+                block(5..6, Terminator::Jmp(4)),
+                block(
+                    6..8,
+                    Terminator::Bnz {
+                        cond: 7,
+                        target: 5,
+                        fall_through: 6,
+                    },
+                ),
+                block(8..10, Terminator::Jmp(1)),
+                block(10..10, Terminator::Return(Some(6))),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_loop_that_tests_for_its_first_iteration_loses_the_test() {
+        let mut f = first_differs(Terminator::Jmp(4));
+        assert!(run_one(&mut f));
+        assert_eq!(f.blocks[0].terminator, Terminator::Jmp(2));
+        assert_eq!(f.blocks[5].terminator, Terminator::Jmp(3));
+        assert!(super::super::prune_unreachable::run_one(&mut f));
+        assert_eq!(f.blocks.len(), 6);
+        // The first iteration takes the 5, each later one steps its counter.
+        let is_first = |v| matches!(behind(&f, v), Inst::Imm(5));
+        let is_step = |v| matches!(behind(&f, v), Inst::BinopI { rhs_imm: 3, .. });
+        assert!(f.insts.iter().any(|i| match i {
+            Inst::Phi { incoming, .. } if incoming.len() == 2 =>
+                incoming.iter().any(|i| is_first(i.1)) && incoming.iter().any(|i| is_step(i.1)),
+            _ => false,
+        }));
+    }
+
+    #[test]
+    fn a_test_that_some_iteration_needs_stays_in_the_loop() {
+        // The way back brings the parameter instead of a constant.
+        let mut f = first_differs(Terminator::Jmp(4));
+        f.insts[1] = Inst::ParamRef {
+            idx: 0,
+            kind: LoadKind::I64,
+        };
+        assert!(!run_one(&mut f));
+        // Without the test the first iteration would go on at one of two blocks
+        // of the loop.
+        let two_ways = Terminator::Bnz {
+            cond: 2,
+            target: 4,
+            fall_through: 3,
+        };
+        assert!(!run_one(&mut first_differs(two_ways)));
     }
 
     #[test]

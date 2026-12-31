@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -85,7 +85,6 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x20
                	mov	x2, sp
-               	stp	x0, x1, [sp]
                	stp	x1, x0, [sp, #0x10]
                	add	x0, x2, #0x10
                	ldp	x16, x17, [x0]
@@ -149,7 +148,7 @@ Disassembly of section .text:
 
 <take>:
                	add	x0, x0, x0, lsl #1
-               	add	x0, x0, x1
+               	add	x0, x0, #0x4
                	ret
 
 <by_value_arg>:
@@ -170,21 +169,14 @@ Disassembly of section .text:
 <make_large>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x20
-               	str	x8, [sp]
-               	add	x1, sp, #0x8
+               	sub	sp, sp, #0x10
+               	str	x8, [sp, #0x8]
+               	ldr	x1, [sp, #0x8]
                	mov	x2, #0x1                // =1
-               	stp	x0, x2, [sp, #0x8]
-               	add	x0, x0, #0x2
-               	str	x0, [sp, #0x18]
-               	mov	x16, x1
-               	ldr	x17, [sp]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldr	x0, [x16, #0x10]
-               	str	x0, [x17, #0x10]
-               	mov	x0, x17
-               	add	sp, sp, #0x20
+               	add	x3, x0, #0x2
+               	stp	x0, x2, [x1]
+               	str	x3, [x1, #0x10]
+               	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
 
@@ -615,8 +607,8 @@ Disassembly of section .text:
                	add	x0, sp, #0x28
                	bl	<addr>
                	lsl	x1, x20, #1
-               	add	x1, x1, #0x4
-               	cmp	x0, x1
+               	add	x2, x1, #0x4
+               	cmp	x0, x2
                	b.eq	<addr>
                	mov	x0, #0x15               // =21
                	ldr	x20, [sp]
@@ -625,8 +617,7 @@ Disassembly of section .text:
                	ret
                	str	xzr, [sp, #0x120]
                	str	x20, [sp, #0x128]
-               	lsl	x0, x20, #1
-               	str	x0, [sp, #0x130]
+               	str	x1, [sp, #0x130]
                	add	x0, x20, x20, lsl #1
                	str	x0, [sp, #0x138]
                	lsl	x0, x20, #2

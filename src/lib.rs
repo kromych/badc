@@ -1,10 +1,10 @@
-//! badc -- compilers for C, C3, Fortran, Hare, Modula-2, and Zig that
+//! badc -- compilers for C, C3, Fortran, Hare, Modula-2, Rust, and Zig that
 //! share an SSA optimizer, an assembler, a linker, an in-process JIT, and
 //! an SSA interpreter. The code generators write ELF, PE32+, and Mach-O
 //! images for x86-64 and ARM64 and WebAssembly modules for 32- and 64-bit
 //! targets, freestanding or with WASI Preview 1. The `full` feature includes
 //! the C frontend and all targets. Enable `c3`, `fortran`, `hare`, `modula2`,
-//! or `zig` for the other frontends.
+//! `rust`, or `zig` for the other frontends.
 //!
 //! For C, `Compiler::new(source).compile()` returns a [`Program`].
 //! [`emit_native`] / [`emit_native_with_options`] lower it to bytes
@@ -168,6 +168,8 @@ pub mod m2;
 pub mod math;
 #[cfg(feature = "linker")]
 mod runtime;
+#[cfg(feature = "rust")]
+pub mod rust;
 #[cfg(feature = "zig")]
 pub mod zig;
 
@@ -177,13 +179,13 @@ pub use badc_codegen::asm::{AssemblerOptions, assemble};
 pub use badc_codegen::use_jobserver;
 pub use badc_codegen::{
     Aarch64ExtError, Aarch64Features, AllocationStats, AutoInclude, BinaryFormat, BuildId, C5Error,
-    CExport, CodeModel, DEFAULT_SSP_BUFFER_SIZE, ElfClass, ElfImageOptions, ExecForm, FixedReg,
-    FixedRegs, GuardSeg, GuardSymbol, Hardening, IndirectBranch, LentThreads, MachOImageOptions,
-    NativeOptions, OutputKind, PatchableEntry, PeImageOptions, Profiling, Program,
-    SYSV_TLS_GUARD_OFFSET, StackGuard, StackProtect, StackProtector, StructDef, StructField,
-    SymVisibility, Target, VariableInfo, X86ExtOption, X86Features, allocation_stats, diag,
-    fixed_register, mach_o_symbol_name, set_backend_threads, set_thread_budget, set_worker_stack,
-    stack_guard_sysreg,
+    CExport, CodeModel, DEFAULT_SSP_BUFFER_SIZE, DylibLoad, ElfClass, ElfImageOptions, ExecForm,
+    FixedReg, FixedRegs, GuardSeg, GuardSymbol, Hardening, IndirectBranch, LentThreads,
+    MachOImageOptions, NativeOptions, OutputKind, PatchableEntry, PeImageOptions, Profiling,
+    Program, SYSV_TLS_GUARD_OFFSET, StackGuard, StackProtect, StackProtector, StructDef,
+    StructField, SymVisibility, Target, VariableInfo, X86ExtOption, X86Features, allocation_stats,
+    diag, fixed_register, mach_o_symbol_name, set_backend_threads, set_thread_budget,
+    set_worker_stack, stack_guard_sysreg,
 };
 #[cfg(feature = "linker")]
 pub use badc_codegen::{Binding, DylibSpec, Linkage, Subsystem};
@@ -191,7 +193,7 @@ pub use c5::{
     AUTO_VAR_INIT_PATTERN_BYTE, AutoVarInit, CStd, CompileOptions, Compiler, FpContract,
     IncludeOrigin, IncludeRecord, IncludeStatus, InlineStringOps, LaxVectors, PredefinedKind,
     PredefinedSymbol, Preprocessed, Sanitize, SanitizerCheck, TargetSet, dep_escape,
-    dep_prerequisites, dep_render, embedded_headers, predefined_symbols,
+    dep_prerequisites, dep_render, embedded_headers, predefined_symbols, source_text,
 };
 #[cfg(feature = "native-emit")]
 pub use emit::{

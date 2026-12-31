@@ -180,6 +180,46 @@ fn framework_headers_are_user_dependencies_after_the_include_paths() {
     assert!(err.contains("wrong framework lookup"), "{err}");
 }
 
+/// As clang has it, a header of a framework names those of the frameworks
+/// inside the outermost one, and only where no search path has them.
+#[test]
+fn a_framework_header_finds_the_frameworks_inside_its_own() {
+    let dir = fixture("subframework");
+    let files = [
+        (
+            "fw/Outer.framework/Headers/Outer.h",
+            "#include <One/One.h>\n#include <Two/Private.h>\n",
+        ),
+        (
+            "fw/Outer.framework/Frameworks/One.framework/Headers/One.h",
+            "#include <Two/Two.h>\n#if __has_include_next(<One/One.h>)\n#error found again\n#endif\n\
+             #define ONE 1\n",
+        ),
+        (
+            "fw/Outer.framework/Frameworks/Two.framework/Headers/Two.h",
+            "#define TWO 20\n",
+        ),
+        (
+            "fw/Outer.framework/Frameworks/Two.framework/PrivateHeaders/Private.h",
+            "#define PRIVATE 300\n",
+        ),
+        ("inc/Two/Two.h", "#define TWO 7\n"),
+        (
+            "sub.c",
+            "#if __has_include(<One/One.h>)\n#error found outside the framework\n#endif\n\
+             #include <Outer/Outer.h>\nint value = ONE + TWO + PRIVATE;\n",
+        ),
+    ];
+    for (name, text) in files {
+        std::fs::create_dir_all(dir.join(name).parent().unwrap()).unwrap();
+        write(&dir, name, text);
+    }
+    let out = run(&dir, &["-E", "-F", "fw", "sub.c"]);
+    assert!(out.contains("1 + 20 + 300"), "{out}");
+    let out = run(&dir, &["-E", "-F", "fw", "-Iinc", "sub.c"]);
+    assert!(out.contains("1 + 7 + 300"), "{out}");
+}
+
 #[test]
 fn dash_m_writes_the_rule_to_stdout_and_compiles_nothing() {
     let dir = fixture("m-stdout");

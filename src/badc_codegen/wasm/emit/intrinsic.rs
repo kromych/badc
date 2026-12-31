@@ -208,6 +208,21 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 self.emit_convert(self.ptr_ty(), self.val_type(v));
                 self.store_dst(v);
             }
+            Intrinsic::WasmMemoryCopy | Intrinsic::WasmMemoryFill => {
+                let &[to, from, size] = args else {
+                    return Err(self.unsupported("a memory instruction without three operands"));
+                };
+                self.emit_addr(to);
+                if intr == Intrinsic::WasmMemoryCopy {
+                    self.emit_addr(from);
+                    self.emit_addr(size);
+                    self.enc.memory_copy();
+                } else {
+                    self.emit_i32(from);
+                    self.emit_addr(size);
+                    self.enc.memory_fill();
+                }
+            }
             Intrinsic::AtomicThreadFence
             | Intrinsic::AtomicAcquireFence
             | Intrinsic::AtomicReleaseFence => {

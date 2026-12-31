@@ -368,10 +368,9 @@ Disassembly of section .text:
                	movl	$0x5, %r9d
                	movb	$0x0, %al
                	callq	<addr>
-               	movl	$0x1, %ebx
-               	xorl	%ecx, %ecx
                	cmpl	$0xf, %eax
-               	cmoveq	%rcx, %rbx
+               	setne	%bl
+               	movzbq	%bl, %rbx
                	movq	$0x6, (%rsp)
                	movq	$0x7, 0x8(%rsp)
                	movq	$0x8, 0x10(%rsp)
@@ -467,8 +466,8 @@ Disassembly of section .text:
                	movq	%rbx, %rcx
                	orq	$0x40, %rcx
                	cmpl	$0x28f, %eax            # imm = 0x28F
-               	cmoveq	%rbx, %rcx
-               	movq	%rcx, %rax
+               	movq	%rbx, %rax
+               	cmovneq	%rcx, %rax
                	addq	$0x40, %rsp
                	popq	%rbx
                	addq	$0x10, %rsp

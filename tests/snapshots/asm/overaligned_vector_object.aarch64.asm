@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -71,30 +71,9 @@ Disassembly of section .text:
                	and	x0, x0, #0xf
                	cbz	w0, <addr>
                	mov	x0, #0x1                // =1
-               	cbz	x0, <addr>
                	mov	sp, x29
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	add	x0, sp, #0x10
-               	and	x0, x0, #0xf
-               	cbz	w0, <addr>
-               	mov	x0, #0x4                // =4
-               	mov	sp, x29
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, sp
-               	and	x0, x0, #0x1f
-               	cbz	w0, <addr>
-               	mov	x0, #0x5                // =5
-               	b	<addr>
-               	mov	x0, #0xb                // =11
-               	str	w0, [sp, #0x10]
-               	mov	x0, #0xd                // =13
-               	str	w0, [sp, #0x1c]
-               	mov	x0, #0x11               // =17
-               	str	w0, [sp, #0x4]
-               	mov	x0, #0x0                // =0
-               	b	<addr>
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	and	x0, x0, #0x3f
@@ -118,5 +97,23 @@ Disassembly of section .text:
                	b.eq	<addr>
                	mov	x0, #0x3                // =3
                	b	<addr>
+               	add	x0, sp, #0x10
+               	and	x0, x0, #0xf
+               	cbz	w0, <addr>
+               	mov	x0, #0x4                // =4
+               	mov	sp, x29
+               	ldp	x29, x30, [sp], #0x10
+               	ret
+               	mov	x0, sp
+               	and	x0, x0, #0x1f
+               	cbz	w0, <addr>
+               	mov	x0, #0x5                // =5
+               	b	<addr>
+               	mov	x0, #0xb                // =11
+               	str	w0, [sp, #0x10]
+               	mov	x0, #0xd                // =13
+               	str	w0, [sp, #0x1c]
+               	mov	x0, #0x11               // =17
+               	str	w0, [sp, #0x4]
                	mov	x0, #0x0                // =0
                	b	<addr>

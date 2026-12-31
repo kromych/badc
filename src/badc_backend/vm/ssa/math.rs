@@ -348,7 +348,7 @@ pub(super) fn call(name: &str, args: &[i64], mem: &mut Memory) -> Option<Result<
 /// which <math.h> defines.
 fn fp_ilogb(target: Target) -> (i32, i32) {
     match target {
-        Target::LinuxAarch64 => (-i32::MAX, i32::MAX),
+        Target::ElfAarch64(_) => (-i32::MAX, i32::MAX),
         t if t.is_windows() => (i32::MIN, i32::MAX),
         _ => (i32::MIN, i32::MIN),
     }

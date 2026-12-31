@@ -43,10 +43,15 @@ Disassembly of section .text:
                	pushq	%rbx
                	subq	$0x40, %rsp
                	andq	$-0x40, %rsp
-               	leaq	(%rsp), %rdi
-               	movl	$0x3, %esi
-               	movl	$0x40, %edx
-               	callq	<addr>
+               	movabsq	$0x303030303030303, %rax # imm = 0x303030303030303
+               	movq	%rax, (%rsp)
+               	movq	%rax, 0x8(%rsp)
+               	movq	%rax, 0x10(%rsp)
+               	movq	%rax, 0x18(%rsp)
+               	movq	%rax, 0x20(%rsp)
+               	movq	%rax, 0x28(%rsp)
+               	movq	%rax, 0x30(%rsp)
+               	movq	%rax, 0x38(%rsp)
                	movq	%rsp, %rax
                	movq	%rax, -0x8(%rbp)
                	xorl	%ebx, %ebx
@@ -100,10 +105,15 @@ Disassembly of section .text:
                	pushq	%rbx
                	subq	$0x40, %rsp
                	andq	$-0x40, %rsp
-               	leaq	(%rsp), %rdi
-               	movl	$0x3, %esi
-               	movl	$0x40, %edx
-               	callq	<addr>
+               	movabsq	$0x303030303030303, %rax # imm = 0x303030303030303
+               	movq	%rax, (%rsp)
+               	movq	%rax, 0x8(%rsp)
+               	movq	%rax, 0x10(%rsp)
+               	movq	%rax, 0x18(%rsp)
+               	movq	%rax, 0x20(%rsp)
+               	movq	%rax, 0x28(%rsp)
+               	movq	%rax, 0x30(%rsp)
+               	movq	%rax, 0x38(%rsp)
                	xorl	%ebx, %ebx
                	xorl	%r12d, %r12d
                	xorl	%r13d, %r13d

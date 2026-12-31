@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -29,7 +29,6 @@ Disassembly of section .text:
                	sub	sp, sp, #0x10
                	mov	x0, #0xff               // =255
                	bl	<addr>
-               	and	x0, x0, #0xff
                	sxtb	x0, w0
                	cmn	w0, #0x1
                	b.eq	<addr>
@@ -39,7 +38,6 @@ Disassembly of section .text:
                	ret
                	mov	x0, #0x80               // =128
                	bl	<addr>
-               	and	x0, x0, #0xff
                	sxtb	x0, w0
                	cmn	w0, #0x80
                	b.eq	<addr>
@@ -49,7 +47,6 @@ Disassembly of section .text:
                	ret
                	mov	x0, #0x7f               // =127
                	bl	<addr>
-               	and	x0, x0, #0xff
                	sxtb	x0, w0
                	cmp	w0, #0x7f
                	b.eq	<addr>
@@ -88,7 +85,6 @@ Disassembly of section .text:
                	ret
                	mov	x0, #0xffff             // =65535
                	bl	<addr>
-               	and	x0, x0, #0xffff
                	sxth	x0, w0
                	cmn	w0, #0x1
                	b.eq	<addr>
@@ -98,10 +94,8 @@ Disassembly of section .text:
                	ret
                	mov	x0, #0x8000             // =32768
                	bl	<addr>
-               	and	x0, x0, #0xffff
                	sxth	x0, w0
-               	mov	x17, #-0x8000           // =-32768
-               	cmp	w0, w17
+               	cmn	w0, #0x8, lsl #12       // =0x8000
                	b.eq	<addr>
                	mov	x0, #0x8                // =8
                	add	sp, sp, #0x10
@@ -140,12 +134,10 @@ Disassembly of section .text:
                	ret
                	mov	x0, #0xff               // =255
                	bl	<addr>
-               	and	x16, x0, #0xff
-               	str	x16, [sp, #0x8]
+               	str	x0, [sp, #0x8]
                	mov	x0, #0x42               // =66
                	bl	<addr>
-               	and	x16, x0, #0xff
-               	str	x16, [sp]
+               	str	x0, [sp]
                	mov	x0, #0x10               // =16
                	bl	<addr>
                	ldr	x16, [sp, #0x8]
@@ -157,7 +149,8 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	ldr	x16, [sp]
-               	orr	x0, x16, #0xffffffffffffff00
+               	and	x0, x16, #0xff
+               	orr	x0, x0, #0xffffffffffffff00
                	cmn	w0, #0xbe
                	b.eq	<addr>
                	mov	x0, #0xd                // =13

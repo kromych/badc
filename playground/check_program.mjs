@@ -55,6 +55,25 @@ const c = (body, flags = "-O") => ({ flags, files: [{ name: "main.c", content: H
   console.log("2. a project linked for wasm32-wasi: ok");
 }
 
+// 2a. The linker reports a call whose signature is not the definition's, at the
+//     level that the flags set. The entry that a flag names takes no arguments.
+{
+  const files = [
+    { name: "main.c", content: "double twice(double);\nint main(void) { return (int)twice(21); }\n" },
+    { name: "twice.c", content: "int twice(int x) { return 2 * x; }\nint begin(void) { return twice(4); }\n" },
+  ];
+  const run = async (flags) => (await pg.runWasm({ flags, files })).meta;
+  const warned = await run("-O");
+  assert.deepEqual(warned.diagnostics.map((d) => d.severity), ["warning"]);
+  assert.match(warned.diagnostics[0].text, /signature mismatch: `twice` is `\(i32\) -> i32` in `twice.c`/);
+  assert.match(warned.error, /unreachable/);
+  assert.deepEqual((await run("-O -w")).diagnostics, []);
+  assert.equal(pg.request("run-wasm", { flags: "-O -Werror", files }).meta.error, "badc: error: warnings treated as errors");
+  const begun = await run("-O -w --entry=begin");
+  assert.deepEqual([begun.exit_code, begun.diagnostics], [8, []]);
+  console.log("2a. a call with another signature than the definition's: ok");
+}
+
 // 2b. A build for a platform says once that a program that draws has none,
 //     beside what else is undefined, where the link has to resolve the names.
 {

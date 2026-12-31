@@ -73,30 +73,20 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	subq	$0x60, %rsp
+               	subq	$0x40, %rsp
                	pushq	%rbx
-               	leaq	0x50(%rsp), %rax
+               	leaq	0x30(%rsp), %rax
                	leaq	<rip>, %rcx
                	movups	(%rcx), %xmm14
                	movups	%xmm14, (%rax)
-               	leaq	0x48(%rsp), %rax
+               	leaq	0x28(%rsp), %rax
                	leaq	<rip>, %rcx
                	movq	(%rcx), %r10
                	movq	%r10, (%rax)
-               	leaq	0x10(%rsp), %r9
-               	leaq	<rip>, %rax
-               	movups	(%rax), %xmm14
-               	movups	%xmm14, (%r9)
-               	leaq	0x20(%rsp), %rax
-               	leaq	<rip>, %rcx
-               	movups	(%rcx), %xmm14
-               	movups	%xmm14, (%rax)
-               	movq	%r9, %r10
-               	movups	(%r10), %xmm0
-               	movq	%rax, %r10
-               	movups	(%r10), %xmm1
+               	vmovdqu	<rip>, %xmm0
+               	vmovdqu	<rip>, %xmm1
                	callq	<addr>
-               	movups	%xmm0, 0x30(%rsp)
+               	movups	%xmm0, 0x10(%rsp)
                	movsd	<rip>, %xmm0
                	callq	<addr>
                	ucomisd	<rip>, %xmm0
@@ -141,14 +131,14 @@ Disassembly of section .text:
                	movzbq	%al, %rax
                	addq	%rax, %rbx
                	movsd	<rip>, %xmm0
-               	leaq	0x50(%rsp), %rdi
+               	leaq	0x30(%rsp), %rdi
                	callq	<addr>
-               	movsd	0x50(%rsp), %xmm0
+               	movsd	0x30(%rsp), %xmm0
                	ucomisd	<rip>, %xmm0
                	movl	$0x1, %eax
                	jp	<addr>
                	jne	<addr>
-               	movsd	0x58(%rsp), %xmm0
+               	movsd	0x38(%rsp), %xmm0
                	ucomisd	<rip>, %xmm0
                	setne	%al
                	movzbq	%al, %rax
@@ -157,14 +147,14 @@ Disassembly of section .text:
                	orq	%r10, %rax
                	addq	%rax, %rbx
                	movss	<rip>, %xmm0
-               	leaq	0x48(%rsp), %rdi
+               	leaq	0x28(%rsp), %rdi
                	callq	<addr>
-               	movss	0x48(%rsp), %xmm0
+               	movss	0x28(%rsp), %xmm0
                	ucomiss	<rip>, %xmm0
                	movl	$0x1, %eax
                	jp	<addr>
                	jne	<addr>
-               	movss	0x4c(%rsp), %xmm0
+               	movss	0x2c(%rsp), %xmm0
                	ucomiss	<rip>, %xmm0
                	setne	%al
                	movzbq	%al, %rax
@@ -181,7 +171,7 @@ Disassembly of section .text:
                	movzbq	%r10b, %r10
                	orq	%r10, %rax
                	leaq	(%rbx,%rax), %rcx
-               	movups	0x30(%rsp), %xmm0
+               	movups	0x10(%rsp), %xmm0
                	vmovaps	%xmm0, %xmm1
                	ucomiss	<rip>, %xmm1
                	movl	$0x1, %eax
@@ -199,5 +189,5 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	cmoveq	%rcx, %rax
                	popq	%rbx
-               	addq	$0x60, %rsp
+               	addq	$0x40, %rsp
                	retq

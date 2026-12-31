@@ -22,6 +22,8 @@ Each lane:
      the remote side,
      which builds + fetches its own. The macOS lane is the host itself
      and runs in the working tree, so it has no sync.
+     Each of the steps that follow has 20 GiB of memory, or twice that of
+     a small box, and one hour at most (`scripts/capped.py`).
   2. Build release with `cargo build --release --locked`.
   3. Run `cargo test --release` (all test targets), then `cargo test`, the
      debug build CI's test jobs run on every platform: `debug_assert!`
@@ -114,6 +116,7 @@ def kernel_release() -> str:
 ALL = frozenset({"linux", "windows", "macos"})
 POSIX = frozenset({"linux", "macos"})
 LINUX = frozenset({"linux"})
+MACOS = frozenset({"macos"})
 WINDOWS = frozenset({"windows"})
 
 # Demos to run at a time per lane. Several drive their own thread pool
@@ -142,7 +145,7 @@ GATING_DEMOS = (
     ("demos/openssl/smoke.py@asm-untimed", LINUX),
     ("demos/openssl/smoke.py@timed", LINUX),
     ("demos/openssl/smoke.py@asm-timed", LINUX),
-    # badc's own Modula-2, Hare, C3, Zig and Fortran frontends, through the binary
+    # badc's own Modula-2, Hare, C3, Zig, Fortran, and Rust frontends, through the binary
     # the lane builds with them (run_demos.FRONTENDS): gcc's gm2 testsuite
     # and ACK's Modula-2 sources everywhere; `badc --hare` over harec's tests
     # and the Hare standard library's everywhere, and the Hare toolchain built
@@ -152,13 +155,18 @@ GATING_DEMOS = (
     # library, 542 s and 752 s there, everywhere; the unit tests of eight Zig
     # libraries everywhere, 6 to 12 s a lane; Reference BLAS and LAPACK,
     # MINPACK, FFTPACK and QUADPACK built at -O with --verify-ssa, with their
-    # own tests, everywhere, 21 to 50 s a lane.
+    # own tests, everywhere, 21 to 50 s a lane; a Rust program over 25 popular
+    # crates, and the test suites of eleven, everywhere.
     ("demos/modula2/smoke.py", ALL),
     ("demos/hare/smoke.py", ALL),
     ("demos/c3/smoke.py", ALL),
     ("demos/c3/frontend_smoke.py", ALL),
     ("demos/zig/smoke.py", ALL),
     ("demos/fortran/smoke.py", ALL),
+    ("demos/rust/smoke.py", ALL),
+    # Ghostty's terminal core with its C library, built at -O with
+    # --verify-ssa in Debug mode, and its 3752 unit tests.
+    ("demos/ghostty/smoke.py", MACOS),
     # The only demo that drives ./configure + make and replays the
     # Makefile's own compile lines through badc, and the only one
     # running an upstream suite (tests/all.tcl) against a zero-failure
@@ -182,17 +190,20 @@ GATING_DEMOS = (
     # x86_64) and the only pure self-link -- badc's own linker over
     # 100%-badc objects, no system linker. The two levels CI's qemu job
     # builds, back to back in one slot (run_demos.DEMO_ENV): -O0, and -O
-    # with --verify-ssa on every unit. Each build boots the published kernel
-    # bundle to a shell through the box's UEFI firmware and powers off. An
+    # with --verify-ssa on every unit. After the pool each emulator boots the
+    # published kernel bundle to a shell through the box's UEFI firmware and
+    # powers off, with the host to itself: beside the pool the guest of the
+    # -O0 one did not get past its delay loop, twice in the x86_64 lane. An
     # -O emulator that compiled, linked and ran faulted in that boot on CI
     # while this board, building -O0 alone and booting nothing, was green
     # on all five lanes; --verify-ssa names that pass defect at compile
-    # time. The slot takes 67 s on the idle aarch64 box and 85 s on the
-    # x86_64 one, against 24 s and 27 s for the -O0 build alone, inside
-    # the phase tcl sets. Needs pkg-config, the glib, zlib and libfdt
+    # time. Builds and boots take 67 s on the idle aarch64 box and 85 s on
+    # the x86_64 one, against 24 s and 27 s for the -O0 build alone. Needs pkg-config, the glib, zlib and libfdt
     # development packages, and OVMF (x86_64) or AAVMF (aarch64).
-    ("demos/qemu/smoke.py", LINUX),
-    ("demos/qemu/smoke.py@O", LINUX),
+    ("demos/qemu/smoke.py@O0-build", LINUX),
+    ("demos/qemu/smoke.py@O-build", LINUX),
+    ("demos/qemu/smoke.py@O0-boot", LINUX),
+    ("demos/qemu/smoke.py@O-boot", LINUX),
     # The whole upstream src/ tree five ways, deliberately not
     # amalgamated: BearSSL reuses `static` names across files, so this
     # is the internal-linkage and cross-TU exercise. Runs 17 KAT suites.
@@ -527,10 +538,11 @@ def pack_commands(box: Box) -> list[tuple[str, str]]:
 def box_prepare_command(box: Box) -> str:
     """Make the box's tree a git repository; an existing directory becomes one."""
     if box.kind == "windows":
-        # Git for Windows converts line endings on checkout by default, which
-        # would rewrite fixtures and snapshots.
+        # The tree gets the line endings of CI's checkouts: Git for Windows
+        # converts them. One with others is checked out anew, without its index.
         path = box.remote_path.replace("/", "\\")
-        return f'cmd /c "mkdir {path} 2>NUL & cd /d {path} && git init -q && git config core.autocrlf false"'
+        convert = "(git config --local core.autocrlf | findstr true >NUL || del /q .git\\index 2>NUL & git config core.autocrlf true)"
+        return f'cmd /c "mkdir {path} 2>NUL & cd /d {path} && git init -q && {convert}"'
     return f"mkdir -p {box.remote_path} && cd {box.remote_path} && {{ test -d .git || git init -q; }}"
 
 
@@ -542,8 +554,11 @@ def box_checkout_command(box: Box, commit: str) -> str:
     if box.kind == "windows":
         path = box.remote_path.replace("/", "\\")
         guard = r"(if exist scripts\lane_guard.py python scripts\lane_guard.py check)"
+        # Other attributes can mean other line endings for files that stay the same.
+        renew = (f"(git diff --quiet HEAD {commit} -- .gitattributes 2>NUL"
+                 r" || del /q .git\index 2>NUL || ver >NUL)")
         return (
-            f'cmd /c "cd /d {path} && {guard} && '
+            f'cmd /c "cd /d {path} && {guard} && {renew} && '
             f'git checkout -q -f --detach {commit} && git clean -ffdq"'
         )
     guard = "{ ! test -f scripts/lane_guard.py || python3 scripts/lane_guard.py check; }"
@@ -571,20 +586,27 @@ def sync_git(box: Box, github_token: str) -> int:
 
 
 # Each step's output is captured to a file rather than piped through
-# `tail`: a green step is worth three lines, but a red one has to arrive
+# `tail`: a green step is worth three lines and the checks that its tests
+# skipped, which another machine may run, but a red one has to arrive
 # whole. Truncating uniformly discarded exactly the part that names the
 # failure -- cargo prints `failures:`, the test name and `test result:
 # FAILED` before the final `error:` line, so a tail of the merged stream
 # kept the error and dropped what it referred to.
 FAIL_TAIL_LINES = 120
 
+# Each step has limits for memory and time (scripts/capped.py).
 STEP_FN = (
     "step() { "
-    'log=$(mktemp); if "$@" > "$log" 2>&1; then tail -3 "$log"; rm -f "$log"; '
+    'log=$(mktemp); if python3 scripts/capped.py -- "$@" > "$log" 2>&1; then '
+    'grep -a "^cargo_test.py: " "$log" || true; '
+    'grep -av "^cargo_test.py: " "$log" | tail -3; rm -f "$log"; '
     'else rc=$?; echo "--- lane step FAILED (rc=$rc): $*"; '
     f'tail -{FAIL_TAIL_LINES} "$log"; rm -f "$log"; exit $rc; fi; '
     "}"
 )
+
+
+WINDOWS_CAPPED = r"python scripts\capped.py -- "
 
 
 def frontend_commands(python: str, *, debug_lib: bool = False) -> list[str]:
@@ -732,6 +754,8 @@ def posix_steps(
         # Generated programs of the constructs csmith does not emit, against
         # the lane's own compiler: 200 programs, under two minutes.
         "step python3 scripts/shape_fuzz.py --count 20",
+        # Random Rust programs of each topic, against the lane's rustc.
+        "step python3 scripts/rust_fuzz.py --badc target/frontends/release/badc --count 5",
     ]
     if box.kind == "macos":
         steps.append(f"step {frontend_debug_cli('python3')}")
@@ -822,7 +846,8 @@ def windows_inner(box: Box, demos: bool, jobs: int, relay: HostLoad | None = Non
         # The Windows demo set skips the QuickJS smoke before it fetches the
         # corpus, so the step fetches it, as CI's perf job does.
         named.append(("thread parity",
-                      r"python demos\quickjs\setup.py && python scripts\thread_parity.py"))
+                      "python demos\\quickjs\\setup.py && "
+                      f"{WINDOWS_CAPPED}python scripts\\thread_parity.py"))
     # cmd has no `step()` equivalent, so each step announces itself as the
     # chain reaches it, and the last announcement names the step that failed.
     parts = [
@@ -837,7 +862,7 @@ def windows_inner(box: Box, demos: bool, jobs: int, relay: HostLoad | None = Non
         parts.append(f"set {host_load.RELAY}={relay.remote}")
     for label, cmd in named:
         parts.append(f"echo {STEP_MARK} {label}")
-        parts.append(cmd)
+        parts.append(WINDOWS_CAPPED + cmd)
     parts.append(r"python scripts\lane_guard.py release")
     return "set GITHUB_TOKEN= & set /p GITHUB_TOKEN= & " + " && ".join(parts)
 
@@ -1148,16 +1173,19 @@ def self_test() -> int:
     assert '-path "*/objs/qemu-system-' in extra, extra
 
     # The qemu demo runs at -O0 and -O on the Linux lanes, both booted
-    # through the box's firmware and the -O one under --verify-ssa.
+    # through the box's firmware after the pool, and the -O one is built under
+    # --verify-ssa.
     # The runner holds a smoke's configurations in one slot: they share its
     # cache. Every entry names a smoke and every configuration is defined.
     import run_demos
 
     roster = [d for d, kinds in GATING_DEMOS if "linux" in kinds]
-    qemu = [d for d in roster if run_demos.script(d) == "demos/qemu/smoke.py"]
-    assert qemu == ["demos/qemu/smoke.py", "demos/qemu/smoke.py@O"], qemu
-    for d, opt in zip(qemu, "01"):
-        env = run_demos.DEMO_ENV[d]
+    qemu = [d for d in roster if run_demos.script(d) == run_demos.QEMU]
+    steps = [(level, step) for step in ("build", "boot") for level in ("O0", "O")]
+    assert qemu == [f"{run_demos.QEMU}@{level}-{step}" for level, step in steps], qemu
+    for d, (level, step) in zip(qemu, steps):
+        env, opt = run_demos.DEMO_ENV[d], "1" if level == "O" else "0"
+        assert env["BADC_QEMU_STEP"] == step, env
         assert env["BADC_QEMU_BOOT"] == "gate" and env["BADC_QEMU_REQUIRE_FIRMWARE"] == "1", env
         assert env["BADC_QEMU_OPT"] == env["BADC_QEMU_VERIFY_SSA"] == opt, env
     for d, _ in GATING_DEMOS:
@@ -1166,7 +1194,8 @@ def self_test() -> int:
     slots = run_demos.slots(roster)
     after = [d for d in roster if d in run_demos.AFTER_POOL]
     openssl = "demos/openssl/smoke.py"
-    assert after == [f"{openssl}@timed", f"{openssl}@asm-timed", "demos/tcl/smoke.py@timed"], after
+    timed = [f"{openssl}@timed", f"{openssl}@asm-timed", "demos/tcl/smoke.py@timed"]
+    assert sorted(after) == sorted([*timed, *qemu[2:]]), after
     # OpenSSL runs on the Linux lanes in CI's two configurations, C and
     # --asm, each split as tcl is; the untimed builds share one slot, first.
     assert slots[0] == [f"{openssl}@untimed", f"{openssl}@asm-untimed"], slots
@@ -1179,7 +1208,8 @@ def self_test() -> int:
         assert openssl not in demo_command(box, DEMO_JOBS, "python3"), box.kind
     # A frontend demo runs the badc the lane builds with the frontends.
     for d in ("demos/modula2/smoke.py", "demos/hare/smoke.py", "demos/c3/frontend_smoke.py",
-              "demos/zig/smoke.py", "demos/fortran/smoke.py"):
+              "demos/zig/smoke.py", "demos/fortran/smoke.py", "demos/rust/smoke.py",
+              "demos/ghostty/smoke.py"):
         assert run_demos.DEMO_ENV[d].items() >= run_demos.FRONTENDS.items(), d
     # Every lane builds the libgm2 helpers the Modula-2 smoke links.
     assert run_demos.DEMO_ENV["demos/modula2/smoke.py"]["BADC_M2_REQUIRE_LIBGM2"] == "1"
@@ -1240,7 +1270,7 @@ def self_test() -> int:
         assert openssl_advance(state, 1) == 0 and openssl_next(state) == 0
     # The timer-bound entries start after this pool and another lane's.
     assert run_demos.self_test() == 0
-    assert qemu in slots and sum(map(len, slots)) + len(after) == len(roster), slots
+    assert qemu[:2] in slots and sum(map(len, slots)) + len(after) == len(roster), slots
     # A slot is one demo directory's entries, which share its cache.
     assert all(len({Path(run_demos.script(e)).parent for e in s}) == 1 for s in slots), slots
     assert ["demos/c3/smoke.py", "demos/c3/frontend_smoke.py"] in slots, slots
@@ -1275,6 +1305,10 @@ def self_test() -> int:
         assert f" && echo {STEP_MARK} {label} && " in f" && {inner} && ", label
     assert "run_demos.py" in inner
     assert "run_demos.py" not in windows_inner(win, False, DEMO_JOBS)
+    # Every step has its limits.
+    for part in inner.split(f" && echo {STEP_MARK} ")[1:]:
+        assert part.split(" && ", 1)[1].startswith(WINDOWS_CAPPED), part
+    assert "capped.py -- \"$@\"" in STEP_FN
     node = inner.index(WINDOWS_NODE)
     assert node < inner.index(STEP_MARK) and f"|| echo {NODE_NOTE})" in inner
     assert NODE_NOTE in posix_script(boxes[0], token, True, True, True, DEMO_JOBS)
@@ -1303,11 +1337,13 @@ def self_test() -> int:
     assert '"--no-verify"' in Path(__file__).read_text().split("def sync_git", 1)[1].split("\ndef ", 1)[0]
     for cmd in (box_prepare_command(lin), checkout):
         assert subprocess.run(["bash", "-n"], input=cmd, text=True).returncode == 0, cmd
-    # A Windows lane runs the same steps under cmd.exe, with line endings kept
-    # as committed and the pack commands behind PowerShell.
+    # A Windows lane runs the same steps under cmd.exe, and the pack commands
+    # behind PowerShell.
     assert box_checkout_command(win, commit) == (
         f'cmd /c "cd /d R:\\src\\compilers\\badc\\ && '
         r'(if exist scripts\lane_guard.py python scripts\lane_guard.py check) && '
+        f'(git diff --quiet HEAD {commit} -- .gitattributes 2>NUL'
+        r' || del /q .git\index 2>NUL || ver >NUL) && '
         f'git checkout -q -f --detach {commit} && git clean -ffdq"'
     ), box_checkout_command(win, commit)
     # Neither kind checks out over a tree a previous run's lane still runs
@@ -1328,7 +1364,7 @@ def self_test() -> int:
         free = subprocess.run(check, cwd=tree, capture_output=True).returncode
         assert (busy, free) == (75, 0), (busy, free)
     prepare = box_prepare_command(win)
-    assert "git init -q && git config core.autocrlf false" in prepare, prepare
+    assert "git init -q && (" in prepare and "git config core.autocrlf true)" in prepare, prepare
     assert [k for k, _ in pack_commands(win)] == ["uploadpack", "receivepack"] and not pack_commands(lin)
     if host_load.fcntl is not None:
         self_test_box_locks(lin)

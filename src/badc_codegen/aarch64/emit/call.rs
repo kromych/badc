@@ -539,14 +539,26 @@ pub(super) fn emit_call_ext(
         code, &plan, args, alloc, scratch, frame, arg_aggs, func, abi,
     )?;
     setup_indirect_result(code, ret_agg, ret_slot_off, agg_descs, func, frame, &plan);
-    plt_call_fixups.push(PltCallFixup {
-        instr_offset: code.len(),
-        import_index,
-        is_tail: false,
-        is_addr: false,
-    });
-    // The patcher rewrites only imm26, so the placeholder must be `bl`.
-    emit(code, enc_bl(0));
+    if fcx.long_calls {
+        plt_call_fixups.push(PltCallFixup {
+            instr_offset: code.len(),
+            import_index,
+            is_tail: false,
+            is_addr: true,
+        });
+        emit_adrp_add(code, Reg::X16);
+        emit(code, enc_blr(Reg::X16));
+    } else {
+        plt_call_fixups.push(PltCallFixup {
+            instr_offset: code.len(),
+            import_index,
+            is_tail: false,
+            is_addr: false,
+        });
+        // The patcher rewrites only imm26, so the placeholder must be `bl`.
+        emit(code, enc_bl(0));
+    }
+    code.end_call(lowered > 0);
     if ops.ends_path {
         return Ok(());
     }
@@ -698,7 +710,6 @@ pub(super) fn detect_tail_call<'a>(
     }
     let plan = ops.plan(func, abi);
     tail_call::incoming_area_holds(func, abi, &plan, site.required)?;
-    tail_call::frame_released(func, site.required)?;
     Ok(TailCall {
         pc: site.v as usize,
         target: callee,
@@ -858,21 +869,50 @@ pub(super) fn emit_tail_call(
     );
     match tail.target {
         TailTarget::Local(target_pc) => {
-            fixups.push(Fixup {
-                native_offset: code.len(),
-                target_ent_pc: target_pc,
-                kind: BranchKind::B,
-            });
-            emit(code, enc_b(0));
+            if fcx.long_calls {
+                fixups.push(Fixup {
+                    native_offset: code.len(),
+                    target_ent_pc: target_pc,
+                    kind: BranchKind::LongB,
+                });
+                emit_adrp_add(code, Reg::X16);
+                if let Some(steps) = uw {
+                    steps.push(super::A64Step::Nop);
+                    steps.push(super::A64Step::Nop);
+                }
+                emit(code, enc_br(Reg::X16));
+            } else {
+                fixups.push(Fixup {
+                    native_offset: code.len(),
+                    target_ent_pc: target_pc,
+                    kind: BranchKind::B,
+                });
+                emit(code, enc_b(0));
+            }
         }
         TailTarget::Import(import_index) => {
-            plt_call_fixups.push(PltCallFixup {
-                instr_offset: code.len(),
-                import_index,
-                is_tail: true,
-                is_addr: false,
-            });
-            emit(code, enc_b(0));
+            if fcx.long_calls {
+                plt_call_fixups.push(PltCallFixup {
+                    instr_offset: code.len(),
+                    import_index,
+                    is_tail: true,
+                    is_addr: true,
+                });
+                emit_adrp_add(code, Reg::X16);
+                if let Some(steps) = uw {
+                    steps.push(super::A64Step::Nop);
+                    steps.push(super::A64Step::Nop);
+                }
+                emit(code, enc_br(Reg::X16));
+            } else {
+                plt_call_fixups.push(PltCallFixup {
+                    instr_offset: code.len(),
+                    import_index,
+                    is_tail: true,
+                    is_addr: false,
+                });
+                emit(code, enc_b(0));
+            }
         }
         TailTarget::Indirect {
             br_reg, landing, ..
@@ -928,12 +968,23 @@ pub(super) fn emit_call(
         code, &plan, args, alloc, scratch, frame, arg_aggs, func, abi,
     )?;
     setup_indirect_result(code, ret_agg, ret_slot_off, agg_descs, func, frame, &plan);
-    fixups.push(Fixup {
-        native_offset: code.len(),
-        target_ent_pc: target_pc,
-        kind: BranchKind::Bl,
-    });
-    emit(code, enc_bl(0));
+    if fcx.long_calls {
+        fixups.push(Fixup {
+            native_offset: code.len(),
+            target_ent_pc: target_pc,
+            kind: BranchKind::LongBl,
+        });
+        emit_adrp_add(code, Reg::X16);
+        emit(code, enc_blr(Reg::X16));
+    } else {
+        fixups.push(Fixup {
+            native_offset: code.len(),
+            target_ent_pc: target_pc,
+            kind: BranchKind::Bl,
+        });
+        emit(code, enc_bl(0));
+    }
+    code.end_call(lowered > 0);
     if ops.ends_path {
         return Ok(());
     }
@@ -953,7 +1004,8 @@ pub(super) fn emit_call(
     Ok(())
 }
 
-/// Point x8 at the caller's result temp before a call returning an
+/// Point x8 at the caller's result temp, or at what the slot of the
+/// caller's own x8 holds, before a call returning an
 /// aggregate larger than 16 bytes (AAPCS64 6.9), after `marshal_args`
 /// has set the argument registers; sp stands where the call lowered it
 /// ([`Frame::sp_lowering`]), which an sp-relative slot compensates.
@@ -974,7 +1026,12 @@ fn setup_indirect_result(
         // not through x8.
         let slot =
             local_slot(ret_slot_off, func, frame).sp_lowered(frame.sp_lowering(plan.scratch_bytes));
-        let _ = emit_frame_addr(code, Place::IntReg(8), slot, frame);
+        // A result of the function itself goes where its caller wants it.
+        if ret_slot_off == func.indirect_result_slot {
+            emit_frame_mem(code, super::encode::LDR_X, 8, slot, Reg(8));
+        } else {
+            let _ = emit_frame_addr(code, Place::IntReg(8), slot, frame);
+        }
     }
 }
 
@@ -1166,7 +1223,7 @@ pub(super) fn emit_call_indirect(
     let mut arg_source_regs: alloc::vec::Vec<u8> = alloc::vec::Vec::with_capacity(args.len());
     // An aggregate given as its parts reads them from their places.
     let parts = |a: u32| match func.insts.get(a as usize) {
-        Some(Inst::AggParts { parts, .. }) => parts.as_slice(),
+        Some(Inst::AggParts { parts, .. }) => &parts[..],
         _ => &[],
     };
     for &a in args.iter().chain(args.iter().flat_map(|&a| parts(a))) {
@@ -1254,6 +1311,7 @@ pub(super) fn emit_call_indirect(
     } else {
         emit(code, enc_blr(call_reg));
     }
+    code.end_call(lowered > 0);
     if ops.ends_path {
         return Ok(());
     }
@@ -1377,7 +1435,7 @@ impl CallArgs<'_> {
                     let w = if self.sve[i].is_some() {
                         VecWidth::Scalable
                     } else {
-                        VecWidth::Scalar
+                        self.alloc.width(self.args[i])
                     };
                     let src = self.arg_place(i);
                     if matches!(src, Place::FpReg(_)) || w == VecWidth::Scalable {
@@ -1412,19 +1470,29 @@ impl CallArgs<'_> {
             let super::ArgPlacement::FpReg(r) = placement else {
                 continue;
             };
-            let ap = self.arg_place(i);
-            if self.sve[i].is_some() || matches!(ap, Place::FpReg(_)) {
-                continue;
-            }
-            let Some(src) = materialize_fp_shifted(code, ap, r, self.frame, self.sp_shift()) else {
-                return fail("Call: FP arg not fp reg / spill");
-            };
-            if src != r {
-                emit(code, super::encode::enc_fmov_d_d(r, src));
+            if self.sve[i].is_none() {
+                self.reload_fp_arg(code, i, r)?;
             }
         }
         super::sve::schedule_pred_moves(code, self.frame, &mut preds);
         Ok(())
+    }
+
+    /// Argument `i`, a value of the FP file, in register `r`: the moves
+    /// between registers were scheduled before.
+    fn reload_fp_arg(&self, code: &mut CodeBuf, i: usize, r: u8) -> Emit {
+        let (from, shift) = (self.arg_place(i), self.sp_shift());
+        let loaded = match (from, self.alloc.width(self.args[i])) {
+            (Place::FpReg(_), _) => Some(r),
+            (_, super::ssa::reg_alloc::VecWidth::V128) => {
+                materialize_v128_shifted(code, from, r, self.frame, shift, Reg(16))
+            }
+            _ => materialize_fp_shifted(code, from, r, self.frame, shift),
+        };
+        match loaded {
+            Some(_) => Ok(()),
+            None => fail("Call: FP arg not fp reg / spill"),
+        }
     }
 
     /// How far the call lowered sp ([`Frame::sp_lowering`]), which an
@@ -1579,37 +1647,32 @@ impl CallArgs<'_> {
 
     /// FP arguments before the integer ones, since an FP value can sit in an
     /// integer register as a bit pattern the integer marshal overwrites. The
-    /// d-to-d moves are a parallel copy scheduled first, with the second FP
-    /// scratch breaking cycles; spilled and integer sources then
+    /// moves between registers are a parallel copy scheduled first, with the
+    /// second FP scratch breaking cycles; spilled and integer sources then
     /// materialize into their targets.
     fn marshal_fp_args(&self, code: &mut CodeBuf) -> Emit {
         if self.sve.iter().any(Option::is_some) {
             return self.marshal_sve_regs(code);
         }
-        let mut fp_moves: Vec<(u8, u8)> = Vec::new();
+        let mut fp_moves = Vec::new();
         for (i, &placement) in self.plan.placements.iter().enumerate() {
             if let super::ArgPlacement::FpReg(r) = placement
-                && let Place::FpReg(s) = self.arg_place(i)
-                && s != r
+                && let from @ Place::FpReg(_) = self.arg_place(i)
             {
-                fp_moves.push((s, r));
+                fp_moves.push((from, Place::FpReg(r), self.alloc.width(self.args[i])));
             }
         }
-        schedule_dreg_moves(code, &mut fp_moves, self.frame.fp_scratch[1]);
+        super::ssa::emit_common::schedule_fp_place_moves(
+            &super::ssa::emit_common::Aarch64Backend::default(),
+            code,
+            &mut fp_moves,
+            self.frame,
+            self.frame.fp_scratch[1],
+            self.frame.fp_scratch[0],
+        );
         for (i, &placement) in self.plan.placements.iter().enumerate() {
-            let super::ArgPlacement::FpReg(r) = placement else {
-                continue;
-            };
-            let ap = self.arg_place(i);
-            // Register-to-register moves were scheduled above.
-            if let Place::FpReg(_) = ap {
-                continue;
-            }
-            let Some(src) = materialize_fp_shifted(code, ap, r, self.frame, self.sp_shift()) else {
-                return fail("Call: FP arg not fp reg / spill");
-            };
-            if src != r {
-                emit(code, super::encode::enc_fmov_d_d(r, src));
+            if let super::ArgPlacement::FpReg(r) = placement {
+                self.reload_fp_arg(code, i, r)?;
             }
         }
         Ok(())

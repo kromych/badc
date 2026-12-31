@@ -126,8 +126,8 @@ class Views {
 
   // The project path of `doc` in the view's project.
   #fileIn(view, doc) {
-    if (doc.uri.toString() === view.source.toString()) return view.project?.activeFile;
-    return doc.uri.scheme === "file" ? view.project?.fsToVirtual.get(doc.uri.fsPath) : undefined;
+    const file = doc.uri.scheme === "file" ? view.project?.fsToVirtual.get(doc.uri.fsPath) : undefined;
+    return file ?? (doc.uri.toString() === view.source.toString() ? view.project?.activeFile : undefined);
   }
 
   // Highlight, for the cursor's line in `editor`, the lines the visible

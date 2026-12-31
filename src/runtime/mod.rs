@@ -66,6 +66,7 @@ pub(super) static EMBEDDED_COMPILER_RT: &[(&str, &str)] = &[
         "stack_protector.c",
         include_str!("../../libc/lib/stack_protector.c"),
     ),
+    ("mem.c", include_str!("../../libc/lib/mem.c")),
     ("dso_handle.c", include_str!("../../libc/lib/dso_handle.c")),
     (
         "global_dtors.c",
@@ -93,6 +94,17 @@ pub(super) static EMBEDDED_COMPILER_RT: &[(&str, &str)] = &[
         "load_config.c",
         include_str!("../../libc/lib/load_config.c"),
     ),
+];
+
+/// The compiler-runtime sources that need no C library.
+pub(crate) const FREESTANDING_RT: &[&str] = &[
+    "compiler_rt.c",
+    "mem.c",
+    "divti3.c",
+    "ti3.c",
+    "float16.c",
+    "float128.c",
+    "atomic.c",
 ];
 
 /// C-library sources joined to the link the same way, for entry points a
@@ -208,6 +220,8 @@ impl RuntimeAbi {
             conserve_stack: _,
             frame_larger_than: _,
             keep_local_labels: _,
+            function_sections: _,
+            data_sections: _,
             x86_features: _,
             // Wasm runtime objects use the default Wasm feature set.
             wasm_simd128: _,

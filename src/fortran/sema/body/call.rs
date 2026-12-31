@@ -1184,6 +1184,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 is_value: false,
                 is_allocatable: false,
                 is_pointer: false,
+                is_shared: false,
                 is_intent_out: false,
                 is_alt_return: false,
             });

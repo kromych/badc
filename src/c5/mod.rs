@@ -27,7 +27,7 @@ pub use headers::{TargetSet, embedded_headers};
 pub use lexer::{PredefinedKind, PredefinedSymbol, predefined_symbols};
 #[cfg(feature = "zig")]
 pub use preprocessor::aro;
-pub use preprocessor::{IncludeOrigin, IncludeRecord, IncludeStatus};
+pub use preprocessor::{IncludeOrigin, IncludeRecord, IncludeStatus, source_text};
 
 // Compatibility for library users who imported the shared APIs through c5.
 pub use crate::badc_backend::*;

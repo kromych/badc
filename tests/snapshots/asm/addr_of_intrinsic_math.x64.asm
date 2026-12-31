@@ -81,8 +81,8 @@ Disassembly of section .text:
                	movl	$0x6, %eax
                	popq	%r11
                	retq
-               	movsd	<rip>, %xmm0
                	movq	<rip>, %rax # <addr>
+               	movsd	<rip>, %xmm0
                	callq	*%rax
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
@@ -90,29 +90,13 @@ Disassembly of section .text:
                	movl	$0x7, %eax
                	popq	%r11
                	retq
-               	movsd	<rip>, %xmm0
                	movq	<rip>, %rax # <addr>
+               	movsd	<rip>, %xmm0
                	callq	*%rax
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
                	je	<addr>
                	movl	$0x8, %eax
-               	popq	%r11
-               	retq
-               	movsd	<rip>, %xmm0
-               	vandpd	<rip>, %xmm0, %xmm0
-               	ucomisd	<rip>, %xmm0
-               	jp	<addr>
-               	je	<addr>
-               	movl	$0x9, %eax
-               	popq	%r11
-               	retq
-               	movsd	<rip>, %xmm0
-               	sqrtsd	%xmm0, %xmm0
-               	ucomisd	<rip>, %xmm0
-               	jp	<addr>
-               	je	<addr>
-               	movl	$0xa, %eax
                	popq	%r11
                	retq
                	xorl	%eax, %eax

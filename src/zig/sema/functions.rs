@@ -4,11 +4,11 @@ use super::super::ast::*;
 use super::super::hir::*;
 use super::super::span::Span;
 use super::super::types::*;
-use super::comptime_val::{ComptimeKey, ComptimeVal, FnTemplateKey, TypedComptime};
+use super::comptime_val::{ComptimeKey, ComptimePtr, ComptimeVal, FnTemplateKey, TypedComptime};
 use super::eval::{EvalEnv, const_env};
 use super::{
-    COMPTIME_DEPTH, CallSite, DEFAULT_EVAL_QUOTA, DeclBinding, InstanceParams, PendingFnBody, Sema,
-    body,
+    Arity, COMPTIME_DEPTH, CallSite, DEFAULT_EVAL_QUOTA, DeclBinding, InstanceParams,
+    PendingFnBody, Sema, body,
 };
 use crate::badc_codegen::target::Target;
 use alloc::collections::BTreeMap;
@@ -149,7 +149,10 @@ impl Sema {
 
     /// A named function's convention is resolved where it is declared.
     /// Its parameter bindings are not in scope in the convention expression.
-    fn declared_callconv(&mut self, key: &FnTemplateKey) -> Option<(CallConvKind, Option<u64>)> {
+    pub(super) fn declared_callconv(
+        &mut self,
+        key: &FnTemplateKey,
+    ) -> Option<(CallConvKind, Option<u64>)> {
         if let Some(&cc) = self.conventions.get(key) {
             return Some(cc);
         }
@@ -334,7 +337,7 @@ impl Sema {
         {
             let payload = self.eval_type_expr(file, cid, env, inner)?;
             let err = inferred.unwrap_or(TypeId::ANYERROR);
-            return Some(self.types.intern_error_union(err, payload));
+            return self.error_union_type(file, err, (inner, payload));
         }
         self.eval_type_expr(file, cid, env, ret_expr)
     }
@@ -511,6 +514,32 @@ impl Sema {
         Err(())
     }
 
+    /// The return type `key` declares when it names no parameter, `None` when
+    /// the arguments decide it. One that fails fails the function.
+    pub(crate) fn declared_return_type(
+        &mut self,
+        key: &FnTemplateKey,
+        proto: &FnProto,
+    ) -> Result<Option<TypeId>, ()> {
+        if let Some(t) = self.signature_type(key, None) {
+            return Ok(Some(t));
+        }
+        let names: Vec<&str> = (proto.params.iter())
+            .filter_map(|p| p.name.as_deref())
+            .collect();
+        if (self.files[key.file.0 as usize].ast).mentions(proto.ret_ty, &names) {
+            return Ok(None);
+        }
+        let env = EvalEnv::new();
+        match self.eval_return_type(key.file, key.container, &env, proto.ret_ty, None) {
+            Some(t) => Ok(Some(t)),
+            None => {
+                self.failed_fns.insert(key.clone());
+                Err(())
+            }
+        }
+    }
+
     /// Whether `key`'s function failed for every argument; its use then
     /// fails the analysis unit without a report.
     pub(crate) fn fn_failed(&mut self, key: &FnTemplateKey) -> bool {
@@ -519,6 +548,72 @@ impl Sema {
             self.fail_transitively();
         }
         failed
+    }
+
+    /// Where an error of `callee`, the function of a call, is reported: at the
+    /// `.` of a field access, and at the name of a decl literal.
+    pub(super) fn callee_span(&self, file: FileId, callee: ExprId) -> Span {
+        let e = self.files[file.0 as usize].ast.expr(callee);
+        match &e.kind {
+            ExprKind::Field { name_at, .. } => Span {
+                start: name_at.start.saturating_sub(1),
+                end: name_at.end,
+            },
+            ExprKind::EnumLiteral(_) => Span {
+                start: e.span.start + 1,
+                end: e.span.end,
+            },
+            _ => e.span,
+        }
+    }
+
+    /// Where the function that `callee` is, or points to, is declared.
+    pub(super) fn fn_declared_at(&self, callee: &TypedComptime) -> Option<(FileId, Span)> {
+        match &callee.val {
+            ComptimeVal::FnConcrete(id) | ComptimeVal::Ptr(ComptimePtr::Fn(id)) => {
+                let f = &self.hir_fns[id.0 as usize];
+                Some((f.file, f.span))
+            }
+            ComptimeVal::ExternFn(id) | ComptimeVal::Ptr(ComptimePtr::ExternFn(id)) => {
+                self.extern_fn_decls.get(id).copied()
+            }
+            _ => {
+                let key = callee.fn_template(&self.types)?;
+                let decl = self.files[key.file.0 as usize].ast.decl(key.decl);
+                match &decl.kind {
+                    DeclKind::Fn(f) => Some((key.file, f.proto.span)),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// Whether a function takes the `given` arguments of a call, and the
+    /// receiver of a `member` function. Else reported at `at`, the callee, as
+    /// by Zig's `checkCallArgumentCount`.
+    pub(super) fn takes_args(
+        &mut self,
+        (file, at): (FileId, Span),
+        arity: Arity,
+        given: usize,
+        member: bool,
+    ) -> bool {
+        let Arity {
+            params,
+            is_varargs,
+            declared,
+        } = arity;
+        let total = given + usize::from(member);
+        if total == params || is_varargs && total > params {
+            return true;
+        }
+        let member_text = if member { "member function " } else { "" };
+        let least = if is_varargs { "at least " } else { "" };
+        let expected = params.saturating_sub(usize::from(member));
+        let msg = format!("{member_text}expected {least}{expected} argument(s), found {given}");
+        let note = |(file, span)| (file, span, String::from("function declared here"));
+        self.err_with_notes_in(file, at, &msg, declared.map(note).into_iter().collect());
+        false
     }
 
     /// The comptime bindings, the run-time parameters and the memo key of the
@@ -561,14 +656,14 @@ impl Sema {
                         return None;
                     }
                 };
-                memo_key_args.push((cv.ty, Some(cv.val.to_key())));
+                memo_key_args.push((cv.ty, Some(self.value_key(cv.ty, &cv.val))));
                 env.insert(pname, cv);
             } else {
                 // An inline call keeps its comptime-known arguments comptime-known.
                 if (site.inline || self.is_inline_fn(key))
                     && let Some(cv) = spec.and_then(|(_, c)| c.clone())
                 {
-                    memo_key_args.push((cv.ty, Some(cv.val.to_key())));
+                    memo_key_args.push((cv.ty, Some(self.value_key(cv.ty, &cv.val))));
                     env.insert(pname, cv);
                     continue;
                 }
@@ -578,7 +673,7 @@ impl Sema {
                         if self.comptime_only(raw)
                             && let Some(cv) = spec.and_then(|(_, c)| c.clone())
                         {
-                            memo_key_args.push((cv.ty, Some(cv.val.to_key())));
+                            memo_key_args.push((cv.ty, Some(self.value_key(cv.ty, &cv.val))));
                             env.insert(pname, cv);
                             continue;
                         }
@@ -721,11 +816,11 @@ impl Sema {
     pub(super) fn analyze_fn_body(&mut self, pending: PendingFnBody) {
         let outer = core::mem::replace(&mut self.call_stack, pending.callers.clone());
         let switches = core::mem::take(&mut self.comptime_switches);
-        let blocks = core::mem::take(&mut self.comptime_blocks);
+        let blocks = core::mem::take(&mut self.comptime_exits);
         let inferred = self.open_inferred_set(pending.fn_id, pending.ret_ty);
         self.branch_scope(|s| s.analyze_fn_body_in(pending));
         self.close_inferred_set(inferred);
-        (self.comptime_switches, self.comptime_blocks) = (switches, blocks);
+        (self.comptime_switches, self.comptime_exits) = (switches, blocks);
         self.call_stack = outer;
     }
 

@@ -42,6 +42,13 @@ Disassembly of section .text:
                	retq
                	movabsq	$0x600000005, %rax      # imm = 0x600000005
                	movq	%rax, <rip> # <addr>
+               	cmpl	$0x5, <rip> # <addr>
+               	jne	<addr>
+               	cmpl	$0x6, <rip> # <addr>
+               	je	<addr>
+               	movl	$0x2, %eax
+               	addq	$0x18, %rsp
+               	retq
                	movl	$0x5, <rip> # <addr>
                	movl	$0x6, <rip> # <addr>
                	movl	<rip>, %eax # <addr>
@@ -70,22 +77,18 @@ Disassembly of section .text:
                	leaq	<rip>, %rcx # <addr>
                	imull	$0x7, %eax, %edx
                	incl	%edx
-               	andl	$0xff, %edx
                	movb	%dl, (%rcx,%rax)
                	leal	0x1(%rax), %edx
                	imull	$0x7, %edx, %edx
                	incl	%edx
-               	andl	$0xff, %edx
                	movb	%dl, 0x1(%rcx,%rax)
                	leal	0x2(%rax), %edx
                	imull	$0x7, %edx, %edx
                	incl	%edx
-               	andl	$0xff, %edx
                	movb	%dl, 0x2(%rcx,%rax)
                	leal	0x3(%rax), %edx
                	imull	$0x7, %edx, %edx
                	incl	%edx
-               	andl	$0xff, %edx
                	movb	%dl, 0x3(%rcx,%rax)
                	addq	$0x4, %rax
                	cmpl	$0x400, %eax            # imm = 0x400
@@ -114,8 +117,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rcx # <addr>
                	leaq	<rip>, %rsi # <addr>
                	xorl	%eax, %eax
-               	leaq	(%rdx,%rax), %rdi
-               	movzbq	(%rdi), %rdi
+               	movzbq	(%rdx,%rax), %rdi
                	leaq	(%rsi,%rax), %r8
                	movb	%dil, (%r8)
                	incq	%rax
@@ -125,8 +127,7 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	leaq	(%rdx,%rax), %rsi
                	movzbq	(%rsi), %rsi
-               	leaq	(%rcx,%rax), %rdi
-               	movb	%sil, (%rdi)
+               	movb	%sil, (%rcx,%rax)
                	incq	%rax
                	cmpl	$0x400, %eax            # imm = 0x400
                	jb	<addr>

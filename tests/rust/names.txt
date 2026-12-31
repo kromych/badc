@@ -1,0 +1,471 @@
+== an alias and the constructor that a glob import provides
+mod ir { #[derive(Debug, Clone, Copy, PartialEq)] pub struct Pair<I, A>(pub I, pub A); #[derive(Debug)] pub struct Unit; pub struct Named { pub a: u8 } pub fn twin() -> u8 { 1 } }
+mod ty { pub use super::ir::*; pub type Pair<T> = super::ir::Pair<u8, T>; pub mod twin { pub const X: u8 = 5; } pub struct Unit; }
+use ty::Pair;
+use ty::Named as Named2;
+fn swap<T: Copy>(p: ty::Pair<T>) -> (T, u8) { let ty::Pair(a, b) = p; (b, a) }
+fn main() {
+    let p: ty::Pair<char> = ty::Pair(1, 'x'); println!("{:?} {:?} {}", p, swap(p), ty::twin() + ty::twin::X);
+    let q: Pair<bool> = Pair(2, true); println!("{:?} {}", swap(q), Named2 { a: 3 }.a); let _: ty::Unit = ty::Unit;
+}
+-- prints
+Pair(1, 'x') ('x', 1) 6
+(true, 2) 3
+== globs that import each other
+mod a { pub use super::b::*; pub struct A(pub u8); pub(super) fn f() -> u8 { 1 } }
+mod b { pub use super::a::*; pub struct B(pub u8); pub enum E { X, Y(u8) } pub use E::*; }
+mod c { pub use super::a::*; pub use super::b::*; }
+use c::*;
+fn main() { let (A(x), B(y)) = (A(1), B(2)); println!("{} {}", x + y, match Y(4) { X => 0, Y(n) => n }); let _: c::E = c::X; println!("{}", a::f()); }
+-- prints
+3 4
+1
+== an ambiguous name
+mod a { pub fn f() {} } mod b { pub fn f() {} }
+use a::*; use b::*;
+fn main() { f(); }
+-- error
+3:13 `f` is ambiguous
+== ambiguous globs whose name is not used, or is declared
+mod a { pub fn f() -> u8 { 1 } pub fn g() -> u8 { 2 } } mod b { pub fn f() -> u8 { 3 } pub fn g() -> u8 { 4 } }
+use a::*; use b::*; fn g() -> u8 { 5 }
+fn main() { println!("{}", g()); }
+-- prints
+5
+== a private function
+mod a { fn f() {} }
+fn main() { a::f(); }
+-- error
+2:16 function `f` is private
+== a private module
+mod a { mod b { pub fn f() {} } }
+fn main() { a::b::f(); }
+-- error
+2:16 module `b` is private
+== a private constructor
+mod a { pub struct S(u8); impl S { pub fn new() -> S { S(1) } pub fn get(&self) -> u8 { self.0 } } }
+fn main() { println!("{}", a::S::new().get()); let _ = a::S(2); }
+-- error
+2:59 tuple struct constructor `S` is private
+== a private constructor does not hide a variable or another name
+mod a { #[derive(Clone, Copy)] pub struct S(u8); pub const fn s() -> S { S(7) } impl S { pub fn get(self) -> u8 { self.0 } } }
+mod b { pub fn S(x: u8) -> u8 { x + 1 } }
+use a::S; use b::*;
+fn main() { println!("{}", S(3)); let x: S = a::s(); println!("{}", x.get()); match a::s() { s => println!("{}", s.get()) } }
+-- prints
+4
+7
+7
+== names from an outer module are not in scope
+fn outer() {} mod a { pub fn f() { outer() } }
+fn main() { a::f(); }
+-- error
+1:36 cannot find function `outer` in this scope
+== visibility in a path of modules
+mod a { pub(crate) mod b { pub(super) fn only_a() -> u8 { 1 } pub(in crate::a) fn also_a() -> u8 { 2 } pub fn all() -> u8 { 3 } } pub fn f() -> u8 { b::only_a() + b::also_a() } }
+fn main() { println!("{} {}", a::f(), a::b::all()); }
+-- prints
+3 3
+== modules with the names of primitive types
+use std::{u8, str, f64};
+fn f(x: u8, s: &str) -> usize { str::from_utf8(&[x]).unwrap().len() + s.len() + u8::MAX as usize + u8::max_value() as usize }
+fn main() { println!("{} {:.2}", f(65, "ab"), f64::consts::PI); }
+-- prints
+513 3.14
+== imports in blocks and enums as modules
+#[derive(Debug, PartialEq)] enum Op { Add, Neg(i32), Mul { by: i32 } }
+fn run(op: Op) -> i32 { use Op::*; match op { Add => 1, Neg(x) => -x, Mul { by } => by * 2 } }
+fn main() {
+    use Op::{Mul, Neg as Minus}; const N: i32 = 3;
+    { use self::Op as O; println!("{:?} {}", O::Add, run(O::Add)); }
+    println!("{} {}", run(Minus(N)), run(Mul { by: N }));
+    fn inner() -> i32 { N2 } const N2: i32 = 9; println!("{}", inner());
+}
+-- prints
+Add 1
+-3 6
+9
+== a trait that is imported without a name
+mod t { pub trait Up { fn up(&self) -> u8; } impl Up for u8 { fn up(&self) -> u8 { self + 1 } } pub mod prelude { pub use super::Up as _; } }
+fn a() -> u8 { use t::Up as _; 1u8.up() } fn b() -> u8 { use t::prelude::*; 2u8.up() }
+fn main() { println!("{} {}", a(), b()); }
+-- prints
+2 3
+== a type where a trait is expected
+struct S; impl S for u8 {}
+fn main() {}
+-- error
+1:16 expected trait, found struct `S`
+== a module where a type is expected
+mod m {} fn f(x: m) {}
+fn main() {}
+-- error
+1:18 expected type, found module `m`
+== a function that a module does not have
+mod m {}
+fn main() { m::missing(); }
+-- error
+2:16 cannot find function `missing` in module `m`
+== items of a macro item's definition site that are private at its use
+#![feature(decl_macro)]
+mod m {
+    mod inner { pub struct Guard(pub u8); impl Guard { pub fn new() -> Guard { Guard(3) } } pub fn helper(x: u8) -> u8 { x + 1 } pub const K: u8 = 10; }
+    use inner::helper;
+    pub macro all($e:expr) { { let g = inner::Guard::new(); helper(g.0) + inner::K + $e } }
+}
+fn helper(_: u8) -> u8 { 100 }
+fn main() { println!("{} {}", m::all!(helper(1)), m::all!(0)); }
+-- prints
+114 14
+== a trait alias brings its traits into scope
+#![feature(trait_alias)]
+mod m { pub trait Size { fn size(&self) -> usize; } pub trait Name { fn name(&self) -> String; } pub trait Part = Name; pub trait Both = Size + Part; impl Size for u8 { fn size(&self) -> usize { 1 } } impl Name for u8 { fn name(&self) -> String { String::from("u8") } } }
+use m::Both; fn show(x: &impl Both) -> String { format!("{} {}", x.size(), x.name()) }
+fn main() { println!("{} {}", show(&3u8), 4u8.size()); }
+-- prints
+1 u8 1
+== paths of the edition 2015 start at the root of the crate, edition 2015
+mod error {
+    pub type Result<T> = ::std::result::Result<T, u8>;
+    pub fn name() -> &'static str { "root::error" }
+}
+pub use error::Result;
+
+mod config {
+    mod error {
+        pub fn name() -> &'static str { "config::error" }
+    }
+    use error::name;
+    use self::error::name as own;
+    use Result;
+    use std::fmt::{self, Display};
+    use {error::name as again};
+
+    pub struct A;
+    impl Display for A {
+        fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            write!(f, "{} {} {} {}", name(), own(), again(), ::error::name())
+        }
+    }
+    pub fn five() -> Result<i32> { Ok(5) }
+}
+
+mod outer {
+    pub mod inner {
+        use *;
+        pub fn five() -> i32 { config::five().unwrap() }
+    }
+}
+
+fn main() {
+    println!("{} {:?} {}", config::A, config::five(), outer::inner::five());
+}
+-- prints
+root::error config::error root::error root::error Ok(5) 5
+== a private constructor that a glob import leaves out
+mod m { pub struct P(u8); impl P { pub const fn new() -> P { P(1) } } }
+use m::*;
+fn main() { let x = P(2); }
+-- error
+3:21 cannot initialize a tuple struct which contains private fields
+== a pattern with a private constructor that a glob import leaves out
+mod m { pub struct P(u8); impl P { pub const fn new() -> P { P(1) } } }
+use m::*;
+fn main() { let P(x) = P::new(); }
+-- error
+3:17 cannot match against a tuple struct which contains private fields
+== a function in a method sees the trait of the impl
+use std::fmt;
+enum Entry { All(Vec<Entry>), Bool(bool) }
+impl fmt::Display for Entry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn list(entries: &[Entry], f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            for e in entries { e.fmt(f)?; f.write_str(";")?; }
+            Ok(())
+        }
+        match self { Entry::All(l) => list(l, f), Entry::Bool(b) => write!(f, "{b}") }
+    }
+}
+fn main() { println!("{}", Entry::All(vec![Entry::Bool(true), Entry::All(vec![Entry::Bool(false)])])); }
+-- prints
+true;false;;
+== a function in a method of an inner type does not see the trait of the outer impl
+mod shown { pub trait Show { fn show(&self) -> u8; } impl Show for u8 { fn show(&self) -> u8 { *self } } }
+struct S;
+impl shown::Show for S {
+    fn show(&self) -> u8 {
+        struct T;
+        impl T { fn get(&self) -> u8 { 1u8.show() } }
+        T.get()
+    }
+}
+fn main() {}
+-- error
+6:44 no method named `show` found for type `u8` in the current scope
+== a method of strings is no function of the module
+fn main() {
+    println!("{}", std::str::trim(" a "));
+}
+-- error
+2:30 cannot find function `trim` in module `std::str`
+== methods of the types with the names of modules
+use std::{slice, str};
+
+fn main() {
+    println!("{:?} {}", str::trim(" a "), <str>::len("four"));
+    println!("{:?} {:?}", str::from_utf8(b"ab"), slice::from_ref(&5));
+    println!("{:?}", <[i32]>::first(&[3, 4]));
+    println!("{:?}", <[i32; 2]>::map([1, 2], |x| x * 2));
+    println!("{}", ["a", "b"].map(str::to_uppercase).concat());
+    println!("{:?}", [[1, 2], [3, 4]].iter().map(<[i32; 2]>::as_slice).map(<[_]>::len).sum::<usize>());
+    let mut rest = &[1, 2, 3, 4][..];
+    println!("{:?} {:?} {rest:?}", rest.split_off(..1), rest.split_off_last());
+}
+-- prints
+"a" 4
+Ok("ab") [5]
+Some(3)
+[2, 4]
+AB
+4
+Some([1]) Some(4) [2, 3]
+== a method of slices is no function of the module
+use std::slice::first;
+
+fn main() {
+    println!("{:?}", first(&[1, 2][..]));
+}
+-- error
+1:5 unresolved import `std::slice::first`
+== `self` after the path to a module, an enum, or a trait
+mod m {
+    #[derive(Debug)]
+    pub enum E { V1 }
+    pub trait Tr {
+        fn name(&self) -> &str { "Tr" }
+    }
+    pub mod inner {
+        pub fn f() -> u8 { 1 }
+    }
+    pub(in crate::m::self) fn g() {}
+}
+type Ty = m::E::self;
+use m::Tr::{self};
+use m::{self as other, inner::{self}, E::{self, V1}};
+impl Tr for u8 {}
+fn f<T: m::Tr::self>(t: T) -> String {
+    t.name().to_string()
+}
+fn main() {
+    let e: Ty = m::E::V1;
+    println!("{e:?} {:?} {} {} {}", E::V1, f(1u8), inner::f(), other::inner::f());
+    let _ = V1;
+}
+-- prints
+V1 V1 Tr 1 1
+== `self` after the path to a struct
+struct S {}
+use S::{self as _};
+fn main() {}
+-- error
+2:5 unresolved import `S`
+== `self` after the path to a function
+mod m {
+    pub fn f() {}
+}
+use m::f::{self};
+fn main() {}
+-- error
+4:8 unresolved import `m::f`
+== names and parameters of old editions, edition 2015
+use std::fmt;
+trait Shape { fn scale(&self, u32) -> u32; fn both(&self, u8, by: u8) -> u8; }
+struct Square(u32);
+impl Shape for Square {
+    fn scale(&self, by: u32) -> u32 { self.0 * by }
+    fn both(&self, a: u8, by: u8) -> u8 { a + by }
+}
+mod async { pub fn await() -> u8 { 3 } }
+fn boxed(x: Box<fmt::Debug>) -> String { format!("{:?}", x) }
+fn object(x: &dyn fmt::Debug) -> String { format!("{:?}", x) }
+fn main() {
+    let dyn = 4;
+    println!("{} {}", Square(3).scale(dyn), Square(3).both(1, 2));
+    println!("{} {} {}", async::await(), boxed(Box::new(5)), object(&6));
+}
+-- prints
+12 3
+3 5 6
+== a name that later editions reserve, edition 2015
+#![allow(non_camel_case_types)]
+struct try { try: u32 }
+fn dyn(async: u32) -> u32 { async + 1 }
+fn main() {
+    let try = 2;
+    let try: try = try { try };
+    let await = dyn(try.try);
+    println!("{} {}", try.try, await);
+}
+-- prints
+2 3
+== macros that a module provides under another name
+mod a {
+    pub mod b {
+        pub mod c {
+            macro_rules! first { () => { "first" } }
+            pub(crate) use first;
+        }
+        macro_rules! second { () => { "second" } }
+        pub(crate) use second;
+    }
+}
+use a::b as z;
+use z::*;
+use z::c::*;
+macro_rules! declare {
+    ($name:ident) => { mod $name { macro_rules! value { () => { 5 } } pub(crate) use value; } }
+}
+fn main() {
+    declare!(x);
+    declare!(y);
+    println!("{} {} {}", first!(), second!(), x::value!() + y::value!());
+}
+-- prints
+first second 10
+== a constraint among the arguments of a method
+#[cfg(any())]
+fn left_out(_: Vec<Item = u8>) {}
+fn main() {
+    0.clone::<T = u8>();
+}
+-- errors
+4:15 associated item constraints are not allowed here
+== a constraint among the arguments of a struct
+struct Held<T>(T);
+fn take(_: Held<Item = u8>) {}
+fn main() {}
+-- errors
+2:12 *
+== arguments of paths where nothing takes them
+mod shapes {
+    pub struct Held<T>(pub T);
+    pub enum Maybe<T> {
+        One(T),
+        None,
+    }
+    pub const SIDES: u8 = 4;
+    pub static COUNT: u8 = 3;
+    pub fn make() -> u8 {
+        1
+    }
+    pub(super) use self::Maybe::None as Nothing;
+}
+type Alias<T> = Option<T>;
+fn constants() {
+    let _ = shapes::SIDES::<u8>;
+}
+fn statics() {
+    let _ = shapes::COUNT::<u8>;
+}
+fn modules() {
+    let _ = shapes::<u8>::make();
+}
+fn modules_of_structs() {
+    let _ = shapes::<i32>::Held(0);
+}
+fn modules_of_variants() {
+    let _: shapes::Maybe<u8> = shapes::<u8>::Nothing;
+}
+fn literals() {
+    let _ = shapes::<u8>::Nothing {};
+}
+fn patterns(held: shapes::Held<u8>) {
+    let shapes::<u8>::Held { 0: _ } = held;
+}
+fn aliases() {
+    let _ = Alias::None::<u8>;
+}
+fn allowed() {
+    let _ = Option::<u8>::None;
+    let _ = Option::None::<u8>;
+    let _ = Alias::<u8>::None;
+    let _ = shapes::Held::<u8>(1);
+    let _ = shapes::Maybe::One::<u8>(1);
+    let _ = shapes::Maybe::<u8>::None;
+}
+fn main() {}
+-- errors
+16:* *
+19:* *
+22:22 type arguments are not allowed on module `shapes`
+25:22 type arguments are not allowed on module `shapes`
+28:41 type arguments are not allowed on module `shapes`
+31:22 type arguments are not allowed on module `shapes`
+34:18 type arguments are not allowed on module `shapes`
+37:27 type arguments are not allowed on this type
+== types that an alias or a function leads to, and that are private
+mod m {
+    struct Priv;
+    pub struct Pub<T = Alias>(pub T);
+    pub type Alias = Priv;
+    pub trait Trait { type X; }
+    impl Trait for Priv { type X = u8; }
+    pub fn get() -> Priv { Priv }
+    pub fn boxed() -> Vec<Option<Priv>> { Vec::new() }
+    pub mod inner { pub(super) struct Near; pub fn near() -> Near { Near } pub(crate) struct Own; }
+    fn here() { let a = get(); let b: Alias = a; let c = inner::near(); }
+}
+mod n { use super::m::*; pub fn there() { let c = inner::near(); let d = inner::Own; } }
+struct Named { a: m::Alias }
+fn with(a: &m::Pub) {}
+fn main() {
+    let a = m::get();
+    let v = m::boxed();
+    v.len();
+    match m::get() { x => {} }
+    m::Pub(m::get());
+    let f = || m::get();
+    let g = |x: u8| { [1u8, 2].len(); };
+    m::inner::Own;
+}
+-- errors
+12:51 type `Near` is private
+13:* *
+14:* *
+16:13 type `Priv` is private
+17:13 type `Priv` is private
+18:5 type `Priv` is private
+19:11 type `Priv` is private
+20:5 type `Priv` is private
+21:* *
+== an associated type that is less visible than its impl
+struct Bar;
+trait Priv {}
+pub trait Pub { type A; type B; type C; }
+impl Pub for u8 { type A = Bar; type B = Box<dyn Priv>; type C = u8; }
+impl Pub for Bar { type A = Bar; type B = Bar; type C = Bar; }
+impl Pub for [Bar; 2] { type A = Bar; type B = (); type C = (); }
+trait Own { type A; }
+impl Own for u8 { type A = Bar; }
+mod m { struct In; pub(crate) struct Of; impl crate::Pub for Of { type A = In; type B = Of; type C = (); } }
+fn main() {}
+-- errors
+4:* *
+9:* *
+== private types where the code can name them
+mod m {
+    struct Priv { a: u8 }
+    pub struct Pub(Priv);
+    impl Default for Pub { fn default() -> Pub { Pub(Priv { a: 3 }) } }
+    impl Pub { pub fn get(&self) -> u8 { let Priv { a } = &self.0; *a } }
+    pub fn hidden() -> impl Fn() -> u8 { let p = Priv { a: 4 }; move || p.a }
+    pub fn object() -> Box<dyn Iterator<Item = u8>> { struct Local(u8); impl Iterator for Local { type Item = u8; fn next(&mut self) -> Option<u8> { self.0 += 1; (self.0 < 3).then_some(self.0) } } Box::new(Local(0)) }
+    macro_rules! make { ($e:expr) => { $crate::m::Pub::get(&$e) } }
+    pub(crate) use make;
+}
+fn main() {
+    let p = m::Pub::default();
+    println!("{} {} {:?} {}", p.get(), m::hidden()(), m::object().collect::<Vec<_>>(), m::make!(p));
+}
+-- prints
+3 4 [1, 2] 3

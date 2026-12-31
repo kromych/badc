@@ -22,11 +22,11 @@
 //! address is taken, and every load from that point on reads memory
 //! ([`SlotEscape`]).
 
-use crate::badc_codegen::ir::CallOperands;
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
 use super::tape::{At, Insertion};
+use crate::badc_codegen::passes::layout::{NaturalLoop, find_depths, find_loops};
 
 use super::super::ir::{
     BinOp, BlockId, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, Terminator,
@@ -95,7 +95,8 @@ fn candidate_slots(func: &FunctionSsa) -> BTreeSet<i64> {
             Inst::AllocaInit(off) if *off < 0 => {
                 pinned.insert(*off);
             }
-            _ => {}
+            // A call writes its result with no store in the tape.
+            _ => pinned.extend(inst.call_operands().map(|c| c.ret_slot_local)),
         }
     }
     touched.retain(|slot| !pinned.contains(slot));
@@ -104,8 +105,9 @@ fn candidate_slots(func: &FunctionSsa) -> BTreeSet<i64> {
 
 /// The candidate slots no read `LocalAddr` names: every access is a
 /// `LoadLocal` / `StoreLocal`, so no pointer to the slot exists and every
-/// write is visible in the SSA. A `LocalAddr` nothing reads, as a
-/// spliced call leaves for an argument it passed by address, makes none.
+/// write but the prologue's is visible in the SSA. A `LocalAddr` nothing
+/// reads, as a spliced call leaves for an argument it passed by address,
+/// makes none.
 pub(crate) fn address_free_slots(func: &FunctionSsa) -> BTreeSet<i64> {
     let mut slots = candidate_slots(func);
     let uses = super::operands::compute_use_counts(func);
@@ -156,6 +158,7 @@ pub(crate) fn successors_into(
             fall_through,
             ..
         } => out.extend_from_slice(&[*target, *fall_through]),
+        Terminator::Invoke { normal, cleanup } => out.extend([*normal, *cleanup]),
         Terminator::GotoIndirect { .. } => out.extend_from_slice(cg_targets),
         Terminator::JumpTable { table, .. } | Terminator::AsmGoto { table } => {
             // A short table is searched; a long one would take a search
@@ -281,52 +284,106 @@ pub(crate) struct SuccGraph {
 }
 
 /// The state of the arrays a successor graph is built from.
-type CfgKey = (u64, u64, u64);
+pub type CfgKey = (u64, u64, u64);
 
 fn cfg_key(func: &FunctionSsa) -> CfgKey {
     let (b, j, c) = (&func.blocks, &func.jump_tables, &func.computed_goto_targets);
     (b.stamp(), j.stamp(), c.stamp())
 }
 
-/// A body's successor graph and dominator tree, each held with the state
-/// of the arrays it was derived from.
-#[derive(Clone, Debug, Default)]
-pub struct HeldCfg {
-    graph: crate::badc_codegen::ir::Derived<CfgKey, alloc::sync::Arc<SuccGraph>>,
-    idom: crate::badc_codegen::ir::Derived<CfgKey, alloc::sync::Arc<Vec<BlockId>>>,
+/// A table that is there once something asked for it.
+type Table<T> = Option<alloc::sync::Arc<T>>;
+
+/// A body's successor graph, dominator tree, loops, and the depth of each of
+/// its blocks in them.
+#[derive(Clone, Default)]
+pub struct CfgTables {
+    graph: Table<SuccGraph>,
+    idom: Table<Vec<BlockId>>,
+    loops: Table<Vec<NaturalLoop>>,
+    depths: Table<Vec<u32>>,
 }
 
-/// Whether the successor graph and the dominator tree `func` holds, if
-/// any, are the ones its body gives.
-pub(crate) fn check_held_cfg(func: &FunctionSsa) -> Result<(), alloc::string::String> {
-    let key = cfg_key(func);
-    let fresh = SuccGraph::new(func);
-    let graph = func.cfg.graph.held(&key).is_some_and(|g| *g != fresh);
-    let idom = (func.cfg.idom.held(&key)).is_some_and(|d| *d != dominators_of(&fresh));
-    match (graph, idom) {
-        (false, false) => Ok(()),
-        (true, _) => Err(alloc::format!(
-            "{}: the held successor graph is not the body's",
-            func.name
-        )),
-        (_, true) => Err(alloc::format!(
-            "{}: the held dominator tree is not the body's",
-            func.name
-        )),
+#[cfg(feature = "codegen_test")]
+impl CfgTables {
+    pub(crate) fn bytes(&self) -> usize {
+        let graph = self.graph.as_ref().map_or(0, |g| {
+            let words = g.offsets.capacity() + g.targets.capacity();
+            (words + g.preds.capacity() + g.pred_offsets.capacity()) * 4 + 112
+        });
+        let loops = self.loops.as_ref().map_or(0, |l| {
+            l.iter().map(|l| l.body.capacity() * 4 + 32).sum::<usize>() + 40
+        });
+        let words = |d: &Table<Vec<u32>>| d.as_ref().map_or(0, |d| d.capacity() * 4 + 40);
+        graph + loops + words(&self.idom) + words(&self.depths)
     }
+}
+
+/// The table of `func` that is held for its blocks as they are, or the one that
+/// `derive` gives.
+fn held_or<T>(
+    func: &FunctionSsa,
+    table: fn(&mut CfgTables) -> &mut Table<T>,
+    derive: impl FnOnce(&FunctionSsa) -> T,
+) -> alloc::sync::Arc<T> {
+    let key = cfg_key(func);
+    let held = func.cfg.held(key, |t| table(t).clone());
+    held.unwrap_or_else(|| {
+        let new = alloc::sync::Arc::new(derive(func));
+        func.cfg.hold(key, |t| *table(t) = Some(new.clone()));
+        new
+    })
+}
+
+/// The loops of `func`, held or found by `find`.
+pub(crate) fn held_loops(
+    func: &FunctionSsa,
+    find: fn(&FunctionSsa) -> Vec<NaturalLoop>,
+) -> alloc::sync::Arc<Vec<NaturalLoop>> {
+    held_or(func, |t| &mut t.loops, find)
+}
+
+/// The depth in loops of each block of `func`, held or found by `find`.
+pub(crate) fn held_depths(
+    func: &FunctionSsa,
+    find: fn(&FunctionSsa) -> Vec<u32>,
+) -> alloc::sync::Arc<Vec<u32>> {
+    held_or(func, |t| &mut t.depths, find)
+}
+
+/// Whether the tables that `func` holds ([`CfgTables`]), if any, are the ones
+/// its body gives.
+pub(crate) fn check_held_cfg(func: &FunctionSsa) -> Result<(), alloc::string::String> {
+    let held = func.cfg.held(cfg_key(func), |t| Some(t.clone()));
+    let held = held.unwrap_or_default();
+    let fresh = SuccGraph::new(func);
+    let graph = held.graph.is_some_and(|g| *g != fresh);
+    let idom = (held.idom).is_some_and(|d| *d != dominators_of(&fresh));
+    // These are found from the two above.
+    let loops = || (held.loops).is_some_and(|l| *l != find_loops(func));
+    let depths = || (held.depths).is_some_and(|d| *d != find_depths(func));
+    let stale = if graph {
+        "successor graph is"
+    } else if idom {
+        "dominator tree is"
+    } else if loops() {
+        "loops are"
+    } else if depths() {
+        "loop depths are"
+    } else {
+        return Ok(());
+    };
+    Err(alloc::format!(
+        "{}: the held {stale} not the body's",
+        func.name
+    ))
 }
 
 impl SuccGraph {
     /// The graph of `func` as it stands, built once per state of its block
     /// list and jump tables.
     pub(crate) fn current(func: &FunctionSsa) -> alloc::sync::Arc<Self> {
-        let key = cfg_key(func);
-        if let Some(held) = func.cfg.graph.held(&key) {
-            return held;
-        }
-        let graph = alloc::sync::Arc::new(Self::new(func));
-        func.cfg.graph.hold(key, graph.clone());
-        graph
+        held_or(func, |t| &mut t.graph, Self::new)
     }
 
     pub(crate) fn new(func: &FunctionSsa) -> Self {
@@ -564,13 +621,8 @@ pub(crate) fn postorder(func: &FunctionSsa) -> Vec<BlockId> {
 /// Held with the successor graph's key, so a body unchanged since the last
 /// call shares its tree.
 pub(crate) fn dominators(func: &FunctionSsa) -> alloc::sync::Arc<Vec<BlockId>> {
-    let key = cfg_key(func);
-    if let Some(held) = func.cfg.idom.held(&key) {
-        return held;
-    }
-    let idom = alloc::sync::Arc::new(dominators_of(&SuccGraph::current(func)));
-    func.cfg.idom.hold(key, idom.clone());
-    idom
+    let derive = |func: &_| dominators_of(&SuccGraph::current(func));
+    held_or(func, |t| &mut t.idom, derive)
 }
 
 /// [`post_dominators_of`]' entry for a block post-dominated by the exit alone.
@@ -1127,9 +1179,7 @@ fn slot_live_in_sets_within(
             comp: &comp,
             reach: &reach,
         };
-        if let Some((lists, _)) =
-            slot_live_lists(&graph, nblocks, &exposed, &stores, rows, false, Some(cut))
-        {
+        if let Some(lists) = slot_live_lists(&graph, nblocks, (&exposed, &stores), rows, cut) {
             let sets = LiveInSets::Lists(lists);
             return SlotLiveIn { rank, sets };
         }
@@ -1181,7 +1231,7 @@ fn slot_live_in_sets_within(
 /// never leads to a larger one, and per slot the first component no
 /// store of it reaches.
 #[derive(Clone, Copy)]
-pub(crate) struct Reach<'a> {
+struct Reach<'a> {
     comp: &'a [u32],
     reach: &'a [u32],
 }
@@ -1193,32 +1243,26 @@ impl Reach<'_> {
 }
 
 /// The ranks of the slots in a set, ascending, for each block.
-pub(crate) type SlotLists = Vec<Vec<u32>>;
+type SlotLists = Vec<Vec<u32>>;
 
-/// The live-in sets as a list of ranks a block and, with `outs`, the
-/// live-out sets as well, or `None` once they hold more than `most`
-/// members. `exposed[r]` are the blocks that load slot `r` ahead of any
-/// store of it and `stores[r]` the blocks that store it. A slot is live
-/// into the blocks its exposed loads are in and, back from each of those,
-/// out of every predecessor and into each that does not store it: the
-/// least fixed point the rows' dataflow reaches, one slot at a time.
-/// With `cut`, the walk stops at a block past every store of the slot.
-pub(crate) fn slot_live_lists(
+/// The live-in sets as a list of ranks a block, or `None` once they hold
+/// more than `most` members. `exposed[r]` are the blocks that load slot `r`
+/// ahead of any store of it and `stores[r]` the blocks that store it. A slot
+/// is live into the blocks its exposed loads are in and, back from each of
+/// those, into every predecessor that does not store it: the least fixed
+/// point the rows' dataflow reaches, one slot at a time. The walk stops at a
+/// block past every store of the slot.
+fn slot_live_lists(
     graph: &SuccGraph,
     nblocks: usize,
-    exposed: &[Vec<BlockId>],
-    stores: &[Vec<BlockId>],
+    (exposed, stores): (&[Vec<BlockId>], &[Vec<BlockId>]),
     most: usize,
-    outs: bool,
-    cut: Option<Reach<'_>>,
-) -> Option<(SlotLists, SlotLists)> {
-    let past = |r: usize, b: usize| cut.is_some_and(|c| c.past(r, b));
-    let mut ins: Vec<Vec<u32>> = alloc::vec![Vec::new(); nblocks];
-    let mut out: Vec<Vec<u32>> = alloc::vec![Vec::new(); if outs { nblocks } else { 0 }];
+    cut: Reach<'_>,
+) -> Option<SlotLists> {
+    let mut ins: SlotLists = alloc::vec![Vec::new(); nblocks];
     // The slot, by rank plus one, each block was last marked for.
     let mut stored: Vec<u32> = alloc::vec![0; nblocks];
     let mut live: Vec<u32> = alloc::vec![0; nblocks];
-    let mut left: Vec<u32> = alloc::vec![0; if outs { nblocks } else { 0 }];
     let mut work: Vec<BlockId> = Vec::new();
     let mut members = 0usize;
     for r in 0..exposed.len() {
@@ -1226,7 +1270,7 @@ pub(crate) fn slot_live_lists(
         for &b in &stores[r] {
             stored[b as usize] = mark;
         }
-        for &b in exposed[r].iter().filter(|&&b| !past(r, b as usize)) {
+        for &b in exposed[r].iter().filter(|&&b| !cut.past(r, b as usize)) {
             live[b as usize] = mark;
             ins[b as usize].push(r as u32);
             work.push(b);
@@ -1235,12 +1279,7 @@ pub(crate) fn slot_live_lists(
         while let Some(b) = work.pop() {
             for &p in graph.preds_of(b) {
                 let p = p as usize;
-                if outs && left[p] != mark {
-                    left[p] = mark;
-                    out[p].push(r as u32);
-                    members += 1;
-                }
-                if stored[p] != mark && live[p] != mark && !past(r, p) {
+                if stored[p] != mark && live[p] != mark && !cut.past(r, p) {
                     live[p] = mark;
                     ins[p].push(r as u32);
                     work.push(p as BlockId);
@@ -1252,7 +1291,7 @@ pub(crate) fn slot_live_lists(
             return None;
         }
     }
-    Some((ins, out))
+    Some(ins)
 }
 
 // TODO: per-arch lowering of `Inst::Phi`: IR position is a no-op;
@@ -1320,20 +1359,11 @@ pub(crate) fn insert_phis(
     phi_id_at
 }
 
-/// The local slots holding a value no `StoreLocal` writes: the
-/// indirect-result address and a by-value aggregate parameter's copy,
-/// which the prologue stores, and a call's aggregate result temporary.
+/// The local slots holding a value that the prologue stores: the
+/// indirect-result address and a by-value aggregate parameter's copy.
 fn filled_locals(func: &FunctionSsa) -> BTreeSet<i64> {
-    let calls = func.insts.iter().filter_map(|inst| match inst {
-        Inst::Call { call, .. } | Inst::CallIndirect { call, .. } | Inst::CallExt { call, .. } => {
-            let CallOperands { ret_slot_local, .. } = &**call;
-            Some(*ret_slot_local)
-        }
-        _ => None,
-    });
-    calls
-        .chain(func.param_local_slots.iter().copied())
-        .chain([func.indirect_result_slot])
+    let params = func.param_local_slots.iter().copied();
+    (params.chain([func.indirect_result_slot]))
         .filter(|&s| s < 0)
         .collect()
 }
@@ -1352,10 +1382,10 @@ pub(crate) fn zero_read_undefs(func: &mut FunctionSsa) -> bool {
     drop_undefined_stores(func);
     let counts = super::operands::compute_use_counts(func);
     let reads = super::operands::operands_read(func, &counts);
-    let lows: BTreeSet<ValueId> = func
-        .insts
-        .iter()
-        .filter_map(|inst| {
+    // The counts leave out what an unread insert reads.
+    let lows: BTreeSet<ValueId> = (func.insts.iter().zip(counts.iter()))
+        .filter(|&(_, &n)| n > 0)
+        .filter_map(|(inst, _)| {
             super::vector_slots::pair_low(func, &counts, inst)
                 .or_else(|| super::vector_slots::covered_bottom(func, &counts, inst))
         })
@@ -1383,6 +1413,10 @@ pub(crate) fn zero_read_undefs(func: &mut FunctionSsa) -> bool {
             func.insts[v] = Inst::Imm(0);
             changed = true;
         }
+    }
+    if changed {
+        // Unlike a constant, an undefined value can be behind a call with a cleanup.
+        super::super::passes::invokes::run_one(func);
     }
     changed
 }
@@ -2398,13 +2432,17 @@ fn split_address_phi_loads(func: &mut FunctionSsa) -> bool {
 
 /// Promote the function's promotable slots; returns them. A store of an
 /// undefined value to a slot left in memory goes, so the passes after do
-/// not take it for a write of the object. A phi of addresses the promotion
-/// forms -- a pointer local choosing an object -- is split as one already
-/// in the tape is, and the objects it frees are promoted.
+/// not take it for a write of the object. An object whose address was held in
+/// a promoted slot is then accessed at that address itself, or at a phi of
+/// addresses, which is split as one already in the tape is; the objects that
+/// this frees are promoted in turn.
 pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
     let mut promoted = promote(func);
-    if !promoted.is_empty() && split_address_phi_loads(func) {
-        promoted.extend(promote(func));
+    let mut any = !promoted.is_empty();
+    while any && (split_address_phi_loads(func) | fold_direct_slot_accesses(func)) {
+        let more = promote(func);
+        any = !more.is_empty();
+        promoted.extend(more);
     }
     drop_undefined_stores(func);
     promoted
@@ -2416,14 +2454,21 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
 /// like one no address names. The forms are kept for a scalar slot whose
 /// every access is then whole and of one width; an aggregate's accesses,
 /// and one bounded below its width, keep the address
-/// ([`crate::badc_codegen::passes::index_fold::local_form`]).
-fn fold_direct_slot_accesses(func: &mut FunctionSsa) {
+/// ([`crate::badc_codegen::passes::index_fold::local_form`]). Gives whether
+/// there is one.
+fn fold_direct_slot_accesses(func: &mut FunctionSsa) -> bool {
     use crate::badc_codegen::passes::index_fold::local_form;
-    let mut direct: Vec<bool> = (func.insts.iter())
-        .map(|i| matches!(i, Inst::LocalAddr(_)))
+    let objects = crate::badc_codegen::ir::ObjectCells::new(&func.multi_cell_slots);
+    let arrays: BTreeSet<i64> = (func.array_slots.iter().chain(&func.vector_objects))
+        .copied()
         .collect();
+    let is_scalar = |i: &Inst| match *i {
+        Inst::LocalAddr(off) => objects.holder(off).is_none() && !arrays.contains(&off),
+        _ => false,
+    };
+    let mut direct: Vec<bool> = func.insts.iter().map(is_scalar).collect();
     if !direct.contains(&true) {
-        return;
+        return false;
     }
     let mut escape = |op: ValueId| {
         if let Some(d) = direct.get_mut(op as usize) {
@@ -2462,7 +2507,7 @@ fn fold_direct_slot_accesses(func: &mut FunctionSsa) {
         }
     }
     if folded.is_empty() {
-        return;
+        return false;
     }
     // Per slot: the one width its accesses take, whole; 0 for another shape.
     let mut width: alloc::collections::BTreeMap<i64, u8> = alloc::collections::BTreeMap::new();
@@ -2482,20 +2527,16 @@ fn fold_direct_slot_accesses(func: &mut FunctionSsa) {
         }
     }
     let free = address_free_slots(func);
-    let objects = crate::badc_codegen::ir::ObjectCells::new(&func.multi_cell_slots);
-    let arrays: BTreeSet<i64> = (func.array_slots.iter().chain(&func.vector_objects))
-        .copied()
-        .collect();
-    let aggregate = |off: i64| objects.holder(off).is_some() || arrays.contains(&off);
     let keep: BTreeSet<i64> = (folded.iter())
         .map(|&(_, _, off)| off)
-        .filter(|&off| free.contains(&off) && width.get(&off) != Some(&0) && !aggregate(off))
+        .filter(|&off| free.contains(&off) && width.get(&off) != Some(&0))
         .collect();
     for (v, original, off) in folded {
         if !keep.contains(&off) {
             func.insts[v] = original;
         }
     }
+    !keep.is_empty()
 }
 
 /// Insert a phi at each iterated-dominance-frontier block of a promoted
@@ -2730,7 +2771,7 @@ fn promote(func: &mut FunctionSsa) -> Vec<i64> {
         return Vec::new();
     }
     let _ = split_address_phi_loads(func);
-    fold_direct_slot_accesses(func);
+    let _ = fold_direct_slot_accesses(func);
     // A non-zero `AllocaInit` moves sp at runtime, but both the fixed
     // locals and the allocator spills are then frame-pointer-relative
     // (`Frame::dynamic_sp`); only the alloca storage rides sp, reached
@@ -2759,8 +2800,8 @@ fn promote(func: &mut FunctionSsa) -> Vec<i64> {
     // A slot live into the entry block is read on some path no store
     // reaches. An automatic object's read there yields an indeterminate
     // value (C99 6.2.4p5, 6.7.8p10), which the rename supplies; a
-    // parameter cell, or storage the prologue or a call fills, holds a
-    // value no instruction stores and stays in memory.
+    // parameter cell, or storage the prologue fills, holds a value no
+    // instruction stores and stays in memory.
     let filled = filled_locals(func);
     let whole: BTreeSet<i64> = (promotable.iter().copied())
         .filter(|&s| s >= 0 || filled.contains(&s))
@@ -3027,14 +3068,16 @@ fn promote(func: &mut FunctionSsa) -> Vec<i64> {
             disp: 0,
             off,
             value,
+            kind: stored,
             ..
         } = func.insts[id as usize]
             && let Some(&kind) = narrow_load.get(&off)
         {
+            // The mark states that the value fits the type of the store.
             func.insts[id as usize] = Inst::Extend {
                 value,
                 kind,
-                nsw: true,
+                nsw: load_byte_width(kind) == store_byte_width(stored),
             };
         } else if let Inst::StoreLocal {
             disp: 0,

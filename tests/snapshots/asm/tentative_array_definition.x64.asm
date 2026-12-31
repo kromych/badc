@@ -32,24 +32,25 @@ Disassembly of section .text:
 <main>:
                	pushq	%rax
                	xorl	%eax, %eax
-               	movl	$0x1, %esi
                	cmpb	$0x0, <rip> # <addr>
-               	cmoveq	%rax, %rsi
+               	setne	%sil
+               	movzbq	%sil, %rsi
                	leaq	<rip>, %rcx # <addr>
-               	movq	%rsi, %rdx
-               	orq	$0x4, %rdx
-               	cmpb	$0x68, <rip> # <addr>
-               	cmovneq	%rdx, %rsi
+               	movsbq	<rip>, %rdx # <addr>
+               	movq	%rsi, %rdi
+               	orq	$0x4, %rdi
+               	cmpl	$0x68, %edx
+               	cmovneq	%rdi, %rsi
                	leaq	<rip>, %rdx # <addr>
                	leaq	<rip>, %rdi # <addr>
                	cmpb	$0x0, (%rdx,%rax)
                	je	<addr>
-               	movsbq	%cs:(%rdi,%rax), %r8
-               	movq	%rsi, %r9
-               	orq	$0x8, %r9
-               	movsbq	(%rcx,%rax), %r10
-               	cmpl	%r8d, %r10d
-               	cmovneq	%r9, %rsi
+               	movsbq	%cs:(%rcx,%rax), %r8
+               	movsbq	(%rdi,%rax), %r9
+               	movq	%rsi, %r10
+               	orq	$0x8, %r10
+               	cmpl	%r9d, %r8d
+               	cmovneq	%r10, %rsi
                	incq	%rax
                	cmpb	$0x0, (%rdx,%rax)
                	jne	<addr>

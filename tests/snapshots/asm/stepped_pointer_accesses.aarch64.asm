@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -290,9 +290,7 @@ Disassembly of section .text:
                	mov	x4, #0x7                // =7
                	subs	x2, x2, #0x1
                	b.lo	<addr>
-               	add	x0, x0, #0x2
-               	and	x5, x3, #0xffff
-               	sturh	w5, [x0, #-0x2]
+               	strh	w3, [x0], #0x2
                	str	w3, [x1], #0x4
                	mul	x3, x3, x4
                	add	x3, x3, #0x1
@@ -301,9 +299,27 @@ Disassembly of section .text:
                	ret
 
 <clear>:
+               	mov	x2, #0x0                // =0
+               	sub	x3, x1, #0x10
+               	mov	x17, #0xffef            // =65519
+               	movk	x17, #0x7fff, lsl #16
+               	cmp	x3, x17
+               	b.hi	<addr>
+               	and	x2, x1, #0xfffffffffffffff8
+               	lsl	x4, x2, #1
+               	mov	x3, #0x0                // =0
+               	movi	v0.2d, #0000000000000000
+               	str	q0, [x0, x3]
+               	add	x3, x3, #0x10
+               	cmp	x3, x4
+               	b.ne	<addr>
+               	and	x1, x1, #0x7
+               	add	x3, x0, x2, lsl #1
                	subs	x1, x1, #0x1
                	b.lo	<addr>
-               	strh	wzr, [x0], #0x2
+               	strh	wzr, [x3]
+               	add	x2, x2, #0x1
+               	add	x3, x0, x2, lsl #1
                	subs	x1, x1, #0x1
                	b.hs	<addr>
                	ret
@@ -359,11 +375,9 @@ Disassembly of section .text:
                	fmov	d4, #20.00000000
                	mul	x1, x0, x3
                	add	x1, x1, #0xc8
-               	and	x1, x1, #0xff
                	strb	w1, [x7, x0]
                	mul	x1, x0, x4
                	add	x1, x1, x5
-               	and	x1, x1, #0xffff
                	strh	w1, [x8, x0, lsl #1]
                	add	x1, x0, #0x1
                	mul	x13, x1, x6
@@ -596,8 +610,8 @@ Disassembly of section .text:
                	ldrh	w1, [sp, #0x34]
                	cbnz	w1, <addr>
                	ldrh	w1, [sp, #0x20]
-               	eor	x1, x1, #0x8000
-               	cbnz	w1, <addr>
+               	cmp	w1, #0x8, lsl #12       // =0x8000
+               	b.ne	<addr>
                	ldrh	w1, [sp, #0x36]
                	mov	x17, #0x800b            // =32779
                	cmp	w1, w17

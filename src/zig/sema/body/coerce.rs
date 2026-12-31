@@ -5,17 +5,40 @@ use super::super::enum_union::EnumToUnion;
 use super::{FnAnalyzer, LocalEntry, followed_by};
 use crate::zig::ast::*;
 use crate::zig::hir::*;
+use crate::zig::span::Span;
 use crate::zig::types::*;
 use alloc::boxed::Box;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
 impl<'a> FnAnalyzer<'a> {
+    /// `operand` as the pointer type `ty`, by a cast that the safe modes check:
+    /// the check compares the alignments of both pointees.
+    pub(super) fn checked_ptr_cast(
+        &mut self,
+        kind: HirCastKind,
+        operand: HirExpr,
+        ty: TypeId,
+        span: Span,
+    ) -> HirExpr {
+        self.sema.ensure_pointee_layout(operand.ty);
+        self.sema.ensure_pointee_layout(ty);
+        HirExpr {
+            kind: HirExprKind::Cast {
+                kind,
+                operand: Box::new(operand),
+            },
+            ty,
+            span,
+        }
+    }
+
     /// The tuple type `src` and the element type of `dst`, an array or vector
     /// of as many elements as `src` has fields.
-    fn tuple_to_array(&self, src: TypeId, dst: TypeId) -> Option<(StructInfo, TypeId, bool)> {
+    fn tuple_to_array(&self, src: TypeId, dst: TypeId) -> Option<(Rc<StructInfo>, TypeId, bool)> {
         let TypeKind::Struct(s) = self.sema.types.get(src) else {
             return None;
         };
@@ -106,7 +129,7 @@ impl<'a> FnAnalyzer<'a> {
             .collect();
         let ptr = match known {
             Some(vals) => {
-                let tuple = TypedComptime::new(sp.child, ComptimeVal::Struct(vals));
+                let tuple = TypedComptime::new(sp.child, ComptimeVal::Struct(vals.into()));
                 let a = self.sema.coerce_comptime(self.file, span, tuple, arr);
                 let ptr = ComptimePtr::Const {
                     val: Box::new(a.val),
@@ -168,7 +191,7 @@ impl<'a> FnAnalyzer<'a> {
         &mut self,
         expr: HirExpr,
         dst_ty: TypeId,
-        (s, elem, vector): (StructInfo, TypeId, bool),
+        (s, elem, vector): (Rc<StructInfo>, TypeId, bool),
     ) -> HirExpr {
         let (span, src_ty) = (expr.span, expr.ty);
         let tmp = self.alloc_local(String::from("__tuple"), src_ty, false, None, span);
@@ -395,8 +418,8 @@ impl<'a> FnAnalyzer<'a> {
 
     /// Coerces what `expr` yields to `dst_ty`, its result and the operands
     /// of the `break`s to it, when `expr` is a block yielding a comptime
-    /// number, `null`, `undefined` or an enum literal; whether it was one.
-    /// The block's statements stay.
+    /// number, `null`, `undefined` or an enum literal, or `dst_ty` is a
+    /// comptime-only type; whether it was one. The block's statements stay.
     fn coerce_block_result(&mut self, expr: &mut HirExpr, dst_ty: TypeId) -> bool {
         let HirExprKind::Block(b) = &mut expr.kind else {
             return false;
@@ -409,7 +432,9 @@ impl<'a> FnAnalyzer<'a> {
                 | TypeId::UNDEFINED
                 | TypeId::ENUM_LITERAL
         );
-        if !literal_ty || (b.result.is_none() && b.label.is_none()) {
+        if !(literal_ty || b.label.is_none() && self.sema.comptime_only(dst_ty))
+            || (b.result.is_none() && b.label.is_none())
+        {
             return false;
         }
         if let Some(r) = b.result.take() {
@@ -569,15 +594,7 @@ impl<'a> FnAnalyzer<'a> {
         if self.sema.types.is_c_ptr(dst_ty)
             && matches!(self.sema.types.get(expr.ty), TypeKind::Int { .. })
         {
-            self.sema.ensure_pointee_layout(dst_ty);
-            return HirExpr {
-                kind: HirExprKind::Cast {
-                    kind: HirCastKind::PtrFromInt,
-                    operand: Box::new(expr),
-                },
-                ty: dst_ty,
-                span,
-            };
+            return self.checked_ptr_cast(HirCastKind::PtrFromInt, expr, dst_ty, span);
         }
 
         // `null` -> `?T`
@@ -744,13 +761,12 @@ impl<'a> FnAnalyzer<'a> {
             if sp.size != PtrSize::Slice && dp.size != PtrSize::Slice {
                 // The safe modes check a C pointer for null, as Zig's
                 // `coerceCompatiblePtrs`.
-                let kind = match sp.size == PtrSize::C && !dp.is_allowzero {
-                    true => HirCastKind::PtrCast,
-                    false => HirCastKind::PtrToPtr,
-                };
+                if sp.size == PtrSize::C && !dp.is_allowzero {
+                    return self.checked_ptr_cast(HirCastKind::PtrCast, expr, dst_ty, span);
+                }
                 return HirExpr {
                     kind: HirExprKind::Cast {
-                        kind,
+                        kind: HirCastKind::PtrToPtr,
                         operand: Box::new(expr),
                     },
                     ty: dst_ty,

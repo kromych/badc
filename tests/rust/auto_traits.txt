@@ -1,0 +1,324 @@
+== the auto traits of a type are those of its parts
+use std::{cell::Cell, marker::PhantomData, panic::{RefUnwindSafe, UnwindSafe}, rc::Rc, sync::{Arc, Mutex}};
+struct P<T: ?Sized>(PhantomData<T>); trait No { const SEND: u8 = 0; const SYNC: u8 = 0; const UNPIN: u8 = 0; const UNWIND: u8 = 0; } impl<T: ?Sized> No for P<T> {}
+impl<T: ?Sized + Send> P<T> { const SEND: u8 = 1; } impl<T: ?Sized + Sync> P<T> { const SYNC: u8 = 1; } impl<T: ?Sized + Unpin> P<T> { const UNPIN: u8 = 1; } impl<T: ?Sized + UnwindSafe + RefUnwindSafe> P<T> { const UNWIND: u8 = 1; }
+macro_rules! t { ($($t:ty),* $(,)?) => { $( println!("{}{}{}{} {}", <P<$t>>::SEND, <P<$t>>::SYNC, <P<$t>>::UNPIN, <P<$t>>::UNWIND, stringify!($t)); )* }; }
+struct Raw(*const u8); struct Own(*const u8, u8); unsafe impl Send for Own {} struct List { next: Option<Box<List>>, v: Vec<List>, c: Cell<u8> } enum E<T> { A(T), B(PhantomData<fn() -> T>) } union U { a: u8, b: *mut u8 } struct Pinned(std::marker::PhantomPinned);
+fn main() { t!(u8, str, &'static u8, &'static Cell<u8>, &'static mut Cell<u8>, *const u8, Rc<u8>, Arc<u8>, Arc<Cell<u8>>, Arc<Mutex<Cell<u8>>>, (u8, Rc<u8>), [Cell<u8>; 2], Raw, Own, List, E<u8>, E<Rc<u8>>, U, Pinned, Box<Pinned>, Vec<Pinned>, Box<dyn Fn()>, Box<dyn Fn() + Send>, dyn Send + Sync, fn(Rc<u8>)); }
+-- prints
+1111 u8
+1111 str
+1111 &'static u8
+0010 &'static Cell<u8>
+1010 &'static mut Cell<u8>
+0011 *const u8
+0011 Rc<u8>
+1111 Arc<u8>
+0010 Arc<Cell<u8>>
+1111 Arc<Mutex<Cell<u8>>>
+0011 (u8, Rc<u8>)
+1010 [Cell<u8>; 2]
+0011 Raw
+1011 Own
+1010 List
+1111 E<u8>
+0011 E<Rc<u8>>
+0011 U
+1101 Pinned
+1111 Box<Pinned>
+1101 Vec<Pinned>
+0010 Box<dyn Fn()>
+1010 Box<dyn Fn() + Send>
+1100 dyn Send + Sync
+1111 fn(Rc<u8>)
+== the auto traits of a closure follow from its captures, which the end of the body tells
+use std::{cell::Cell, marker::PhantomData, rc::Rc}; trait No { fn send(&self) -> bool { false } } struct W<'a, T>(&'a T); impl<T> No for W<'_, T> {} impl<T: Send> W<'_, T> { fn send(&self) -> bool { true } }
+fn plain(n: u8) -> impl Fn() -> u8 { move || n } fn shared(n: Rc<u8>) -> impl Fn() -> u8 { move || *n } async fn later(n: u8) -> u8 { n } struct Q<T>(PhantomData<T>);
+fn main() {
+    let (n, r, c, mut m) = (1u8, Rc::new(2u8), Cell::new(3u8), 4u8);
+    let (a, b, d, e) = (|| n, || *r, || c.get(), || { m += 1; }); println!("{} {} {} {}", W(&a).send(), W(&b).send(), W(&d).send(), W(&e).send());
+    println!("{} {} {} {} {}", W(&plain(1)).send(), W(&shared(Rc::new(1))).send(), W(&later(1)).send(), W(&Q(PhantomData::<*const u8>)).send(), W(&main).send());
+}
+-- error
+5:111 `Rc<u8>` cannot be shared between threads safely
+== auto traits of the program and negative impls
+#![feature(auto_traits, negative_impls)]
+auto trait Plain {} impl !Plain for String {} impl<T: Plain> Plain for Vec<T> {} struct S { a: u8, b: Option<String> } impl Plain for S {}
+trait No { const V: bool = false; } struct P<T: ?Sized>(std::marker::PhantomData<T>); impl<T: ?Sized> No for P<T> {} impl<T: ?Sized + Plain> P<T> { const V: bool = true; }
+fn main() { println!("{} {} {} {} {} {}", <P<u8>>::V, <P<(u8, String)>>::V, <P<Vec<u8>>>::V, <P<Vec<String>>>::V, <P<S>>::V, <P<Box<dyn Fn()>>>::V); }
+-- prints
+true false true false true false
+== a value that a thread cannot take
+use std::rc::Rc;
+fn main() { let r = Rc::new(1); std::thread::spawn(move || println!("{r}")).join().unwrap(); }
+-- error
+2:52 `Rc<i32>` cannot be sent between threads safely
+== a raw pointer inside a value that a thread takes
+struct S { p: *mut u8, n: u8 } fn f<T: Send>(_: T) {}
+fn main() { f(vec![S { p: std::ptr::null_mut(), n: 1 }]); }
+-- error
+2:15 `*mut u8` cannot be sent between threads safely
+== a static that threads cannot share
+use std::cell::Cell;
+static A: Cell<u8> = Cell::new(1);
+fn main() { A.set(2); }
+-- error
+2:11 `Cell<u8>` cannot be shared between threads safely
+== a closure is copied if its captures are
+fn twice<F: Fn() -> usize + Copy>(f: F) -> usize { let g = f; f() + g() }
+fn main() { let (n, s) = (3usize, String::from("abc")); let f = || s.len() + n; println!("{} {}", twice(f), twice(move || n)); }
+-- prints
+12 6
+== a closure that owns a string is not copied
+fn twice<F: Fn() -> usize + Copy>(f: F) -> usize { f() }
+fn main() { let s = String::from("abc"); println!("{}", twice(move || s.len())); }
+-- error
+2:63 the trait bound `String: Copy` is not satisfied
+== the message of a trait
+#[diagnostic::on_unimplemented(message = "`{Self}` has no shape for `{T}`", label = "x")]
+trait Shape<T> {} fn f<X: Shape<u8>>(_: X) {}
+fn main() { f(vec![1i32]); }
+-- error
+3:15 `Vec<i32>` has no shape for `u8`
+== the auto traits of opaque types are those of the types that they hide
+use std::{marker::PhantomData, rc::Rc}; trait No { fn send(&self) -> bool { false } } struct W<'a, T>(&'a T); impl<T> No for W<'_, T> {} impl<T: Send> W<'_, T> { fn send(&self) -> bool { true } }
+fn plain(n: u8) -> impl Fn() -> u8 { move || n } fn shared(n: Rc<u8>) -> impl Fn() -> u8 { move || *n } async fn later(n: u8) -> u8 { n } async fn hidden(n: Rc<u8>) -> u8 { *n } struct Q<T>(PhantomData<T>);
+fn main() { println!("{} {} {} {} {} {}", W(&plain(1)).send(), W(&shared(Rc::new(1))).send(), W(&later(1)).send(), W(&hidden(Rc::new(1))).send(), W(&Q(PhantomData::<*const u8>)).send(), W(&main).send()); }
+-- prints
+true false true false false true
+== types that contain each other
+use std::{rc::Rc,sync::{Arc,Mutex},cell::Cell,marker::PhantomData};
+struct S0<T: 'static> { f0: (Box<S7>, u8), p: PhantomData<T> }
+struct S1 { f0: u8 }
+struct S2<T: 'static> { f0: Option<Box<S1>>, f1: u8, f2: &'static S0<&'static S7>, p: PhantomData<T> }
+struct S3 { f0: Mutex<Option<Box<S5<Arc<S0<u32>>>>>>, f1: u32 }
+struct S4 { f0: Vec<u8>, f1: Arc<S8<u32>> }
+struct S5<T: 'static> { f0: Vec<S2<u32>>, p: PhantomData<T> }
+struct S6<T: 'static> { f0: Vec<S4>, f1: (Box<S7>, u8), f2: &'static S5<Mutex<Option<Box<S6<u8>>>>>, p: PhantomData<T> }
+struct S7 { f0: Vec<u8> }
+struct S8<T: 'static> { f0: Box<S8<Mutex<Option<Box<S8<u8>>>>>>, f1: Box<S1>, f2: Box<S6<Option<Box<S4>>>>, p: PhantomData<T> }
+struct W<T: ?Sized>(PhantomData<T>); trait N { fn s(&self) -> u8 { 0 } fn y(&self) -> u8 { 0 } } impl<T: ?Sized> N for W<T> {} impl<T: ?Sized + Send> W<T> { fn s(&self) -> u8 { 1 } } impl<T: ?Sized + Sync> W<T> { fn y(&self) -> u8 { 1 } }
+fn main() {
+print!("{}{} ", W::<S0<u8>>(PhantomData).s(), W::<S0<u8>>(PhantomData).y());
+print!("{}{} ", W::<S0<Cell<u8>>>(PhantomData).s(), W::<S0<Cell<u8>>>(PhantomData).y());
+print!("{}{} ", W::<S0<Rc<u8>>>(PhantomData).s(), W::<S0<Rc<u8>>>(PhantomData).y());
+print!("{}{} ", W::<S1>(PhantomData).s(), W::<S1>(PhantomData).y());
+print!("{}{} ", W::<S2<u8>>(PhantomData).s(), W::<S2<u8>>(PhantomData).y());
+print!("{}{} ", W::<S2<Cell<u8>>>(PhantomData).s(), W::<S2<Cell<u8>>>(PhantomData).y());
+print!("{}{} ", W::<S2<Rc<u8>>>(PhantomData).s(), W::<S2<Rc<u8>>>(PhantomData).y());
+print!("{}{} ", W::<S3>(PhantomData).s(), W::<S3>(PhantomData).y());
+print!("{}{} ", W::<S4>(PhantomData).s(), W::<S4>(PhantomData).y());
+print!("{}{} ", W::<S5<u8>>(PhantomData).s(), W::<S5<u8>>(PhantomData).y());
+print!("{}{} ", W::<S5<Cell<u8>>>(PhantomData).s(), W::<S5<Cell<u8>>>(PhantomData).y());
+print!("{}{} ", W::<S5<Rc<u8>>>(PhantomData).s(), W::<S5<Rc<u8>>>(PhantomData).y());
+print!("{}{} ", W::<S6<u8>>(PhantomData).s(), W::<S6<u8>>(PhantomData).y());
+print!("{}{} ", W::<S6<Cell<u8>>>(PhantomData).s(), W::<S6<Cell<u8>>>(PhantomData).y());
+print!("{}{} ", W::<S6<Rc<u8>>>(PhantomData).s(), W::<S6<Rc<u8>>>(PhantomData).y());
+print!("{}{} ", W::<S7>(PhantomData).s(), W::<S7>(PhantomData).y());
+print!("{}{} ", W::<S8<u8>>(PhantomData).s(), W::<S8<u8>>(PhantomData).y());
+print!("{}{} ", W::<S8<Cell<u8>>>(PhantomData).s(), W::<S8<Cell<u8>>>(PhantomData).y());
+print!("{}{} ", W::<S8<Rc<u8>>>(PhantomData).s(), W::<S8<Rc<u8>>>(PhantomData).y());
+println!(); }
+-- prints
+11 10 00 11 11 10 00 11 11 11 10 00 11 10 00 11 11 10 00 
+== types that contain each other, some with impls
+use std::{rc::Rc,sync::{Arc,Mutex},cell::Cell,marker::PhantomData};
+struct S0 { f0: Mutex<Option<Box<S7>>> }
+unsafe impl Send for S0 {}
+struct S1 { f0: u32, f1: Vec<u8>, f2: Vec<u8> }
+struct S2 { f0: Box<S0>, f1: Box<S3>, f2: String }
+struct S3 { f0: (Box<S4>, u8), f1: (Box<S1>, u8), f2: u32 }
+struct S4 { f0: u32 }
+struct S5 { f0: Vec<S1>, f1: u8 }
+struct S6<T: 'static> { f0: u8, p: PhantomData<T> }
+struct S7 { f0: String }
+struct S8 { f0: Vec<u8> }
+struct W<T: ?Sized>(PhantomData<T>); trait N { fn s(&self) -> u8 { 0 } fn y(&self) -> u8 { 0 } } impl<T: ?Sized> N for W<T> {} impl<T: ?Sized + Send> W<T> { fn s(&self) -> u8 { 1 } } impl<T: ?Sized + Sync> W<T> { fn y(&self) -> u8 { 1 } }
+fn main() {
+print!("{}{} ", W::<S0>(PhantomData).s(), W::<S0>(PhantomData).y());
+print!("{}{} ", W::<S1>(PhantomData).s(), W::<S1>(PhantomData).y());
+print!("{}{} ", W::<S2>(PhantomData).s(), W::<S2>(PhantomData).y());
+print!("{}{} ", W::<S3>(PhantomData).s(), W::<S3>(PhantomData).y());
+print!("{}{} ", W::<S4>(PhantomData).s(), W::<S4>(PhantomData).y());
+print!("{}{} ", W::<S5>(PhantomData).s(), W::<S5>(PhantomData).y());
+print!("{}{} ", W::<S6<u8>>(PhantomData).s(), W::<S6<u8>>(PhantomData).y());
+print!("{}{} ", W::<S6<Cell<u8>>>(PhantomData).s(), W::<S6<Cell<u8>>>(PhantomData).y());
+print!("{}{} ", W::<S6<Rc<u8>>>(PhantomData).s(), W::<S6<Rc<u8>>>(PhantomData).y());
+print!("{}{} ", W::<S7>(PhantomData).s(), W::<S7>(PhantomData).y());
+print!("{}{} ", W::<S8>(PhantomData).s(), W::<S8>(PhantomData).y());
+println!(); }
+-- prints
+11 11 11 11 11 11 11 10 00 11 11 
+== types that contain each other through parameters
+use std::{rc::Rc,sync::{Arc,Mutex},cell::Cell,marker::PhantomData};
+struct S0 { f0: u8, f1: &'static S1<String> }
+struct S1<T: 'static> { f0: &'static S6, p: PhantomData<T> }
+struct S2 { f0: Mutex<Option<Box<S8<u32>>>>, f1: Option<Box<S8<(Box<S6>, u8)>>>, f2: (Box<S4>, u8) }
+struct S3<T: 'static> { f0: u32, p: PhantomData<T> }
+struct S4 { f0: &'static S1<u32>, f1: String, f2: Vec<u8> }
+struct S5<T: 'static> { f0: Vec<u8>, f1: Vec<u8>, f2: Box<S4>, p: PhantomData<T> }
+unsafe impl<T: 'static + Send> Send for S5<T> {}
+struct S6 { f0: Box<S4>, f1: Mutex<Option<Box<S0>>> }
+unsafe impl Send for S6 {}
+struct S7 { f0: u8 }
+struct S8<T: 'static> { f0: Arc<S0>, p: PhantomData<T> }
+unsafe impl<T: 'static + Sync> Send for S8<T> {}
+struct W<T: ?Sized>(PhantomData<T>); trait N { fn s(&self) -> u8 { 0 } fn y(&self) -> u8 { 0 } } impl<T: ?Sized> N for W<T> {} impl<T: ?Sized + Send> W<T> { fn s(&self) -> u8 { 1 } } impl<T: ?Sized + Sync> W<T> { fn y(&self) -> u8 { 1 } }
+fn main() {
+print!("{}{} ", W::<S0>(PhantomData).s(), W::<S0>(PhantomData).y());
+print!("{}{} ", W::<S1<u8>>(PhantomData).s(), W::<S1<u8>>(PhantomData).y());
+print!("{}{} ", W::<S1<Cell<u8>>>(PhantomData).s(), W::<S1<Cell<u8>>>(PhantomData).y());
+print!("{}{} ", W::<S1<Rc<u8>>>(PhantomData).s(), W::<S1<Rc<u8>>>(PhantomData).y());
+print!("{}{} ", W::<S2>(PhantomData).s(), W::<S2>(PhantomData).y());
+print!("{}{} ", W::<S3<u8>>(PhantomData).s(), W::<S3<u8>>(PhantomData).y());
+print!("{}{} ", W::<S3<Cell<u8>>>(PhantomData).s(), W::<S3<Cell<u8>>>(PhantomData).y());
+print!("{}{} ", W::<S3<Rc<u8>>>(PhantomData).s(), W::<S3<Rc<u8>>>(PhantomData).y());
+print!("{}{} ", W::<S4>(PhantomData).s(), W::<S4>(PhantomData).y());
+print!("{}{} ", W::<S5<u8>>(PhantomData).s(), W::<S5<u8>>(PhantomData).y());
+print!("{}{} ", W::<S5<Cell<u8>>>(PhantomData).s(), W::<S5<Cell<u8>>>(PhantomData).y());
+print!("{}{} ", W::<S5<Rc<u8>>>(PhantomData).s(), W::<S5<Rc<u8>>>(PhantomData).y());
+print!("{}{} ", W::<S6>(PhantomData).s(), W::<S6>(PhantomData).y());
+print!("{}{} ", W::<S7>(PhantomData).s(), W::<S7>(PhantomData).y());
+print!("{}{} ", W::<S8<u8>>(PhantomData).s(), W::<S8<u8>>(PhantomData).y());
+print!("{}{} ", W::<S8<Cell<u8>>>(PhantomData).s(), W::<S8<Cell<u8>>>(PhantomData).y());
+print!("{}{} ", W::<S8<Rc<u8>>>(PhantomData).s(), W::<S8<Rc<u8>>>(PhantomData).y());
+println!(); }
+-- prints
+11 11 10 00 11 11 10 00 11 11 10 00 11 11 11 00 00 
+== a value has a trait as its parts have it for their lifetimes
+use std::marker::PhantomData;
+use std::thread;
+
+struct Handle<'t>(*const u8, &'t u8);
+unsafe impl Send for Handle<'static> {}
+impl Clone for Handle<'static> {
+    fn clone(&self) -> Self {
+        Handle(self.0, self.1)
+    }
+}
+struct Holds<'t>(u8, Handle<'t>);
+enum Either<'t> {
+    One(Handle<'t>),
+    None,
+}
+
+fn send<T: Send>(_: T) {}
+async fn wait() {}
+
+pub fn itself(x: Handle<'_>) {
+    send(x);
+}
+pub fn in_option(x: Handle<'_>) {
+    send(Some(x));
+}
+pub fn second(x: (Handle<'static>, Handle<'_>)) {
+    send(x);
+}
+pub fn in_struct(x: Holds<'_>) {
+    send(x);
+}
+pub fn in_enum(x: Vec<Either<'_>>) {
+    send(x);
+}
+pub fn in_array(x: [Handle<'_>; 2]) {
+    send(x);
+}
+pub fn marked(x: PhantomData<Handle<'_>>) {
+    send(x);
+}
+pub fn captured(x: Handle<'_>) {
+    send(move || {
+        let _x = &x;
+    });
+}
+pub fn in_future(x: Handle<'_>) {
+    send(async move {
+        let _x = &x;
+        wait().await;
+    });
+}
+pub fn as_object<'a>(x: Handle<'a>) -> Box<dyn Send + 'a> {
+    Box::new(x)
+}
+pub fn in_thread(x: Handle<'_>) {
+    thread::scope(|s| {
+        s.spawn(move || {
+            let _x = x;
+        });
+    });
+}
+pub fn cloned(x: (u8, Handle<'_>)) {
+    let _ = x.clone();
+}
+pub fn cloned_closure(x: Handle<'_>) {
+    let closure = move || {
+        let _x = &x;
+    };
+    let _ = closure.clone();
+}
+
+fn main() {}
+-- errors
+21:5 *
+24:5 *
+27:5 *
+30:5 *
+33:5 *
+36:5 *
+39:5 *
+42:5 *
+47:5 borrowed data escapes outside of function
+53:5 lifetime may not live long enough
+57:9 *
+63:13 borrowed data escapes outside of function
+69:13 borrowed data escapes outside of function
+== a value whose parts have a trait for all or for the right lifetimes
+use std::sync::Arc;
+use std::thread;
+
+struct Handle<'t>(*const u8, &'t u8);
+unsafe impl Send for Handle<'_> {}
+struct Static<'t>(*const u8, &'t u8);
+unsafe impl Send for Static<'static> {}
+unsafe impl Sync for Static<'static> {}
+struct Bounded<'t, T: 't>(*const u8, &'t T);
+unsafe impl<'t, T: Sync + 't> Send for Bounded<'t, T> {}
+struct List<'t> {
+    next: Option<Box<List<'t>>>,
+    of: Handle<'t>,
+}
+
+fn send<T: Send>(x: T) -> T {
+    x
+}
+async fn wait() {}
+
+fn sum(list: &List<'_>) -> u8 {
+    *list.of.1 + list.next.as_ref().map_or(0, |next| sum(next))
+}
+
+fn main() {
+    let (local, null) = (3, std::ptr::null());
+    let next = Some(Box::new(List { next: None, of: Handle(null, &local) }));
+    let list = send(List { next, of: Handle(null, &4) });
+    let shared = Arc::new((Static(null, &5), &local));
+    let total = thread::scope(|s| {
+        let of_list = s.spawn(move || sum(&list));
+        let of_shared = s.spawn({
+            let shared = send(Arc::clone(&shared));
+            move || *shared.0.1 + *shared.1
+        });
+        of_list.join().unwrap() + of_shared.join().unwrap()
+    });
+    let future = send(async {
+        let null = std::ptr::null();
+        let own = Bounded(null, &local);
+        wait().await;
+        println!("{}", own.1);
+    });
+    drop(future);
+    println!("{total} {}", shared.1);
+}
+-- wasm lacks threads
+-- prints
+15 3

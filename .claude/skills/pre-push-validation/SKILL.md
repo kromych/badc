@@ -6,7 +6,7 @@ description: badc's pre-push gate -- scripts/validate_local_boxes.py over the lo
 # Pre-push validation
 
 CI may hang due to miscompiles and SIGSEGVs, and costs money. Be frugal: validate
-locally, push about every 25 commits, never a small fix on its own (the release PR
+locally, push about every 100 commits, never a small fix on its own (the release PR
 runs CI on every push). Before any `git push`, the gate below must pass on all five
 lanes. Configure the Git hooks with `./scripts/install_hooks.py`. The pre-push
 hook checks each commit it pushes, in a temporary worktree unless the commit is
@@ -25,6 +25,13 @@ There are local boxes available via ssh, plus the macOS host itself, which is a 
 (`--box NAME=macos`) rather than a driver only: macOS is the matrix's only Mach-O and
 only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
 
+  * each step of a lane through `scripts/capped.py`, which stops it at 20 GiB of
+    memory, swap included (twice the memory of a smaller box), or after one hour,
+    with all processes that it started.
+    A test never runs without these limits, by hand neither: the kernel of the
+    host panicked when it ran out of memory. The last line of a step's output has
+    the time and the peak. A container is not in the scope of the command that
+    starts it; give it limits of its own (`docker run --memory 16g --memory-swap 16g`).
   * on both Windows lanes, `RUSTFLAGS=-D warnings` applies to the builds
     and tests, including the frontend CLI tests. This matches CI and catches
     warnings in code compiled only for Windows.
@@ -87,10 +94,10 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     debug too. The profiles, filters, and test lists for all three are
     in `scripts/frontend_checks.py`.
   * on the Linux and macOS lanes, `scripts/shape_fuzz.py --count 20`: 20 generated
-    programs each of ten constructs csmith does not emit (designated initializers
-    that override one another, structure layout, structures passed between badc
-    and the lane's own compiler, floating point, `__int128`, `switch`,
-    variable-length arrays, ...), built by the lane's reference compiler and by
+    programs from each of its generators of what csmith does not emit (designated
+    initializers that override one another, structure layout, structures and vectors
+    passed between badc and the lane's own compiler, floating point, `__int128`, `switch`,
+    variable-length arrays, lanes of vectors, ...), built by the lane's reference compiler and by
     badc at -O0 and -O, the outputs compared, and 20 of those programs with
     tokens cut, dropped and replaced, which badc has to end with a diagnostic
     or an object. On the Linux lanes 20 more go through the reference
@@ -101,7 +108,7 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     everywhere), openssl
     (Linux lanes, one configuration per box per run, below), sqlite3, lua,
     miniz, monocypher, stb, tweetnacl, quickjs, raylib, curl, libmill, libdill,
-    coroutines, nasm, doom, qemu at -O0 and at -O (`qemu@O`), edk2, symcrypt
+    coroutines, nasm, doom, qemu at -O0 and at -O, edk2, symcrypt
     (Linux lanes), bearssl, bzip2, kissfft, gui_hello, nt_loader, systeminformer (Windows
     lanes), kernel,
     tinycc, chibicc, uemacs, picocom, tcl. Each entry names the lane kinds it runs on, and `scripts/run_demos.py`
@@ -110,11 +117,11 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     configuration the runner's `DEMO_ENV` and `DEMO_ARGS` define; the
     entries of one demo directory -- a smoke's configurations and the
     scripts beside it -- share its cache, so they run back to back in one
-    slot, each with its own verdict. tcl and openssl run their timer-bound
-    tests after the pool drains (the runner's `AFTER_POOL`): `tcl@untimed` and
+    slot, each with its own verdict. tcl, openssl, and qemu run what is timer-bound
+    after the pool drains (the runner's `AFTER_POOL`): `tcl@untimed` and
     the box's `openssl@untimed` or `openssl@asm-untimed` in the pool, then its
-    `openssl@timed` or `openssl@asm-timed` and `tcl@timed`, one at a time, with
-    the host to itself: the pool, every `cargo_test.py` suite and every
+    `openssl@timed` or `openssl@asm-timed`, `tcl@timed`, and the boots of qemu, one
+    at a time, with the host to itself: the pool, every `cargo_test.py` suite and every
     `demos/linux/verify.py` kernel build hold `~/.badc-load.lock` shared, and
     the timed phase holds it exclusively (`scripts/host_load.py`), so another
     lane's load on the same machine waits for it, and it for that load. Its
@@ -180,18 +187,21 @@ Out of `GATING_DEMOS` by measurement, and covered by CI instead: `demos/yasm`
 and `demos/python`; the script records the measurement behind each.
 
 `demos/qemu` runs on the Linux lanes at the two levels CI's qemu job builds:
-`qemu` at -O0 and `qemu@O` at -O with every unit compiled under `--verify-ssa`,
-which CI does not run. Each build self-links, runs, boots the published kernel
-bundle to a shell and powers off, through the box's own UEFI firmware (the
-system OVMF or AAVMF, where CI boots the `ovmf` lane's badc-built images); an
-entry fails on a box without that firmware. While the gate built -O0 alone and
+`qemu@O0-build` at -O0 and `qemu@O-build` at -O with every unit compiled under
+`--verify-ssa`, which CI does not run. Each build self-links and runs. Once the
+pool has drained, `qemu@O0-boot` and `qemu@O-boot` boot the published kernel
+bundle to a shell and power off, one after the other with the host to
+themselves, through the box's own UEFI firmware (the system OVMF or AAVMF, where
+CI boots the `ovmf` lane's badc-built images); an entry fails on a box without
+that firmware. Beside the pool the 16 processors of the -O0 emulator got about
+8% of a CPU each, and twice the guest did not get past its delay loop. While the gate built -O0 alone and
 booted nothing, an -O pass defect whose qemu-system-aarch64 faulted in CI's
-boot passed all five lanes. Built with that commit's compiler, `qemu@O` now
+boot passed all five lanes. Built with that commit's compiler, `qemu@O-build` now
 fails at compile time naming the pass, the function and the value, and the same
-build without the verifier faults in its boot. The two configurations share
-the demo's cache, so they run in one slot: 67 s on the idle aarch64 box and
-85 s on the x86_64 one, against 24 s and 27 s for the -O0 build alone. The
-phase stays tcl-bound: 138 to 140 s and 155 to 164 s per lane.
+build without the verifier faults in its boot. The builds share the demo's
+cache, so they run in one slot. Builds and boots together take 67 s on the idle
+aarch64 box and 85 s on the x86_64 one, against 24 s and 27 s for the -O0 build
+alone.
 
 `demos/openssl` runs on the Linux lanes, one configuration per box per run.
 CI's openssl job builds the C implementations and the `--asm` build, each at -O0
@@ -254,6 +264,25 @@ the 90 s cap instead. `--no-kernel` skips the step; a push whose local run skipp
 it has no kernel cover. The gate builds the kernel with `KCFLAGS=-Wno-error`
 because x86-64 `defconfig` sets `CONFIG_WERROR=y` and the boxes' reference
 compiler is newer than the release's.
+
+## Checks that no lane runs
+
+After a change to the Rust frontend, its library, or the optimizer, run two more
+checks before the lanes start. They need the reference compiler from rustup, with
+the `rust-src` and `rust-docs` components:
+
+```sh
+python3 scripts/rust_std_tests.py --badc <badc> --rustc "rustc +1.100.1" --sysroot <toolchain> tests
+python3 scripts/rust_library.py --badc <badc> --rustc "rustc +1.100.1" --docs <toolchain>/share/doc/rust/html
+```
+
+The first runs the tests of std with badc's library, at `-O0` and `-O`. The second
+compares the impls, signatures, and lifetimes of the library with those of std, so
+it is a test of the type checker as well. They take three and two minutes on the
+macOS host.
+A type checker that accepted unmet bounds passed all five lanes, and only the second
+check found it. An optimized `to_be_bytes` that returned zeros passed the unit tests,
+and the first one found it.
 
 ## The lanes
 

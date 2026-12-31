@@ -8,10 +8,11 @@ export const TOKEN_TYPES = ["comment", "keyword", "type", "function", "macro", "
 const KIND_TYPES = { cmt: "comment", kw: "keyword", type: "type", fn: "function", macro: "macro", str: "string", esc: "escapeSequence", num: "number", op: "operator" };
 
 // A `pp` token is a C or Fortran preprocessor line, an assembler
-// directive, a Modula-2 pragma, a Hare or C3 attribute, or a Zig builtin.
+// directive, a Modula-2 pragma, a Hare, C3 or Rust attribute, or a Zig
+// builtin.
 function tokenType(kind, src, start, lang) {
   if (kind !== "pp") return KIND_TYPES[kind];
-  if (src[start] !== "@") return "macro";
+  if (src[start] !== "@") return lang === "rust" ? "decorator" : "macro";
   return lang === "zig" ? "function" : "decorator";
 }
 
@@ -47,10 +48,11 @@ export function encodeTokens(src, tokens, typeIndex) {
   return new Uint32Array(data);
 }
 
-// Every language but fixed-form Fortran; C only when `includeC`.
-export function semanticSelector(includeC) {
+// Every language but fixed-form Fortran; of C and Rust, which VS Code colors
+// itself, those in `include`.
+export function semanticSelector(include) {
   return Object.keys(LANGUAGES)
-    .filter((id) => id !== "badc-fortran-fixed" && (includeC || id !== "c"))
+    .filter((id) => id !== "badc-fortran-fixed" && (id.startsWith("badc-") || include.includes(id)))
     .map((language) => ({ language }));
 }
 
@@ -78,7 +80,7 @@ export function register(ctx) {
     registration?.dispose();
     const s = readSettings(vscode);
     registration = s.semanticHighlighting
-      ? vscode.languages.registerDocumentSemanticTokensProvider(semanticSelector(s.semanticHighlightingC), provider, legend)
+      ? vscode.languages.registerDocumentSemanticTokensProvider(semanticSelector(s.semanticHighlightingAlso), provider, legend)
       : null;
   };
   apply();

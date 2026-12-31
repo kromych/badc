@@ -29,6 +29,7 @@ badc = { path = "../..", default-features = false, features = [
     "c3",
     "zig",
     "fortran",
+    "rust",
 ] }
 
 [profile.release]

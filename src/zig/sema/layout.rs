@@ -3,6 +3,7 @@
 
 use alloc::collections::BTreeMap;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -226,7 +227,7 @@ impl Sema {
                 let ci = s.comptime_defaults.len();
                 s.comptime_defaults.push(v);
                 if let TypeKind::Struct(st) = s.types.get_mut(ty) {
-                    st.fields[i].comptime_val_idx = Some(ci);
+                    Rc::make_mut(st).fields[i].comptime_val_idx = Some(ci);
                 }
             }
             s.unit_failed == Some(true)

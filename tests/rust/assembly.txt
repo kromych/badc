@@ -1,0 +1,790 @@
+== a naked function describes its frame
+use std::arch::naked_asm;
+
+#[cfg(target_arch = "aarch64")]
+#[unsafe(naked)]
+extern "C" fn twice(_x: u64) -> u64 {
+    naked_asm!(
+        "
+            .cfi_startproc
+            // The frame record.
+            stp x29, x30, [sp, -16]!
+            .cfi_def_cfa_offset 16
+            .cfi_offset x29, -16
+            .cfi_offset x30, -8
+            add x0, x0, x0
+            ldp x29, x30, [sp], 16
+            .cfi_def_cfa_offset 0
+            ret
+            .cfi_endproc
+        "
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+extern "sysv64" fn twice(_x: u64) -> u64 {
+    naked_asm!(
+        "
+            .cfi_startproc
+            // The saved frame pointer.
+            push rbp
+            .cfi_def_cfa_offset 16
+            .cfi_offset rbp, -16
+            lea rax, [rdi + rdi]
+            pop rbp
+            .cfi_def_cfa_offset 8
+            ret
+            .cfi_endproc
+        "
+    );
+}
+
+fn main() {
+    println!("{}", twice(21));
+}
+-- wasm lacks aarch64 and x86-64
+-- prints
+42
+== operands are evaluated in order and written back
+use std::arch::asm;
+
+fn note(trace: &mut Vec<usize>, n: usize) -> usize {
+    trace.push(n);
+    n
+}
+
+fn main() {
+    let mut trace = Vec::new();
+    let mut cells = [1u64, 2, 3, 4];
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        asm!("add {0}, {1}, {2}", out(reg) cells[note(&mut trace, 0)],
+            in(reg) note(&mut trace, 1), in(reg) note(&mut trace, 2));
+        asm!("add {0}, {0}, {1}", inout(reg) cells[note(&mut trace, 3)],
+            in(reg) note(&mut trace, 4));
+    }
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        asm!("lea {0}, [{1} + {2}]", out(reg) cells[note(&mut trace, 0)],
+            in(reg) note(&mut trace, 1), in(reg) note(&mut trace, 2));
+        asm!("add {0}, {1}", inout(reg) cells[note(&mut trace, 3)],
+            in(reg) note(&mut trace, 4));
+    }
+    println!("{cells:?} {trace:?}");
+}
+-- wasm lacks aarch64 and x86-64
+-- prints
+[3, 2, 3, 8] [0, 1, 2, 3, 4]
+== functions, constants, and labels as operands
+use std::arch::asm;
+
+extern "C" fn helper(x: u64) -> u64 {
+    x + 7
+}
+
+fn call(x: u64) -> u64 {
+    let r: u64;
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        asm!("bl {f}", f = sym helper, inout("x0") x => r, clobber_abi("C"));
+    }
+    #[cfg(all(target_arch = "x86_64", not(windows)))]
+    unsafe {
+        asm!("call {f}", f = sym helper, in("rdi") x, out("rax") r, clobber_abi("C"));
+    }
+    #[cfg(all(target_arch = "x86_64", windows))]
+    unsafe {
+        asm!("sub rsp, 32", "call {f}", "add rsp, 32", f = sym helper, in("rcx") x,
+            out("rax") r, clobber_abi("C"));
+    }
+    r
+}
+
+fn plus_size<const N: usize, T>(x: u64) -> u64 {
+    let mut r = x;
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        asm!("add {r}, {r}, #{n}", r = inout(reg) r, n = const N * size_of::<T>());
+    }
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        asm!("add {r}, {n}", r = inout(reg) r, n = const N * size_of::<T>());
+    }
+    r
+}
+
+fn is_zero(x: u64) -> bool {
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        asm!("cbnz {x}, {l}", x = in(reg) x, l = label { return false; });
+    }
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        asm!("test {x}, {x}", "jnz {l}", x = in(reg) x, l = label { return false; });
+    }
+    true
+}
+
+fn main() {
+    println!("{} {}", call(35), call(0));
+    println!("{} {}", plus_size::<3, u32>(1), plus_size::<3, u64>(1));
+    println!("{} {}", is_zero(0), is_zero(5));
+}
+-- wasm lacks aarch64 and x86-64
+-- prints
+42 7
+13 25
+true false
+== vector registers
+use std::arch::asm;
+
+fn main() {
+    let (p, q) = (1.5f64, 2.25f64);
+    let from: [u8; 16] = std::array::from_fn(|i| i as u8 * 3);
+    let mut to = [0u8; 16];
+    let sum: f64;
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        asm!("ldr {t:q}, [{s}]", "str {t:q}, [{d}]", s = in(reg) &from, d = in(reg) &mut to,
+            t = out(vreg) _);
+        asm!("fadd {0:d}, {1:d}, d9", out(vreg) sum, in(vreg) p, in("d9") q);
+    }
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        asm!("movups {t}, [{s}]", "movups [{d}], {t}", s = in(reg) &from, d = in(reg) &mut to,
+            t = out(xmm_reg) _);
+        asm!("movaps {0}, {1}", "addsd {0}, xmm9", out(xmm_reg) sum, in(xmm_reg) p,
+            in("xmm9") q);
+    }
+    println!("{to:?} {sum}");
+}
+-- wasm lacks aarch64 and x86-64
+-- prints
+[0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39, 42, 45] 3.75
+== a function can write to what it gets by address
+use std::arch::naked_asm;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct Five {
+    n: [i64; 5],
+}
+
+/// Returns the third number and overwrites the argument, which the convention gives to the
+/// function: at an address, or on the stack.
+#[cfg(target_arch = "aarch64")]
+#[unsafe(naked)]
+unsafe extern "C" fn eat(f: Five) -> i64 {
+    naked_asm!(
+        "ldr x9, [x0, #16]",
+        "mov x10, #-1",
+        "stp x10, x10, [x0]",
+        "stp x10, x10, [x0, #16]",
+        "str x10, [x0, #32]",
+        "mov x0, x9",
+        "ret"
+    )
+}
+
+#[cfg(all(target_arch = "x86_64", windows))]
+#[unsafe(naked)]
+unsafe extern "C" fn eat(f: Five) -> i64 {
+    naked_asm!(
+        "mov rax, [rcx + 16]",
+        "mov qword ptr [rcx], -1",
+        "mov qword ptr [rcx + 16], -1",
+        "mov qword ptr [rcx + 32], -1",
+        "ret"
+    )
+}
+
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+#[unsafe(naked)]
+unsafe extern "C" fn eat(f: Five) -> i64 {
+    naked_asm!(
+        "mov rax, [rsp + 24]",
+        "mov qword ptr [rsp + 8], -1",
+        "mov qword ptr [rsp + 24], -1",
+        "mov qword ptr [rsp + 40], -1",
+        "ret"
+    )
+}
+
+static KEPT: Five = Five { n: [5, 6, 7, 8, 9] };
+const FIXED: Five = Five { n: [15, 16, 17, 18, 19] };
+
+#[repr(C, packed(2))]
+struct Tight {
+    x: u16,
+    f: Five,
+}
+
+fn main() {
+    let f = Five { n: [1, 2, 3, 4, 5] };
+    let (place, pointer) = (&f, &raw const f);
+    let all = [f; 3];
+    let nested = (1, (f, 2));
+    let tight = Tight { x: 1, f };
+    let call: unsafe extern "C" fn(Five) -> i64 = eat;
+    unsafe {
+        println!("{} {} {f:?}", eat(f), eat(f));
+        println!("{} {} {:?}", eat(KEPT), eat(KEPT), KEPT);
+        println!("{} {} {:?}", eat(FIXED), eat(FIXED), FIXED);
+        println!("{} {} {f:?}", eat(*place), eat(*place));
+        println!("{} {} {f:?}", eat(pointer.read()), eat(pointer.read()));
+        println!("{} {} {f:?}", call(f), call(f));
+        println!("{} {} {:?}", eat(all[1]), eat(all[1]), all[1]);
+        println!("{} {} {:?}", eat(nested.1.0), eat({ nested.1.0 }), nested.1);
+        println!("{} {:?} {}", eat(tight.f), { tight.f }, { tight.x });
+    }
+}
+-- wasm lacks aarch64 and x86-64
+-- prints
+3 3 Five { n: [1, 2, 3, 4, 5] }
+7 7 Five { n: [5, 6, 7, 8, 9] }
+17 17 Five { n: [15, 16, 17, 18, 19] }
+3 3 Five { n: [1, 2, 3, 4, 5] }
+3 3 Five { n: [1, 2, 3, 4, 5] }
+3 3 Five { n: [1, 2, 3, 4, 5] }
+3 3 Five { n: [1, 2, 3, 4, 5] }
+3 3 (Five { n: [1, 2, 3, 4, 5] }, 2)
+3 Five { n: [1, 2, 3, 4, 5] } 1
+== the two conventions of x86-64 on every system
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pair {
+    a: i64,
+    b: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Large {
+    n: [i64; 4],
+}
+
+#[cfg(target_arch = "x86_64")]
+macro_rules! in_convention {
+    ($module:ident, $abi:literal) => {
+        mod $module {
+            use super::{Large, Pair};
+            use std::hint::black_box;
+
+            pub type Many = extern $abi fn(i64, f64, i64, i64, f32, i64, i64, i64, u8) -> f64;
+
+            pub extern $abi fn many(
+                a: i64, b: f64, c: i64, d: i64, e: f32, f: i64, g: i64, h: i64, i: u8,
+            ) -> f64 {
+                black_box(());
+                a as f64 + 2.0 * b + 3.0 * c as f64 + 4.0 * d as f64 + 5.0 * f64::from(e)
+                    + 6.0 * f as f64 + 7.0 * g as f64 + 8.0 * h as f64 + 9.0 * f64::from(i)
+            }
+
+            pub extern $abi fn pair(k: i64, p: Pair, x: f64) -> Pair {
+                Pair { a: p.a * 10 + k, b: p.b + x }
+            }
+
+            pub extern $abi fn large(k: i64, l: Large, m: i64) -> Large {
+                Large { n: [l.n[3] + k, l.n[2], l.n[1], l.n[0] + m] }
+            }
+
+            pub trait Method {
+                extern $abi fn method(&self, a: f64, b: i64, c: f64) -> f64;
+            }
+
+            impl Method for f64 {
+                extern $abi fn method(&self, a: f64, b: i64, c: f64) -> f64 {
+                    self + 2.0 * a + 3.0 * b as f64 + 4.0 * c
+                }
+            }
+
+            pub fn run() {
+                let call: Many = black_box(many);
+                println!("{}", many(1, 2.0, 3, 4, 5.0, 6, 7, 8, 9));
+                println!("{}", call(9, 8.0, 7, 6, 5.0, 4, 3, 2, 1));
+                let l = Large { n: [1, 2, 3, 4] };
+                println!("{:?} {:?}", pair(1, Pair { a: 2, b: 0.5 }, 0.25), large(10, l, 20));
+                let object: &dyn Method = black_box(&0.5);
+                println!("{} {l:?}", object.method(1.5, 2, 2.5));
+            }
+        }
+    };
+}
+
+#[cfg(target_arch = "x86_64")]
+in_convention!(system_v, "sysv64");
+#[cfg(target_arch = "x86_64")]
+in_convention!(microsoft, "win64");
+#[cfg(target_arch = "x86_64")]
+in_convention!(firmware, "efiapi");
+
+/// The arguments arrive where the convention puts them.
+#[cfg(target_arch = "x86_64")]
+mod registers {
+    use std::arch::naked_asm;
+
+    #[unsafe(naked)]
+    pub extern "sysv64" fn second_in_system_v(_a: u64, _b: u64) -> u64 {
+        naked_asm!("mov rax, rsi", "ret")
+    }
+
+    #[unsafe(naked)]
+    pub extern "win64" fn second_in_microsoft(_a: u64, _b: u64) -> u64 {
+        naked_asm!("mov rax, rdx", "ret")
+    }
+}
+
+fn main() {
+    #[cfg(target_arch = "x86_64")]
+    {
+        system_v::run();
+        microsoft::run();
+        firmware::run();
+        use registers::{second_in_microsoft, second_in_system_v};
+        println!("{} {}", second_in_system_v(1, 42), second_in_microsoft(1, 42));
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    for _ in 0..3 {
+        println!("285\n165");
+        println!("Pair {{ a: 21, b: 0.75 }} Large {{ n: [14, 3, 2, 21] }}");
+        println!("19.5 Large {{ n: [1, 2, 3, 4] }}");
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    println!("42 42");
+}
+-- prints
+285
+165
+Pair { a: 21, b: 0.75 } Large { n: [14, 3, 2, 21] }
+19.5 Large { n: [1, 2, 3, 4] }
+285
+165
+Pair { a: 21, b: 0.75 } Large { n: [14, 3, 2, 21] }
+19.5 Large { n: [1, 2, 3, 4] }
+285
+165
+Pair { a: 21, b: 0.75 } Large { n: [14, 3, 2, 21] }
+19.5 Large { n: [1, 2, 3, 4] }
+42 42
+== operands of assembly are evaluated from left to right
+use std::arch::asm;
+#[repr(C)]
+struct Blob { small: [u64; 1], filler: [u64; 7], canary: u64 }
+fn main() {
+    let mut buf = [0u64; 16];
+    let mut blob = Blob { small: [0], filler: [0; 7], canary: 5 };
+    let mut s: &mut [u64] = &mut buf[..];
+    let i = 8usize;
+    unsafe {
+        asm!(
+            "mov {dst}, {val}",
+            "/* {set} */",
+            dst = out(reg) (*s)[i],
+            val = in(reg) 7u64,
+            set = in(reg) { s = &mut blob.small[..]; 0u64 },
+        );
+    }
+    println!("{} {} {}", blob.canary, blob.small[0], buf[8]);
+    let (mut x, y) = (3u64, 0u64);
+    unsafe { asm!("/* {a} {b} */", a = inout(reg) x, b = in(reg) { x = 100; y }) };
+    println!("{x}");
+}
+-- wasm lacks aarch64 and x86-64
+-- prints unlike rustc
+5 0 7
+3
+== vectors of 32 bytes and masks are operands
+#[cfg(target_arch = "x86_64")]
+mod wide {
+    use std::arch::asm;
+    use std::arch::x86_64::{__m128i, __m256i, __m512i};
+    use std::mem::transmute;
+
+    #[target_feature(enable = "avx2")]
+    pub fn sum(a: [u64; 4], b: [u64; 4]) -> ([u64; 4], [u64; 2]) {
+        let (sum, low): (__m256i, __m128i);
+        unsafe {
+            let (a, b): (__m256i, __m256i) = (transmute(a), transmute(b));
+            asm!(
+                "vpaddq {r}, {a}, {b}",
+                "vmovdqa {l}, {r:x}",
+                r = out(ymm_reg) sum,
+                l = lateout(xmm_reg) low,
+                a = in(ymm_reg) a,
+                b = in(ymm_reg) b,
+                options(pure, nomem, nostack),
+            );
+            (transmute(sum), transmute(low))
+        }
+    }
+
+    /// The elements of `table` at the indexes, which are in a vector.
+    #[target_feature(enable = "avx2")]
+    pub fn gather(table: &[u64; 4], index: [u64; 4]) -> [u64; 4] {
+        let r: __m256i;
+        unsafe {
+            let index: __m256i = transmute(index);
+            asm!(
+                "vpcmpeqd {m}, {m}, {m}",
+                "vpgatherqq {r}, [{p} + {i}*8], {m}",
+                r = out(ymm_reg) r,
+                p = in(reg) table,
+                i = in(ymm_reg) index,
+                m = out(ymm_reg) _,
+                options(pure, readonly, nostack),
+            );
+            transmute(r)
+        }
+    }
+
+    #[target_feature(enable = "avx512f")]
+    pub fn select(mask: u16, a: [u32; 16], b: [u32; 16]) -> ([u32; 16], u16) {
+        let (r, zeros): (__m512i, u16);
+        unsafe {
+            let (a, b): (__m512i, __m512i) = (transmute(a), transmute(b));
+            asm!(
+                "vpblendmd {r}{{{k}}}, {a}, {b}",
+                "knotw {z}, {k}",
+                r = lateout(zmm_reg) r,
+                a = in(zmm_reg) a,
+                b = in(zmm_reg) b,
+                k = in(kreg) mask,
+                z = lateout(kreg) zeros,
+                options(pure, nomem, nostack),
+            );
+            (transmute(r), zeros)
+        }
+    }
+}
+
+fn main() {
+    let mut found = ([11, 22, 33, 44], [11, 22], [10, 7, 9, 8]);
+    #[cfg(target_arch = "x86_64")]
+    {
+        let (sum, low) = unsafe { wide::sum([1, 2, 3, 4], [10, 20, 30, 40]) };
+        found = (sum, low, unsafe { wide::gather(&[7, 8, 9, 10], [3, 0, 2, 1]) });
+        if is_x86_feature_detected!("avx512f") {
+            let (r, zeros) = unsafe { wide::select(0x8001, [1; 16], [2; 16]) };
+            assert_eq!((r[0], r[1], r[15], zeros), (2, 1, 2, 0x7ffe));
+        }
+    }
+    println!("{found:?}");
+}
+-- prints
+([11, 22, 33, 44], [11, 22], [10, 7, 9, 8])
+== what naked functions cannot be
+#![allow(unused)]
+use std::arch::{asm, global_asm, naked_asm};
+#[unsafe(naked)]
+extern "C" fn more() {
+    let _x = 1;
+    naked_asm!("ret")
+}
+fn main() {}
+-- errors
+4:1 naked functions must contain a single `naked_asm!` invocation
+== a naked function without assembly
+#[unsafe(naked)]
+extern "C" fn none() {}
+fn main() {}
+-- errors
+2:1 naked functions must contain a single `naked_asm!` invocation
+== inline assembly in a naked function
+use std::arch::asm;
+#[unsafe(naked)]
+extern "C" fn inline() {
+    unsafe { asm!("ret", options(noreturn)) }
+}
+fn main() {}
+-- errors
+4:14 the `asm!` macro is not allowed in naked functions
+== the assembly of naked functions elsewhere
+use std::arch::naked_asm;
+extern "C" fn plain() {
+    unsafe { naked_asm!("ret") }
+}
+fn closure() {
+    let _ = || unsafe { naked_asm!("ret") };
+}
+fn main() {}
+-- errors
+3:14 the `naked_asm!` macro can only be used in functions marked with `#[unsafe(naked)]`
+6:25 the `naked_asm!` macro can only be used in functions marked with `#[unsafe(naked)]`
+== patterns as parameters of a naked function
+use std::arch::naked_asm;
+#[unsafe(naked)]
+extern "C" fn pattern((a, b): (u8, u8)) {
+    naked_asm!("ret")
+}
+fn main() {}
+-- errors
+3:23 patterns not allowed in naked function parameters
+== a naked function with the ABI of Rust
+use std::arch::naked_asm;
+#[unsafe(naked)]
+fn rust() {
+    naked_asm!("ret")
+}
+fn main() {}
+-- errors
+3:1 `#[naked]` is currently unstable on `extern "Rust"` functions
+== a panic in a block for a label after one that returns
+use std::arch::asm;
+struct Loud(&'static str);
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+#[inline(never)]
+fn see(value: &Loud) {
+    println!("see {}", value.0);
+}
+fn goes_to(n: u32) -> u32 {
+    let _outer = Loud("outer");
+    let first = || {
+        let value = Loud("first");
+        see(&value);
+        10
+    };
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        asm!("cmp {0:w}, #1", "b.eq {1}", "cmp {0:w}, #2", "b.eq {2}", in(reg) n,
+            label { let value = Loud("own"); see(&value); return first(); },
+            label { if n == 2 { panic!("second"); } });
+    }
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        asm!("cmp {0:e}, 1", "je {1}", "cmp {0:e}, 2", "je {2}", in(reg) n,
+            label { let value = Loud("own"); see(&value); return first(); },
+            label { if n == 2 { panic!("second"); } });
+    }
+    1
+}
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    for n in 0..3 {
+        println!("{n}: {:?}", std::panic::catch_unwind(|| goes_to(n)).ok());
+    }
+}
+-- prints
+drop outer
+0: Some(1)
+see own
+see first
+drop first
+drop own
+drop outer
+1: Some(10)
+drop outer
+2: None
+-- wasm lacks aarch64 and x86-64
+== a register for a naked function
+use std::arch::naked_asm;
+#[unsafe(naked)]
+extern "C" fn register(a: u8) {
+    naked_asm!("/* {} */ ret", in(reg) a)
+}
+fn main() {}
+-- errors
+4:32 the `in` operand cannot be used with `naked_asm!`
+== an option for assembly outside of functions
+std::arch::global_asm!("", options(nomem));
+fn main() {}
+-- errors
+1:36 the `nomem` option cannot be used with `global_asm!`
+== an output that is never written
+use std::arch::asm;
+fn never() -> ! {
+    let x;
+    unsafe {
+        asm!("/* {0} */", out(reg) x);
+    }
+    x
+}
+fn main() {}
+-- errors
+5:36 cannot use value of type `!` for inline assembly
+== the current crate without another name
+extern crate self;
+fn main() {}
+-- errors
+1:1 `extern crate self;` requires renaming
+== a list of bounds in parentheses
+trait T {}
+fn pointer() -> *mut dyn (T + Send) {
+    loop {}
+}
+fn main() {}
+-- errors
+2:26 incorrect parentheses around trait bounds
+== a lifetime in parentheses
+trait T {}
+fn reference(_: &(dyn T + ('static))) {}
+fn main() {}
+-- errors
+2:27 lifetime bounds may not be parenthesized
+== assembly without an end has no outputs
+use std::arch::asm;
+#[allow(unused)]
+unsafe fn f(mut x: u64) { asm!("{}", inout(reg) x, options(noreturn)); }
+fn main() {}
+-- errors
+3:38 asm outputs are not allowed with the `noreturn` option
+== registers and classes that there are not
+#![allow(unused)]
+use std::arch::asm;
+unsafe fn f(x: usize) { asm!("", in("sp") x); }
+unsafe fn g(x: usize) { asm!("", in("foo") x); }
+unsafe fn h(x: usize) { asm!("{}", in(foo) x); }
+unsafe fn i(x: usize) { asm!("{:q}", in(reg) x); }
+unsafe fn j(x: bool) { asm!("{}", in(reg) x); }
+unsafe fn k(x: &[u8]) { asm!("{}", in(reg) x); }
+unsafe fn l(x: (u8, u8)) { asm!("{}", in(reg) x); }
+unsafe fn m(x: u128) { asm!("{}", in(reg) x); }
+unsafe fn n(x: u64) { let y: u32; asm!("{}", inout(reg) x => y); }
+unsafe fn o(x: u64) { let y: f64; asm!("{}", inout(reg) x => y); }
+fn main() {}
+-- errors
+3:34 invalid register `sp`: the stack pointer cannot be used as an operand for inline asm
+4:34 invalid register `foo`: unknown register
+5:36 invalid register class `foo`: unknown register class
+6:31 invalid asm template modifier `q` for this register class
+7:43 cannot use value of type `bool` for inline assembly
+8:44 cannot use value of unsized pointer type `*const [u8]` for inline assembly
+9:47 cannot use value of type `(u8, u8)` for inline assembly
+10:43 type `u128` cannot be used with this register class
+11:* incompatible types for asm inout argument
+12:* incompatible types for asm inout argument
+== a function in assembly has to be well formed
+use std::arch::asm;
+fn dep<'a, T: 'a>() {}
+unsafe fn f<'a: 'a, T>() { unsafe { asm!("/* {} */", sym dep::<'a, T>) } }
+fn main() { unsafe { f::<u8>() } }
+-- errors
+3:* the parameter type `T` may not live long enough
+== keywords as names, and disabled arguments
+use std::arch::asm;
+
+fn double(x: u64) -> u64 {
+    let r: u64;
+    unsafe {
+        asm!(
+            #[cfg(false)] "this is no instruction",
+            #[cfg(target_arch = "x86_64")] "lea {fn}, [{type} + {type}]",
+            #[cfg(target_arch = "aarch64")] "add {fn}, {type}, {type}",
+            fn = lateout(reg) r,
+            type = in(reg) x,
+            #[cfg(false)] nothing = in(reg) x,
+            options(pure, nomem),
+            #[cfg(false)] options(nomem),
+            options(nostack),
+        );
+    }
+    r
+}
+
+/// The registers have no operands, or parts of one register have different ones at different times.
+fn low(x: u64) -> u8 {
+    let r: u8;
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        asm!("add cl, 1", "mov al, cl", in("rcx") x, lateout("cl") _, lateout("al") r, out("st(0)") _, out("st(7)") _,
+            out("mm3") _, out("xmm15") _);
+    }
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        asm!("add w1, w1, 1", "and w0, w1, 255", in("x1") x, lateout("w1") _, lateout("w0") r, out("v3") _, out("lr") _);
+    }
+    r
+}
+
+fn main() {
+    println!("{} {}", double(21), low(0x1234));
+}
+-- wasm lacks aarch64 and x86-64
+-- prints
+42 53
+== a name in the second string of a template
+use std::arch::asm;
+#[allow(unused)]
+unsafe fn f(x: usize) {
+    unsafe { asm!("/* {x} */", "nop // {y}", x = in(reg) x) }
+}
+fn main() {}
+-- errors
+4:41 there is no argument named `y`
+== an option for assembly that is given twice
+use std::arch::asm;
+#[allow(unused)]
+unsafe fn f() {
+    unsafe { asm!("nop", options(nomem, nostack), options(raw, nostack)) }
+}
+fn main() {}
+-- errors
+4:64 the `nostack` option was already provided
+== inputs beside the clobbers of an ABI
+use std::arch::asm;
+
+extern "C" fn half(x: f64) -> f64 {
+    x / 2.0
+}
+
+/// The clobbers are late outputs, so that the inputs can have these registers.
+#[inline(never)]
+fn call(x: f64, n: [u64; 8]) -> (f64, u64) {
+    let (r, sum): (f64, u64);
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        asm!(
+            "add x0, {0}, {1}", "add x0, x0, {2}", "add x0, x0, {3}", "add x0, x0, {4}",
+            "add x0, x0, {5}", "add x0, x0, {6}", "add x0, x0, {7}", "fmov d0, {x:d}",
+            "str x0, [sp, -16]!", "bl {half}", "ldr x0, [sp], 16",
+            in(reg) n[0], in(reg) n[1], in(reg) n[2], in(reg) n[3], in(reg) n[4], in(reg) n[5],
+            in(reg) n[6], in(reg) n[7], x = in(vreg) x, half = sym half, out("x0") sum,
+            out("d0") r, clobber_abi("C"),
+        );
+    }
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        asm!(
+            "mov rax, {0}", "add rax, {1}", "add rax, {2}", "add rax, {3}", "add rax, {4}",
+            "add rax, {5}", "add rax, {6}", "add rax, {7}", "movaps xmm0, {x}", "sub rsp, 48",
+            "mov [rsp + 32], rax", "call {half}", "mov rax, [rsp + 32]", "add rsp, 48",
+            in(reg) n[0], in(reg) n[1], in(reg) n[2], in(reg) n[3], in(reg) n[4], in(reg) n[5],
+            in(reg) n[6], in(reg) n[7], x = in(xmm_reg) x, half = sym half, out("rax") sum,
+            out("xmm0") r, clobber_abi("C"),
+        );
+    }
+    (r, sum)
+}
+
+fn main() {
+    println!("{:?}", call(5.0, [1, 2, 3, 4, 5, 6, 7, 8]));
+}
+-- wasm lacks aarch64 and x86-64
+-- prints
+(2.5, 36)
+== a register whose second byte has a name
+#[cfg(target_arch = "x86_64")]
+fn second_byte(x: u32, a: u32, c: u32, d: u32) -> u32 {
+    let r: u32;
+    unsafe {
+        std::arch::asm!(
+            // No register of an instruction with such a byte is one of r8 to r15.
+            "movzx edi, {x:h}", "add edi, eax", "add edi, ecx",
+            out("edi") r, x = in(reg_abcd) x, in("eax") a, in("ecx") c, options(pure, nomem, nostack),
+        );
+    }
+    r + d
+}
+#[cfg(not(target_arch = "x86_64"))]
+fn second_byte(x: u32, a: u32, c: u32, d: u32) -> u32 {
+    (x >> 8 & 255) + a + c + d
+}
+fn main() {
+    println!("{:#x}", second_byte(0x123456, 0x100, 0x2000, 0x30000));
+}
+-- prints
+0x32134

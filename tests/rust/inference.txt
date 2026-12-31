@@ -1,0 +1,431 @@
+== an else block of let whose type is still open
+#[inline(never)] fn outline<F: FnOnce() -> R, R>(f: F) -> R { f() }
+fn pick(x: Option<u8>) -> u8 { let Some(v) = x else { outline(|| panic!("nothing")) }; v }
+fn leave(x: Option<u8>) -> u8 { let Some(v) = x else { return 9 }; loop { let Some(_) = None::<u8> else { break v }; } }
+fn main() { println!("{} {} {}", pick(Some(3)), leave(Some(4)), leave(None)); }
+-- prints
+3 4 9
+== an else block of let that goes on
+fn main() { let Some(v) = Some(1) else { println!("none") }; }
+-- error
+1:40 `else` clause of `let...else` does not diverge
+== const parameters with defaults in expression paths
+#[derive(Debug)] struct G<T, const B: bool = false, const N: usize = 2> { v: Vec<T> }
+impl<T, const B: bool, const N: usize> G<T, B, N> { fn new(v: Vec<T>) -> Self { G { v } } fn n(&self) -> (bool, usize) { (B, N) } }
+fn a() -> G<u8, true, 3> { G::new(vec![1]) } fn b() -> G<u8> { G::new(vec![2]) }
+fn main() { println!("{:?} {:?} {}", a().n(), b().n(), a().v[0] + b().v[0]); }
+-- prints
+(true, 3) (false, 2) 3
+== try blocks whose type follows from their operands
+#![feature(try_blocks)]
+use std::num::ParseIntError;
+fn sum(a: &str, b: &str) -> Option<i32> { let r = try { a.parse::<i32>()? + b.parse::<i32>()? }; match r { Ok(v) => Some(v), Err(e) => { println!("{e}"); None } } }
+fn first(v: &[Option<u8>]) -> bool { let r = try { let x = v.first()?; (*x)?; }; r.is_some() }
+fn inner(s: &str) -> Result<i32, String> { let r: Result<i32, ParseIntError> = try { s.parse::<i32>()? }; r.map_err(|e| e.to_string()) }
+fn main() { println!("{:?} {:?} {} {} {:?}", sum("1", "2"), sum("1", "x"), first(&[Some(1)]), first(&[]), inner("y")); }
+-- prints
+invalid digit found in string
+Some(3) None true false Err("invalid digit found in string")
+== a closure whose parameter the bounds of a struct tell
+struct Diag { m: String } impl Diag { fn message(&mut self, m: &str) -> &mut Self { self.m.push_str(m); self } }
+struct Decorator<F: FnOnce(&mut Diag)>(F);
+trait Decorate { fn run(self) -> String; }
+impl<F: FnOnce(&mut Diag)> Decorate for Decorator<F> { fn run(self) -> String { let mut d = Diag { m: String::new() }; (self.0)(&mut d); d.m } }
+fn emit(n: u8, d: impl Decorate) -> String { format!("{n}: {}", d.run()) }
+fn main() { let s = String::from("x"); println!("{}", emit(1, Decorator(|d| { d.message("a").message(&s); }))); }
+-- prints
+1: ax
+== a method whose result type does not exist for the receiver
+use std::ops::Deref;
+struct List<T> { v: Vec<T> } impl<T> Deref for List<T> { type Target = [T]; fn deref(&self) -> &[T] { &self.v } }
+impl<'a, T: Copy> IntoIterator for &'a List<T> { type Item = T; type IntoIter = std::iter::Copied<std::slice::Iter<'a, T>>; fn into_iter(self) -> Self::IntoIter { self.v.iter().copied() } }
+impl<T> List<T> { fn iter(&self) -> <&'_ List<T> as IntoIterator>::IntoIter where T: Copy { self.into_iter() } }
+fn show<T: std::fmt::Debug>(l: &List<T>) -> String { l.iter().map(|x| format!("{x:?}")).collect() }
+fn main() { let l = List { v: vec![1, 2] }; let s: i32 = l.iter().sum(); println!("{s} {}", show(&List { v: vec![String::from("a")] })); }
+-- prints
+3 "a"
+== the number of variants in the type of a field
+#![feature(variant_count)]
+struct Items { items: [Option<u8>; std::mem::variant_count::<Item>()] }
+#[derive(Clone, Copy)] enum Item { A, B, C }
+impl Items { fn new() -> Self { Items { items: [None; std::mem::variant_count::<Item>()] } } }
+fn main() { let mut i = Items::new(); i.items[Item::C as usize] = Some(1); println!("{} {:?} {}", i.items.len(), i.items, Item::A as u8 + Item::B as u8); }
+-- prints
+3 [None, None, Some(1)] 1
+== the declared result of a closure tells the type of its parameters
+fn width(s: &str) -> usize { s.chars().rfold((0, true), |(sum, _), c| -> (usize, bool) { (sum.wrapping_add_signed(isize::from(c as u8 as i8)), false) }).0 }
+fn main() { println!("{}", width("ab")); }
+-- prints
+195
+== the value of a question mark expression has the expected type
+fn sum(texts: &[&str]) -> Result<i64, std::num::ParseIntError> {
+    let mut total: i64 = 0;
+    for t in texts {
+        let value: i64 = -t.parse()?;
+        total += value;
+    }
+    Ok(total)
+}
+fn first(list: &mut Vec<u8>) -> Option<&u8> {
+    let first: &u8 = list.first_mut()?;
+    Some(first)
+}
+fn slice(a: Option<&[u8; 3]>) -> Option<usize> {
+    let all: &[u8] = a?;
+    Some(all.len())
+}
+fn never(a: Option<std::convert::Infallible>) -> Option<u8> {
+    let _x: u8 = match a? {};
+}
+fn main() {
+    println!("{:?} {:?}", sum(&["1", "20"]), sum(&["x"]).is_err());
+    println!("{:?} {:?} {:?}", first(&mut vec![7, 8]), slice(Some(&[1, 2, 3])), never(None));
+}
+-- prints
+Ok(-21) true
+Some(7) Some(3) None
+== bounds in scope come before those of an associated type
+trait Core {
+    type Item;
+    type Results: AsRef<[Self::Item]> + Default;
+    fn fill(&self) -> Self::Results;
+}
+fn count<R: Core<Item = u32>>(r: &R) -> usize
+where
+    <R as Core>::Results: AsRef<[u32]>,
+{
+    r.fill().as_ref().len()
+}
+fn total<R: Core<Item = u32>>(r: &R) -> u32
+where
+    <R as Core>::Results: AsRef<[u32]>,
+{
+    let results = r.fill();
+    let pair = |all: &[u32], index| {
+        let two = &all[index..=index + 1];
+        two[0] * 10 + two[1]
+    };
+    let len = results.as_ref().len();
+    pair(results.as_ref(), len - 2)
+}
+struct Three;
+impl Core for Three {
+    type Item = u32;
+    type Results = Vec<u32>;
+    fn fill(&self) -> Vec<u32> {
+        vec![1, 2, 3]
+    }
+}
+fn main() {
+    println!("{} {}", count(&Three), total(&Three));
+}
+-- prints
+3 23
+== an impl names the type of a method that returns an opaque type
+trait Shape: Sized { fn show(&self) -> String; }
+struct Square(String);
+impl Square { fn colored(mut self, c: &str) -> Self { self.0 += c; self } }
+impl Shape for Square { fn show(&self) -> String { self.0.clone() } }
+trait Draw { fn draw(self, n: u8) -> impl Shape; }
+struct A;
+impl Draw for A {
+    #[allow(refining_impl_trait)]
+    fn draw(self, n: u8) -> Square { Square(format!("a{n}")) }
+}
+struct B;
+impl Draw for B { fn draw(self, n: u8) -> impl Shape { A.draw(n).colored("b") } }
+fn any<T: Draw>(t: T) -> String { t.draw(2).show() }
+fn main() { println!("{} {} {} {}", A.draw(1).colored("red").show(), B.draw(3).show(), any(A), any(B)); }
+-- prints
+a1red a3b a2 a2b
+== the types of statics and of arguments of constructors are normalized
+const N: usize = { 2 * 3 };
+#[derive(Clone, Debug, PartialEq)]
+struct Small<const M: usize>([u8; M]);
+type Name = Small<N>;
+impl<const M: usize> Small<M> { const fn array(b: u8) -> Small<M> { Small([b; M]) } }
+struct Info { name: Name }
+fn info() -> Info { static UTC: Name = Name::array(1); Info { name: UTC.clone() } }
+trait Command { type Response; fn run(&self) -> Result<Self::Response, String>; }
+struct G;
+impl Command for G {
+    type Response = Vec<u8>;
+    fn run(&self) -> Result<Vec<u8>, String> {
+        if let Some(early) = None::<Result<Self::Response, String>> { return early; }
+        Ok(vec![1])
+    }
+}
+fn main() { println!("{:?} {:?}", info().name, G.run()); }
+-- prints
+Small([1, 1, 1, 1, 1, 1]) Ok([1])
+== what a dereference requires counts only if it is used
+use std::cell::Cell;
+use std::marker::PhantomData;
+use std::ops::Deref;
+trait Format { type Slice: ?Sized; }
+struct Buffer<F> { len: Cell<usize>, format: PhantomData<F> }
+impl<F: Format> Deref for Buffer<F> { type Target = F::Slice; fn deref(&self) -> &F::Slice { panic!() } }
+impl<F> Buffer<F> {
+    fn new(len: usize) -> Buffer<F> {
+        let buffer = Buffer { len: Cell::new(0), format: PhantomData };
+        buffer.len.set(len);
+        buffer
+    }
+}
+fn main() { let b: Buffer<u8> = Buffer::new(4); println!("{}", b.len.get()); }
+-- prints
+4
+== opaque types in the bounds of parameters
+struct Total(usize);
+impl Total {
+    fn add<I: Iterator<Item = impl AsRef<[u8]>>>(&mut self, items: I) -> usize {
+        self.0 += items.map(|b| b.as_ref().len()).sum::<usize>();
+        self.0
+    }
+}
+fn main() { let mut t = Total(1); println!("{} {}", t.add(std::iter::once(b"abc")), t.add([vec![1u8], vec![]].iter())); }
+-- prints
+4 5
+== unstable methods of the library are not in the way of others
+use std::panic::{catch_unwind, UnwindSafe};
+trait Text { fn as_str(&self) -> Option<&str>; }
+impl Text for str { fn as_str(&self) -> Option<&str> { Some(self) } }
+trait Pairs: Iterator + Sized { fn intersperse(self, with: Self::Item) -> Vec<Self::Item> { let mut all = vec![with]; all.extend(self); all } }
+impl<I: Iterator> Pairs for I {}
+fn once<R>(f: Box<dyn UnwindSafe + FnOnce(u8) -> R>) -> Option<R> { catch_unwind(|| f(1)).ok() }
+fn main() {
+    let s: &str = "x";
+    println!("{:?} {:?} {:?}", s.as_str(), [1, 2].into_iter().intersperse(9), once(Box::new(|x| x + 1)));
+}
+-- prints
+Some("x") [9, 1, 2] Some(2)
+== an unstable method needs its feature
+fn main() { let x = [1, 2].into_iter().intersperse(9).count(); }
+-- error
+1:40 use of unstable library feature `iter_intersperse`
+== a mutable place behind a raw pointer needs no mutable access to its owner
+use std::ops::Deref;
+struct Raw { ptr: *mut (u8, u8) }
+struct Owned(Raw);
+impl Deref for Owned { type Target = Raw; fn deref(&self) -> &Raw { &self.0 } }
+fn main() {
+    let mut pair = (1, 2);
+    let owned = Owned(Raw { ptr: &mut pair });
+    unsafe {
+        (*owned.ptr).0 = 5;
+        let second = &raw mut (*owned.ptr).1;
+        *second += 1;
+        println!("{:?}", *owned.ptr);
+    }
+}
+-- prints
+(5, 3)
+== a method of a raw pointer to an unknown type, edition 2015
+fn main() {
+    let p = std::ptr::null_mut();
+    println!("{}", p.is_null());
+    let _: *mut u8 = p;
+}
+-- prints
+true
+== parenthesized arguments of a type that is no function trait
+struct A;
+fn f(_: A(u8)) {}
+fn main() {}
+-- error
+2:9 parenthesized type parameters may only be used with a `Fn` trait
+== function bounds of opaque types with associated types
+trait Command {
+    type Response;
+}
+struct C;
+impl Command for C {
+    type Response = u8;
+}
+struct Session(u32);
+impl Session {
+    fn one<T: Command>() -> impl FnOnce(T::Response) -> u32 {
+        |_| 1
+    }
+    fn respond<T: Command>(n: u32) -> impl FnOnce(&mut Self, Option<T::Response>, &mut u32) -> Option<T::Response> {
+        move |this, r, c| {
+            this.0 += n;
+            *c += 1;
+            r
+        }
+    }
+    fn request<T: Command>(
+        &mut self,
+        f: impl FnOnce(&mut Self, Option<T::Response>, &mut u32) -> Option<T::Response>,
+        r: T::Response,
+    ) -> Option<T::Response> {
+        f(self, Some(r), &mut 0)
+    }
+}
+fn call(f: impl FnOnce(u8) -> u32) -> u32 {
+    f(1)
+}
+fn main() {
+    let mut s = Session(1);
+    println!("{} {:?} {}", call(Session::one::<C>()), s.request::<C>(Session::respond::<C>(5), 9), s.0);
+}
+-- prints
+1 Some(9) 6
+== awaiting a value whose type is found later
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Waker};
+
+async fn sleep(n: u32) {
+    println!("sleep {n}");
+}
+async fn number() -> u32 {
+    7
+}
+async fn retry() -> u32 {
+    let mut delay = None;
+    let mut last = None;
+    for i in 1u32.. {
+        if let Some((n, sleep)) = delay.take() {
+            println!("delay {n:?}");
+            sleep.await;
+        }
+        if let Some(f) = last.take() {
+            let x = f.await;
+            println!("{}", x + 1);
+        }
+        if i == 3 {
+            return i;
+        }
+        delay = Some((i, sleep(i * 10)));
+        last = Some(number());
+    }
+    0
+}
+fn main() {
+    println!("{:?}", pin!(retry()).as_mut().poll(&mut Context::from_waker(Waker::noop())));
+}
+-- prints
+delay 1
+sleep 10
+8
+delay 2
+sleep 20
+8
+Ready(3)
+== a type that is known later is unsized when it is known
+use std::{fmt::Debug, rc::Rc};
+fn byte(x: u8) -> u8 { x }
+fn same<T: ?Sized>(x: &T) -> &T { x }
+fn main() {
+    let x = Default::default(); let y: &dyn Debug = &x; println!("{y:?}"); byte(x);
+    let x = Default::default(); let y: Box<dyn Debug> = Box::new(x); println!("{y:?}"); byte(x);
+    let x = Default::default(); let y: Rc<dyn Debug> = Rc::new(x); println!("{y:?}"); byte(x);
+    let x = Default::default(); let y: &dyn Debug = same(&x); println!("{y:?}"); byte(x);
+    let mut v = Vec::new(); { let y: &dyn Debug = &v; println!("{y:?}"); } v.push(1u8); println!("{v:?}");
+    let mut list: Vec<Box<dyn Debug>> = Vec::new(); let z = Default::default(); list.push(Box::new(z)); println!("{list:?} {}", byte(z));
+}
+-- prints
+0
+0
+0
+0
+[]
+[1]
+[0] 0
+== a method is looked for before the dereferences decide open types
+use std::ops::Deref;
+trait Own { fn name(&self) -> &str { "own" } }
+trait Other { fn name(&self) -> &str { "other" } }
+struct W<T>(T);
+impl Own for W<u32> {}
+impl Other for u8 {}
+struct Hidden; impl Hidden { fn name(&self) -> &str { "hidden" } }
+impl Deref for W<()> { type Target = Hidden; fn deref(&self) -> &Hidden { &Hidden } }
+fn main() {
+    let mut w: Option<W<_>> = None;
+    for i in 0..2 { if i == 1 { println!("{}", w.as_ref().unwrap().name()); } else { w = Some(W(0)); } }
+    println!("{} {}", W(()).name(), 1u8.name());
+}
+-- prints
+own
+hidden other
+== the bounds of a callee tell the parameters of a closure where the expected type is open
+use std::iter::{Filter, Map, Peekable, Successors, successors};
+
+struct W<T, F>(T, F);
+struct S<T>(T);
+struct K<const N: usize, F>([u8; N], F);
+struct Held<F> { w: W<u8, F> }
+
+impl<T> S<T> {
+    fn with<F: Fn(&T) -> bool>(self, f: F) -> W<T, F> { W(self.0, f) }
+}
+fn w<T, F: Fn(&T) -> bool>(t: T, f: F) -> W<T, F> { W(t, f) }
+fn k<const N: usize, F: Fn([u8; N]) -> usize>(a: [u8; N], f: F) -> K<N, F> { K(a, f) }
+fn pair<A, F: Fn(A) -> A>(a: A, f: F) -> Option<(A, F)> { Some((a, f)) }
+fn take<T, F: Fn(&T) -> bool>(w: W<T, F>) -> bool { (w.1)(&w.0) }
+fn any<F>(w: W<u8, F>) -> u8 { w.0 }
+fn made(n: u8) -> W<u8, impl Fn(&u8) -> bool> { w(n, |x| x.is_power_of_two()) }
+
+fn main() {
+    // The bound of the callee tells what `x` is. The expected type says nothing about it.
+    let text = [String::from("a"), String::from("bcd")];
+    let lens: Map<_, _> = text.iter().map(|x| x.len());
+    println!("{:?}", lens.collect::<Vec<_>>());
+    let mut long: Peekable<Filter<_, _>> = text.iter().filter(|x| x.len() > 1).peekable();
+    println!("{:?}", long.peek());
+    let twice: Successors<_, _> = successors(Some(1u8), |x| x.checked_mul(6));
+    println!("{:?}", twice.collect::<Vec<_>>());
+
+    let a: W<_, _> = w(1u8, |x| x.count_ones() == 1);
+    let b: W<u8, _> = w(3, |x| x.count_ones() == 1);
+    let c: Box<W<_, _>> = Box::new(w(String::new(), |x| x.is_empty()));
+    let d: Option<W<_, _>> = Some(S(vec![1u8]).with(|x| x.len() == 2));
+    let e: (W<_, _>, [W<_, _>; 1]) = (w('a', |x| x.is_ascii()), [w(5i8, |x| x.is_negative())]);
+    println!("{} {} {} {}", take(a), take(b), take(*c), take(d.unwrap()));
+    println!("{} {}", take(e.0), e.1.into_iter().all(take));
+    println!("{} {}", any(w(7, |x| x.count_ones() == 1)), take(made(4)));
+    let held = Held { w: if text.len() == 2 { w(8, |x| x.is_power_of_two()) } else { panic!() } };
+    println!("{}", take(held.w));
+
+    let n: K<_, _> = k([1, 2, 3], |x| x.len());
+    println!("{}", (n.1)(n.0));
+    let p: Option<(_, _)> = pair(1u8, |x| x.rotate_left(1));
+    let q: Option<(u8, fn(u8) -> u8)> = pair(1, |x| x.rotate_left(2));
+    println!("{:?} {:?}", p.map(|(a, f)| f(a)), q.map(|(a, f)| f(a)));
+}
+-- prints
+[1, 3]
+Some("bcd")
+[1, 6, 36, 216]
+true false true false
+true false
+7 true
+true
+3
+Some(2) Some(4)
+== a bound for the result of a call does not tell the parameters of a closure in it
+struct W<T, F>(T, F);
+fn bare<T, F>(t: T, f: F) -> W<T, F> { W(t, f) }
+fn some<T, F: Fn(&T) -> bool>(t: T, f: Option<F>) -> W<T, F> { W(t, f.unwrap()) }
+fn take<F: Fn(&u8) -> bool>(w: W<u8, F>) {}
+
+// A bound for the result of a call is none of the callee, and tells the callee nothing.
+fn a() -> W<u8, impl Fn(&u8) -> bool> { bare(1u8, |x| x.count_ones() == 1) }
+fn b() -> W<u8, impl Fn(&u8) -> bool> { W(1u8, |x| x.count_ones() == 1) }
+fn c() { take(bare(1u8, |x| x.count_ones() == 1)); }
+fn d() { take(W(1u8, |x| x.count_ones() == 1)); }
+fn e() { some(1u8, Some(|x| x.count_ones() == 1)); }
+
+fn main() {
+    let f: W<_, fn(&u8) -> bool> = bare(1u8, |x| x.count_ones() == 1);
+    take(bare(1u8, |x: &u8| x.count_ones() == 1));
+    take(bare(1u8, f.1));
+}
+-- errors
+7:57 type annotations needed: the type must be known at this point
+8:54 type annotations needed: the type must be known at this point
+9:31 type annotations needed: the type must be known at this point
+10:28 type annotations needed: the type must be known at this point
+11:31 type annotations needed: the type must be known at this point

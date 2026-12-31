@@ -95,7 +95,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 self.store_dst(v);
             }
 
-            Inst::Copy { value, .. } => {
+            Inst::Copy { value, .. } | Inst::NonZero(value) => {
                 let dst_ty = self.val_type(v);
                 if self.is_self_move(v, *value, dst_ty) {
                     return Ok(());
@@ -370,9 +370,10 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 self.emit_intrinsic(v, kind, &args)?;
             }
 
-            // Empty compiler memory barrier `asm volatile("" ::: "memory")` is a no-op.
+            // An empty template is a barrier for the compiler, which computes the inputs.
             Inst::InlineAsm { asm, .. } => {
-                if !asm.template.iter().all(|b| b.is_ascii_whitespace()) || !asm.operands.is_empty()
+                if !asm.template.iter().all(|b| b.is_ascii_whitespace())
+                    || asm.operands.iter().any(|operand| operand.is_output)
                 {
                     return Err(self.unsupported("non-empty inline assembly"));
                 }
@@ -387,7 +388,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 return Err(self.unsupported("structured exception handling"));
             }
             // 128-bit WebAssembly SIMD
-            Inst::VecConst { imm, kind, bytes } => self.emit_vec_const(v, *imm, *kind, *bytes)?,
+            Inst::VecConst { bits, bytes } => self.emit_vec_const(v, *bits, *bytes)?,
             Inst::VecSplat { value, kind, bytes } => {
                 self.emit_vec_splat(v, *value, *kind, *bytes)?
             }

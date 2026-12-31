@@ -105,6 +105,10 @@ by the platform toolchain, `printf("%Lf", x)` and `strtold` included:
 - System V AMD64 passes a `long double`, and an aggregate whose only member is
   one, in memory as its x87 image, 16-byte aligned, fixed or variadic. It
   returns one in `st(0)`.
+- A function with `ms_abi` on an x86-64 target whose `long double` is the x87
+  format takes one by reference, fixed or variadic, and returns it through the
+  hidden pointer, as with gcc. clang agrees for MinGW, and returns it in
+  `st(0)` elsewhere.
 - AAPCS64 passes and returns binary128 in a whole vector register, fixed or
   variadic. An aggregate of up to four is a homogeneous floating-point
   aggregate.
@@ -227,6 +231,9 @@ atomic ([`_Atomic` objects](#_atomic-objects)). Under `--msvc` it and
   (`-std=c89` through `-std=c17`, `-std=iso9899:*`) and under `-trigraphs` or
   `-ftrigraphs`; `-fno-trigraphs` turns them off. The default dialect, the
   GNU dialects, and C23, which removed them, keep `??` sequences as written.
+- A source is read as UTF-8 (5.2.1). A byte that is not part of a UTF-8
+  character is passed over in a comment, and is kept as it is in a string
+  literal or a character constant, as with gcc and clang.
 - Translation limits (5.2.4.1): blocks, parenthesized expressions,
   declarators and initializer lists nest 512 deep together, where the
   standard asks for 127 and 63. An expression's tree is at most 65,536
@@ -384,6 +391,16 @@ b; }`, and an `_Atomic` struct of such members, homogeneous, in `s0` and `s1`;
 clang takes no `_Atomic` type as a base and passes them in general-purpose
 registers. badc follows clang on macOS arm64 and gcc on Linux.
 
+**AArch64: a named homogeneous aggregate on the stack.** AAPCS64 places one at
+a multiple of its natural alignment, 8 or 16 (6.8.2, stage C.4), for which an
+`_Alignas` of a member counts, and so do gcc, clang, and badc on Linux. The
+platforms with a convention of their own have other rules. On macOS arm64 it is
+at a multiple of its element's alignment, 4 for `struct { _Alignas(16) float
+f[4]; }`, as clang places it. On Windows arm64 it is at a multiple of 8, one of
+16-byte vectors too, as MSVC places it. clang for Windows aligns those vectors
+to 16, so the two disagree on `struct { float32x4_t v[2]; }` past an odd number
+of 8-byte slots.
+
 ## Command-line compatibility
 
 badc accepts these gcc options with a narrower meaning than gcc's:
@@ -400,13 +417,14 @@ badc accepts these gcc options with a narrower meaning than gcc's:
 | `-finline-stringops[=fn,...]`, `-fno-inline-stringops[=fn,...]` | gcc's: a call to `memcmp`, `memcpy`, `memmove` or `memset` that the option names (all four when bare) is expanded into a loop whatever its length -- the `__builtin_` form, the library call taken as the builtin, and the fill or copy the loop-idiom pass would make -- for code that cannot call the library, as Linux's vDSO asks of `memset`. `memmove` copies downward where the destination overlaps the source from above; `memcmp` yields the difference of the first pair of bytes, as `unsigned char`, that differ. The `-fno-` form takes the named functions out again. |
 | `-fcrash-report`, `-fno-crash-report` | A hosted executable badc links installs, before `main`, a handler that reports a fatal signal the program takes (`SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE`, `SIGABRT`, `SIGTRAP`) on Linux and macOS, on a stack of its own, or an exception no handler takes on Windows: the signal or exception and the address it names, the registers, and the frames, which the system unwinder steps through by the image's unwind tables (libgcc_s's `_Unwind_Backtrace`, opened at the report as glibc's `backtrace` opens it, on Linux; libunwind on macOS; `RtlVirtualUnwind` on Windows) and the frame records chain where no unwinder steps past the fault, each with its offset in its module and the function holding it, as the dynamic loader, the image's symbol table (Linux), or the PDB of a `-g` build (Windows, through DbgHelp) names it. The program then ends as it would have without the handler. On by default while a `-fsanitize` check is enabled; `-fno-crash-report` turns it off. The driver links the handler with `-u __badc_crash_report`; `-c`, `--freestanding`, `--jit` and `--interp` take none. |
 | `-fomit-frame-pointer`, `-fno-omit-frame-pointer` | On x86-64, System V ELF and Win64 alike, a function keeps no frame pointer under `-fomit-frame-pointer`, and under `-O` unless `-fno-omit-frame-pointer` is given, where its body keeps rsp where the prologue left it: rbp is a callee-saved register the allocator gives out, the frame is addressed from rsp, a register an instruction's lowering borrows is kept in the red zone, or in frame slots where there is none (Win64, and System V under `-mno-red-zone`), the call-frame information and the Win64 unwind codes follow rsp, and `DW_AT_frame_base` is rsp plus the frame's size, which the PDB's locals follow; a call's stack arguments go to an outgoing-argument area at the bottom of the frame. On Win64 the callee-saved pushes come first, then one allocation, its pages probed ahead of it past one unprobed stack step, then the xmm saves, so that every exit has the epilogue form the unwinder recognizes: `add rsp`, the pops, `ret` or `jmp`. A Win64 function that keeps its frame pointer has the outgoing area as well, where no allocation moves rsp between its calls. A function keeps one that calls `alloca` or holds a variable-length array or an object aligned above 16, is variadic, calls `va_arg` or `va_copy`, reads its frame or return address, holds an asm statement, calls a `returns_twice` function, is `naked`, holds `__try`, is under a foreign calling convention (`ms_abi`, `sysv_abi`) or holds locals or stack arguments past one unprobed stack step; so does every function under `-pg` with the call after the prologue. A function that makes no call and holds only the callee-saved registers allocates no frame. AArch64 keeps the frame pointer in every function. |
+| `-mstrict-align`, `-mno-strict-align` | With `-mstrict-align` each access is as wide as its place is aligned for: that of a member or an element by its place in the object, which a packed structure lowers, and that of a pointer's target by the pointer's type, whose name can lower it (`typedef int u __attribute__((aligned(1)))`), as with clang. An output of `asm goto` at such a place is refused. The interpreter [reports](./interpreter.md#alignment-check) an access at an address that is less aligned. |
 | `-mno-red-zone`, `-mred-zone` | On x86-64 System V, `-mno-red-zone` keeps code from storing below rsp, for code that runs where an interrupt or exception pushes onto the current stack: a frame with no pointer keeps the registers its lowerings borrow, and the x87 conversions their eight bytes, in slots of its own, and a framed function's x87 conversion reserves its slot with `lea`. Win64 grants no red zone, and the other targets store nothing below the stack pointer, with or without the option. |
 | `-mguard=cf`, `-mguard=cf-nochecks`, `-mguard=none`, `--guard-cf`, `--no-guard-cf` | A PE link writes Control Flow Guard's table of the image's valid indirect-call targets and claims the guard, so the image loads in a process that requires it; under `-mguard=cf` the image also checks its own indirect calls through the guard's check, as MSVC's `/guard:cf` does, and every function starts on 16 bytes ([native compilation](./native-compilation.md)). `-mguard=cf` applies to the Windows targets and to an image badc links, not to `--jit` or `--interp`, and not with `-mindirect-branch=`. |
 | `-fms-extensions` | Accepted. In C it admits a member of a tagged or typedef'd structure or union type declared without a name, which badc admits without it. |
 | `-fno-strict-aliasing` | Accepted and changes nothing: badc makes no type-based aliasing assumption (C17 6.5p7) with or without it. |
 | `-fno-fast-math` | badc has no `-ffast-math`; the option sets a `-ffp-contract=fast` given before it back to `on`, the default. |
 | `-mno-outline-atomics` | Accepted on AArch64, where badc emits every atomic operation inline; refused on x86-64, which has no such option. |
-| `-fno-common`, `-fno-stack-check`, `-fno-allow-store-data-races`, `-fno-delete-null-pointer-checks`, `-fno-function-sections`, `-fno-data-sections`, `-fno-gcse`, `-fno-tree-loop-im`, `-fno-code-hoisting`, `-fno-ipa-cp-clone`, `-fno-partial-inlining`, `-fno-schedule-insns`, `-fno-schedule-insns2`, `-fsched-pressure`, `-fno-inline-functions-called-once`, `-fno-var-tracking`, `-femit-struct-debug-baseonly`, `-femit-struct-debug-detailed=`, and `-falign-jumps=`, `-falign-loops=`, `-falign-labels=` of 0 or 1 | Accepted and change nothing: badc emits no common symbol, no `-fstack-check` probe and no padding before a branch target, invents no store, keeps every null check, writes one text and one data section per object and one DWARF form per construct, and runs no global CSE, loop-invariant motion, code hoisting, cloning, partial inlining or instruction scheduling. |
+| `-fno-common`, `-fno-stack-check`, `-fno-allow-store-data-races`, `-fno-delete-null-pointer-checks`, `-fno-function-sections`, `-fno-data-sections`, `-fno-gcse`, `-fno-tree-loop-im`, `-fno-code-hoisting`, `-fno-ipa-cp-clone`, `-fno-partial-inlining`, `-fno-schedule-insns`, `-fno-schedule-insns2`, `-fsched-pressure`, `-fno-inline-functions-called-once`, `-fno-var-tracking`, `-femit-struct-debug-baseonly`, `-femit-struct-debug-detailed=`, and `-falign-jumps=`, `-falign-loops=`, `-falign-labels=` of 0 or 1 | Accepted and change nothing: badc emits no common symbol, no `-fstack-check` probe and no padding before a branch target, invents no store, keeps every null check, writes one text and one data section per object and one DWARF form per construct, and runs no code hoisting, cloning, partial inlining, or instruction scheduling. No option turns off its common-subexpression elimination and its loop-invariant motion. |
 | `-fno-reorder-blocks`, `-mskip-rax-setup`, and `-falign-jumps`, `-falign-loops`, `-falign-labels` above 1 | Accepted and not applied, reported as `ignored-optimization-argument` (B7013): badc's block layout reorders blocks, it sets `al` before a variadic call, and it pads no branch target. |
 | `-fzero-call-used-regs=used-gpr`, `-fzero-call-used-regs=skip` | Clear used volatile integer registers on Linux x86-64 and AArch64, or disable clearing (default). |
 | `-fsanitize=shadow-call-stack` | Protect saved return addresses on Linux AArch64 with [a runtime-provided stack in x18](native-compilation.md#register-clearing-and-shadow-call-stacks). |
@@ -568,7 +586,7 @@ declares and msvcrt.dll does not, over kernel32, msvcrt, and ucrtbase:
 | `<time.h>`, `<sys/time.h>` | `clock_gettime`, `clock_getres`, `clock_settime` and `clock_nanosleep` with mingw-w64's clock ids; `nanosleep`; `gettimeofday`; `localtime_r`, `gmtime_r` and `ctime_r` under `_POSIX_C_SOURCE` |
 | `<dlfcn.h>` | `dlopen`, `dlsym`, `dlclose`, `dlerror` |
 | `<dirent.h>` | mingw-w64's: `opendir`, `readdir`, `closedir`, `rewinddir`, `telldir` and `seekdir` over the kernel32 file search, with its `struct dirent` (`d_name`, `d_namlen`). Under `msvc_compat.h`'s `_MSC_VER` it declares nothing, as cl ships none. |
-| `<pthread.h>` | winpthreads' types and numbering: threads, mutexes (normal, recursive and error-checking), condition variables on either clock, once controls, thread-specific data and creation attributes. Thread-specific data destructors also run when a thread started with `CreateThread` exits, and none run at process exit. Cancellation, `pthread_kill` and the scheduling setters of a running thread are not declared. |
+| `<pthread.h>` | winpthreads' types and numbering: threads, mutexes (normal, recursive and error-checking), condition variables on either clock, once controls, thread-specific data, creation attributes, and cleanup handlers, which `pthread_exit` runs. Thread-specific data destructors also run when a thread started with `CreateThread` exits, and none run at process exit. Cancellation, `pthread_kill` and the scheduling setters of a running thread are not declared. |
 | `<semaphore.h>` | winpthreads': unnamed semaphores; `sem_open`, `sem_close` and `sem_unlink` fail with `ENOSYS` |
 | `<getopt.h>`, `<unistd.h>` | libmingwex's `getopt`, `getopt_long` and `getopt_long_only` with their state (`getopt` stops at the first operand, the long forms permute); `sleep`, `usleep`, `ftruncate`, `truncate` |
 | `<libgen.h>`, `<ftw.h>` | `basename` and `dirname`, which handle `\` and drive letters; `ftw` |
@@ -591,27 +609,32 @@ stream accepts writes past its size and keeps only `size` bytes of them.
 ### GCC
 
 - Statement expressions (`({ ... })`) and case ranges (`case a ... b:`).
-- Labels as values: `&&label` and `goto *expr`, including `&&label` elements
-  in an automatic or static array initializer. A label's address is a
-  link-time constant, so a static table is initialized data, each element
-  relocated against its label. A computed goto runs the `cleanup` functions of the scopes it leaves when every
+- Labels as values: `&&label` and `goto *expr`. A label's address is an address
+  constant, so any element or member of a static object can have one in its
+  initializer: the object is initialized data, relocated against its labels.
+  A thread-local object cannot. A computed goto runs the `cleanup` functions of the scopes it leaves when every
   label whose address is taken leaves the same ones, and is rejected otherwise.
   gcc runs none of them, and clang rejects the jump.
 - Array range designators (`[a ... b] = value`).
 - Zero-length arrays (`T x[0]`) as flexible array members.
-- `__int128` and `unsigned __int128`; `__SIZEOF_INT128__` is 16.
+- `__int128` and `unsigned __int128`; `__SIZEOF_INT128__` is 16. Windows x64
+  passes one by implicit reference and returns it in `xmm0`, as gcc and clang do.
 - The x86-64 named address spaces `__seg_gs` and `__seg_fs`, which become a
   segment override on each access. AArch64 refuses them.
 - The vector extension: `vector_size(N)` types with element-wise arithmetic,
   comparison, and subscripting, and `__builtin_shufflevector`. Two vector types
   of one size convert implicitly only under `-flax-vector-conversions` (`=all`,
   the bare flag, or `=integer`); `--msvc` makes `all` the default.
+- `<unwind.h>` on Linux and macOS: the level I interface of the Itanium C++
+  ABI's exception handling and gcc's additions, such as `_Unwind_Backtrace`.
+  The functions are those of `libgcc_s.so.1` and libSystem.
 - Named variadic macro parameters (`#define f(args...)`).
 - `__FUNCTION__` and `__PRETTY_FUNCTION__`, alongside C99's `__func__`.
 - GNU line markers (`# N "file"`), alongside C99's `#line N "file"`.
 - Pragmas: `#pragma pack(N)` with `push` and `pop`; `#pragma GCC visibility`
   `push` and `pop`; `#pragma weak name` and `#pragma weak alias = target`;
-  `#pragma push_macro` and `pop_macro`; `#pragma once`.
+  `#pragma push_macro` and `pop_macro`; `#pragma once`; `#pragma mark`, which
+  is for editors and does nothing.
 - The GNU89 inline model, per function with `__attribute__((gnu_inline))` and
   per unit with `-fgnu89-inline` or an edition before C99: an `extern inline` definition provides no
   external definition and a plain `inline` one does, the reverse of C99
@@ -639,7 +662,9 @@ stream accepts writes past its size and keeps only `size` bytes of them.
   frame pointer is not in; see `-fomit-frame-pointer`), `__builtin_alloca`,
   and on AArch64 targets `__builtin_sponentry`;
 - variadic: `__builtin_va_list`, `__builtin_va_start`, `va_arg`, `va_end`, and
-  `va_copy`;
+  `va_copy`; on x86-64 targets also `__builtin_ms_va_list` and
+  `__builtin_sysv_va_list`, each with its own `va_start`, `va_end`, and
+  `va_copy`, as in gcc;
 - logging: `__builtin_os_log_format` and the constant
   `__builtin_os_log_format_buffer_size`, which lay out the buffer the Darwin
   logging functions read as clang does, with the `{public}`, `{private}`,
@@ -652,6 +677,11 @@ stream accepts writes past its size and keeps only `size` bytes of them.
 
 `__builtin_clz(0)` and `__builtin_ctz(0)` return the operand width on every
 target and in the interpreter; gcc leaves them undefined.
+
+On x86-64 the type of a list says how `va_arg` reads it, in a function of either
+convention. `va_start` takes the list of its function: `va_list` where the
+convention is the target's, else the one gcc names for `ms_abi` or `sysv_abi`.
+Another list there is an error, as in clang.
 
 The compiler's `<stdarg.h>` also defines `__gnuc_va_list` and `__va_copy`, and
 gives a header that defines `__need___va_list` only `__gnuc_va_list`, as gcc's
@@ -697,7 +727,8 @@ the basic form, the extended form `asm(template : outputs : inputs : clobbers)`
 with register, memory, and immediate constraints, `X` (any operand), an
 operand bound to one register by a block-scope register variable (a general
 register, or a SIMD one: `xmm0`-`xmm15`, AArch64 `vN`) or by x86 `Yz`
-(`xmm0`), `asm goto`,
+(`xmm0`), an x86 `x` operand of 4, 8, 16, 32, or 64 bytes, which `%xN`, `%tN`,
+and `%gN` name as an xmm, ymm, or zmm register, `asm goto`,
 `__attribute__((naked))` function bodies, and file-scope `asm(...)`. The same
 assembler builds `.s` and `.S` files (`badc -c foo.S -o foo.o`). It implements
 a subset of GNU as; [linux-kernel.md](linux-kernel.md) has coverage figures.
@@ -765,7 +796,7 @@ These take effect:
 | `used` | Keeps a definition nothing references. |
 | `naked` | The function has no prologue or epilogue. Its statements besides `asm` are those that need no frame: an object whose address is not taken lives in a register at every optimization level; a call, an object in memory, or a read of a parameter is refused. |
 | `always_inline`, `noinline`, `gnu_inline` | Inlining control. `always_inline` applies without `-O` too. |
-| `ms_abi`, `sysv_abi` | The x86-64 calling convention of a function or of a function pointer's pointee. Ignored on AArch64. |
+| `ms_abi`, `sysv_abi` | The x86-64 calling convention of a function or of a function pointer's pointee. A variadic function uses `__builtin_ms_va_list` or `__builtin_sysv_va_list` where it is not the target's. Ignored on AArch64. |
 | `cleanup(fn)` | Calls `fn` on every exit from the scope, `goto` and `asm goto` included. A jump into the scope past the declaration is rejected. |
 | `constructor`, `destructor` | Runs the function before or after `main`, with an optional priority. A destructor runs after the `atexit` handlers, as the C library walks `.fini_array`; on macOS each unit's destructors of a priority are registered with `atexit` after its constructors of that priority, as Apple clang does by default. |
 | `noreturn` | As `_Noreturn`. |
@@ -812,17 +843,30 @@ argument registers. The System V AMD64 psABI (3.2.3) classes a 16-byte vector
 SSE and SSEUP and gives it one `xmm0`-`xmm7` register. AAPCS64 (6.4.2, stage
 C.1) assigns a 64- or 128-bit short vector to `v0`-`v7`. A result is returned
 in `xmm0` or `v0`. A variadic vector uses the same registers, counted in `al`
-on System V and read back from the vector save area. Windows x64 passes a
-16-byte vector by implicit reference, as its convention states, and macOS
+on System V and read back from the vector save area. Windows x64, and with it
+a function with `ms_abi`, passes a vector of 16 or 32 bytes by implicit
+reference and returns it in `xmm0` or `ymm0`, as MSVC does; gcc returns 32
+bytes from an `ms_abi` function through the hidden pointer. macOS
 arm64 puts variadic arguments on the stack, as its variant of AAPCS64 states.
 On System V a named 32-byte vector argument or result takes one ymm register,
 counted with `xmm0`-`xmm7`, as the psABI passes `__m256` under AVX, which the
 x86-64-v3 baseline has; an unnamed one goes to memory, and so does a 64-byte
-vector, as the psABI passes `__m512` without AVX-512, under `-mavx512f` too. AAPCS64 passes a vector wider than 16 bytes by reference. A
+vector, as the psABI passes `__m512` without AVX-512, under `-mavx512f` too.
+A structure or union with a 32-byte vector is in the ymm register where its
+other members leave the class of each eightbyte as the vector has it, as a
+second vector or a `double` at the start of a union does. AAPCS64 passes a vector wider than 16 bytes by reference. A
 floating-point vector of one element also goes to memory on System V
 ([Divergences](#argument-passing-the-abi-documents-leave-open)). A struct of
 two to four vectors of one width, an AAPCS64 homogeneous vector aggregate,
 takes one of `v0`-`v7` per vector.
+
+**Stack arguments aligned above 16 bytes.** On x86-64 System V an argument in
+memory is at a multiple of its type's alignment (psABI 3.2.3): 32 for a 32-byte
+vector, 64 for an `_Alignas(64)` structure. `rsp` has the largest of these at
+the call, and `va_arg` rounds the overflow area up to it (3.5.7). AAPCS64 places
+a stack argument at a multiple of 8 or 16 (6.8.2), and Microsoft x64 passes such
+a type by reference. A parameter has the alignment of its type (C17 6.7.5) on
+every target, where the caller's copy has less as well.
 
 ### Intrinsic headers
 
@@ -997,7 +1041,8 @@ partial, `__ARM_FEATURE_SVE` stays undefined and `-march=` / `-mcpu=` refuse
   `_byteswap_*` lower to a byte swap once a pragma names them. Under
   `-fno-builtin`, and for a name `-fno-builtin-<name>` names, it binds only
   reserved names (7.1.3); `alloca` is a macro
-  over `__builtin_alloca`, as in the glibc and macOS headers. A name that is
+  over `__builtin_alloca`, as in the glibc and macOS headers. With `--gnu` and
+  `-std=gnu*`, `alloca` is the builtin by its name, whatever declares it. A name that is
   no builtin draws B1007 (cl's C4163) unless one of badc's intrinsic headers
   declares it in the unit, as the `_mm_*` functions are.
 - `#pragma entrypoint(<name>)` replaces `main` as the entry point, for example

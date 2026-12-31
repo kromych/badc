@@ -176,6 +176,9 @@ pub struct Symbol {
     /// symbol's bytes go to instead of the default `.text` / `.data` /
     /// `.bss` placement.
     pub section_name: Option<String>,
+    /// The object has no bytes: its address is a place in its section, and what is reserved
+    /// for it in the unit's data is not part of the section.
+    pub is_zero_sized: bool,
     /// WebAssembly `__attribute__((import_module("...")))`.
     pub wasm_import_module: Option<String>,
     /// WebAssembly `__attribute__((import_name("...")))`.
@@ -355,13 +358,6 @@ pub struct Symbol {
     /// reads as initialized, to zero (C17 6.7.9p10), but no initializer
     /// names the zero, which `-fno-zero-initialized-in-bss` tells apart.
     pub implicit_zero: bool,
-
-    /// True when the object's initial value comes from stores emitted at
-    /// its declaration point rather than from the data image, which is
-    /// left zeroed (a static array mixing a `&&label` element with one
-    /// that is not a link-time constant). A pass reading the image for
-    /// the object's value must skip it.
-    pub runtime_initialized: bool,
 
     /// Number of derefs from this variable's *loaded value* down
     /// to a function-pointer rvalue, plus 1, or 0 if the variable
@@ -670,7 +666,6 @@ scoped_binding! {
     is_thread_local: bool,
     is_const_qualified: bool,
     storage_is_const: bool,
-    runtime_initialized: bool,
     is_extern_decl: bool,
     asm_register: Option<AsmRegister>,
     is_global_register: bool,
@@ -1115,6 +1110,7 @@ impl crate::badc_codegen::layout::DataOffsets for Symbol {
             visibility: _,
             visibility_stated: _,
             section_name,
+            is_zero_sized: _,
             wasm_import_module: _,
             wasm_import_name: _,
             wasm_export_name: _,
@@ -1148,7 +1144,6 @@ impl crate::badc_codegen::layout::DataOffsets for Symbol {
             storage_is_const: _,
             has_initializer: _,
             implicit_zero: _,
-            runtime_initialized: _,
             fn_ptr_indirection: _,
             fn_ptr_ret_indirection: _,
             is_function_type: _,

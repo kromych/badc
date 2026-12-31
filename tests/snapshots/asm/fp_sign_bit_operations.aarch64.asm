@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -61,10 +61,9 @@ Disassembly of section .text:
                	cmp	w0, w1
                	b.ge	<addr>
                	ldr	d1, [x2, x0, lsl #3]
-               	fabs	d1, d1
-               	ldr	d2, [x2, x0, lsl #3]
-               	fneg	d2, d2
-               	fsub	d1, d1, d2
+               	fabs	d2, d1
+               	fneg	d1, d1
+               	fsub	d1, d2, d1
                	fadd	d0, d0, d1
                	add	x0, x0, #0x1
                	cmp	w0, w1
@@ -81,23 +80,21 @@ Disassembly of section .text:
                	mov	x20, #0x0               // =0
                	adrp	x21, <addr>
                	add	x21, x21, <lo12>
-               	ldr	x0, [x21, x20, lsl #3]
-               	fmov	d0, x0
+               	ldr	d0, [x21, x20, lsl #3]
                	bl	<addr>
-               	fmov	x1, d0
-               	ldr	x0, [x21, x20, lsl #3]
-               	and	x2, x0, #0x7fffffffffffffff
-               	cmp	x1, x2
+               	fmov	x0, d0
+               	ldr	x1, [x21, x20, lsl #3]
+               	and	x1, x1, #0x7fffffffffffffff
+               	cmp	x0, x1
                	b.ne	<addr>
-               	fmov	d0, x0
+               	ldr	d0, [x21, x20, lsl #3]
                	bl	<addr>
                	fmov	x0, d0
                	ldr	x1, [x21, x20, lsl #3]
                	eor	x1, x1, x22
                	cmp	x0, x1
                	b.ne	<addr>
-               	ldr	x0, [x21, x20, lsl #3]
-               	fmov	d0, x0
+               	ldr	d0, [x21, x20, lsl #3]
                	bl	<addr>
                	fmov	x0, d0
                	ldr	x1, [x21, x20, lsl #3]
@@ -146,22 +143,23 @@ Disassembly of section .text:
                	fmov	d2, #0.25000000
                	fmov	d6, #0.50000000
                	movi	d1, #0000000000000000
-               	and	x1, x0, #0x1
-               	cbz	x1, <addr>
-               	scvtf	d0, x0
-               	fmul	d0, d6, d0
+               	b	<addr>
                	cmp	x1, #0x0
                	fcsel	d4, d3, d2, ne
-               	b	<addr>
-               	scvtf	d0, x0
-               	fmul	d0, d2, d0
-               	b	<addr>
                	scvtf	d5, x0
                	fmadd	d0, d4, d5, d0
                	fadd	d1, d1, d0
                	add	x0, x0, #0x1
                	cmp	w0, #0x40
-               	b.lt	<addr>
+               	b.ge	<addr>
+               	and	x1, x0, #0x1
+               	cbz	x1, <addr>
+               	scvtf	d0, x0
+               	fmul	d0, d6, d0
+               	b	<addr>
+               	scvtf	d0, x0
+               	fmul	d0, d2, d0
+               	b	<addr>
                	str	d1, [sp, #0x28]
                	add	x0, sp, #0x30
                	mov	x1, #0x40               // =64

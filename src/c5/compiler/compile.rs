@@ -4,6 +4,9 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use super::super::preprocessor::builtins::library_prototype;
+use crate::badc_codegen::library_fns::LibraryFn;
+
 use super::{
     C5Error, Code, CompileOptions, Compiler, DeclAttrs, FpContract, LaxVectors, Lexer,
     LocalLabelScopes, Pending, PpReuse, Preprocessor, Program, StructDef, Target, Token, jumps,
@@ -400,6 +403,7 @@ impl Compiler {
                     LaxVectors::None
                 }),
             nostdinc: opts.library_headers_withdrawn(),
+            undeclaring_headers: opts.undeclaring_headers.clone(),
             freestanding: opts.freestanding,
             static_storage_limit: opts.static_storage_limit,
             x86_features: opts.x86_features,
@@ -592,11 +596,16 @@ impl Compiler {
         // tag, replaced in the spelling by the typedef name.
         let mut structs = self.structs.clone();
         let va_list = self.va_list_record.map(|id| {
-            let suffix = if self.va_list_is_array() { "*" } else { "" };
-            alloc::format!("struct {}{suffix}", structs[id].name)
+            let (name, suffix) = match self.target {
+                Target::ElfX64(_) => ("va_list", "*"),
+                Target::PeX64(_) => ("__builtin_sysv_va_list", "*"),
+                _ => ("va_list", ""),
+            };
+            let record = alloc::format!("struct {}{suffix}", structs[id].name);
+            (record, name)
         });
         let name_va_list = |text: String| match &va_list {
-            Some(record) => replace_word(&text, record, "va_list"),
+            Some((record, name)) => replace_word(&text, record, name),
             None => text,
         };
         let mut names: Vec<(String, &str)> = Vec::new();
@@ -863,10 +872,10 @@ impl Compiler {
         // Auto-include retry. Each pass that fails on an undeclared
         // function names the header declaring it; force-include that
         // header and run again. Looping (rather than retrying once)
-        // resolves several independent missing headers. The
-        // force-include set only grows, and a header already in it ends
-        // the loop, so progress is monotone.
-        let mut infos: Vec<String> = Vec::new();
+        // resolves several independent missing headers. A header that
+        // another C library supplies need not declare the function; a
+        // builtin then takes its own prototype. Both sets only grow, and a
+        // header in both ends the loop.
         let mut autos: Vec<crate::badc_codegen::program::AutoInclude> = Vec::new();
         loop {
             let e = match result {
@@ -875,7 +884,10 @@ impl Compiler {
                     // pipeline the CLI colourizes (`info:` -> bold
                     // green), oldest first above the retry pass's own
                     // warnings.
-                    for info in infos.into_iter().rev() {
+                    for a in autos.iter().rev() {
+                        let (name, header) = (&a.name, &a.header);
+                        let info =
+                            format!("info: auto-including <{header}> for undeclared `{name}`");
                         prog.notes.insert(0, info);
                     }
                     for a in &mut autos {
@@ -898,17 +910,21 @@ impl Compiler {
                 None => return Err(e),
             };
             if opts.force_includes.iter().any(|h| h == header) {
-                return Err(e);
+                if opts.undeclaring_headers.iter().any(|h| h == header)
+                    || library_prototype(&name).is_none()
+                {
+                    return Err(e);
+                }
+                autos.retain(|a| a.name != name);
+                opts.undeclaring_headers.push(header.to_string());
+            } else {
+                opts.force_includes.push(header.to_string());
+                autos.push(crate::badc_codegen::program::AutoInclude {
+                    name,
+                    header: header.to_string(),
+                    bound: false,
+                });
             }
-            opts.force_includes.push(header.to_string());
-            infos.push(format!(
-                "info: auto-including <{header}> for undeclared `{name}`"
-            ));
-            autos.push(crate::badc_codegen::program::AutoInclude {
-                name,
-                header: header.to_string(),
-                bound: false,
-            });
             let mut pass = Self::build_retry(&source, target, opts.clone(), pp_reuse.as_ref());
             pass.unit_text = Some(source.clone());
             result = pass.compile_one_pass();
@@ -1237,11 +1253,14 @@ impl Compiler {
                 post_start.elapsed().as_micros()
             );
         }
-        let strlen_folds = !self.library_name_is_opaque("strlen");
+        let library_fns = LibraryFn::ALL.iter().copied();
+        let library_fns = library_fns.filter(|f| !self.library_name_is_opaque(f.name()));
+        let library_fns = library_fns.collect();
         let variant_pcs = self.variant_pcs_names();
         let zero_region = self.zero_region;
         let mut program = Program {
             target: self.target,
+            strict_align: false,
             data: self.data,
             variant_pcs,
             asm_unit: self.asm_unit,
@@ -1255,6 +1274,7 @@ impl Compiler {
             data_pad_ranges: self.data_pad_ranges,
             data_align_marks: self.data_align_marks,
             entry_pc,
+            frames: Default::default(),
             warnings: self.sink.take(),
             diag_control: self.sink.control().clone(),
             notes: self.notes,
@@ -1310,10 +1330,10 @@ impl Compiler {
             linker_directives: core::mem::take(&mut self.pp_linker_directives),
             auto_includes: Vec::new(),
             freestanding: self.freestanding,
+            library_fns,
             x86_features: self.x86_features,
             no_fp_regs: self.no_fp_regs,
             wasm_simd128: self.wasm_simd128,
-            strlen_folds,
             subsystem: self.pp_subsystem,
             bodies: crate::badc_codegen::ssa::bodies::Bodies::new(
                 crate::c5::irgen::bodies::CBodies {

@@ -17,8 +17,15 @@
 //! headroom fits the register bank, the count at any call in the region
 //! fits the callee-saved bank (where a range spanning a call must go),
 //! and no block of the region nests deeper in a loop than the duplicate.
-//! The headroom widens as the duplicate gets cheaper to recompute, and
-//! is widest for the operand-free values, which rematerialize anywhere.
+//! The headroom widens as what the merge removes gets cheaper to
+//! recompute -- the duplicate and the values that only it reads -- and is
+//! widest for the operand-free values, which rematerialize anywhere. The
+//! last duplicate is taken first, so an expression comes ahead of its
+//! parts.
+//!
+//! Inside a block the region ends sooner if an operand of what the merge
+//! removes was alive to its last use there: from the last use that is left
+//! on, the leader has the operand's place.
 //!
 //! A region holding a call is taken only from inside a loop. The
 //! callee-saved register such a range needs is saved by the prologue and
@@ -27,6 +34,9 @@
 //! duplicate -- for a recomputation it removes once. Only a duplicate
 //! that runs per iteration repays that.
 //!
+//! A call whose arguments determine its value (`determined`) goes wherever
+//! an equal one is ahead of it: keeping the value costs less than a call.
+//!
 //! Not numbered: values with no consumers, comparisons a branch consumes
 //! alone (a second use costs them the flag-branch fusion), memory reads
 //! (no aliasing analysis here), and phis.
@@ -34,15 +44,19 @@
 //! Determinism: a fixed dominator-tree DFS fills the leader map and a
 //! tape-order rewrite consumes it, so no hash order reaches the output.
 
+use super::determined::Determined;
 use crate::badc_codegen::ir::{
-    BinOp, BitCountOp, BlockId, FpCastKind, FunctionSsa, Inst, LoadKind, Marks, NO_VALUE,
-    Terminator, ValueId, is_comparison_op,
+    BinOp, BitCountOp, Block, BlockId, FpCastKind, FunctionSsa, Inst, LoadKind, Marks, NO_VALUE,
+    Terminator, ValueId, VecBits, is_comparison_op,
 };
-use crate::badc_codegen::ssa::operands::{compute_use_counts, operands_read};
+use crate::badc_codegen::ssa::operands::{
+    compute_use_counts, follow_redirects, for_each_operand, operands_read, reads_operands,
+};
 use crate::badc_codegen::ssa::pressure::{FP, GPR, Regions, pressure};
 use crate::badc_codegen::ssa::reg_alloc::{BankCapacity, produces_fp_result};
 use crate::hash::HashMap;
 use alloc::vec::Vec;
+use core::ops::Range;
 
 const NO_BLOCK: BlockId = BlockId::MAX;
 /// Value-number key over leader-resolved operands: equal keys, equal
@@ -67,16 +81,20 @@ pub(crate) enum Key {
     Neg(ValueId, Marks),
     Fneg(ValueId, Marks),
     FpCast(FpCastKind, ValueId, Marks),
+    /// [`Inst::is_fp_unary`], by its kind.
+    FpUnary(i64, ValueId, Marks),
     Fma(ValueId, ValueId, ValueId, bool, bool, Marks),
     MulAdd(ValueId, ValueId, ValueId, bool, Marks),
     ShiftOp(BinOp, ValueId, ValueId, BinOp, u8, Marks),
     BitField(ValueId, u8, u8, bool, Marks),
     Udiv128(ValueId, ValueId, ValueId, Marks),
-    // A splat by its lane width and vector width: of a value, or of a
-    // constant's lane bits.
+    // A splat of a value by its lane width and vector width.
     VecSplat(ValueId, u8, u8),
-    VecConst(u64, u8, u8),
+    VecConst(VecBits, u8),
     PureAsm(u32, [ValueId; 4], u8, Marks),
+    /// The entry of the callee and the arguments, by their low words where
+    /// the callee reads no more.
+    Call(u32, [ValueId; 4], u8),
 }
 
 /// What a function's keys read besides each instruction and its marks.
@@ -88,10 +106,12 @@ pub(crate) struct KeyInputs {
     bare: Vec<(ValueId, bool)>,
     /// Interned pure-inline-asm descriptor id for eligible `Inst::InlineAsm`.
     pure_asm: HashMap<ValueId, u32>,
+    /// The entries of the callees whose arguments determine the value.
+    calls: HashMap<ValueId, usize>,
 }
 
 impl KeyInputs {
-    pub(crate) fn new(func: &FunctionSsa) -> Self {
+    pub(crate) fn new(func: &FunctionSsa, calls: Vec<(ValueId, usize)>) -> Self {
         let bound = (func.extern_imm_data_refs.iter())
             .chain(&func.extern_imm_code_refs)
             .chain(&func.extern_tls_refs)
@@ -147,6 +167,7 @@ impl KeyInputs {
             bound,
             bare,
             pure_asm,
+            calls: calls.into_iter().collect(),
         }
     }
 
@@ -172,18 +193,39 @@ impl KeyInputs {
                 func.marks(v),
             ));
         }
+        if let Inst::Call { call, .. } = inst {
+            let entry = *self.calls.get(&v)?;
+            let mut args = [NO_VALUE; 4];
+            for (i, (slot, &arg)) in args.iter_mut().zip(&call.args).enumerate() {
+                let leader = resolve_vn(leaders, arg);
+                *slot = match self.bare.get(leader as usize) {
+                    Some(&(low, _)) if call.low_word_args >> i & 1 != 0 => low,
+                    _ => leader,
+                };
+            }
+            let is_whole = call.args.len() <= args.len();
+            return is_whole.then_some(Key::Call(entry as u32, args, call.args.len() as u8));
+        }
         key_of(inst, leaders, func.marks(v), sym, &self.bare)
+    }
+
+    fn is_numbered(&self, func: &FunctionSsa, v: ValueId) -> bool {
+        func.is_pure(&func.insts[v as usize]) || self.calls.contains_key(&v)
     }
 }
 
-pub(crate) fn run(funcs: &mut [FunctionSsa], limits: crate::badc_codegen::ssa::pressure::Limits) {
+pub(crate) fn run(
+    funcs: &mut [FunctionSsa],
+    limits: crate::badc_codegen::ssa::pressure::Limits,
+    determined: &Determined,
+) {
     // A value extended across a `__try` region boundary would be read where
     // an exception left it unset.
     crate::badc_codegen::ssa::pool::for_each_mut(funcs, |func| {
         if func.has_seh() {
             return;
         }
-        run_one(func, limits.of(func));
+        run_one(func, limits.of(func), determined.calls(func));
     });
 }
 
@@ -214,27 +256,29 @@ fn remat_cost(inst: &Inst) -> u32 {
         },
         Inst::Fma { .. } | Inst::MulAdd { .. } | Inst::FpCast { .. } | Inst::BitCount { .. } => 3,
         Inst::Udiv128 { .. } => 12,
+        Inst::Intrinsic { .. } => 8,
         Inst::InlineAsm { .. } => 4,
         _ => 1,
     }
 }
 
-/// Free registers a merge must leave, capped so a small bank still merges.
-fn headroom(inst: &Inst, capacity: u32) -> u32 {
-    let want = match (inst, remat_cost(inst)) {
-        (
-            Inst::Imm(_)
-            | Inst::LocalAddr(_)
-            | Inst::ImmData(_)
-            | Inst::ImmCode(_)
-            | Inst::TlsAddr(_),
-            _,
-        ) => 4,
-        (_, 0..=2) => 2,
-        (_, 3..=7) => 1,
+/// Free registers a merge must leave, capped so a small bank still merges;
+/// `saved` is the [`remat_cost`] of all that the merge leaves without a reader.
+fn headroom(inst: &Inst, saved: u32, capacity: u32) -> u32 {
+    let want = match saved {
+        _ if is_operand_free(inst) => 4,
+        0..=2 => 2,
+        3..=7 => 1,
         _ => 0,
     };
     want.min(capacity / 3)
+}
+
+fn is_operand_free(inst: &Inst) -> bool {
+    matches!(
+        inst,
+        Inst::Imm(_) | Inst::LocalAddr(_) | Inst::ImmData(_) | Inst::ImmCode(_) | Inst::TlsAddr(_)
+    )
 }
 
 /// Values a `Bz` / `Bnz` consumes alone, through the zero-test chain
@@ -359,17 +403,19 @@ struct Gate<'a> {
 impl Gate<'_> {
     /// Whether the leader reaches the duplicate without overrunning a
     /// bank, pinning a register through hotter code, or billing the
-    /// function's entry and exit for a recomputation that runs once.
+    /// function's entry and exit for a recomputation that runs once. It
+    /// takes a register more up to `until`, where the region ends.
     /// Charges the region on success, so the next merge sees this one.
     fn pays(
         &mut self,
         func: &FunctionSsa,
-        lb: BlockId,
-        b: BlockId,
-        leader: ValueId,
-        dup: ValueId,
+        (lb, leader): (BlockId, ValueId),
+        (b, dup): (BlockId, ValueId),
+        until: ValueId,
+        saved: u32,
     ) -> bool {
-        let accepted = self.try_merge(func, lb, b, leader, dup);
+        let accepted =
+            until == leader || self.try_merge(func, (lb, leader), (b, dup), until, saved);
         #[cfg(feature = "codegen_test")]
         if crate::badc_codegen::ssa::pressure::profiling() {
             std::eprintln!("pressure cse {} {leader} {dup} {accepted}", func.name);
@@ -380,10 +426,10 @@ impl Gate<'_> {
     fn try_merge(
         &mut self,
         func: &FunctionSsa,
-        lb: BlockId,
-        b: BlockId,
-        leader: ValueId,
-        dup: ValueId,
+        (lb, leader): (BlockId, ValueId),
+        (b, dup): (BlockId, ValueId),
+        until: ValueId,
+        saved: u32,
     ) -> bool {
         if lb == NO_BLOCK {
             return false;
@@ -393,8 +439,14 @@ impl Gate<'_> {
         } else {
             GPR
         };
-        let need = 1 + headroom(&func.insts[dup as usize], self.caps.total[bank]);
-        let Some(c) = self.regions.region_cost(func, lb, b, leader, dup) else {
+        if matches!(func.insts[dup as usize], Inst::Call { .. }) {
+            if (self.regions.region_cost(func, lb, b, leader, until)).is_some() {
+                self.regions.charge(bank);
+            }
+            return true;
+        }
+        let need = 1 + headroom(&func.insts[dup as usize], saved, self.caps.total[bank]);
+        let Some(c) = self.regions.region_cost(func, lb, b, leader, until) else {
             return false;
         };
         if c.hottest > self.depth[b as usize] || c.peak[bank] + need > self.caps.total[bank] {
@@ -485,11 +537,7 @@ fn key_of(
         Inst::VecSplat { value, kind, bytes } => {
             Some(Key::VecSplat(r(*value), lane_bytes(*kind), *bytes))
         }
-        Inst::VecConst { imm, kind, bytes } => {
-            let width = lane_bytes(*kind);
-            let lane = *imm as u64 & (u64::MAX >> (64 - 8 * u32::from(width)));
-            Some(Key::VecConst(lane, width, *bytes))
-        }
+        Inst::VecConst { bits, bytes } => Some(Key::VecConst(*bits, *bytes)),
         Inst::Fneg(v) => Some(Key::Fneg(r(*v), marks)),
         Inst::FpCast { kind, value } => Some(Key::FpCast(*kind, r(*value), marks)),
         Inst::Fma {
@@ -526,6 +574,9 @@ fn key_of(
             signed,
         } => Some(Key::BitField(r(*value), *lsb, *width, *signed, marks)),
         Inst::Udiv128 { hi, lo, divisor } => Some(Key::Udiv128(r(*hi), r(*lo), r(*divisor), marks)),
+        Inst::Intrinsic { kind, args } if inst.is_fp_unary() => {
+            Some(Key::FpUnary(*kind, r(args[0]), marks))
+        }
         _ => None,
     }
 }
@@ -543,24 +594,111 @@ fn resolve_vn(vn: &[ValueId], mut v: ValueId) -> ValueId {
     v
 }
 
-fn resolve(redirect: &[Option<ValueId>], mut v: ValueId) -> ValueId {
-    let mut guard = 0u32;
-    while v != NO_VALUE && (v as usize) < redirect.len() {
-        match redirect[v as usize] {
-            Some(t) if t != v => {
-                v = t;
-                guard += 1;
-                if guard > redirect.len() as u32 {
-                    break;
-                }
-            }
-            _ => break,
-        }
-    }
-    v
+/// Whether two equal values also state the same of their operand: an extension
+/// can state that the operand fits its type.
+fn states_the_same(func: &FunctionSsa, a: ValueId, b: ValueId) -> bool {
+    let states = |v: ValueId| matches!(func.insts[v as usize], Inst::Extend { nsw: true, .. });
+    states(a) == states(b)
 }
 
-fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
+/// Takes the reads that `v` makes out of `uses`, and those of what has no other
+/// reader. Returns the cost of all of these values, and the operands read.
+fn drop_reads(func: &FunctionSsa, v: ValueId, uses: &mut [u32]) -> (u32, Vec<ValueId>) {
+    let (mut cost, mut read) = (0, Vec::new());
+    let mut gone = alloc::vec![v];
+    while let Some(v) = gone.pop() {
+        cost += remat_cost(&func.insts[v as usize]);
+        for_each_operand(&func.insts[v as usize], |op| {
+            let Some(left) = uses.get_mut(op as usize) else {
+                return;
+            };
+            *left -= 1;
+            read.push(op);
+            if *left == 0 && func.is_pure(&func.insts[op as usize]) {
+                gone.push(op);
+            }
+        });
+    }
+    (cost, read)
+}
+
+/// The reads that are left of each value, in the order of the code. Phis and
+/// terminators read at the end of a block, which counts as behind all code.
+struct Readers {
+    /// Per value, where its reads are in `by`; `None` once it serves for
+    /// another value, too.
+    of: Vec<Option<Range<usize>>>,
+    by: Vec<ValueId>,
+}
+
+impl Readers {
+    fn new(func: &FunctionSsa, uses: &[u32]) -> Self {
+        let mut reads: Vec<(ValueId, ValueId)> = Vec::new();
+        for (i, inst) in func.insts.iter().enumerate() {
+            if reads_operands(func, uses, i) {
+                let is_phi = matches!(inst, Inst::Phi { .. });
+                let at = if is_phi { NO_VALUE } else { i as ValueId };
+                for_each_operand(inst, |v| reads.push((v, at)));
+            }
+        }
+        for block in &func.blocks {
+            (block.terminator).for_each_operand(|v| reads.push((v, NO_VALUE)));
+        }
+        reads.sort_unstable();
+        let mut of = alloc::vec![Some(0..0); func.insts.len()];
+        let mut start = 0;
+        for of_one in reads.chunk_by(|a, b| a.0 == b.0) {
+            let end = start + of_one.len();
+            if let Some(range) = of.get_mut(of_one[0].0 as usize) {
+                *range = Some(start..end);
+            }
+            start = end;
+        }
+        let by = reads.into_iter().map(|(_, reader)| reader).collect();
+        Self { of, by }
+    }
+
+    /// Where `leader` ceases to take a register more if it serves for `dup`,
+    /// which `is_gone` then, in one `block`: at the end of an operand that was
+    /// alive up to `dup` for `dup`, or for what only `dup` needed.
+    fn until(
+        &self,
+        func: &FunctionSsa,
+        block: &Block,
+        (leader, dup): (ValueId, ValueId),
+        operands: &[ValueId],
+        is_gone: impl Fn(ValueId) -> bool,
+    ) -> ValueId {
+        let start = block.inst_range.start;
+        let is_fp = |v: ValueId| produces_fp_result(&func.insts[v as usize]);
+        let ends = operands.iter().filter_map(|&x| {
+            let has_its_kind = (start..leader).contains(&x)
+                && is_fp(x) == is_fp(leader)
+                && !is_operand_free(&func.insts[x as usize]);
+            let reads = self.of[x as usize].clone().filter(|_| has_its_kind)?;
+            let left = &self.by[reads];
+            match left.iter().rev().find(|&&r| !is_gone(r)) {
+                Some(&last) => (left[0] >= start && last < dup).then(|| last.max(leader)),
+                None => Some(leader),
+            }
+        });
+        ends.min().unwrap_or(dup)
+    }
+
+    /// `leader` serves for another value; what `is_gone` no longer reads its
+    /// `operands`.
+    fn merge(&mut self, leader: ValueId, operands: &[ValueId], is_gone: impl Fn(ValueId) -> bool) {
+        self.of[leader as usize] = None;
+        for &x in operands {
+            if let Some(reads) = &mut self.of[x as usize] {
+                let gone = |&&r: &&ValueId| is_gone(r);
+                reads.end -= self.by[reads.clone()].iter().rev().take_while(gone).count();
+            }
+        }
+    }
+}
+
+fn run_one(func: &mut FunctionSsa, caps: BankCapacity, calls: Vec<(ValueId, usize)>) {
     let n = func.insts.len();
     let nb = func.blocks.len();
     if n == 0 || nb == 0 {
@@ -575,17 +713,9 @@ fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
             children[id as usize].push(b as BlockId);
         }
     }
-    let (tin, tout) = dom_stamps(&children);
-    let depth = loop_depth(&preds, &tin, &tout);
     let use_counts = compute_use_counts(func);
     let pinned = branch_pinned(func, &use_counts);
-    let inputs = KeyInputs::new(func);
-    let p = pressure(func, &operands_read(func, &use_counts));
-    let mut gate = Gate {
-        regions: Regions::new(&p, &preds, &depth),
-        depth: &depth,
-        caps,
-    };
+    let inputs = KeyInputs::new(func, calls);
 
     let mut inst_block = alloc::vec![NO_BLOCK; n];
     for (bid, block) in func.blocks.iter().enumerate() {
@@ -596,12 +726,14 @@ fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
         }
     }
 
-    let mut redirect: Vec<Option<ValueId>> = alloc::vec![None; n];
+    // For each value the nearest one that dominates and equals it, and the
+    // values that have one.
+    let mut ahead: Vec<ValueId> = alloc::vec![NO_VALUE; n];
+    let mut repeated: Vec<ValueId> = Vec::new();
     let mut vn: Vec<ValueId> = (0..n as ValueId).collect();
     let mut map: HashMap<Key, ValueId> = HashMap::default();
     // Per-subtree shadow stack: `(key, previous)` to restore on exit.
     let mut undo: Vec<(Key, Option<ValueId>)> = Vec::new();
-    let mut any = false;
 
     enum Action {
         Enter(BlockId),
@@ -620,28 +752,28 @@ fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
                     // Nothing reads it, or its branch consumes it alone; or,
                     // under `FENV_ACCESS` on, it reads a control mode a call in
                     // between may set.
-                    if use_counts[i] == 0 || pinned[i] || !func.is_pure(&func.insts[i]) {
+                    if use_counts[i] == 0 || pinned[i] || !inputs.is_numbered(func, idx) {
                         continue;
                     }
                     let Some(key) = inputs.key(func, idx, &vn) else {
                         continue;
                     };
-                    if let Some(&leader) = map.get(&key)
-                        && leader < idx
-                        && gate.pays(func, inst_block[leader as usize], b, leader, idx)
-                    {
-                        if let Inst::Extend { nsw: false, .. } = func.insts[i]
-                            && let Inst::Extend { nsw, .. } = &mut func.insts[leader as usize]
-                        {
-                            *nsw = false;
+                    // The block of a call with a cleanup is also ahead of the
+                    // cleanup, where the call has given no value.
+                    let held = if super::invokes::cleans_up(&func.insts[i]) {
+                        map.get(&key).copied()
+                    } else {
+                        let held = map.insert(key, idx);
+                        undo.push((key, held));
+                        held
+                    };
+                    if let Some(leader) = held.filter(|&l| l < idx) {
+                        ahead[i] = leader;
+                        repeated.push(idx);
+                        if states_the_same(func, leader, idx) {
+                            vn[i] = resolve_vn(&vn, leader);
                         }
-                        redirect[i] = Some(leader);
-                        vn[i] = leader;
-                        any = true;
-                        continue;
                     }
-                    // No affordable leader: lead the subtree from here.
-                    undo.push((key, map.insert(key, idx)));
                 }
                 work.push(Action::Exit(marker));
                 for &c in children[b as usize].iter().rev() {
@@ -664,35 +796,108 @@ fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
         }
     }
 
+    if repeated.is_empty() {
+        return;
+    }
+    let (tin, tout) = dom_stamps(&children);
+    let depth = loop_depth(&preds, &tin, &tout);
+    let p = pressure(func, &operands_read(func, &use_counts));
+    let mut gate = Gate {
+        regions: Regions::new(&p, &preds, &depth),
+        depth: &depth,
+        caps,
+    };
+    // From the last one on: a merge leaves the values that only the duplicate
+    // reads without a reader, and none of them needs a merge of its own.
+    let mut redirect: Vec<Option<ValueId>> = alloc::vec![None; n];
+    let mut uses = (*use_counts).clone();
+    let block_of = |v: ValueId| inst_block[v as usize];
+    let is_local = |&dup: &ValueId| block_of(ahead[dup as usize]) == block_of(dup);
+    let mut readers = (repeated.iter().any(is_local)).then(|| Readers::new(func, &uses));
+    let mut any = false;
+    for dup in repeated.into_iter().rev() {
+        let read = |v: ValueId| v == NO_VALUE || uses[v as usize] != 0;
+        let mut leader = ahead[dup as usize];
+        while !read(leader) {
+            leader = ahead[leader as usize];
+        }
+        if leader == NO_VALUE || !read(dup) {
+            continue;
+        }
+        let (from, to) = (block_of(leader), block_of(dup));
+        let (saved, unread) = drop_reads(func, dup, &mut uses);
+        let is_gone =
+            |r: ValueId| r == dup || (r != NO_VALUE && !reads_operands(func, &uses, r as usize));
+        let until = match &readers {
+            Some(readers) if from == to => {
+                let block = &func.blocks[to as usize];
+                readers.until(func, block, (leader, dup), &unread, is_gone)
+            }
+            _ => dup,
+        };
+        if !gate.pays(func, (from, leader), (to, dup), until, saved) {
+            for v in unread {
+                uses[v as usize] += 1;
+            }
+            continue;
+        }
+        if let Some(readers) = &mut readers {
+            readers.merge(leader, &unread, is_gone);
+        }
+        if let Inst::Extend { nsw: false, .. } = func.insts[dup as usize]
+            && let Inst::Extend { nsw, .. } = &mut func.insts[leader as usize]
+        {
+            *nsw = false;
+        }
+        redirect[dup as usize] = Some(leader);
+        uses[leader as usize] += core::mem::take(&mut uses[dup as usize]);
+        any = true;
+    }
+
     if !any {
         return;
     }
-    func.map_operands(|v| resolve(&redirect, v));
-    for (i, r) in redirect.iter().enumerate() {
-        if r.is_some() && matches!(func.insts[i], Inst::InlineAsm { .. }) {
-            func.insts[i] = Inst::Undef;
+    follow_redirects(&mut redirect);
+    func.map_operands(|v| redirect.get(v as usize).copied().flatten().unwrap_or(v));
+    let mut drops_calls = false;
+    let merged = redirect.iter().enumerate().filter(|(_, r)| r.is_some());
+    for (i, _) in merged {
+        match func.insts[i] {
+            Inst::InlineAsm { .. } => func.insts[i] = Inst::Undef,
+            Inst::Call { .. } => {
+                func.blank(i);
+                drops_calls = true;
+            }
+            _ => {}
         }
+    }
+    if drops_calls {
+        super::invokes::run_one(func);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BankCapacity, run_one};
+    use super::BankCapacity;
     use crate::badc_codegen::ir::CallOperands;
     use crate::badc_codegen::ir::{
         BinOp, Block, FpCastKind, FunctionSsa, Inst, Terminator, ValueId,
     };
     use alloc::vec::Vec;
 
+    fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
+        super::run_one(func, caps, Vec::new());
+    }
+
     fn fresh(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         FunctionSsa {
             use_counts: Default::default(),
             settled: Default::default(),
             cfg: Default::default(),
-            seh_scopes: Vec::new(),
-            block_seh: Vec::new(),
-            predicted: Vec::new(),
-            funclet_slots: Vec::new(),
+            seh_scopes: Default::default(),
+            block_seh: Default::default(),
+            predicted: Default::default(),
+            funclet_slots: Default::default(),
             name: alloc::string::String::new(),
             ent_pc: 0,
             end_pc: 0,
@@ -704,6 +909,7 @@ mod tests {
             is_always_inline: false,
             is_noinline: false,
             is_naked: false,
+            on_frames: Default::default(),
             is_noreturn: false,
             conv: crate::badc_codegen::target::CallConv::Target,
             general_regs_only: false,
@@ -717,11 +923,12 @@ mod tests {
             is_internal: false,
             const_params: 0,
             restrict_params: 0,
+            param_objects: Default::default(),
             inst_src: alloc::vec![crate::badc_codegen::ir::InstSrc::default(); insts.len()],
             f32_values: alloc::vec![false; insts.len()].into(),
             cmp32: alloc::vec![false; insts.len()].into(),
             div32: alloc::vec![false; insts.len()].into(),
-            low_word_tests: Vec::new(),
+            low_word_tests: Default::default(),
             param_fp_mask: crate::badc_codegen::ir::FpMask::EMPTY,
             param_widths: crate::badc_codegen::ir::ArgWidths::default(),
             agg_descs: Vec::new(),
@@ -733,30 +940,32 @@ mod tests {
             ret_type_tag: None,
             indirect_result_slot: 0,
             computed_goto_targets: Default::default(),
-            label_data_relocs: Vec::new(),
+            label_data_relocs: Default::default(),
             jump_tables: Default::default(),
-            synthetic_base: 0,
             multi_cell_slots: Vec::new(),
-            array_slots: Vec::new(),
-            vector_objects: Vec::new(),
-            owned_params: Vec::new(),
+            array_slots: Default::default(),
+            vector_objects: Default::default(),
+            owned_params: Default::default(),
+            synthetic_base: 0,
+            unshared: Default::default(),
+            result_param: false,
             over_aligned: Default::default(),
             frame_align: 0,
             realign_region_bytes: 0,
             has_returns_twice_call: false,
-            did_unroll: false,
             did_inline: false,
             frees_rbp: false,
             edges_split: false,
             fenv_access: false,
             ret_low_word: false,
+            short_addresses: false,
             insts: insts.into(),
             blocks: blocks.into(),
-            extern_call_refs: Vec::new(),
-            extern_imm_code_refs: Vec::new(),
-            extern_imm_data_refs: Vec::new(),
-            extern_tls_refs: Vec::new(),
-            extra_param_widths: alloc::vec::Vec::new(),
+            extern_call_refs: Default::default(),
+            extern_imm_code_refs: Default::default(),
+            extern_imm_data_refs: Default::default(),
+            extern_tls_refs: Default::default(),
+            extra_param_widths: Default::default(),
         }
     }
 
@@ -873,6 +1082,93 @@ mod tests {
         assert_eq!(return_val(&f, 1), 2);
     }
 
+    /// The address of a local object, which has to leave more registers free
+    /// than a sum, is formed again, and the sum with it is not.
+    #[test]
+    fn a_sum_is_merged_where_its_operand_is_not() {
+        const HELD: ValueId = 4;
+        let mut insts = alloc::vec![Inst::LocalAddr(-4), Inst::Imm(5), muli(1, 24), add(0, 2)];
+        insts.extend((0..HELD).map(|k| Inst::Imm(100 + i64::from(k))));
+        let again = insts.len() as ValueId;
+        insts.extend([Inst::LocalAddr(-4), add(again, 2)]);
+        for v in 4..4 + HELD {
+            insts.push(add(insts.len() as ValueId - 1, v));
+        }
+        let end = insts.len() as ValueId;
+        let blocks = alloc::vec![
+            blk(0..again, bz(3, 2, 1)),
+            blk(again..end, Terminator::Return(Some(end - 1))),
+            blk(end..end, Terminator::Return(Some(0))),
+        ];
+        let mut f = fresh(insts, blocks);
+        run_one(&mut f, caps(10, 10));
+        let operands = |v: ValueId| match f.insts[v as usize] {
+            Inst::Binop { lhs, rhs, .. } => (lhs, rhs),
+            _ => panic!("a sum"),
+        };
+        assert_eq!(operands(again + 1), (again, 2));
+        assert_eq!(operands(again + 2), (3, 4));
+    }
+
+    /// Room for two values, which the products take: with each goes the sum
+    /// that only it reads.
+    #[test]
+    fn an_expression_is_merged_as_a_whole() {
+        let addi = |k| Inst::BinopI {
+            op: BinOp::Add,
+            lhs: 0,
+            rhs_imm: k,
+        };
+        let mut insts = alloc::vec![Inst::Imm(3), addi(1), muli(1, 24), addi(2), muli(3, 24)];
+        insts.extend([addi(1), muli(5, 24), addi(2), muli(7, 24), add(6, 8)]);
+        insts.push(add(2, 4));
+        let blocks = alloc::vec![
+            blk(0..5, bz(0, 2, 1)),
+            blk(5..10, Terminator::Return(Some(9))),
+            blk(10..11, Terminator::Return(Some(10))),
+        ];
+        let mut f = fresh(insts, blocks);
+        run_one(&mut f, caps(6, 6));
+        assert!(matches!(f.insts[9], Inst::Binop { lhs: 2, rhs: 4, .. }));
+    }
+
+    /// Two products of a sum, with room for no other value. If only they read
+    /// the sum, the first one has its place once the second one is gone; up to
+    /// a read between the two both are alive.
+    #[test]
+    fn a_merge_takes_the_place_of_an_operand_that_ends() {
+        let merged = |between: ValueId, last: ValueId, total| {
+            let insts = alloc::vec![
+                Inst::Imm(3),
+                Inst::Imm(5),
+                add(0, 1),
+                muli(2, 24),
+                add(3, between),
+                add(4, 0),
+                Inst::Imm(9),
+                add(5, 6),
+                muli(2, 24),
+                add(8, 1),
+                add(9, 7),
+                add(10, 6),
+                add(11, last),
+            ];
+            let returned = Terminator::Return(Some(12));
+            let mut f = fresh(insts, alloc::vec![blk(0..13, returned)]);
+            run_one(&mut f, caps(total, total));
+            matches!(f.insts[9], Inst::Binop { lhs: 3, .. })
+        };
+        assert_eq!([5, 6, 7].map(|total| merged(0, 0, total)), [true; 3]);
+        assert_eq!(
+            [5, 6, 7].map(|total| merged(2, 0, total)),
+            [false, true, true]
+        );
+        assert_eq!(
+            [5, 6, 7].map(|total| merged(0, 2, total)),
+            [false, false, true]
+        );
+    }
+
     /// b1 and b2 are siblings, so b1's computation is not available on
     /// the path through b2 and the scoped map must not leak it.
     #[test]
@@ -945,7 +1241,7 @@ mod tests {
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                 fp_return: false,
-                arg_aggs: Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 ..Default::default()
@@ -1002,10 +1298,10 @@ mod tests {
         };
         // A cheap literal has four registers of headroom. Only the
         // actual extension needs one of the preserved registers.
-        assert!(gate.pays(&f, 0, 2, 0, 2));
-        assert!(!gate.pays(&f, 0, 2, 0, 2));
+        assert!(gate.pays(&f, (0, 0), (2, 2), 2, 1));
+        assert!(!gate.pays(&f, (0, 0), (2, 2), 2, 1));
         gate.caps = caps(16, 2);
-        assert!(gate.pays(&f, 0, 2, 0, 2));
+        assert!(gate.pays(&f, (0, 0), (2, 2), 2, 1));
     }
 
     /// b0 sets up; b1 computes v2, calls, recomputes it as v4 and
@@ -1021,7 +1317,7 @@ mod tests {
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                 fp_return: false,
-                arg_aggs: Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 ..Default::default()
@@ -1127,7 +1423,11 @@ mod tests {
                     add(3, 4),
                     add(0, 1),
                     add(0, 2),
-                    add(6, 7)
+                    Inst::Binop {
+                        op: BinOp::Xor,
+                        lhs: 6,
+                        rhs: 7,
+                    },
                 ],
                 alloc::vec![
                     blk(0..6, bz(5, 2, 1)),
@@ -1141,7 +1441,7 @@ mod tests {
         let Inst::Binop { lhs, rhs, .. } = f.insts[8] else {
             panic!("expected a Binop at v8");
         };
-        assert_eq!((lhs, rhs), (3, 7), "the first merge takes the last slot");
+        assert_eq!((lhs, rhs), (6, 4), "the first merge takes the last slot");
         let mut wide = build();
         run_one(&mut wide, caps(16, 8));
         let Inst::Binop { lhs, rhs, .. } = wide.insts[8] else {
@@ -1163,7 +1463,7 @@ mod tests {
                     blk(2..2, Terminator::Return(Some(0))),
                 ],
             );
-            f.extern_imm_data_refs = refs;
+            f.extern_imm_data_refs = refs.into();
             run_one(&mut f, caps(16, 8));
             return_val(&f, 1)
         };

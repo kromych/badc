@@ -15,9 +15,10 @@ use crate::zig::types::*;
 
 use super::comptime_val::*;
 use super::eval::{DeferItem, EvalEnv, EvalMode, EvalStop, LocalSlot};
-use super::{CallPos, DeclBinding, Peer, ResultLoc, Sema};
+use super::{CallPos, DeclBinding, Dest, ElemTarget, Peer, ResultLoc, Sema};
 use crate::badc_codegen::bigint::BigInt;
 use crate::badc_codegen::softfloat::F128;
+use scopes::Scopes;
 
 mod access;
 mod asm;
@@ -27,10 +28,13 @@ mod builtins;
 mod calls;
 mod coerce;
 mod constants;
+mod ends;
 mod init;
 mod loops;
 mod payloads;
+mod scopes;
 mod statements;
+mod stores;
 mod switch;
 mod transfer;
 
@@ -58,6 +62,7 @@ enum LocalEntry {
 /// The switch operand an arm's captures read.
 #[derive(Clone, Copy)]
 struct SwitchArmOperand<'h> {
+    at: Span,
     cond_ref: &'h HirExpr,
     /// The operand's tag, or the operand itself when it has none.
     disc: &'h HirExpr,
@@ -66,9 +71,6 @@ struct SwitchArmOperand<'h> {
     /// The values the other prongs list, for an `else` prong.
     covered: &'h [(BigInt, BigInt)],
 }
-
-/// The most values one `inline` prong is expanded to.
-const MAX_INLINE_PRONG_VALUES: i128 = 1 << 16;
 
 /// What a pass over the `break`s to a label makes of each one's operand,
 /// given the operand, if any, and the `break`'s span.
@@ -91,8 +93,7 @@ struct Scope {
     /// Every operand that breaks to this scope, including implicit voids.
     /// Resolve them together when all the exits are known.
     breaks: Vec<Peer>,
-    /// The `continue`s that target this scope.
-    continues: u32,
+    flow: Option<RunTimeFlow>,
 }
 
 /// The operand of a `try`, or of a `catch` or `orelse` with its capture
@@ -112,7 +113,7 @@ impl Scope {
             is_loop: false,
             break_rl: ResultLoc::None,
             breaks: Vec::new(),
-            continues: 0,
+            flow: None,
         }
     }
 }
@@ -124,13 +125,14 @@ pub struct FnAnalyzer<'a> {
     pub cid: ContainerId,
     pub ret_ty: TypeId,
     pub locals: Vec<HirLocal>,
-    scopes: Vec<Scope>,
+    scopes: Scopes,
     /// The constant slots of `const` locals that state an alignment.
     aligned_const_slots: BTreeMap<u32, u32>,
     /// The labeled blocks one `break` leaves.
     sole_break_labels: BTreeSet<u32>,
     /// The inline calls whose bodies are being analyzed here, outermost first.
     inlined: Vec<InlineFrame>,
+    operands: ends::Operands,
 }
 
 /// An inline call whose body is analyzed in the caller, as Zig's
@@ -152,7 +154,7 @@ struct CallerState {
     file: FileId,
     cid: ContainerId,
     ret_ty: TypeId,
-    scopes: Vec<Scope>,
+    scopes: Scopes,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -168,6 +170,7 @@ pub fn analyze_body_expr(
     fn_span: Span,
 ) -> HirFn {
     let existing = sema.hir_fns[fn_id.0 as usize].clone();
+    let flow_around = sema.heap.flow.take();
     let mut analyzer = FnAnalyzer {
         sema,
         fn_id,
@@ -175,10 +178,11 @@ pub fn analyze_body_expr(
         cid,
         ret_ty,
         locals: Vec::new(),
-        scopes: vec![Scope::new()],
+        scopes: Scopes::of_body(Scope::new(), None),
         aligned_const_slots: BTreeMap::new(),
         sole_break_labels: BTreeSet::new(),
         inlined: Vec::new(),
+        operands: Default::default(),
     };
 
     let mut params = Vec::with_capacity(runtime_params.len());
@@ -243,6 +247,8 @@ pub fn analyze_body_expr(
         }));
     }
 
+    analyzer.cut_block(&mut body_block);
+    analyzer.sema.heap.flow = flow_around;
     HirFn {
         id: fn_id,
         name: existing.name,
@@ -486,7 +492,7 @@ impl<'a> FnAnalyzer<'a> {
         let mut slots = BTreeMap::new();
         let mut runtime = Vec::new();
         let mut aligned = Vec::new();
-        for scope in &self.scopes {
+        for scope in self.scopes.iter() {
             for (k, entry) in &scope.bindings {
                 let slot = match entry {
                     LocalEntry::Comptime(cv) => LocalSlot::Const(cv.clone()),
@@ -675,8 +681,8 @@ impl<'a> FnAnalyzer<'a> {
             };
             let at = Some(self.expr_span(e));
             elem_ty = Some(match elem_ty {
-                None => (ety, at),
-                Some(t) => (self.peer(span, t, (ety, at)), t.1),
+                None => Peer::typed(ety, at),
+                Some(t) => Peer::typed(self.peer(span, t, Peer::typed(ety, at)), t.at),
             });
             sentinels.push(sentinel);
             by_ptr |= ptr;
@@ -715,7 +721,7 @@ impl<'a> FnAnalyzer<'a> {
                 HirExprKind::StructInit(inits),
             )
         } else {
-            let ety = elem_ty.map_or(TypeId::U8, |t| t.0);
+            let ety = elem_ty.map_or(TypeId::U8, |t| t.ty);
             let sentinel = match sentinels[..] {
                 [a, b] => super::eval::cat_sentinel(a, b),
                 [a] => a,
@@ -924,11 +930,11 @@ impl<'a> FnAnalyzer<'a> {
         {
             // An inline call can address comptime storage and still perform
             // runtime operations. Keep the checked call and its effects.
-            let inline = self.sema.call_inline.get(&(self.file, expr)).copied();
             let pos = CallPos {
                 span,
+                callee: self.sema.callee_span(self.file, callee),
                 lparen,
-                inline,
+                form: self.sema.call_form(self.file, expr),
                 pointer_operand: true,
             };
             let h = self.check_call(callee, &args, None, pos);
@@ -1219,7 +1225,7 @@ impl<'a> FnAnalyzer<'a> {
     /// The type of a merge of results `a` and `b` at `at`: the result type
     /// `target_ty` if it fixes one, else their peer type.
     fn merge_type(&mut self, target_ty: Option<TypeId>, at: Span, a: Peer, b: Peer) -> TypeId {
-        self.merge_in(target_ty, at, a, b, false)
+        self.merge_in(target_ty, at, [a, b], false)
     }
 
     /// `merge_type`, of the values of a destructuring when `elems`.
@@ -1227,14 +1233,28 @@ impl<'a> FnAnalyzer<'a> {
         &mut self,
         target_ty: Option<TypeId>,
         at: Span,
-        a: Peer,
-        b: Peer,
+        peers: [Peer; 2],
         elems: bool,
     ) -> TypeId {
         match self.result_type(target_ty) {
             Some(t) => t,
-            None => self.sema.peer_type_in(self.file, at, a, b, elems),
+            None => self.sema.peer_types_in(self.file, at, &peers, elems),
         }
+    }
+
+    /// The value `h` as a peer that comes from `at`.
+    fn peer_of(&self, h: &HirExpr, at: Span) -> Peer {
+        // Only a number's value matters, or one that holds a number's.
+        let counts = match self.sema.types.get(h.ty) {
+            TypeKind::Int { .. } | TypeKind::Optional(_) | TypeKind::ErrorUnion { .. } => true,
+            TypeKind::Struct(s) => s.is_tuple,
+            _ => false,
+        };
+        let known = counts.then(|| self.known_operand(h)).flatten();
+        known.map_or(Peer::typed(h.ty, Some(at)), |v| Peer {
+            ty: h.ty,
+            ..Peer::valued(&v, Some(at))
+        })
     }
 
     /// A result type fixes the merge at runtime. Otherwise a later peer
@@ -1244,7 +1264,7 @@ impl<'a> FnAnalyzer<'a> {
             if !self.sema.comptime_only(t) {
                 return Some(t);
             }
-            peers.insert(0, (t, None));
+            peers.insert(0, Peer::typed(t, None));
         }
         (!peers.is_empty()).then(|| self.sema.peer_types_in(self.file, at, &peers, rl.elems()))
     }
@@ -1252,17 +1272,6 @@ impl<'a> FnAnalyzer<'a> {
     /// The peer type of `a` and `b`, reported as incompatible at `at`.
     fn peer(&mut self, at: Span, a: Peer, b: Peer) -> TypeId {
         self.sema.peer_type_at(self.file, at, a, b)
-    }
-
-    /// The operand `h` beside an operand of type `other`: a
-    /// comptime-known integer takes a float's type whatever its width, as
-    /// Zig's `fixed_float` peer strategy admits it.
-    fn known_int_operand(&mut self, h: HirExpr, other: TypeId) -> HirExpr {
-        let t = &self.sema.types;
-        if !t.is_int(h.ty) || !t.is_float(other) || self.constant_operand(&h).is_none() {
-            return h;
-        }
-        self.coerce_hir(h, other)
     }
 
     /// The literal `v` of the float type `ty`, rounded to its precision.
@@ -1294,7 +1303,8 @@ impl<'a> FnAnalyzer<'a> {
             return self.check_unary(UnaryOp::AddrOf, expr_id, *t, span);
         }
         match rl {
-            ResultLoc::Destructure(tys) if !passes => self.check_destructured(expr_id, tys),
+            ResultLoc::Destructure(targets) if !passes => self.check_destructured(expr_id, targets),
+            ResultLoc::Ptr(dest) => self.store_expr(expr_id, dest),
             ResultLoc::Discard if passes => {
                 let h = self.check_expr_kind(expr_id, rl);
                 self.discard_value(h)
@@ -1309,66 +1319,210 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// Whether `expr_id` passes the result location `rl` to its branches:
-    /// an `if` with an `else`, a `switch`, a labeled block, and a loop pass
-    /// any; a `catch`, `orelse`, and an `if` with no `else` pass a result
-    /// type or a discard.
+    /// The value `h` of a branch, given to the result location `rl`.
+    fn give(&mut self, h: HirExpr, rl: &ResultLoc) -> HirExpr {
+        match rl {
+            ResultLoc::Discard => self.discard_value(h),
+            ResultLoc::Ptr(dest) => self.store_value(h, dest),
+            ResultLoc::Destructure(targets) => self.destructure_elems(h, targets),
+            _ => self.check_branch(h, rl.ty()),
+        }
+    }
+
+    /// Whether `expr_id` passes the result location `rl` to its branches: an
+    /// `if` with no `else` passes a result type or a discard, and a `catch`,
+    /// `orelse`, and `nosuspend` any but `ref`.
     fn passes_result(&self, expr_id: ExprId, rl: &ResultLoc) -> bool {
-        let discard = !matches!(rl, ResultLoc::Ref(_) | ResultLoc::Destructure(_));
-        match &self.sema.files[self.file.0 as usize].ast.expr(expr_id).kind {
-            ExprKind::If { else_expr, .. } => discard || else_expr.is_some(),
-            ExprKind::Switch { .. }
-            | ExprKind::Block { label: Some(_), .. }
-            | ExprKind::While { .. }
-            | ExprKind::For { .. } => true,
-            ExprKind::Catch { .. } => discard,
-            ExprKind::Binary {
-                op: BinaryOp::Orelse,
-                ..
-            } => discard,
-            _ => false,
+        let kind = &self.sema.files[self.file.0 as usize].ast.expr(expr_id).kind;
+        match kind {
+            ExprKind::If { else_expr, .. } => {
+                let any = !matches!(rl, ResultLoc::Ref(_) | ResultLoc::Destructure(_));
+                any || else_expr.is_some()
+            }
+            ExprKind::Catch { .. } | ExprKind::Binary { .. } | ExprKind::NoSuspend(_) => {
+                kind.has_branches() && !matches!(rl, ResultLoc::Ref(_))
+            }
+            _ => kind.has_branches(),
         }
     }
 
     /// `h` as a statement of type `void` whose value is discarded.
     fn discard_value(&mut self, h: HirExpr) -> HirExpr {
         let span = h.span;
-        match h.ty {
-            TypeId::VOID | TypeId::NORETURN => h,
-            t if self.sema.comptime_only(t) => self.void_expr(span),
-            _ => HirExpr {
-                kind: HirExprKind::Block(HirBlock {
-                    label: None,
-                    stmts: vec![HirStmt::Expr(h)],
-                    result: None,
-                    ty: TypeId::VOID,
-                    span,
-                }),
+        let stmts = match h.ty {
+            TypeId::VOID | TypeId::NORETURN => return h,
+            t if self.sema.comptime_only(t) => self.discard_parts(h),
+            _ => vec![HirStmt::Expr(h)],
+        };
+        if stmts.is_empty() {
+            return self.void_expr(span);
+        }
+        HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: None,
+                stmts,
+                result: None,
                 ty: TypeId::VOID,
                 span,
-            },
+            }),
+            ty: TypeId::VOID,
+            span,
         }
     }
 
-    /// The branch value or `break` operand `value` of a destructuring with
-    /// the element result types `tys`, as a tuple: a tuple literal takes
-    /// them, and with every target typed each element has its target's
-    /// type, as Zig stores it to the target.
-    fn check_destructured(&mut self, value: ExprId, tys: &[Option<TypeId>]) -> HirExpr {
+    /// The effects of `h`, whose value has a comptime-only type: the run time
+    /// has no such value, but runs the inline calls that gave it.
+    fn discard_parts(&mut self, mut h: HirExpr) -> Vec<HirStmt> {
+        use HirExprKind as K;
+        let label = match &h.kind {
+            K::Block(b) => b.label,
+            K::Switch { label, .. } => *label,
+            K::While { label, .. } => Some(*label),
+            _ => None,
+        };
+        if let Some(label) = label {
+            let mut discard = |s: &mut Self, v: Option<HirExpr>, _| v.map(|v| s.discard_value(v));
+            self.map_breaks_in_expr(&mut h, label, &mut discard);
+        }
+        let mut branches: Vec<&mut HirExpr> = Vec::new();
+        match &mut h.kind {
+            K::Block(b) if label.is_some() => {
+                b.ty = TypeId::VOID;
+                branches.extend(b.result.as_deref_mut());
+            }
+            K::If {
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                branches.push(then_expr);
+                branches.extend(else_expr.as_deref_mut());
+            }
+            K::Switch {
+                cases, else_expr, ..
+            } => {
+                branches.extend(cases.iter_mut().map(|c| &mut c.body));
+                branches.extend(else_expr.as_deref_mut());
+            }
+            K::While { else_expr, .. } => branches.extend(else_expr.as_deref_mut()),
+            _ => return self.discard_operands(h),
+        }
+        for branch in branches {
+            let value = ends::take(branch);
+            *branch = self.discard_value(value);
+        }
+        h.ty = TypeId::VOID;
+        vec![HirStmt::Expr(h)]
+    }
+
+    /// As [`Self::discard_parts`], for an expression that evaluates each of
+    /// its operands once.
+    fn discard_operands(&mut self, mut h: HirExpr) -> Vec<HirStmt> {
+        let (mut stmts, mut operands) = (Vec::new(), Vec::new());
+        match &mut h.kind {
+            HirExprKind::Block(b) => {
+                stmts.append(&mut b.stmts);
+                operands.extend(b.result.take().map(|r| *r));
+            }
+            _ => h.for_each_child_mut(&mut |c| operands.push(ends::take(c))),
+        }
+        for operand in operands {
+            let operand = self.discard_value(operand);
+            if !matches!(operand.kind, HirExprKind::Void) {
+                stmts.push(HirStmt::Expr(operand));
+            }
+        }
+        stmts
+    }
+
+    /// The branch value or `break` operand `value` of a destructuring, as a
+    /// tuple: a tuple literal takes the types of the targets, and with every
+    /// target typed each element has its target's type. An element with a
+    /// place is stored there in its turn, and is `void` in the tuple.
+    fn check_destructured(&mut self, value: ExprId, targets: &[ElemTarget<Dest>]) -> HirExpr {
         let expr = self.sema.files[self.file.0 as usize].ast.expr(value);
-        let h = match expr.kind.clone() {
+        match expr.kind.clone() {
             ExprKind::Init { ty: None, fields }
-                if fields.len() == tys.len()
+                if fields.len() == targets.len()
                     && fields.iter().all(|f| matches!(f, InitField::Positional(_))) =>
             {
-                self.check_anon_init(&fields, tys, expr.span)
+                let h = self.check_anon_init(&fields, targets, expr.span);
+                let stored = |t: &ElemTarget<Dest>| ElemTarget {
+                    ty: t.place.as_ref().map_or(t.ty, |_| Some(TypeId::VOID)),
+                    place: None,
+                };
+                self.destructure_elems(h, &targets.iter().map(stored).collect::<Vec<_>>())
             }
-            _ => self.check_expr_kind(value, &ResultLoc::None),
-        };
-        self.destructure_elems(h, tys)
+            _ => {
+                let h = self.check_expr_kind(value, &ResultLoc::None);
+                self.destructure_elems(h, targets)
+            }
+        }
     }
 
     fn check_expr_kind(&mut self, expr_id: ExprId, rl: &ResultLoc) -> HirExpr {
+        let h = self.until_end(expr_id, |s| s.check_kind(expr_id, rl));
+        self.constant_last(h)
+    }
+
+    /// `h`, or for an operation on a value of a comptime-only type, or with
+    /// one as its result, the effects of its operands and then the constant
+    /// that it gives: the operands are constants that inline calls gave.
+    fn constant_last(&mut self, mut h: HirExpr) -> HirExpr {
+        use HirExprKind as K;
+        if matches!(
+            h.kind,
+            K::Block(_) | K::If { .. } | K::While { .. } | K::Switch { .. } | K::Break { .. }
+        ) {
+            return h;
+        }
+        let mut tys = Vec::new();
+        h.for_each_child(&mut |c| match &c.kind {
+            K::Block(b) if b.label.is_none() && b.result.is_some() => tys.push(c.ty),
+            _ => {}
+        });
+        if tys.is_empty()
+            || !tys
+                .iter()
+                .chain([&h.ty])
+                .any(|&t| self.sema.comptime_only(t))
+        {
+            return h;
+        }
+        let mut known = true;
+        h.for_each_child(&mut |c| known &= self.known_operand(c).is_some());
+        if !known {
+            return h;
+        }
+        let mut stmts = Vec::new();
+        h.for_each_child_mut(&mut |c| {
+            while let K::Block(b) = &mut c.kind {
+                stmts.append(&mut b.stmts);
+                *c = *b.result.take().expect("a known block yields one value");
+            }
+        });
+        let (ty, span) = (h.ty, h.span);
+        // An aggregate keeps its parts, which a run-time object would not have.
+        if let Some(value) = self.constant_operand(&h)
+            && !value.val.is_aggregate()
+        {
+            h = self.comptime_to_hir(value, None, span);
+        }
+        let block = HirBlock {
+            label: None,
+            stmts,
+            result: Some(Box::new(h)),
+            ty,
+            span,
+        };
+        HirExpr {
+            kind: K::Block(block),
+            ty,
+            span,
+        }
+    }
+
+    fn check_kind(&mut self, expr_id: ExprId, rl: &ResultLoc) -> HirExpr {
         let expr = self.sema.files[self.file.0 as usize]
             .ast
             .expr(expr_id)
@@ -1540,9 +1694,8 @@ impl<'a> FnAnalyzer<'a> {
                     None => self.void_expr(span),
                 },
             },
-            ExprKind::NoSuspend(inner) | ExprKind::Resume(inner) => {
-                self.check_expr(inner, target_ty)
-            }
+            ExprKind::NoSuspend(inner) => self.check_expr_rl(inner, rl),
+            ExprKind::Resume(inner) => self.check_expr(inner, target_ty),
             ExprKind::Suspend(_) => self.void_expr(span),
             ExprKind::Unary { op, operand } => self.check_unary(op, operand, target_ty, span),
             ExprKind::Binary { op, lhs, rhs, .. } => self.check_binary(op, lhs, rhs, rl, span),
@@ -1624,11 +1777,11 @@ impl<'a> FnAnalyzer<'a> {
                 args,
                 lparen,
             } => {
-                let inline = self.sema.call_inline.get(&(self.file, expr_id)).copied();
                 let pos = CallPos {
                     span,
+                    callee: self.sema.callee_span(self.file, callee),
                     lparen,
-                    inline,
+                    form: self.sema.call_form(self.file, expr_id),
                     pointer_operand: false,
                 };
                 self.check_call(callee, &args, target_ty, pos)
@@ -1737,22 +1890,19 @@ impl<'a> FnAnalyzer<'a> {
         // `zirOptionalPayload`.
         if let TypeKind::Optional(payload) = *self.sema.types.get(b.ty)
             && self.sema.comptime_only(payload)
-            && let Some(cv) = self.constant_operand(&b)
+            && let Some(cv) = self.known_operand(&b)
+            && let ComptimeVal::Optional(held) = cv.val
         {
-            match cv.val {
-                ComptimeVal::Optional(Some(v)) => {
-                    let v = TypedComptime::new(payload, *v);
-                    return self.comptime_to_hir(v, target_ty, span);
-                }
-                ComptimeVal::Optional(None) => {
-                    return HirExpr {
-                        kind: HirExprKind::FailedCheck(PanicFn::UnwrapNull),
-                        ty: TypeId::NORETURN,
-                        span,
-                    };
-                }
-                _ => {}
-            }
+            let first = self.effects_of(b);
+            let value = match held {
+                Some(v) => self.comptime_to_hir(TypedComptime::new(payload, *v), target_ty, span),
+                None => HirExpr {
+                    kind: HirExprKind::FailedCheck(PanicFn::UnwrapNull),
+                    ty: TypeId::NORETURN,
+                    span,
+                },
+            };
+            return access::after(first, value);
         }
         let inner_ty = match self.sema.types.get(b.ty) {
             TypeKind::Optional(c) => *c,
@@ -2005,7 +2155,7 @@ impl<'a> FnAnalyzer<'a> {
             sc.label = Some((String::from(name), id));
             sc.break_rl = rl.clone();
         }
-        self.scopes.push(sc);
+        self.enter(sc);
         let mut hir_stmts = Vec::new();
         let diverged = self.check_block_stmts(stmts, &mut hir_stmts);
         let scope_idx = self.scopes.len() - 1;
@@ -2021,7 +2171,7 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             }));
         }
-        let popped = self.scopes.pop().unwrap();
+        let popped = self.leave();
         self.finish_block(popped, lid, diverged, hir_stmts, span)
     }
 
@@ -2075,13 +2225,16 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
         if breaks > 1 && self.sema.comptime_only(bty) {
-            self.err_runtime_merge(bty, span, None);
+            self.sema.err_runtime_merge(self.file, bty, span, None);
         }
         if let Some(id) = lid
             && bty != TypeId::VOID
             && bty != TypeId::NORETURN
         {
             self.coerce_breaks_in_stmts(&mut hir_stmts, id, bty);
+        }
+        if lid.is_none() && hir_stmts.is_empty() && bty == TypeId::VOID {
+            return self.void_expr(span);
         }
         HirExpr {
             kind: HirExprKind::Block(HirBlock {

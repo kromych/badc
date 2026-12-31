@@ -27,14 +27,13 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x88, %rsp
-               	leaq	(%rsp), %rcx
-               	movl	$0x80, %edx
+               	leaq	%cs:(%rsp), %rcx
                	xorl	%eax, %eax
                	vpxor	%xmm0, %xmm0, %xmm0
-               	leaq	(%rcx,%rax), %rsi
-               	vmovups	%ymm0, (%rsi)
+               	leaq	(%rcx,%rax), %rdx
+               	vmovups	%ymm0, (%rdx)
                	addq	$0x20, %rax
-               	cmpq	%rdx, %rax
+               	cmpq	$0x80, %rax
                	jne	<addr>
                	vzeroupper
                	movzbq	(%rsp), %rax

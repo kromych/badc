@@ -74,6 +74,9 @@ pub struct WasmLinkOptions {
     pub required: Vec<String>,
     /// Emit shared linear memory, `$__tls_base` globals, and `__wasm_init_tls` (`-matomics`).
     pub shared_memory: bool,
+    /// The function the startup code calls with `argc`, `argv`, and `envp`. It may take
+    /// fewer of them (C17 5.1.2.2.1).
+    pub program_entry: String,
 }
 
 impl Default for WasmLinkOptions {
@@ -95,8 +98,16 @@ impl Default for WasmLinkOptions {
             strip_debug: false,
             required: Vec::new(),
             shared_memory: false,
+            program_entry: String::from("main"),
         }
     }
+}
+
+/// A linked module, and the link's warnings for the driver to report.
+#[derive(Debug, Clone)]
+pub struct WasmLinked {
+    pub module: Vec<u8>,
+    pub warnings: Vec<(Code, String)>,
 }
 
 /// One pre-indexed archive member offered to [`link_wasm_items`].
@@ -124,7 +135,7 @@ pub fn link_wasm_items(
     options: &WasmLinkOptions,
     runtime: &dyn LinkRuntime,
     prebuilt: Option<Vec<WasmArchiveMember>>,
-) -> Result<Vec<u8>, C5Error> {
+) -> Result<WasmLinked, C5Error> {
     validate_options(options)?;
 
     // 1. Ingest objects, pull needed archive members, and pull on-demand compiler-rt.
@@ -153,7 +164,7 @@ pub fn link_wasm_items(
     let liveness = compute_liveness(&objs, &globals, options)?;
     let (live_funcs, live_segs, roots) = (liveness.funcs, liveness.segs, liveness.roots);
 
-    // 4. Collect host imports, weak-undef call stubs, deduplicated types, and
+    // 4. Collect host imports, stubs of calls, deduplicated types, and
     //    verify no live strong symbol remains undefined.
     let mut plan = build_link_plan(&objs, &globals, &live_funcs, &live_segs, &roots, options)?;
 
@@ -228,7 +239,10 @@ pub fn link_wasm_items(
         diagnostics: Vec::new(),
         ssa_dump: String::new(),
     };
-    Ok(write_wasm_module(&build))
+    Ok(WasmLinked {
+        module: write_wasm_module(&build),
+        warnings: plan.warnings,
+    })
 }
 
 fn validate_options(options: &WasmLinkOptions) -> Result<(), C5Error> {
@@ -1177,10 +1191,14 @@ struct LinkPlan {
     import_map: BTreeMap<(String, String), u32>,
     tags: Vec<u32>,
     tag_map: BTreeMap<String, u32>,
-    weak_stubs: Vec<(WasmFuncType, u32)>,
-    weak_stub_map: BTreeMap<WasmFuncType, u32>,
-    sig_thunks: Vec<(usize, usize, WasmFuncType, u32)>,
-    sig_thunk_map: BTreeMap<(usize, usize, WasmFuncType), u32>,
+    stubs: Vec<Stub>,
+    /// The position in `stubs` by name and signature.
+    stub_map: BTreeMap<(String, WasmFuncType), u32>,
+    /// The position in `stubs` of what direct calls through an object's symbol reach.
+    stub_calls: BTreeMap<(usize, u32), u32>,
+    /// The function index of the first of `stubs`.
+    stub_base: u32,
+    warnings: Vec<(Code, String)>,
     func_remap: BTreeMap<(usize, usize), u32>,
     ctors_wasm_idx: Option<u32>,
     ctors_calls: Vec<(u32, usize)>,
@@ -1191,18 +1209,56 @@ struct LinkPlan {
     ctors_needed: bool,
 }
 
-fn import_sig_of_sym(obj: &WasmObject, sym_idx: usize) -> Option<WasmFuncType> {
-    let sym = obj.symbols.get(sym_idx)?;
-    if sym.kind != sym_kind::FUNCTION || (sym.flags & sym_flag::UNDEFINED) == 0 {
-        return None;
-    }
-    let imp = obj.func_imports.get(sym.elem_index as usize)?;
-    obj.types.get(imp.type_idx as usize).cloned()
+/// A function that direct calls reach in place of one that is missing or has another signature.
+struct Stub {
+    name: String,
+    type_idx: u32,
+    body: StubBody,
+}
+
+enum StubBody {
+    /// `unreachable`.
+    Trap,
+    /// A call of the program's entry `(object, function)` with as many of the arguments as it
+    /// takes.
+    Entry {
+        call: WasmFuncType,
+        entry: (usize, usize),
+    },
+}
+
+/// The function that a direct call reaches.
+struct Callee<'a> {
+    sig: &'a WasmFuncType,
+    source: &'a str,
+    /// The definition, if the startup code calls it as the program's entry.
+    entry: Option<(usize, usize)>,
+}
+
+/// The signature `obj` calls its function symbol `sym_idx` with: that of the import, or of the
+/// object's own definition, which another object's can replace.
+fn call_sig(obj: &WasmObject, sym_idx: usize) -> Option<&WasmFuncType> {
+    let sym = (obj.symbols.get(sym_idx)).filter(|s| s.kind == sym_kind::FUNCTION)?;
+    let at = sym.elem_index as usize;
+    let type_idx = match obj.func_imports.get(at) {
+        Some(import) => import.type_idx,
+        None => obj.funcs.get(at - obj.func_imports.len())?.type_idx,
+    };
+    obj.types.get(type_idx as usize)
 }
 
 fn defined_sig_of(objs: &[WasmObject], oi: usize, fi: usize) -> Option<&WasmFuncType> {
     let f = objs.get(oi)?.funcs.get(fi)?;
     objs[oi].types.get(f.type_idx as usize)
+}
+
+/// Whether the startup code's call can pass what the program's entry takes: as many of the
+/// arguments as the entry has parameters, in integers of any width.
+fn is_entry_callable(call: &WasmFuncType, entry: &WasmFuncType) -> bool {
+    let is_int = |ty: &ValType| matches!(ty, ValType::I32 | ValType::I64);
+    entry.params.len() <= call.params.len()
+        && call.params.iter().chain(&entry.params).all(is_int)
+        && call.results == [ValType::I32]
 }
 
 impl LinkPlan {
@@ -1267,6 +1323,60 @@ impl LinkPlan {
         Ok(idx)
     }
 
+    /// Have direct calls through symbol `sym` of object `oi`, whose signature is `sig`, reach
+    /// a stub. Returns whether it is the first one of its name and signature.
+    fn call_stub(
+        &mut self,
+        (oi, sym): (usize, u32),
+        sig: &WasmFuncType,
+        name: String,
+        body: StubBody,
+    ) -> bool {
+        let next = self.stubs.len() as u32;
+        let key = (name, sig.clone());
+        let at = *self.stub_map.entry(key.clone()).or_insert(next);
+        self.stub_calls.insert((oi, sym), at);
+        if at == next {
+            let type_idx = self.intern_type(sig.clone());
+            self.stubs.push(Stub {
+                name: key.0,
+                type_idx,
+                body,
+            });
+        }
+        at == next
+    }
+
+    /// Compare the signature of the direct calls through symbol `sym` of object `oi`, `obj`,
+    /// with that of `callee`. Where they differ the calls reach a stub that traps, with a
+    /// warning, as lld has it: C leaves such a call undefined (C17 6.5.2.2p9), and WebAssembly
+    /// does not have one.
+    fn match_call(&mut self, (oi, obj): (usize, &WasmObject), sym: u32, callee: &Callee<'_>) {
+        let own = callee.sig;
+        let Some(call) = call_sig(obj, sym as usize).filter(|&call| call != own) else {
+            return;
+        };
+        let name = &obj.symbols[sym as usize].name;
+        if let Some(entry) = callee.entry.filter(|_| is_entry_callable(call, own)) {
+            let call_of_entry = StubBody::Entry {
+                call: call.clone(),
+                entry,
+            };
+            let stub = format!("__wasm_call_{name}");
+            self.call_stub((oi, sym), call, stub, call_of_entry);
+            return;
+        }
+        let stub = format!("signature_mismatch:{name}");
+        if self.call_stub((oi, sym), call, stub, StubBody::Trap) {
+            let text = format!(
+                "function signature mismatch: `{name}` is `{own}` in `{}`, and `{}` calls it as \
+                 `{call}`; the call traps",
+                callee.source, obj.source
+            );
+            self.warnings.push((Code::SIGNATURE_MISMATCH, text));
+        }
+    }
+
     fn table_slot_for(&mut self, wasm_idx: u32) -> u32 {
         if let Some(&slot) = self.table_slots.get(&wasm_idx) {
             return slot;
@@ -1294,10 +1404,11 @@ fn build_link_plan(
         import_map: BTreeMap::new(),
         tags: Vec::new(),
         tag_map: BTreeMap::new(),
-        weak_stubs: Vec::new(),
-        weak_stub_map: BTreeMap::new(),
-        sig_thunks: Vec::new(),
-        sig_thunk_map: BTreeMap::new(),
+        stubs: Vec::new(),
+        stub_map: BTreeMap::new(),
+        stub_calls: BTreeMap::new(),
+        stub_base: 0,
+        warnings: Vec::new(),
         func_remap: BTreeMap::new(),
         ctors_wasm_idx: None,
         ctors_calls: Vec::new(),
@@ -1312,7 +1423,7 @@ fn build_link_plan(
     };
 
     // Pass 1: validate all relocs in live functions & live segments, intern
-    // host imports, collect weak-undef call stubs, and intern referenced types.
+    // host imports, collect stubs of calls, and intern referenced types.
     for (oi, obj) in objs.iter().enumerate() {
         for (fi, f) in obj.funcs.iter().enumerate() {
             if !live_funcs[oi][fi] {
@@ -1369,30 +1480,22 @@ fn build_link_plan(
                         ResolvedSym::WeakUndefFunc { sig }
                             if r.kind == reloc_type::FUNCTION_INDEX_LEB =>
                         {
-                            if !plan.weak_stub_map.contains_key(&sig) {
-                                let ty_idx = plan.intern_type(sig.clone());
-                                let stub_ord = plan.weak_stubs.len() as u32;
-                                plan.weak_stub_map.insert(sig.clone(), stub_ord);
-                                plan.weak_stubs.push((sig, ty_idx));
-                            }
+                            let name = &obj.symbols[r.index as usize].name;
+                            let stub = format!("undefined_weak:{name}");
+                            plan.call_stub((oi, r.index), &sig, stub, StubBody::Trap);
                         }
-                        ResolvedSym::Func {
-                            obj: target_oi,
-                            func_idx: target_fi,
-                        } if r.kind == reloc_type::FUNCTION_INDEX_LEB => {
-                            if let (Some(caller_sig), Some(callee_sig)) = (
-                                import_sig_of_sym(obj, r.index as usize),
-                                defined_sig_of(objs, target_oi, target_fi),
-                            ) && caller_sig != *callee_sig
-                            {
-                                let key = (target_oi, target_fi, caller_sig.clone());
-                                if !plan.sig_thunk_map.contains_key(&key) {
-                                    let ty_idx = plan.intern_type(caller_sig.clone());
-                                    let ord = plan.sig_thunks.len() as u32;
-                                    plan.sig_thunk_map.insert(key, ord);
-                                    plan.sig_thunks
-                                        .push((target_oi, target_fi, caller_sig, ty_idx));
-                                }
+                        ResolvedSym::Func { obj: to, func_idx }
+                            if r.kind == reloc_type::FUNCTION_INDEX_LEB =>
+                        {
+                            let name = &obj.symbols[r.index as usize].name;
+                            if let Some(sig) = defined_sig_of(objs, to, func_idx) {
+                                let callee = Callee {
+                                    sig,
+                                    source: &objs[to].source,
+                                    entry: (*name == options.program_entry)
+                                        .then_some((to, func_idx)),
+                                };
+                                plan.match_call((oi, obj), r.index, &callee);
                             }
                         }
                         ResolvedSym::Event { name, sig } => {
@@ -1400,6 +1503,14 @@ fn build_link_plan(
                         }
                         ResolvedSym::SynthCtors => {
                             plan.ctors_needed = true;
+                            if r.kind == reloc_type::FUNCTION_INDEX_LEB {
+                                let callee = Callee {
+                                    sig: &WasmFuncType::VOID,
+                                    source: "<linker>",
+                                    entry: None,
+                                };
+                                plan.match_call((oi, obj), r.index, &callee);
+                            }
                         }
                         _ => {}
                     },
@@ -1460,19 +1571,8 @@ fn assign_indices_and_table(
             }
         }
     }
-    // Remap weak_stub_map values from stub ordinal to final Wasm function index.
-    let stub_base = next_fn_idx;
-    for slot in plan.weak_stub_map.values_mut() {
-        *slot += stub_base;
-    }
-    next_fn_idx += plan.weak_stubs.len() as u32;
-
-    // Remap cross-TU signature-adaptation thunks to final Wasm function indices.
-    let thunk_base = next_fn_idx;
-    for slot in plan.sig_thunk_map.values_mut() {
-        *slot += thunk_base;
-    }
-    next_fn_idx += plan.sig_thunks.len() as u32;
+    plan.stub_base = next_fn_idx;
+    next_fn_idx += plan.stubs.len() as u32;
 
     // Gather live constructors sorted by `(priority, obj_idx, order)`.
     let mut ctors: Vec<(u32, usize, usize, u32, usize)> = Vec::new();
@@ -1493,10 +1593,7 @@ fn assign_indices_and_table(
     ctors.sort_by_key(|&(prio, oi, ord, _, _)| (prio, oi, ord));
 
     if !ctors.is_empty() || plan.ctors_needed {
-        plan.intern_type(WasmFuncType {
-            params: Vec::new(),
-            results: Vec::new(),
-        });
+        plan.intern_type(WasmFuncType::VOID);
         plan.ctors_wasm_idx = Some(next_fn_idx);
         next_fn_idx += 1;
         plan.ctors_calls = ctors
@@ -1892,31 +1989,20 @@ fn patch_and_emit(
                 }
                 match r.kind {
                     reloc_type::FUNCTION_INDEX_LEB => {
-                        let widx =
-                            match resolve_sym_ref(objs, globals, oi, r.index as usize, options)? {
-                                ResolvedSym::Func {
-                                    obj: target_oi,
-                                    func_idx: target_fi,
-                                } => {
-                                    let adapted = import_sig_of_sym(obj, r.index as usize)
-                                        .and_then(|caller_sig| {
-                                            plan.sig_thunk_map
-                                                .get(&(target_oi, target_fi, caller_sig))
-                                                .copied()
-                                        });
-                                    match adapted {
-                                        Some(tidx) => tidx,
-                                        None => *plan
-                                            .func_remap
-                                            .get(&(target_oi, target_fi))
-                                            .ok_or_else(|| {
-                                                link_err(
-                                                    Code::RELOCATION,
-                                                    MODULE,
-                                                    "missing live function remap",
-                                                )
-                                            })?,
-                                    }
+                        let resolved =
+                            resolve_sym_ref(objs, globals, oi, r.index as usize, options)?;
+                        let widx = if let Some(&at) = plan.stub_calls.get(&(oi, r.index)) {
+                            plan.stub_base + at
+                        } else {
+                            match resolved {
+                                ResolvedSym::Func { obj, func_idx } => {
+                                    *plan.func_remap.get(&(obj, func_idx)).ok_or_else(|| {
+                                        link_err(
+                                            Code::RELOCATION,
+                                            MODULE,
+                                            "missing live function remap",
+                                        )
+                                    })?
                                 }
                                 ResolvedSym::ImportFunc { module, field, .. } => {
                                     *plan.import_map.get(&(module, field)).ok_or_else(|| {
@@ -1924,15 +2010,6 @@ fn patch_and_emit(
                                             Code::RELOCATION,
                                             MODULE,
                                             "missing host import remap",
-                                        )
-                                    })?
-                                }
-                                ResolvedSym::WeakUndefFunc { sig } => {
-                                    *plan.weak_stub_map.get(&sig).ok_or_else(|| {
-                                        link_err(
-                                            Code::RELOCATION,
-                                            MODULE,
-                                            "missing weak-undef stub",
                                         )
                                     })?
                                 }
@@ -1948,7 +2025,8 @@ fn patch_and_emit(
                                         ),
                                     ));
                                 }
-                            };
+                            }
+                        };
                         patch_u32_leb_padded5(&mut body, off, widx);
                     }
                     reloc_type::TABLE_INDEX_SLEB | reloc_type::TABLE_INDEX_SLEB64 => {
@@ -2080,39 +2158,26 @@ fn patch_and_emit(
         }
     }
 
-    // Emit synthesized weak-undefined trap stubs.
-    for (i, (_, ty_idx)) in plan.weak_stubs.iter().enumerate() {
-        let mut enc = WasmEncoder::new();
-        enc.unreachable();
+    for stub in &plan.stubs {
+        let body = match &stub.body {
+            StubBody::Trap => {
+                let mut enc = WasmEncoder::new();
+                enc.unreachable();
+                enc.into_bytes()
+            }
+            StubBody::Entry { call, entry } => {
+                let own = defined_sig_of(objs, entry.0, entry.1);
+                let (Some(own), Some(&index)) = (own, plan.func_remap.get(entry)) else {
+                    let what = "missing function remap of the program's entry";
+                    return Err(link_err(Code::RELOCATION, MODULE, what));
+                };
+                emit_entry_call_body(call, own, index)
+            }
+        };
         final_funcs.push(WasmFunc {
-            name: format!("__weak_undef_stub_{i}"),
+            name: stub.name.clone(),
             ent_pc: usize::MAX,
-            type_idx: *ty_idx,
-            locals: Vec::new(),
-            body: enc.into_bytes(),
-            relocs: Vec::new(),
-            debug: None,
-        });
-    }
-
-    // Emit synthesized cross-TU signature-adaptation thunks.
-    for (i, (target_oi, target_fi, caller_sig, ty_idx)) in plan.sig_thunks.iter().enumerate() {
-        let callee_wasm_idx = *plan
-            .func_remap
-            .get(&(*target_oi, *target_fi))
-            .ok_or_else(|| link_err(Code::RELOCATION, MODULE, "missing thunk target remap"))?;
-        let callee_sig = defined_sig_of(objs, *target_oi, *target_fi).ok_or_else(|| {
-            link_err(
-                Code::MALFORMED_INPUT,
-                MODULE,
-                "missing thunk target signature",
-            )
-        })?;
-        let body = emit_sig_thunk_body(caller_sig, callee_sig, callee_wasm_idx);
-        final_funcs.push(WasmFunc {
-            name: format!("__wasm_sig_thunk_{i}"),
-            ent_pc: usize::MAX,
-            type_idx: *ty_idx,
+            type_idx: stub.type_idx,
             locals: Vec::new(),
             body,
             relocs: Vec::new(),
@@ -2129,14 +2194,7 @@ fn patch_and_emit(
                 enc.drop_();
             }
         }
-        let void_ty = plan
-            .type_map
-            .get(&WasmFuncType {
-                params: Vec::new(),
-                results: Vec::new(),
-            })
-            .copied()
-            .unwrap_or(0);
+        let void_ty = plan.type_map.get(&WasmFuncType::VOID).copied().unwrap_or(0);
         final_funcs.push(WasmFunc {
             name: String::from("__wasm_call_ctors"),
             ent_pc: usize::MAX,
@@ -2390,60 +2448,26 @@ fn build_final_exports(
     exports
 }
 
-fn push_zero_val(enc: &mut WasmEncoder, ty: ValType) {
-    match ty {
-        ValType::I32 => enc.i32_const(0),
-        ValType::I64 => enc.i64_const(0),
-        ValType::F32 => enc.f32_const_bits(0),
-        ValType::F64 => enc.f64_const_bits(0),
-        ValType::V128 => enc.v128_const_zero(),
-        ValType::FuncRef => enc.unreachable(),
-    }
-}
-
-fn emit_val_convert(enc: &mut WasmEncoder, from: ValType, to: ValType) {
-    if from == to {
-        return;
-    }
-    match (from, to) {
-        (ValType::I32, ValType::I64) => enc.op(op::I64_EXTEND_I32_U),
-        (ValType::I64, ValType::I32) => enc.op(op::I32_WRAP_I64),
-        (ValType::F32, ValType::F64) => enc.op(op::F64_PROMOTE_F32),
-        (ValType::F64, ValType::F32) => enc.op(op::F32_DEMOTE_F64),
-        _ => {
-            enc.drop_();
-            push_zero_val(enc, to);
-        }
-    }
-}
-
-fn emit_sig_thunk_body(
-    caller_sig: &WasmFuncType,
-    callee_sig: &WasmFuncType,
-    callee_wasm_idx: u32,
-) -> Vec<u8> {
+/// The startup code's call of the program's entry, of the signature `own`, at `index`: with the
+/// arguments it has parameters for, and with the status 0 if it returns no integer (C17
+/// 5.1.2.2.3).
+fn emit_entry_call_body(call: &WasmFuncType, own: &WasmFuncType, index: u32) -> Vec<u8> {
     let mut enc = WasmEncoder::new();
-    for (i, &dst_ty) in callee_sig.params.iter().enumerate() {
-        if let Some(&src_ty) = caller_sig.params.get(i) {
-            enc.local_get(i as u32);
-            emit_val_convert(&mut enc, src_ty, dst_ty);
-        } else {
-            push_zero_val(&mut enc, dst_ty);
+    for (i, pair) in call.params.iter().zip(&own.params).enumerate() {
+        enc.local_get(i as u32);
+        match pair {
+            (ValType::I32, ValType::I64) => enc.op(op::I64_EXTEND_I32_U),
+            (ValType::I64, ValType::I32) => enc.op(op::I32_WRAP_I64),
+            _ => {}
         }
     }
-    enc.call(callee_wasm_idx);
-    match (callee_sig.results.as_slice(), caller_sig.results.as_slice()) {
-        ([], []) => {}
-        ([_], []) => enc.drop_(),
-        ([], [want]) => push_zero_val(&mut enc, *want),
-        ([got], [want]) => emit_val_convert(&mut enc, *got, *want),
-        (gots, wants) => {
-            for _ in gots {
-                enc.drop_();
-            }
-            for &want in wants {
-                push_zero_val(&mut enc, want);
-            }
+    enc.call(index);
+    match own.results.as_slice() {
+        [ValType::I32] => {}
+        [ValType::I64] => enc.op(op::I32_WRAP_I64),
+        others => {
+            others.iter().for_each(|_| enc.drop_());
+            enc.i32_const(0);
         }
     }
     enc.into_bytes()

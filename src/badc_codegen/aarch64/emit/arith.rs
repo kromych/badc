@@ -559,6 +559,24 @@ pub(super) fn emit_shift_op(
     Ok(())
 }
 
+/// Whether the readers of the comparison `v` take the flags it sets.
+fn fused(alloc: &Allocation, v: super::super::ir::ValueId) -> bool {
+    alloc.selection.branch_fused.get(v as usize) == Some(&true)
+}
+
+/// The register `v` is formed in; a fused comparison writes none.
+fn result_reg(
+    alloc: &Allocation,
+    v: super::super::ir::ValueId,
+    dst: Place,
+    scratch: &ScratchPool,
+) -> Option<Reg> {
+    match fused(alloc, v) {
+        true => Some(Reg::XZR),
+        false => int_or_spill_scratch(dst, scratch),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_binop(
     code: &mut CodeBuf,
@@ -626,11 +644,6 @@ pub(super) fn emit_binop(
             Some(r) => r,
             None => return fail("Fcmp: rhs not fp reg / spill"),
         };
-        let rd = match dst {
-            Place::IntReg(r) => Reg(r),
-            Place::Spill(_) => scratch.primary,
-            _ => return fail("Fcmp: dst not int reg / spill"),
-        };
         // A relational operator signals on any NaN: `fcmpe` (C99 F.3).
         let word = match (is_f32, crate::badc_codegen::ir::fp_compare_signals(op)) {
             (true, false) => enc_fcmp_s(dn, dm),
@@ -639,15 +652,12 @@ pub(super) fn emit_binop(
         };
         emit(code, word);
         // A fused branch consumes the flags; the value is dead.
-        if alloc
-            .selection
-            .branch_fused
-            .get(v as usize)
-            .copied()
-            .unwrap_or(false)
-        {
+        if fused(alloc, v) {
             return Ok(());
         }
+        let Some(rd) = int_or_spill_scratch(dst, scratch) else {
+            return fail("Fcmp: dst not int reg / spill");
+        };
         match fp_compare_cond(op) {
             Some(cond) => emit(code, enc_cset(rd, cond)),
             None => {
@@ -661,7 +671,7 @@ pub(super) fn emit_binop(
     }
     // `add rd, rn, rm` reads rn before writing rd, so a result in
     // scratch.primary may alias the lhs reload.
-    let Some(rd) = int_or_spill_scratch(dst, scratch) else {
+    let Some(rd) = result_reg(alloc, v, dst, scratch) else {
         return fail("Binop: dst not int reg / spill");
     };
     // The allocator marked this Shr as the sign-narrow pair `Shl K; Shr K`
@@ -730,13 +740,7 @@ pub(super) fn emit_binop(
     }
     if let Some(cond) = compare_cond(op) {
         emit(code, cmp_reg_word(func, v, rn, rm));
-        if alloc
-            .selection
-            .branch_fused
-            .get(v as usize)
-            .copied()
-            .unwrap_or(false)
-        {
+        if fused(alloc, v) {
             return Ok(());
         }
         emit(code, enc_cset(rd, cond));
@@ -932,16 +936,17 @@ pub(crate) fn cmp_imm_value(imm: i64, word: bool) -> i64 {
     if word { i64::from(imm as i32) } else { imm }
 }
 
-/// Unsigned 12-bit immediate field of `cmp Xn, #imm`, when `imm` fits.
-pub(crate) fn cmp_imm12(imm: i64) -> Option<u32> {
-    u32::try_from(imm).ok().filter(|v| *v < (1u32 << 12))
+/// `imm` as the immediate of `cmp Xn, #imm`, when it has one.
+pub(crate) fn cmp_imm(imm: i64) -> Option<u32> {
+    u32::try_from(imm)
+        .ok()
+        .filter(|&v| super::encode::is_addsub_imm(v.into()))
 }
 
 /// The magnitude of a `cmp Xn, #imm` that `cmn Xn, #magnitude` performs:
-/// both set the flags of `Xn - imm`, for `imm` in -4095..=-1.
-pub(crate) fn cmn_imm12(imm: i64) -> Option<u32> {
-    let m = u32::try_from(imm.checked_neg()?).ok()?;
-    (1..1 << 12).contains(&m).then_some(m)
+/// both set the flags of `Xn - imm`, for a negative `imm`.
+pub(crate) fn cmn_imm(imm: i64) -> Option<u32> {
+    cmp_imm(imm.checked_neg()?).filter(|&m| m > 0)
 }
 
 /// The single-instruction encoding of `rd = rn op imm` when one exists:
@@ -969,7 +974,7 @@ pub(super) fn binop_imm_peephole(
     } else {
         None
     };
-    let imm12 = cmp_imm12(imm);
+    let imm12 = u32::try_from(imm).ok().filter(|v| *v < (1u32 << 12));
     let imm12_neg = if imm < 0 {
         let m = imm.unsigned_abs();
         if m < (1u64 << 12) {
@@ -1086,7 +1091,7 @@ pub(crate) fn binop_imm_materializes(op: BinOp, imm: i64, high_dead: bool) -> bo
     if binop_imm_peephole(op, imm, || high_dead, Reg(0), Reg(0)).is_some() {
         return false;
     }
-    !(compare_cond(op).is_some() && (cmp_imm12(imm).is_some() || cmn_imm12(imm).is_some()))
+    !(compare_cond(op).is_some() && (cmp_imm(imm).is_some() || cmn_imm(imm).is_some()))
 }
 
 /// Whether comparison `v` reads its operands at 32 bits
@@ -1171,14 +1176,7 @@ pub(super) fn emit_binop_imm(
     }
     // A one-bit mask the branch alone reads is the branch's `tbz` / `tbnz`;
     // one selects read sets the flags with `tst`.
-    if op == BinOp::And
-        && alloc
-            .selection
-            .branch_fused
-            .get(v as usize)
-            .copied()
-            .unwrap_or(false)
-    {
+    if op == BinOp::And && fused(alloc, v) {
         if alloc
             .selection
             .mask_tests
@@ -1199,7 +1197,7 @@ pub(super) fn emit_binop_imm(
         }
         return Ok(());
     }
-    let Some(rd) = int_or_spill_scratch(dst, scratch) else {
+    let Some(rd) = result_reg(alloc, v, dst, scratch) else {
         return fail("BinopI: dst not int reg / spill");
     };
     let lhs_place = place_of(alloc, lhs);
@@ -1302,16 +1300,15 @@ pub(super) fn emit_binop_imm(
         store_spilled_int(code, frame, dst, rd);
         return Ok(());
     }
-    // `cmp Xn, #imm12` covers 0..4095, `cmn Xn, #imm12` -4095..-1.
     let narrow_compare = narrow_cmp(func, v);
-    let cmp_imm = cmp_imm_value(rhs_imm, narrow_compare);
-    let imm_compare = cmp_imm12(cmp_imm)
+    let with = cmp_imm_value(rhs_imm, narrow_compare);
+    let imm_compare = cmp_imm(with)
         .map(|k| match narrow_compare {
             true => super::encode::enc_subs_imm_w(Reg::XZR, rn, k),
             false => enc_subs_imm(Reg::XZR, rn, k),
         })
         .or_else(|| {
-            cmn_imm12(cmp_imm).map(|k| match narrow_compare {
+            cmn_imm(with).map(|k| match narrow_compare {
                 true => super::encode::enc_adds_imm_w(Reg::XZR, rn, k),
                 false => super::encode::enc_adds_imm(Reg::XZR, rn, k),
             })
@@ -1320,13 +1317,7 @@ pub(super) fn emit_binop_imm(
         && let Some(word) = imm_compare
     {
         emit(code, word);
-        if alloc
-            .selection
-            .branch_fused
-            .get(v as usize)
-            .copied()
-            .unwrap_or(false)
-        {
+        if fused(alloc, v) {
             return Ok(());
         }
         let cond = compare_cond(op).unwrap();
@@ -1339,13 +1330,7 @@ pub(super) fn emit_binop_imm(
     if compare_cond(op).is_some() {
         emit(code, cmp_reg_word(func, v, rn, rm));
         // A fused branch consumes the flags; the value is dead.
-        if alloc
-            .selection
-            .branch_fused
-            .get(v as usize)
-            .copied()
-            .unwrap_or(false)
-        {
+        if fused(alloc, v) {
             return Ok(());
         }
         let cond = compare_cond(op).unwrap();

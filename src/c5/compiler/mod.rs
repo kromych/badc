@@ -62,8 +62,8 @@ mod zig_translate;
 #[cfg(test)]
 pub(crate) use crate::badc_codegen::aggregate::host_abi_agg_desc;
 pub(crate) use crate::badc_codegen::aggregate::{
-    AggArg, StructReturnAbi, aggregate_arg, host_abi_agg_desc_conv, long_double_agg_desc,
-    passes_by_reference, struct_return_abi, struct_return_abi_conv,
+    AggArg, StructReturnAbi, aggregate_arg, host_abi_agg_desc_conv, passes_by_reference,
+    struct_return_abi, struct_return_abi_conv,
 };
 #[cfg(test)]
 pub(crate) use emit::SCOPE_UNWIND;
@@ -339,6 +339,10 @@ pub struct CompileOptions {
     pub freestanding: bool,
     /// `-include FILE` -- headers force-included before the source.
     pub force_includes: Vec<String>,
+    /// Headers that the search finds in another C library, and that do not
+    /// declare a function the auto-include retry included them for. A builtin
+    /// for a function of one takes its own prototype.
+    pub(crate) undeclaring_headers: Vec<String>,
     /// The translation time `__DATE__` / `__TIME__` report, as seconds
     /// since the Unix epoch (C99 6.10.8p1). `None` takes the clock at
     /// translation; the driver resolves `SOURCE_DATE_EPOCH` or one
@@ -2749,6 +2753,9 @@ pub struct Compiler {
     /// `-nostdlibinc`), read where `no_builtin` is.
     @[keep Unit]
     nostdinc: bool,
+    /// Mirror of [`CompileOptions::undeclaring_headers`].
+    @[keep Unit]
+    undeclaring_headers: Vec<String>,
     /// Mirror of [`CompileOptions::freestanding`], read where `nostdinc` is.
     @[keep Unit]
     freestanding: bool,

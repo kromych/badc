@@ -34,7 +34,7 @@ fn run_badc(dir: &Path, args: &[&str]) -> std::process::Output {
 fn must_badc(dir: &Path, args: &[&str]) -> std::process::Output {
     let out = run_badc(dir, args);
     assert!(
-        out.status.success(),
+        out.status.success() && common::signatures_match(&out),
         "badc {:?} failed:\nstdout: {}\nstderr: {}",
         args,
         String::from_utf8_lossy(&out.stdout),
@@ -1057,5 +1057,222 @@ fn weak_undefined_calls_conflicting_imports_data_entries_and_malformed_objects()
             badc::parse_wasm_object(blob, &format!("bogus_{i}.o")).is_err(),
             "bogus case {i} must fail parse cleanly"
         );
+    }
+}
+
+/// The functions of `callee.c` that `caller.c` calls with another signature: the name, the
+/// signature of the definition, and that of the call.
+const MISMATCHES: [(&str, &str, &str); 8] = [
+    ("other_type", "(i32) -> i32", "(f64) -> f64"),
+    ("too_few", "(i32, i32) -> i32", "(i32) -> i32"),
+    ("too_many", "(i32) -> i32", "(i32, i32) -> i32"),
+    ("longer", "(i32) -> i32", "(i64) -> i64"),
+    ("single", "(f64) -> f64", "(f32) -> f32"),
+    ("no_result", "(i32) -> void", "(i32) -> i32"),
+    ("a_result", "(i32) -> i32", "(i32) -> void"),
+    ("replaced", "(f64, i32) -> f64", "(i32) -> i32"),
+];
+
+fn write_mismatches(dir: &Path) {
+    write_src(
+        dir,
+        "callee.c",
+        "int same(int a) { return a + 1; }\n\
+         int other_type(int x) { return 2 * x; }\n\
+         int too_few(int a, int b) { return a + b; }\n\
+         int too_many(int a) { return a; }\n\
+         int longer(int a) { return a; }\n\
+         double single(double a) { return a; }\n\
+         void no_result(int a) { (void)a; }\n\
+         int a_result(int a) { return a; }\n\
+         int by_pointer(int a) { return a; }\n\
+         double replaced(double a, int b) { return a * b; }\n",
+    );
+    write_src(
+        dir,
+        "caller.c",
+        "int same(int), too_few(int), too_many(int, int), no_result(int), by_pointer(int, int);\n\
+         double other_type(double); long long longer(long long); float single(float);\n\
+         void a_result(int);\n\
+         __attribute__((weak, noinline)) int replaced(int a) { return a + 1; }\n\
+         int (*volatile pointer)(int, int) = by_pointer;\n\
+         int (*volatile taken)(int) = (int (*)(int))other_type;\n\
+         int call_same(void) { return same(4) + same(5); }\n\
+         int call_other_type(void) { return (int)other_type(21); }\n\
+         int call_too_few(void) { return too_few(1); }\n\
+         int call_too_many(void) { return too_many(1, 2); }\n\
+         int call_longer(void) { return (int)longer(-5); }\n\
+         int call_single(void) { return (int)single(5); }\n\
+         int call_no_result(void) { return no_result(1); }\n\
+         int call_a_result(void) { a_result(1); return 1; }\n\
+         int call_replaced(void) { return replaced(1); }\n\
+         int call_by_pointer(void) { return pointer(1, 2); }\n\
+         int call_taken(void) { return taken(21); }\n",
+    );
+}
+
+/// A direct call has the signature that its unit declares. Where the definition has another one
+/// (C17 6.5.2.2p9 leaves the call undefined), WebAssembly has no way to make it: the linker warns
+/// and has the call trap, as lld does, for units compiled in the same command, objects, and members
+/// of archives alike. A function pointer reaches the definition, whose signature the engine checks.
+#[test]
+fn a_call_with_another_signature_than_the_definition_warns_and_traps() {
+    let dir = tempdir("signatures");
+    write_mismatches(&dir);
+    let base = ["--target=wasm32", "--no-entry", "--export-all"];
+    for opt in ["-O0", "-O"] {
+        must_badc(&dir, &["-q", "--target=wasm32", opt, "-c", "callee.c"]);
+        must_badc(&dir, &["-q", "--target=wasm32", opt, "-c", "caller.c"]);
+        must_badc(&dir, &["-q", "--ar", "callee.o", "-o", "libcallee.a"]);
+        let inputs: [(&[&str], &str); 3] = [
+            (&["caller.c", "callee.c"], "caller.c"),
+            (&["callee.o", "caller.o"], "caller.o"),
+            (&["caller.o", "libcallee.a"], "caller.o"),
+        ];
+        for (inputs, caller) in inputs {
+            let out = dir.join("mismatches.wasm");
+            let link = |flags: &[&str]| {
+                let _ = std::fs::remove_file(&out);
+                let output = ["-o", "mismatches.wasm"];
+                run_badc(&dir, &[&base[..], &[opt], flags, inputs, &output].concat())
+            };
+            let linked = link(&[]);
+            let err = String::from_utf8_lossy(&linked.stderr).into_owned();
+            assert!(linked.status.success(), "{inputs:?}: {err}");
+            let callee = if caller.ends_with(".c") {
+                "callee.c"
+            } else if inputs.contains(&"libcallee.a") {
+                "libcallee.a(callee.o)"
+            } else {
+                "callee.o"
+            };
+            for (name, own, call) in MISMATCHES {
+                let text = format!(
+                    "warning: function signature mismatch: `{name}` is `{own}` in `{callee}`, \
+                     and `{caller}` calls it as `{call}`; the call traps"
+                );
+                assert_eq!(err.matches(&text).count(), 1, "{inputs:?}: {text}\n{err}");
+            }
+            let reported = err.matches("function signature mismatch").count();
+            assert_eq!(reported, MISMATCHES.len(), "{inputs:?}: {err}");
+
+            if common::requires("node", common::node_runs()) {
+                let script = r#"
+                    const bytes = require('fs').readFileSync(process.argv[1]);
+                    const { exports } = new WebAssembly.Instance(new WebAssembly.Module(bytes), {});
+                    const outcome = (name) => {
+                        try { return exports[name](); } catch (e) { return e.message; }
+                    };
+                    const calls = Object.keys(exports).filter((name) => name.startsWith('call_'));
+                    console.log(calls.map((name) => `${name}: ${outcome(name)}`).sort().join('\n'));
+                "#;
+                let ran = run_node(script, &out);
+                let outcomes: std::collections::BTreeMap<&str, &str> =
+                    ran.lines().filter_map(|l| l.split_once(": ")).collect();
+                assert_eq!(outcomes["call_same"], "11", "{inputs:?}: {ran}");
+                assert_eq!(outcomes["call_taken"], "42", "{inputs:?}: {ran}");
+                assert!(outcomes["call_by_pointer"].contains("signature mismatch"));
+                for (name, ..) in MISMATCHES {
+                    let got = outcomes[format!("call_{name}").as_str()];
+                    assert_eq!(got, "unreachable", "{inputs:?}: {name}");
+                }
+            }
+
+            for flag in ["-w", "-Wno-signature-mismatch"] {
+                let quiet = link(&[flag]);
+                assert!(quiet.status.success() && common::signatures_match(&quiet));
+            }
+            let failed = link(&["-Wl,--fatal-warnings"]);
+            let err = String::from_utf8_lossy(&failed.stderr);
+            assert!(
+                !failed.status.success() && err.contains("error: function signature mismatch"),
+                "{inputs:?}: {err}"
+            );
+            assert!(!out.exists(), "{inputs:?}: a failed link writes no module");
+        }
+    }
+}
+
+/// A call without a prototype passes promoted arguments (C17 6.5.2.2p6), and an old-style
+/// definition takes them (6.9.1p10): what is declared `float`, `char`, or `short` has the
+/// signature of a `double` or an `int` on both sides.
+#[test]
+fn calls_without_a_prototype_match_old_style_definitions() {
+    let dir = tempdir("old-style");
+    write_src(
+        &dir,
+        "calls.c",
+        "double sum(); float twice(); int narrow(); long long wide(); char ret_char();\n\
+         struct pair { int a, b; }; struct one { float f; };\n\
+         int by_value(); double one(); struct one make_one(); int no_params(); int untyped();\n\
+         int main(void) {\n\
+             float v = 1.5f; char c = 3; short s = -4; unsigned char u = 200;\n\
+             struct pair p; struct one o; p.a = 5; p.b = 6; o.f = 2.5f;\n\
+             if (sum(v, c) != 4.5 || twice(v) != 3 || narrow(c, s, u) != 199) return 1;\n\
+             if (wide(7LL, c) != 73 || ret_char(300) != 44 || by_value(p, c) != 59) return 2;\n\
+             if (one(o, v) != 4 || make_one(v).f != 4.5) return 3;\n\
+             return no_params() + untyped(8) == 18 ? 0 : 4;\n\
+         }\n",
+    );
+    write_src(
+        &dir,
+        "old.c",
+        "struct pair { int a, b; }; struct one { float f; };\n\
+         double sum(x, c) float x; char c; { return x + c; }\n\
+         float twice(x) float x; { return x * 2; }\n\
+         int narrow(c, s, u) char c; short s; unsigned char u; { return c + s + u; }\n\
+         long long wide(l, c) long long l; char c; { return l * 10 + c; }\n\
+         char ret_char(x) int x; { return (char)x; }\n\
+         int by_value(p, c) struct pair p; char c; { return p.a * 10 + p.b + c; }\n\
+         double one(o, x) struct one o; float x; { return o.f + x; }\n\
+         struct one make_one(x) float x; { struct one o; o.f = x * 3; return o; }\n\
+         int no_params() { return 9; }\n\
+         untyped(x) { return x + 1; }\n",
+    );
+    for target in ["--target=wasm32-wasi", "--target=wasm64-wasi"] {
+        for opt in ["-O0", "-O"] {
+            let args = [
+                "-q",
+                "-std=gnu89",
+                target,
+                opt,
+                "calls.c",
+                "old.c",
+                "-o",
+                "old.wasm",
+            ];
+            must_badc(&dir, &args);
+            let wasm = dir.join("old.wasm");
+            if common::engine_runs(&wasm) {
+                let script = "const { WASI } = require('node:wasi');\n\
+                    const bytes = require('fs').readFileSync(process.argv[1]);\n\
+                    const wasi = new WASI({ version: 'preview1', returnOnExit: true });\n\
+                    const module = new WebAssembly.Module(bytes);\n\
+                    const imports = { wasi_snapshot_preview1: wasi.wasiImport };\n\
+                    console.log(wasi.start(new WebAssembly.Instance(module, imports)));";
+                assert_eq!(run_node(script, &wasm).trim(), "0", "{target} {opt}");
+            }
+        }
+    }
+}
+
+/// The linker's own `__wasm_call_ctors` has a signature as well.
+#[test]
+fn a_call_of_the_constructors_with_another_signature_traps() {
+    let dir = tempdir("ctors-signature");
+    write_src(
+        &dir,
+        "a.c",
+        "int __wasm_call_ctors(int); int main(void) { return __wasm_call_ctors(1); }\n",
+    );
+    let out = run_badc(&dir, &["-q", "--target=wasm32", "a.c", "-o", "a.wasm"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success()
+            && err.contains("`__wasm_call_ctors` is `() -> void` in `<linker>`, and `a.c` calls it as `(i32) -> i32`"),
+        "{err}"
+    );
+    if common::requires("node", common::node_runs()) {
+        node_validate_only(&dir.join("a.wasm"));
     }
 }

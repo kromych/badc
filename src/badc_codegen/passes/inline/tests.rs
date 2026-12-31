@@ -13,14 +13,16 @@ fn call_to(target_pc: usize) -> Inst {
             low_word_args: 0,
             arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
             callee_conv: crate::badc_codegen::target::CallConv::Target,
-            arg_aggs: Vec::new(),
+            arg_aggs: Default::default(),
             ret_agg: None,
             ret_slot_local: 0,
             parts: Vec::new(),
             pack: false,
-            extra_arg_widths: alloc::vec::Vec::new(),
+            extra_arg_widths: Default::default(),
             ret_type_tag: None,
             must_tail: false,
+            on_panic: Default::default(),
+            cells_around: 0,
         }
         .into(),
     }
@@ -49,10 +51,11 @@ fn asm_callee_with_template(ent_pc: usize, locals: i64, template: &[u8]) -> Func
                     value: false,
                     volatile_object: false,
                     early_clobber: false,
-                    fp_regs: 0,
+                    regs: 0,
                 }],
                 clobber_regs: 0,
                 clobber_fp_regs: 0,
+                late_clobbers: (0, 0),
                 clobber_memory: false,
                 basic: false,
                 volatile: true,
@@ -256,6 +259,237 @@ fn valueless_callee_is_not_spliced_under_a_read_result() {
     assert_eq!(calls(&funcs[0]), 0, "an unread result is spliced");
 }
 
+/// A function of these blocks, which read `n_params` 64-bit parameters.
+fn function(
+    ent_pc: usize,
+    n_params: usize,
+    insts: Vec<Inst>,
+    blocks: &[(core::ops::Range<u32>, Terminator)],
+) -> FunctionSsa {
+    let block = |(inst_range, terminator): &(core::ops::Range<u32>, Terminator)| Block {
+        start_pc: 0,
+        term_src: Default::default(),
+        inst_range: inst_range.clone(),
+        terminator: *terminator,
+    };
+    FunctionSsa {
+        ent_pc,
+        n_params,
+        is_internal: true,
+        inst_src: alloc::vec![Default::default(); insts.len()],
+        f32_values: alloc::vec![false; insts.len()].into(),
+        blocks: blocks.iter().map(block).collect::<Vec<_>>().into(),
+        insts: insts.into(),
+        ..Default::default()
+    }
+}
+
+fn param(idx: u32) -> Inst {
+    let kind = LoadKind::I64;
+    Inst::ParamRef { idx, kind }
+}
+
+fn times(lhs: ValueId, rhs_imm: i64) -> Inst {
+    let op = BinOp::Mul;
+    Inst::BinopI { op, lhs, rhs_imm }
+}
+
+fn plus(lhs: ValueId, rhs: ValueId) -> Inst {
+    let op = BinOp::Add;
+    Inst::Binop { op, lhs, rhs }
+}
+
+fn call_with(target_pc: usize, args: &[ValueId]) -> Inst {
+    let mut inst = call_to(target_pc);
+    if let Inst::Call { call, .. } = &mut inst {
+        (call.args, call.fixed_args) = (args.to_vec(), args.len());
+    }
+    inst
+}
+
+/// A caller past its budget is measured with what it has spliced so far
+/// folded. Each of these bodies folds to a constant with the argument that
+/// it gets, so all of them fit.
+#[test]
+fn the_budget_of_a_caller_is_for_what_is_left_of_the_splices() {
+    let chain: u32 = 40;
+    let mut body = alloc::vec![param(0)];
+    body.extend((0..chain).map(|lhs| times(lhs, 5)));
+    let end = body.len() as u32;
+    let result = Terminator::Return(Some(chain));
+    let callee = function(
+        100,
+        1,
+        body,
+        &[(0..end, Terminator::Jmp(1)), (end..end, result)],
+    );
+    let mut sums = alloc::vec![Inst::Imm(7), Inst::Imm(0)];
+    for _ in 0..150 {
+        let sum = sums.len() as ValueId - 1;
+        sums.extend([call_with(100, &[0]), plus(sum, sum + 1)]);
+    }
+    let end = sums.len() as u32;
+    let caller = function(1, 0, sums, &[(0..end, Terminator::Return(Some(end - 1)))]);
+    let registers = super::super::sroa::Budget {
+        usable: 12,
+        fields: 12,
+        caller: 8,
+        unaligned: true,
+    };
+    for (split, left) in [(None, true), (Some(registers), false)] {
+        let mut funcs = alloc::vec![caller.clone(), callee.clone()];
+        funcs[0].is_internal = false;
+        let limits = Limits {
+            cap: 64,
+            stack: StackGrowth::DEFAULT,
+            repacked: false,
+            marked_past_budget: true,
+            split,
+        };
+        run_within(&mut funcs, limits, Target::LinuxX64.abi(), &BTreeMap::new());
+        assert_eq!(calls_to(&funcs[0], 100) > 0, left);
+    }
+}
+
+/// Two sites pass different constants to a function past the bound. It goes
+/// into both if that leaves a body inside the bound at each of them.
+#[test]
+fn a_function_is_weighed_by_what_the_constants_of_a_site_leave() {
+    let calls_left = |arm: u32, second: Inst, helper: u32| {
+        // `h(p0 ? p1 * 5 * 5 ... : p1 * 7 * 7 ...)`
+        let mut body = alloc::vec![param(0), param(1)];
+        for factor in [5, 7] {
+            let start = body.len() as u32;
+            body.push(times(1, factor));
+            body.extend((start..start + arm - 1).map(|lhs| times(lhs, factor)));
+        }
+        let end = body.len() as u32;
+        body.push(Inst::Phi {
+            incoming: alloc::vec![(1, 1 + arm), (2, end - 1)],
+            kind: LoadKind::I64,
+        });
+        body.push(call_with(200, &[end]));
+        let either = Terminator::Bnz {
+            cond: 0,
+            target: 1,
+            fall_through: 2,
+        };
+        let blocks = [
+            (0..2, either),
+            (2..2 + arm, Terminator::Jmp(3)),
+            (2 + arm..end, Terminator::Jmp(3)),
+            (end..end + 2, Terminator::Return(Some(end + 1))),
+        ];
+        let callee = function(100, 2, body, &blocks);
+        let sites = [call_with(100, &[1, 0]), call_with(100, &[2, 0])];
+        let mut insts = alloc::vec![param(0), Inst::Imm(1), second];
+        insts.extend(sites.into_iter().chain([plus(3, 4)]));
+        let caller = function(1, 1, insts, &[(0..6, Terminator::Return(Some(5)))]);
+        let mut chain = alloc::vec![param(0)];
+        chain.extend((0..helper).map(|lhs| times(lhs, 3)));
+        let blocks = [(0..helper + 1, Terminator::Return(Some(helper)))];
+        let mut funcs = alloc::vec![caller, callee, function(200, 1, chain, &blocks)];
+        funcs[0].is_internal = false;
+        run(&mut funcs, 32, Target::LinuxX64.abi(), &BTreeMap::new());
+        calls_to(&funcs[0], 100)
+    };
+    assert_eq!(calls_left(150, Inst::Imm(0), 1), 0);
+    assert_eq!(calls_left(250, Inst::Imm(0), 1), 2);
+    // Both pass the same, or one of them no constant.
+    assert_eq!(calls_left(150, Inst::Imm(1), 1), 2);
+    assert_eq!(calls_left(150, plus(0, 0), 1), 2);
+    // What it alone calls is not part of it.
+    assert_eq!(calls_left(150, Inst::Imm(0), 100), 0);
+}
+
+/// An argument passed by reference that a leaf reads in every term of a sum
+/// is weighed as one read, unless a store between two of them can change it.
+#[test]
+fn an_argument_read_again_is_weighed_as_one_read() {
+    let calls_left = |terms: i32, stores: bool| {
+        let read = |addr, disp| Inst::Load {
+            addr,
+            disp,
+            kind: LoadKind::I64,
+            volatile: false,
+            align: 0,
+            pc_rel: false,
+        };
+        let mut body = alloc::vec![param(0), param(1)];
+        let mut sum = 0;
+        for disp in (0..terms).map(|i| 8 * i) {
+            let at = body.len() as ValueId;
+            let (lhs, rhs) = (at, at + 1);
+            let op = BinOp::Mul;
+            body.extend([read(0, disp), read(1, 0)]);
+            body.extend([Inst::Binop { op, lhs, rhs }, plus(sum, at + 2)]);
+            sum = at + 3;
+            if stores {
+                body.push(Inst::Store {
+                    addr: 0,
+                    disp,
+                    value: sum,
+                    kind: StoreKind::I64,
+                    volatile: false,
+                    align: 0,
+                    pc_rel: false,
+                });
+            }
+        }
+        let end = body.len() as u32;
+        let callee = function(100, 2, body, &[(0..end, Terminator::Return(Some(sum)))]);
+        let insts = alloc::vec![
+            param(0),
+            param(1),
+            call_with(100, &[0, 1]),
+            call_with(100, &[1, 0]),
+            plus(2, 3)
+        ];
+        let caller = function(1, 2, insts, &[(0..5, Terminator::Return(Some(4)))]);
+        let mut funcs = alloc::vec![caller, callee];
+        funcs[0].is_internal = false;
+        run(&mut funcs, 32, Target::LinuxX64.abi(), &BTreeMap::new());
+        calls_to(&funcs[0], 100)
+    };
+    assert_eq!(calls_left(8, false), 0);
+    assert_eq!(calls_left(6, true), 2);
+    assert_eq!(calls_left(5, true), 0);
+}
+
+/// The inliner runs again for a callee whose size is now within its bound as
+/// the inliner weighs it, though more instructions than that are left.
+#[test]
+fn a_callee_that_shrank_is_weighed_as_its_calls_would_be() {
+    let shrank = |prev: usize, apart: bool| {
+        let access = |disp| Inst::Load {
+            addr: 1,
+            disp,
+            kind: LoadKind::I64,
+            volatile: false,
+            align: 0,
+            pc_rel: false,
+        };
+        // The sum of 20 reads, of one place or of places apart.
+        let mut body = alloc::vec![param(0), plus(0, 0)];
+        let mut sum = 0;
+        for i in 0..20 {
+            let at = body.len() as ValueId;
+            body.extend([access(if apart { 8 * i } else { 0 }), plus(sum, at)]);
+            sum = at + 1;
+        }
+        let end = body.len() as u32;
+        let callee = function(100, 1, body, &[(0..end, Terminator::Return(Some(sum)))]);
+        let insts = alloc::vec![param(0), call_with(100, &[0])];
+        let caller = function(1, 1, insts, &[(0..2, Terminator::Return(Some(1)))]);
+        let sizes = BTreeMap::from([(1, 3), (100, prev)]);
+        direct_call_participant_shrank(&[caller, callee], &sizes, &BTreeMap::new(), 32)
+    };
+    assert!(shrank(90, false));
+    // It had that size before, or has it still.
+    assert!(!shrank(30, false));
+    assert!(!shrank(90, true));
+}
+
 /// A call-free (pooled) callee spliced at 8 sites grows the caller's
 /// frame by one region, not one per site.
 #[test]
@@ -341,14 +575,16 @@ fn indirect_call_callee_shares_region_across_sites() {
                 fp_arg_mask: crate::badc_codegen::ir::FpMask::EMPTY,
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
-                arg_aggs: alloc::vec![],
+                arg_aggs: alloc::vec![].into(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack: false,
-                extra_arg_widths: alloc::vec::Vec::new(),
+                extra_arg_widths: Default::default(),
                 ret_type_tag: None,
                 must_tail: false,
+                on_panic: Default::default(),
+                cells_around: 0,
             }
             .into()
         },
@@ -496,6 +732,77 @@ fn a_required_tail_call_is_neither_spliced_nor_spliced_into() {
     }
 }
 
+/// A callee that fills the structure it returns by the structure's slot, and reads it that
+/// way, does so in the return slot of the call.
+#[test]
+fn a_result_written_by_its_slot_lands_in_the_return_slot() {
+    use crate::badc_codegen::ir::{AggDesc, AggKind, StoreKind};
+    let four_bytes = |n: u32| AggDesc {
+        size: n,
+        align: 1,
+        member_align: 1,
+        fields: Vec::new(),
+        homogeneous: None,
+        kind: AggKind::Composite,
+    };
+    let body = |insts: Vec<Inst>, terminator: Terminator| FunctionSsa {
+        locals: 2,
+        inst_src: alloc::vec![Default::default(); insts.len()],
+        f32_values: alloc::vec![false; insts.len()].into(),
+        blocks: alloc::vec![Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range: 0..insts.len() as u32,
+            terminator,
+        }]
+        .into(),
+        insts: insts.into(),
+        ..Default::default()
+    };
+    let store = |value: ValueId, off: i64, disp: i32| Inst::StoreLocal {
+        off,
+        disp,
+        value,
+        kind: StoreKind::I16,
+        volatile: false,
+        nsw: false,
+    };
+    let load = |off: i64, disp: i32| Inst::LoadLocal {
+        off,
+        disp,
+        kind: LoadKind::U16,
+        volatile: false,
+    };
+    // The last store is inside of a structure of 4 bytes, and not of one of 3.
+    for (size, is_spliced) in [(4, true), (3, false)] {
+        let insts = alloc::vec![
+            Inst::Imm(7),
+            store(0, -2, 0),
+            load(-2, 0),
+            store(2, -2, 2),
+            Inst::LocalAddr(-2),
+        ];
+        let mut callee = body(insts, Terminator::Return(Some(4)));
+        callee.ent_pc = 600;
+        (callee.ret_agg, callee.agg_descs) = (Some(0), alloc::vec![four_bytes(size)]);
+        let mut call = call_to(600);
+        if let Inst::Call { call, .. } = &mut call {
+            (call.ret_agg, call.ret_slot_local) = (Some(0), -1);
+        }
+        let insts = alloc::vec![call, load(-1, 2)];
+        let mut caller = body(insts, Terminator::Return(Some(1)));
+        (caller.ent_pc, caller.agg_descs) = (1, alloc::vec![four_bytes(size)]);
+        let mut funcs = alloc::vec![caller, callee];
+        run(&mut funcs, 32, Target::LinuxAarch64.abi(), &BTreeMap::new());
+        let f = &funcs[0];
+        let count = |is: &dyn Fn(&Inst) -> bool| f.insts.iter().filter(|i| is(i)).count();
+        let stores = count(&|i| matches!(i, Inst::StoreLocal { off: -1, .. }));
+        let loads = count(&|i| matches!(i, Inst::LoadLocal { off: -1, .. }));
+        assert_eq!(calls_to(f, 600), usize::from(!is_spliced), "{:?}", f.insts);
+        assert_eq!((stores, loads), if is_spliced { (2, 2) } else { (0, 1) });
+    }
+}
+
 /// The caller frame gate bounds frame growth, so a callee that causes
 /// none passes it. A leaf's own declared slots are not that growth:
 /// the flat path allocates no caller slot for them. The shape is the
@@ -625,9 +932,12 @@ fn a_size_neutral_splice_marks_the_caller() {
 /// it declares, the relocated slot count for one the reloc path takes.
 #[test]
 fn frame_cost_follows_the_splice_path() {
-    assert_eq!(callee_facts(&flat_leaf(600, 4)).frame_cost, 0);
-    assert_eq!(callee_facts(&asm_callee(600, 4)).frame_cost, 4);
-    assert_eq!(callee_facts(&calling_callee(500, 6, 600)).frame_cost, 6);
+    assert_eq!(callee_facts(&flat_leaf(600, 4), None).frame_cost, 0);
+    assert_eq!(callee_facts(&asm_callee(600, 4), None).frame_cost, 4);
+    assert_eq!(
+        callee_facts(&calling_callee(500, 6, 600), None).frame_cost,
+        6
+    );
 }
 
 fn calls_to(f: &FunctionSsa, pc: usize) -> usize {
@@ -774,11 +1084,12 @@ fn a_large_frame_callee_stays_out_of_a_small_caller() {
                 stack,
                 repacked: false,
                 marked_past_budget: true,
+                split: None,
             },
             abi,
             &BTreeMap::new(),
             &BTreeMap::new(),
-            &BTreeSet::new(),
+            None,
             &mut BTreeMap::new(),
             &mut Sink::default(),
         );
@@ -801,15 +1112,177 @@ fn region_growth_matches_placement() {
             pool,
             ..Default::default()
         };
-        let grows = r.growth(Some(RegionKey::Pool), needed, locals);
-        let base = r.place(Some(RegionKey::Pool), needed, locals);
+        let splice = splice_of(Some(RegionKey::Pool), needed);
+        let grows = r.growth(&splice, locals);
+        let base = r.place(&splice, locals);
         assert_eq!(
             grows,
             (base + needed).max(locals) - locals,
             "{pool:?} {needed} {locals}"
         );
     }
-    assert_eq!(CallerRegions::default().growth(None, 5, 20), 5);
+    let alone = splice_of(None, 5);
+    assert_eq!(CallerRegions::default().growth(&alone, 20), 5);
+}
+
+fn splice_of(key: Option<RegionKey>, needed: i64) -> SpliceFrame {
+    SpliceFrame {
+        key,
+        needed,
+        around: 0,
+        body: FrameUse {
+            chain: needed,
+            apart: 0,
+        },
+        ends_sharing: false,
+        is_mandatory: false,
+    }
+}
+
+/// In a repacked frame the bodies of sibling calls take the same storage. A
+/// body inside another's and volatile objects are counted on top.
+#[test]
+fn a_repacked_frame_is_charged_its_deepest_chain() {
+    let abi = Target::LinuxX64.abi();
+    let half = CALLER_FRAME_ABS_SLOTS / 2 + 44;
+    for (second, inner, is_volatile, repacked, left) in [
+        (501, 600, false, true, 0),
+        (501, 600, false, false, 1),
+        (501, 600, true, true, 1),
+        (600, 501, false, true, 1),
+    ] {
+        let wide = |pc: usize, calls: usize| {
+            let mut c = calling_callee(pc, half, calls);
+            c.multi_cell_slots = alloc::vec![(-half, half)];
+            if let Inst::StoreLocal { volatile, .. } = &mut c.insts[1] {
+                *volatile = is_volatile;
+            }
+            c
+        };
+        let mut caller = multi_call_caller(1, 0, 500, 2);
+        caller.insts[1] = call_to(second);
+        let factor = 1 + StackGrowth::DEFAULT.growth / 100;
+        let caller = with_own_object(caller, 2 * half / factor + 1);
+        let mut funcs = alloc::vec![caller, wide(500, inner), wide(501, 600), leaf(600)];
+        run_repacked(&mut funcs, 32, abi, &BTreeMap::new(), repacked);
+        assert_eq!(
+            calls_to(&funcs[0], 500) + calls_to(&funcs[0], 501),
+            left,
+            "second={second} inner={inner} volatile={is_volatile} repacked={repacked}"
+        );
+    }
+}
+
+/// A body that brings assembly on the stack pointer into the frame is charged
+/// the storage of all others. One that only calls such a function is not.
+#[test]
+fn the_body_that_ends_the_sharing_is_charged_for_all() {
+    let abi = Target::LinuxX64.abi();
+    let half = CALLER_FRAME_ABS_SLOTS / 2 + 44;
+    let switch = |pc| asm_callee_with_template(pc, 1, b"mov %%rsp, (%0)");
+    for (wide_bodies, left) in [(1, 0), (2, 1)] {
+        let wide = |pc: usize| {
+            let mut c = calling_callee(pc, half, 700);
+            c.multi_cell_slots = alloc::vec![(-half, half)];
+            c
+        };
+        let mut caller = multi_call_caller(1, 0, 502, wide_bodies + 1);
+        for (i, pc) in (500..500 + wide_bodies).enumerate() {
+            caller.insts[i] = call_to(pc);
+        }
+        let caller = with_own_object(caller, half / 5);
+        let mut outside = switch(700);
+        outside.is_noinline = true;
+        let mut funcs = alloc::vec![caller, wide(500), wide(501), switch(502), outside];
+        run_repacked(&mut funcs, 32, abi, &BTreeMap::new(), true);
+        assert_eq!(calls_to(&funcs[0], 500) + calls_to(&funcs[0], 501), 0);
+        assert_eq!(calls_to(&funcs[0], 502), left, "{wide_bodies} wide bodies");
+    }
+}
+
+/// The bounds hold for what the optional splices add to a repacked frame: the
+/// cells of a mandatory one are the caller's own.
+#[test]
+fn a_mandatory_body_is_the_callers_own_to_the_bounds() {
+    let abi = Target::LinuxX64.abi();
+    for (always, repacked, left) in [(true, true, 0), (false, true, 1), (true, false, 1)] {
+        let object = |pc: usize, cells: i64| {
+            let mut c = calling_callee(pc, cells, 600);
+            c.multi_cell_slots = alloc::vec![(-cells, cells)];
+            c
+        };
+        let mut caller = multi_call_caller(1, 0, 500, 2);
+        caller.insts[1] = call_to(501);
+        let mut first = object(500, 40);
+        first.is_always_inline = always;
+        let mut funcs = alloc::vec![
+            with_own_object(caller, 1),
+            first,
+            object(501, 300),
+            leaf(600)
+        ];
+        run_repacked(&mut funcs, 32, abi, &BTreeMap::new(), repacked);
+        assert_eq!(calls_to(&funcs[0], 500), usize::from(!always));
+        assert_eq!(
+            calls_to(&funcs[0], 501),
+            left,
+            "always={always} repacked={repacked}"
+        );
+    }
+}
+
+/// A function passed to itself is the target of a call in its own spliced
+/// body. That call stays indirect, so the recursion is not unrolled.
+#[test]
+fn a_body_is_not_spliced_into_itself_through_a_pointer() {
+    let abi = Target::LinuxX64.abi();
+    let pass_first = |inst: &mut Inst| {
+        let call = inst.call_operands_mut().expect("a call");
+        (call.args, call.fixed_args) = (alloc::vec![0], 1);
+    };
+    let taking = |pc: usize, target: usize| {
+        let mut c = calling_callee(pc, 1, target);
+        c.n_params = 1;
+        c.insts[0] = Inst::ParamRef {
+            idx: 0,
+            kind: LoadKind::I64,
+        };
+        pass_first(&mut c.insts[2]);
+        c
+    };
+    for repacked in [false, true] {
+        let mut caller = multi_call_caller(1, 0, 500, 1);
+        caller.insts.insert(0, Inst::ImmCode(500));
+        caller.inst_src.push(Default::default());
+        caller.f32_values.push(false);
+        caller.blocks[0].inst_range = 0..3;
+        caller.blocks[0].terminator = Terminator::Return(Some(1));
+        pass_first(&mut caller.insts[1]);
+        let mut applies = taking(501, 0);
+        let Inst::Call { call, .. } = core::mem::replace(&mut applies.insts[2], Inst::Imm(0))
+        else {
+            unreachable!("built as a call");
+        };
+        applies.insts[2] = Inst::CallIndirect { target: 0, call };
+        let mut funcs = alloc::vec![caller, taking(500, 501), applies];
+        run_repacked(&mut funcs, 32, abi, &BTreeMap::new(), repacked);
+        let count = |is: fn(&Inst) -> bool| funcs[0].insts.iter().filter(|i| is(i)).count();
+        assert_eq!(
+            count(|i| matches!(i, Inst::Call { .. })),
+            0,
+            "repacked={repacked}"
+        );
+        assert_eq!(
+            count(|i| matches!(i, Inst::CallIndirect { .. })),
+            1,
+            "repacked={repacked}"
+        );
+        assert_eq!(
+            count(|i| matches!(i, Inst::StoreLocal { .. })),
+            2,
+            "repacked={repacked}"
+        );
+    }
 }
 
 /// The absolute frame bound: a callee whose relocated slots would
@@ -910,6 +1383,7 @@ fn sp_template_detection() {
         operands: alloc::vec![],
         clobber_regs: 0,
         clobber_fp_regs: 0,
+        late_clobbers: (0, 0),
         clobber_memory: false,
         basic: false,
         volatile: true,
@@ -968,14 +1442,16 @@ fn self_recursive_callee_is_rejected() {
             low_word_args: 0,
             arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
             callee_conv: crate::badc_codegen::target::CallConv::Target,
-            arg_aggs: Vec::new(),
+            arg_aggs: Default::default(),
             ret_agg: None,
             ret_slot_local: 0,
             parts: Vec::new(),
             pack: false,
-            extra_arg_widths: alloc::vec::Vec::new(),
+            extra_arg_widths: Default::default(),
             ret_type_tag: None,
             must_tail: false,
+            on_panic: Default::default(),
+            cells_around: 0,
         }
         .into(),
     };
@@ -996,6 +1472,27 @@ fn self_recursive_callee_is_rejected() {
     let mut reason = alloc::string::String::new();
     assert!(!is_inline_candidate(&f, 32, abi, Some(&mut reason)));
     assert_eq!(reason, "self-recursive");
+}
+
+/// A recursive caller's frame is charged for the cells that its code names.
+/// One that earlier passes emptied takes a small callee, one that holds an
+/// object of that size does not.
+#[test]
+fn a_recursive_caller_is_judged_by_the_cells_it_uses() {
+    let cells = RECURSIVE_FRAME_SLOTS + 8;
+    let recursive = || {
+        let mut f = summing_caller(1, 100, 2);
+        f.insts[0] = call_to(1);
+        f.locals = cells;
+        f
+    };
+    let calls_left = |caller: FunctionSsa| {
+        let mut funcs = alloc::vec![caller, flat_leaf(100, 0)];
+        run(&mut funcs, 32, Target::LinuxX64.abi(), &BTreeMap::new());
+        calls_to(&funcs[0], 100)
+    };
+    assert_eq!(calls_left(recursive()), 0);
+    assert_eq!(calls_left(with_own_object(recursive(), cells)), 1);
 }
 
 /// A byte-access helper the way the byte-merge pass leaves it: one
@@ -1205,13 +1702,15 @@ fn expanded_body_over_the_cap_stays_out_of_line() {
     assert_eq!(emitted_inst_count(&mid), 3);
     let funcs = alloc::vec![leaf, mid];
     let sccs = call_graph_sccs(&funcs);
+    let read: Vec<&FunctionSsa> = funcs.iter().collect();
+    let own: Vec<_> = funcs.iter().map(|f| Some(emitted_inst_count(f))).collect();
     // 3 + 2 * (22 - 1): each site trades its one call for the body.
     assert_eq!(
-        inlined_inst_counts(&funcs, &[true, true], &sccs, 32),
+        inlined_inst_counts(&read, &Indices::new(&funcs), &own, &|i| sccs.comp[i], 32),
         alloc::vec![22, 45]
     );
     let admitted = |cap: u32| {
-        let e = inlined_inst_counts(&funcs, &[true, true], &sccs, cap);
+        let e = inlined_inst_counts(&read, &Indices::new(&funcs), &own, &|i| sccs.comp[i], cap);
         (0..2).filter(|&i| e[i] <= cap as usize).count()
     };
     // The leaf fits a cap of 32; the mid-level body does not, though
@@ -1241,8 +1740,10 @@ fn a_call_inside_a_cycle_does_not_expand_the_estimate() {
     let funcs = alloc::vec![mutual(1, 2), mutual(2, 1)];
     let sccs = call_graph_sccs(&funcs);
     assert_eq!(sccs.cyclic, BTreeSet::from([1, 2]));
+    let read: Vec<&FunctionSsa> = funcs.iter().collect();
+    let own: Vec<_> = funcs.iter().map(|f| Some(emitted_inst_count(f))).collect();
     assert_eq!(
-        inlined_inst_counts(&funcs, &[true, true], &sccs, 32),
+        inlined_inst_counts(&read, &Indices::new(&funcs), &own, &|i| sccs.comp[i], 32),
         alloc::vec![2, 2]
     );
 }
@@ -1392,7 +1893,7 @@ fn multi_block_splice_ids_stay_within_the_arena() {
             terminator: Terminator::Return(Some(1)),
         }]
         .into(),
-        extern_call_refs: alloc::vec![(1, 9)],
+        extern_call_refs: alloc::vec![(1, 9)].into(),
         ..Default::default()
     };
     let mut funcs = alloc::vec![callee, caller];
@@ -1681,10 +2182,11 @@ fn output_asm_to_own_local_inlines() {
             value: false,
             volatile_object: false,
             early_clobber: false,
-            fp_regs: 0,
+            regs: 0,
         }],
         clobber_regs: 0,
         clobber_fp_regs: 0,
+        late_clobbers: (0, 0),
         clobber_memory: false,
         basic: false,
         volatile: true,
@@ -1771,10 +2273,11 @@ fn output_asm_to_own_local_inlines() {
                         value: false,
                         volatile_object: false,
                         early_clobber: false,
-                        fp_regs: 0,
+                        regs: 0,
                     }],
                     clobber_regs: 0,
                     clobber_fp_regs: 0,
+                    late_clobbers: (0, 0),
                     clobber_memory: true,
                     basic: false,
                     volatile: true,
@@ -1929,12 +2432,14 @@ fn naked_function_is_never_inlined() {
         operands: alloc::vec![],
         clobber_regs: 0,
         clobber_fp_regs: 0,
+        late_clobbers: (0, 0),
         clobber_memory: false,
         basic: false,
         volatile: true,
     };
     let f = FunctionSsa {
         is_naked: true,
+        on_frames: Default::default(),
         insts: alloc::vec![
             Inst::InlineAsm {
                 asm: alloc::boxed::Box::new(asm),
@@ -2029,14 +2534,16 @@ fn unhonoured_flags_only_called_callees() {
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                 callee_conv: crate::badc_codegen::target::CallConv::Target,
-                arg_aggs: Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack: false,
-                extra_arg_widths: alloc::vec::Vec::new(),
+                extra_arg_widths: Default::default(),
                 ret_type_tag: None,
                 must_tail: false,
+                on_panic: Default::default(),
+                cells_around: 0,
             }
             .into(),
         }]
@@ -2129,14 +2636,16 @@ fn unhonoured_names_the_intrinsic() {
             low_word_args: 0,
             arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
             callee_conv: crate::badc_codegen::target::CallConv::Target,
-            arg_aggs: Vec::new(),
+            arg_aggs: Default::default(),
             ret_agg: None,
             ret_slot_local: 0,
             parts: Vec::new(),
             pack: false,
-            extra_arg_widths: alloc::vec::Vec::new(),
+            extra_arg_widths: Default::default(),
             ret_type_tag: None,
             must_tail: false,
+            on_panic: Default::default(),
+            cells_around: 0,
         }
         .into(),
     };
@@ -2431,14 +2940,16 @@ fn assigned_stack_passed_parameter_cell_is_materialized() {
             low_word_args: 0,
             arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
             callee_conv: crate::badc_codegen::target::CallConv::Target,
-            arg_aggs: Vec::new(),
+            arg_aggs: Default::default(),
             ret_agg: None,
             ret_slot_local: 0,
             parts: Vec::new(),
             pack: false,
-            extra_arg_widths: alloc::vec::Vec::new(),
+            extra_arg_widths: Default::default(),
             ret_type_tag: None,
             must_tail: false,
+            on_panic: Default::default(),
+            cells_around: 0,
         }
         .into(),
     };
@@ -2593,11 +3104,11 @@ fn region_16_callee_merges_into_caller() {
         size: 16,
     };
     let mut callee = asm_callee(100, 2);
-    callee.over_aligned = alloc::vec![member(-1, 0)];
+    callee.over_aligned = alloc::vec![member(-1, 0)].into();
     callee.frame_align = 16;
     callee.realign_region_bytes = 16;
     let mut caller = multi_call_caller(1, 2, 100, 2);
-    caller.over_aligned = alloc::vec![member(-2, 0)];
+    caller.over_aligned = alloc::vec![member(-2, 0)].into();
     caller.frame_align = 16;
     caller.realign_region_bytes = 16;
     let mut funcs = alloc::vec![caller, callee];
@@ -2635,11 +3146,11 @@ fn region_above_16_callee_merges_at_its_alignment() {
         size: align,
     };
     let mut callee = asm_callee(100, 2);
-    callee.over_aligned = alloc::vec![member(-1, 0, 32)];
+    callee.over_aligned = alloc::vec![member(-1, 0, 32)].into();
     callee.frame_align = 32;
     callee.realign_region_bytes = 32;
     let mut caller = multi_call_caller(1, 2, 100, 1);
-    caller.over_aligned = alloc::vec![member(-2, 0, 16)];
+    caller.over_aligned = alloc::vec![member(-2, 0, 16)].into();
     caller.frame_align = 16;
     caller.realign_region_bytes = 16;
     let mut funcs = alloc::vec![caller, callee];
@@ -2674,14 +3185,16 @@ fn indirect_pair_caller(ent_pc: usize, k: usize, callee_variadic: bool) -> Funct
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                 callee_conv: crate::badc_codegen::target::CallConv::Target,
-                arg_aggs: alloc::vec![],
+                arg_aggs: alloc::vec![].into(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack: false,
-                extra_arg_widths: alloc::vec::Vec::new(),
+                extra_arg_widths: Default::default(),
                 ret_type_tag: None,
                 must_tail: false,
+                on_panic: Default::default(),
+                cells_around: 0,
             }
             .into()
         },
@@ -2839,11 +3352,12 @@ fn a_run_without_the_inline_exemption_stops_at_the_budget() {
                 stack: StackGrowth::DEFAULT,
                 repacked: false,
                 marked_past_budget: exempt,
+                split: None,
             },
             abi,
             &BTreeMap::new(),
             &BTreeMap::new(),
-            &BTreeSet::new(),
+            None,
             &mut BTreeMap::new(),
             &mut Sink::default(),
         );
@@ -2899,29 +3413,40 @@ fn devirt(
 
 /// The pass entry points with no imported targets, the shape the
 /// tests below build; the imported path has its own tests.
-fn run(funcs: &mut [FunctionSsa], cap: u32, abi: Abi, code_syms: &BTreeMap<u32, usize>) {
+fn run(funcs: &mut Vec<FunctionSsa>, cap: u32, abi: Abi, code_syms: &BTreeMap<u32, usize>) {
     run_repacked(funcs, cap, abi, code_syms, false);
 }
 
 fn run_repacked(
-    funcs: &mut [FunctionSsa],
+    funcs: &mut Vec<FunctionSsa>,
     cap: u32,
     abi: Abi,
     code_syms: &BTreeMap<u32, usize>,
     repacked: bool,
 ) {
+    let limits = Limits {
+        cap,
+        stack: StackGrowth::DEFAULT,
+        repacked,
+        marked_past_budget: true,
+        split: None,
+    };
+    run_within(funcs, limits, abi, code_syms);
+}
+
+fn run_within(
+    funcs: &mut Vec<FunctionSsa>,
+    limits: Limits,
+    abi: Abi,
+    code_syms: &BTreeMap<u32, usize>,
+) {
     super::run(
         funcs,
-        Limits {
-            cap,
-            stack: StackGrowth::DEFAULT,
-            repacked,
-            marked_past_budget: true,
-        },
+        limits,
         abi,
         code_syms,
         &BTreeMap::new(),
-        &BTreeSet::new(),
+        Some(&BTreeSet::new()),
         &mut BTreeMap::new(),
         &mut Sink::default(),
     );
@@ -2973,7 +3498,7 @@ fn indirect_call_of_an_imported_address_becomes_direct() {
 
     // The reference names symbol 9, the import is symbol 7.
     let mut funcs = alloc::vec![indirect_pair_caller(1, 200, false)];
-    funcs[0].extern_imm_code_refs = alloc::vec![(0, 9)];
+    funcs[0].extern_imm_code_refs = alloc::vec![(0, 9)].into();
     assert!(!devirt_with(
         &mut funcs,
         &[],
@@ -3001,6 +3526,8 @@ fn devirt_with(
     extern_fns: &BTreeMap<usize, ExternFnTarget>,
 ) -> bool {
     let sp: BTreeSet<usize> = sp.iter().copied().collect();
+    let pcs: Vec<usize> = funcs.iter().map(|f| f.ent_pc).collect();
+    let regions = |i: usize| regions.get(&pcs[i]);
     !devirtualize_indirect_calls(funcs, &sp, regions, syms, extern_fns).is_empty()
 }
 
@@ -3045,7 +3572,7 @@ fn indirect_call_of_imm_code_becomes_direct() {
 #[test]
 fn devirt_consults_the_symbol_for_a_ref_carrying_target() {
     let mut pair = indirect_pair_caller(1, 0, false);
-    pair.extern_imm_code_refs = alloc::vec![(0, 7)];
+    pair.extern_imm_code_refs = alloc::vec![(0, 7)].into();
     let mut funcs = alloc::vec![pair.clone(), leaf(0)];
     assert!(!devirt(&mut funcs, &[], &BTreeMap::new(), &BTreeMap::new()));
 
@@ -3169,4 +3696,632 @@ fn a_splice_declines_an_aggregate_argument_in_pieces() {
     let address = alloc::vec![Inst::LocalAddr(-4)];
     let bound = splice_arg_addresses(&address, &[0], &[Some(0)], &callee);
     assert_eq!(bound, Some(alloc::vec![0]));
+}
+
+/// The body of 10 has a call that a panic can leave, one that none leaves, and a cleanup of its
+/// own for a third, behind which the panic goes on. The caller has a cleanup for the call of 10.
+#[test]
+fn a_spliced_body_takes_over_the_cleanup_of_its_call() {
+    use crate::badc_codegen::ir::{FpMask, OnPanic};
+    use crate::badc_codegen::passes::invokes;
+    use crate::badc_codegen::target::CallConv;
+    let (caller, _) = invokes::tests::with_cleanup();
+    let mut b = crate::badc_codegen::ssa::build::SsaBuilder::hand_built(10, 0, false);
+    let cleanup = b.new_block();
+    let call = |b: &mut crate::badc_codegen::ssa::build::SsaBuilder, callee, on_panic| {
+        let v = b.call(
+            callee,
+            Vec::new(),
+            0,
+            false,
+            FpMask::EMPTY,
+            CallConv::Target,
+        );
+        b.set_on_panic(on_panic);
+        v
+    };
+    call(&mut b, 30, OnPanic::Leaves);
+    call(&mut b, 31, OnPanic::Never);
+    let result = call(&mut b, 32, OnPanic::Leaves);
+    b.clean_up(cleanup);
+    b.return_(result);
+    b.switch_to(cleanup);
+    call(&mut b, 33, OnPanic::Never);
+    call(&mut b, 34, OnPanic::GoesOn);
+    b.unreachable();
+    let mut funcs = alloc::vec![caller, b.finish()];
+    let abi = Target::LinuxX64.abi();
+    run(&mut funcs, 32, abi, &BTreeMap::new());
+    let caller = &funcs[0];
+    crate::badc_codegen::ssa::verify::check(caller).unwrap();
+
+    let called = |v: ValueId| match &caller.insts[v as usize] {
+        Inst::Call { target_pc, .. } => Some(*target_pc),
+        _ => None,
+    };
+    // What a panic runs that leaves the call of `callee`, up to the end of the function.
+    let after_panic_in = |callee: usize| -> Option<Vec<usize>> {
+        let ends = |b: &&Block| invokes::last_call(caller, b).and_then(called) == Some(callee);
+        let block = caller.blocks.iter().find(ends)?;
+        let Terminator::Invoke { cleanup, .. } = block.terminator else {
+            return None;
+        };
+        let (mut at, mut calls) = (cleanup, Vec::new());
+        loop {
+            let block = &caller.blocks[at as usize];
+            calls.extend(block.inst_range.clone().filter_map(called));
+            match block.terminator {
+                Terminator::Jmp(next) => at = next,
+                _ => return Some(calls),
+            }
+        }
+    };
+    assert_eq!(after_panic_in(30), Some(alloc::vec![20]));
+    assert_eq!(after_panic_in(31), None);
+    assert_eq!(after_panic_in(32), Some(alloc::vec![33, 20]));
+}
+
+/// What is left of an unused part of the result is behind the call, which has the cleanup.
+#[test]
+fn a_spliced_block_takes_over_the_cleanup_of_a_call_with_unused_parts() {
+    use crate::badc_codegen::ir::{FpMask, OnPanic};
+    use crate::badc_codegen::passes::invokes;
+    use crate::badc_codegen::ssa::tape::{At, Insertion, insert};
+    use crate::badc_codegen::target::CallConv;
+    let (mut caller, result) = invokes::tests::with_cleanup();
+    let unused = Insertion {
+        at: At::After(result),
+        inst: Inst::Undef,
+        is_f32: false,
+        copy_of: None,
+    };
+    insert(&mut caller, &[unused]);
+    let mut b = crate::badc_codegen::ssa::build::SsaBuilder::hand_built(10, 0, false);
+    let conv = CallConv::Target;
+    let inner = b.call(30, Vec::new(), 0, false, FpMask::EMPTY, conv);
+    b.set_on_panic(OnPanic::Leaves);
+    b.return_(inner);
+    let mut funcs = alloc::vec![caller, b.finish()];
+    run(&mut funcs, 32, Target::LinuxX64.abi(), &BTreeMap::new());
+    let caller = &funcs[0];
+    crate::badc_codegen::ssa::verify::check(caller).unwrap();
+    let mut last = caller
+        .blocks
+        .iter()
+        .filter_map(|b| invokes::last_call(caller, b));
+    let last = last.next().map(|v| &caller.insts[v as usize]);
+    assert!(matches!(last, Some(Inst::Call { target_pc: 30, .. })));
+}
+
+/// The records of functions that call `calls`, of the components `comps`. All
+/// but the first are internal.
+fn records(calls: &[&[usize]], comps: &[usize]) -> Vec<Record> {
+    let record = |((i, calls), &comp): ((usize, &&[usize]), &usize)| Record {
+        origin: Origin {
+            has_all_sites: i != 0,
+            locals: 0,
+            own: FrameUse::default(),
+            insts: 1,
+            comp,
+        },
+        state: CallerState::default(),
+        known: Known {
+            targets: Some(calls.to_vec()),
+            ..Default::default()
+        },
+        offer: None,
+    };
+    calls.iter().enumerate().zip(comps).map(record).collect()
+}
+
+/// A caller reads the bodies of what it calls and of what these call. A change
+/// of a function on a cycle is one for all on it, and an edge against the order
+/// of the components tells nothing.
+#[test]
+fn a_body_is_new_to_the_callers_of_its_callers() {
+    let calls: [&[usize]; 9] = [
+        &[11],
+        &[12, 13],
+        &[13],
+        &[],
+        &[15],
+        &[14],
+        &[13, 17],
+        &[13],
+        &[10],
+    ];
+    let mut funcs: Vec<FunctionSsa> = (10..19).map(leaf).collect();
+    let mut records = records(&calls, &[7, 6, 5, 4, 3, 3, 2, 1, 0]);
+    for (record, (f, since)) in
+        (records.iter_mut()).zip(funcs.iter_mut().zip([1, 1, 3, 2, 1, 4, 1, 1, 1]))
+    {
+        let (body, facts) = (f.body_key(), callee_facts(f, None));
+        record.offer = Some(Offer { body, facts, since });
+    }
+    let indices = Indices::new(&funcs);
+    let last = |admitted: [bool; 9]| {
+        let candidates = Candidates {
+            indices: &indices,
+            admitted: &admitted,
+        };
+        candidates.last_changes(9, &records)
+    };
+    assert_eq!(last([true; 9])[..6], [3, 3, 3, 2, 4, 4]);
+    assert_eq!(last([true; 9])[6..], [9, 9, 9]);
+    // Nothing goes on in the calls of a function that is no candidate.
+    let mut admitted = [true; 9];
+    admitted[2] = false;
+    assert_eq!(last(admitted)[..2], [2, 2]);
+}
+
+/// A function in a section of its own is not spliced into one outside of it.
+/// The next round, which another function needs, has nothing new for that one.
+#[test]
+fn a_round_leaves_a_caller_alone_that_it_has_nothing_new_for() {
+    let calls = |f: &FunctionSsa| f.insts.iter().any(|i| matches!(i, Inst::Call { .. }));
+    let entries = |callers: usize| {
+        let placed = FunctionSsa {
+            section: Some("placed".into()),
+            ..leaf_callee(1)
+        };
+        let mut funcs = alloc::vec![placed, leaf_callee(2), driver(3, &[2])];
+        funcs.extend((0..callers).map(|i| driver(4 + i, &[1])));
+        crate::badc_codegen::ssa::thread_state::count(|w| w.inline_candidate_entries = 0);
+        run(&mut funcs, 64, Target::LinuxX64.abi(), &BTreeMap::new());
+        assert!(!calls(&funcs[2]) && funcs[3..].iter().all(calls));
+        crate::badc_codegen::ssa::thread_state::work().inline_candidate_entries
+    };
+    assert_eq!((entries(0), entries(1)), (1, 2));
+}
+
+/// A round goes from the callers to what they call. A caller reads the bodies
+/// of its callees, and of theirs. A callee that it leaves without a site goes
+/// instead of being rewritten, and so does what only that one called. Callers
+/// on a cycle come last and together.
+#[test]
+fn a_round_goes_from_the_callers_to_what_they_call() {
+    let calls: [&[usize]; 6] = [&[11], &[12], &[13], &[], &[15], &[14, 13]];
+    let mut funcs: Vec<FunctionSsa> = (10..16).map(leaf).collect();
+    let mut records = records(&calls, &[0; 6]);
+    let indices = Indices::new(&funcs);
+    let waits = calls.iter().map(|calls| !calls.is_empty()).collect();
+    let sites = alloc::vec![0, 1, 1, 2, 1, 1];
+    let candidates = Candidates {
+        indices: &indices,
+        admitted: &[true; 6],
+    };
+    let mut schedule = Schedule::new(&records, waits, sites, candidates);
+    assert_eq!(schedule.next(), [0]);
+    assert_eq!(
+        candidates.read_by(&[0], &records),
+        BTreeSet::from([1, 2, 3])
+    );
+    // 10 takes the bodies of 11 and 12, and is left with the call of 13.
+    schedule.done(0, &[11]);
+    assert_eq!(schedule.replace(&[11], &[13]), [1]);
+    schedule.drop_unused(alloc::vec![1], &mut funcs, &mut records);
+    let left: Vec<usize> = (0..6).filter(|&i| !funcs[i].insts.is_empty()).collect();
+    assert_eq!(left, [0, 3, 4, 5]);
+    assert_eq!(schedule.sites[3], 2);
+    assert_eq!(schedule.next(), [4, 5]);
+    assert!(schedule.next().is_empty());
+}
+
+/// A function that nothing reaches any longer is dropped, and its calls with
+/// it. One stays whose address is taken, that another unit can call, or that a
+/// function that stays calls.
+#[test]
+fn a_function_without_callers_is_dropped() {
+    let internal = |f: FunctionSsa| FunctionSsa {
+        is_internal: true,
+        ..f
+    };
+    let unit = || {
+        alloc::vec![
+            multi_call_caller(1, 0, 600, 1),
+            internal(multi_call_caller(2, 0, 600, 1)),
+            internal(multi_call_caller(600, 0, 700, 2)),
+            internal(leaf(700)),
+            leaf(800),
+        ]
+    };
+    for (escaping, left) in [
+        (Some(BTreeSet::new()), alloc::vec![1, 800]),
+        (Some(BTreeSet::from([2])), alloc::vec![1, 2, 800]),
+        (Some(BTreeSet::from([700])), alloc::vec![1, 700, 800]),
+        (None, alloc::vec![1, 2, 600, 700, 800]),
+    ] {
+        let mut funcs = unit();
+        super::run(
+            &mut funcs,
+            Limits {
+                cap: 32,
+                stack: StackGrowth::DEFAULT,
+                repacked: false,
+                marked_past_budget: true,
+                split: None,
+            },
+            Target::LinuxX64.abi(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            escaping.as_ref(),
+            &mut BTreeMap::new(),
+            &mut Sink::default(),
+        );
+        let pcs: Vec<usize> = funcs.iter().map(|f| f.ent_pc).collect();
+        assert_eq!(pcs, left, "{escaping:?}");
+    }
+}
+
+/// `n` loads at constant offsets from a pointer, summed; past the test of a
+/// second parameter, a call and `end`.
+fn guarded_sum(n: u32, end: Terminator) -> FunctionSsa {
+    let param = |idx| Inst::ParamRef {
+        idx,
+        kind: LoadKind::I64,
+    };
+    let add = |lhs, rhs| Inst::Binop {
+        op: BinOp::Add,
+        lhs,
+        rhs,
+    };
+    let mut insts = alloc::vec![param(0), param(1)];
+    for i in 0..n {
+        let at = insts.len() as ValueId;
+        insts.extend([
+            Inst::Imm(i64::from(8 * i + 8)),
+            add(0, at),
+            Inst::Load {
+                addr: at + 1,
+                disp: 0,
+                kind: LoadKind::I64,
+                volatile: false,
+                align: 0,
+                pc_rel: false,
+            },
+            add(at + 2, if i == 0 { 0 } else { at - 1 }),
+        ]);
+    }
+    let sum = insts.len() as u32;
+    insts.push(call_to(900));
+    let block = |inst_range, terminator| Block {
+        start_pc: 0,
+        term_src: Default::default(),
+        inst_range,
+        terminator,
+    };
+    let test = Terminator::Bz {
+        cond: 1,
+        target: 2,
+        fall_through: 1,
+    };
+    FunctionSsa {
+        ent_pc: 5,
+        n_params: 2,
+        inst_src: alloc::vec![crate::badc_codegen::ir::InstSrc::default(); insts.len()],
+        f32_values: alloc::vec![false; insts.len()].into(),
+        blocks: alloc::vec![
+            block(0..sum, test),
+            block(sum..sum, Terminator::Return(Some(sum - 1))),
+            block(sum..sum + 1, end),
+        ]
+        .into(),
+        insts: insts.into(),
+        ..Default::default()
+    }
+}
+
+/// The offsets fold into the loads. A body whose one call ends its path is
+/// measured without them; one whose call comes back, as it stands.
+#[test]
+fn a_call_that_ends_its_path_leaves_a_leaf() {
+    let failing = guarded_sum(20, Terminator::Unreachable);
+    let returning = guarded_sum(20, Terminator::Jmp(1));
+    let raw = emitted_inst_count(&failing);
+    assert_eq!(raw, 2 + 4 * 20 + 1 + 3);
+    assert_eq!(emitted_after_cleanup(&failing, raw, 64), raw - 2 * 20);
+    assert_eq!(emitted_after_cleanup(&returning, raw, 64), raw);
+}
+
+/// `n` parameters stored to an object of `n` cells and read back into a sum.
+/// Before it is read, `leaves` may take its address, value 0, away.
+fn sum_through_object(n: u32, leaves: Option<Inst>) -> FunctionSsa {
+    let slot = -i64::from(n) - 2;
+    let mut insts = alloc::vec![Inst::LocalAddr(slot)];
+    for idx in 0..n {
+        let value = insts.len() as ValueId;
+        insts.extend([
+            Inst::ParamRef {
+                idx,
+                kind: LoadKind::I64,
+            },
+            Inst::Store {
+                addr: 0,
+                disp: 8 * idx as i32,
+                value,
+                kind: StoreKind::I64,
+                volatile: false,
+                align: 0,
+                pc_rel: false,
+            },
+        ]);
+    }
+    insts.extend(leaves);
+    let mut sum = NO_VALUE;
+    for idx in 0..n {
+        let at = insts.len() as ValueId;
+        insts.push(Inst::Load {
+            addr: 0,
+            disp: 8 * idx as i32,
+            kind: LoadKind::I64,
+            volatile: false,
+            align: 0,
+            pc_rel: false,
+        });
+        if sum == NO_VALUE {
+            sum = at;
+            continue;
+        }
+        insts.push(Inst::Binop {
+            op: BinOp::Add,
+            lhs: sum,
+            rhs: at,
+        });
+        sum = at + 1;
+    }
+    let len = insts.len() as u32;
+    FunctionSsa {
+        ent_pc: 5,
+        n_params: n as usize,
+        locals: i64::from(n) + 2,
+        synthetic_base: 0,
+        multi_cell_slots: alloc::vec![(slot, i64::from(n))],
+        inst_src: alloc::vec![crate::badc_codegen::ir::InstSrc::default(); insts.len()],
+        f32_values: alloc::vec![false; insts.len()].into(),
+        blocks: alloc::vec![Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range: 0..len,
+            terminator: Terminator::Return(Some(sum)),
+        }]
+        .into(),
+        insts: insts.into(),
+        ..Default::default()
+    }
+}
+
+/// The [`settled_form`] of `f` as the judgement of a callee asks for it.
+fn form_of(f: &FunctionSsa, cap: u32, split: super::super::sroa::Budget) -> Option<FunctionSsa> {
+    let likely = likely(f, &live_inst_mask(f));
+    settled_form(f, emitted_inst_count(f), cap, split, Some(likely))
+}
+
+/// Where nothing folds, the estimate of a body is what its form counts. An object
+/// stays whose address leaves the body, that a volatile access reads, or that has
+/// more fields than the split takes.
+#[test]
+fn a_body_is_weighed_as_if_its_objects_were_split_and_its_blocks_merged() {
+    let split = super::super::sroa::Budget {
+        usable: 12,
+        fields: 12,
+        caller: 8,
+        unaligned: true,
+    };
+    let estimate = |f: &FunctionSsa| {
+        let Likely {
+            insts,
+            cells,
+            splits,
+        } = likely(f, &live_inst_mask(f));
+        (insts, cells, splits)
+    };
+    let body = sum_through_object(4, None);
+    let settled = form_of(&body, 16, split).expect("holds an object");
+    assert_eq!(estimate(&body), (emitted_inst_count(&settled), 0, true));
+
+    let store = |value| Inst::Store {
+        addr: 1,
+        disp: 0,
+        value,
+        kind: StoreKind::I64,
+        volatile: false,
+        align: 0,
+        pc_rel: false,
+    };
+    let mut passed = call_to(900);
+    if let Inst::Call { call, .. } = &mut passed {
+        call.args = alloc::vec![0];
+    }
+    let mut read = body.clone();
+    let last = read
+        .insts
+        .iter()
+        .rposition(|i| matches!(i, Inst::Load { .. }));
+    if let Inst::Load { volatile, .. } = &mut read.insts[last.expect("loads")] {
+        *volatile = true;
+    }
+    for f in [
+        sum_through_object(4, Some(store(0))),
+        sum_through_object(4, Some(passed)),
+        read,
+    ] {
+        assert_eq!(estimate(&f), (emitted_inst_count(&f), 4, false));
+    }
+    let most = super::super::sroa::MAX_FIELDS as u32;
+    assert!(estimate(&sum_through_object(most, None)).2);
+    assert!(!estimate(&sum_through_object(most + 1, None)).2);
+}
+
+#[test]
+fn a_loop_is_told_by_the_paths_and_not_by_the_order_of_the_blocks() {
+    let body = |ends: &[Terminator]| {
+        let block = |&terminator: &Terminator| Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range: 0..0,
+            terminator,
+        };
+        FunctionSsa {
+            blocks: ends.iter().map(block).collect::<Vec<_>>().into(),
+            ..Default::default()
+        }
+    };
+    let (jump, end) = (Terminator::Jmp, Terminator::Return(None));
+    let either = |target, fall_through| Terminator::Bnz {
+        cond: 0,
+        target,
+        fall_through,
+    };
+    assert!(!has_loop(&body(&[jump(3), end, jump(1), either(1, 2)])));
+    assert!(has_loop(&body(&[jump(1), either(1, 2), end])));
+    assert!(has_loop(&body(&[jump(2), either(2, 3), jump(1), end])));
+    // Nothing leads to the cycle.
+    assert!(!has_loop(&body(&[end, jump(2), jump(1)])));
+}
+
+/// The parts of an object that two calls fill are values. The cleanup stays with the second call
+/// and reads what the first one gave, and what follows the calls runs only where they return.
+#[test]
+fn a_settled_body_keeps_the_cleanup_of_its_call() {
+    use crate::badc_codegen::ir::{FpMask, LoadKind, OnPanic, StoreKind};
+    use crate::badc_codegen::passes::invokes;
+    use crate::badc_codegen::ssa::build::SsaBuilder;
+    use crate::badc_codegen::target::CallConv;
+    let call = |b: &mut SsaBuilder, callee, args: Vec<ValueId>, on_panic| {
+        let fixed = args.len();
+        let conv = CallConv::Target;
+        let v = b.call(callee, args, fixed, false, FpMask::EMPTY, conv);
+        b.set_on_panic(on_panic);
+        v
+    };
+    let mut b = SsaBuilder::hand_built(10, 0, false);
+    let pair = b.alloc_synthetic_struct(16, 8);
+    let cleanup = b.new_block();
+    let first = call(&mut b, 30, Vec::new(), OnPanic::Leaves);
+    let at = b.local_addr(pair);
+    b.store(at, first, StoreKind::I64);
+    let second = call(&mut b, 31, Vec::new(), OnPanic::Leaves);
+    b.clean_up(cleanup);
+    let behind = b.binop_imm(BinOp::Add, at, 8);
+    b.store(behind, second, StoreKind::I64);
+    let parts = [at, behind].map(|at| b.load(at, LoadKind::I64));
+    let sum = b.binop(BinOp::Add, parts[0], parts[1]);
+    b.return_(sum);
+    b.switch_to(cleanup);
+    let made = b.load(at, LoadKind::I64);
+    call(&mut b, 33, alloc::vec![made], OnPanic::Never);
+    call(&mut b, 34, Vec::new(), OnPanic::GoesOn);
+    b.unreachable();
+    let split = super::super::sroa::Budget {
+        usable: 12,
+        fields: 12,
+        caller: 8,
+        unaligned: true,
+    };
+    let settled = form_of(&b.finish(), 16, split).expect("holds an object");
+    crate::badc_codegen::ssa::verify::check(&settled).unwrap();
+    assert!((settled.insts.iter()).all(|i| !matches!(i, Inst::Load { .. } | Inst::Store { .. })));
+    let to = |callee: usize| {
+        let is_it = |i: &Inst| matches!(i, Inst::Call { target_pc, .. } if *target_pc == callee);
+        settled.insts.iter().position(is_it).map(|v| v as ValueId)
+    };
+    let is_invoke = |b: &&Block| matches!(b.terminator, Terminator::Invoke { .. });
+    let mut landings = settled.blocks.iter().filter(is_invoke);
+    let of_second = landings
+        .next()
+        .and_then(|b| invokes::last_call(&settled, b));
+    assert!(of_second.is_some() && of_second == to(31));
+    assert!(landings.next().is_none());
+    let in_cleanup = to(33).and_then(|v| settled.insts[v as usize].call_operands());
+    assert_eq!(
+        in_cleanup.map(|c| c.args.clone()),
+        to(30).map(|v| alloc::vec![v])
+    );
+}
+
+/// A callee is weighed, charged, and spliced with its small aggregates in
+/// registers. An object whose address leaves the body keeps its cells and
+/// its extent, and only the unused cells around it go. A body that calls has no
+/// form where no object can be split.
+#[test]
+fn a_callee_is_read_with_its_aggregates_in_registers() {
+    let split = super::super::sroa::Budget {
+        usable: 12,
+        fields: 12,
+        caller: 8,
+        unaligned: true,
+    };
+    let form = |f: &FunctionSsa| form_of(f, 16, split).expect("holds an object");
+    let body = sum_through_object(4, None);
+    let settled = form(&body);
+    assert!((settled.insts.iter()).all(|i| !matches!(i, Inst::Load { .. } | Inst::Store { .. })));
+    assert_eq!((settled.locals, settled.multi_cell_slots.len()), (0, 0));
+    assert_eq!(emitted_inst_count(&settled), 4 + 3 + 1);
+    assert_eq!(callee_facts(&settled, None).frame_cost, 0);
+    assert_eq!(callee_facts(&body, None).frame_cost, 6);
+
+    let stored = Inst::Store {
+        addr: 1,
+        disp: 0,
+        value: 0,
+        kind: StoreKind::I64,
+        volatile: false,
+        align: 0,
+        pc_rel: false,
+    };
+    let kept = form(&sum_through_object(4, Some(stored)));
+    assert_eq!(
+        (kept.locals, &kept.multi_cell_slots[..]),
+        (4, &[(-4, 4)][..])
+    );
+    assert!(matches!(kept.insts[0], Inst::LocalAddr(-4)));
+    let mut passed = call_to(900);
+    if let Inst::Call { call, .. } = &mut passed {
+        call.args = alloc::vec![0];
+    }
+    assert!(form_of(&sum_through_object(4, Some(passed)), 16, split).is_none());
+
+    let mandatory = FunctionSsa {
+        is_always_inline: true,
+        ..body.clone()
+    };
+    assert!(form_of(&mandatory, 16, split).is_none());
+
+    // A body of one block without an aggregate is read as it stands. Blocks
+    // in a row count as the one that they become.
+    let row = |n: u32| {
+        let jump = |b: u32| Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range: 1..1,
+            terminator: match b + 1 < n {
+                true => Terminator::Jmp(b + 1),
+                false => Terminator::Return(Some(0)),
+            },
+        };
+        let mut f = leaf(6);
+        let mut blocks: Vec<Block> = (0..n).map(jump).collect();
+        blocks[0].inst_range = 0..f.insts.len() as u32;
+        f.blocks = blocks.into();
+        f
+    };
+    assert!(form_of(&row(1), 16, split).is_none());
+    assert!(form_of(&row(100), 16, split).is_none());
+    let settled = form_of(&row(40), 16, split).expect("of several blocks");
+    assert_eq!(settled.blocks.len(), 1);
+
+    // The packing names such an object past the cells of the frame.
+    let aligned = FunctionSsa {
+        over_aligned: alloc::vec![crate::badc_codegen::ir::RegionMember {
+            slot: -6,
+            off: 0,
+            size: 32,
+            align: 32,
+        }]
+        .into(),
+        frame_align: 32,
+        realign_region_bytes: 32,
+        ..body
+    };
+    assert!(form_of(&aligned, 16, split).is_none());
 }

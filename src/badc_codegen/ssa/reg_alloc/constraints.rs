@@ -590,7 +590,7 @@ pub(crate) fn asm_operand_hints(
         .collect()
 }
 
-/// Hint staged asm operands to their registers ([`asm_operand_hints`]).
+/// Hint asm operands to the registers of their statement ([`asm_operand_hints`]).
 pub(super) fn populate_asm_operand_hints(
     func: &FunctionSsa,
     target: Target,
@@ -605,9 +605,7 @@ pub(super) fn populate_asm_operand_hints(
         let outs = if target.is_aarch64() {
             crate::badc_codegen::aarch64::emit::asm_staged_hints(func, asm, args, site, fixed)
         } else {
-            crate::badc_codegen::x86_64::emit::asm_staged_hints(
-                func, asm, args, site, fixed, target,
-            )
+            crate::badc_codegen::x86_64::emit::asm_hints(func, asm, args, site, fixed, target)
         };
         for (v, r) in outs {
             hints[v as usize].get_or_insert(r);
@@ -658,14 +656,17 @@ pub(super) fn asm_rw_apart(
 
 /// Per value: an `Imm` placed in the register an earlier `Imm` of the same
 /// constant in its block was placed in, with only instructions between
-/// whose lowering writes no register but its result's, none of them that
-/// one: the register still holds the constant. Also a zero only the
-/// inserts of a lane of 4 bytes or more at byte 0 read, as their vector:
-/// their lowering clears the bytes above the lane and reads no zero.
+/// whose lowering writes no register but its result's, and on x86-64 its
+/// scratch, none of them that one: the register still holds the constant.
+/// After the earlier `Imm`'s last read no value holds the register, so an
+/// x86-64 site may take it as scratch. Also a zero only the inserts of a
+/// lane of 4 bytes or more at byte 0 read, as their vector: their lowering
+/// clears the bytes above the lane and reads no zero.
 pub(super) fn imm_already_held(
     func: &FunctionSsa,
     places: &[Place],
     use_counts: &[u32],
+    sites: Option<&ScratchSites>,
     target: Target,
 ) -> Vec<bool> {
     let mut held = vec![false; func.insts.len()];
@@ -725,11 +726,12 @@ pub(super) fn imm_already_held(
                 known.clear();
                 continue;
             }
-            let implicit = if target.is_x86_64() {
+            let mut implicit = if target.is_x86_64() {
                 x86_implicit_writes(inst)
             } else {
                 0
             };
+            implicit |= sites.map_or(0, |s| s.unheld_scratch(v));
             let written = match place(v) {
                 Place::IntReg(r) => Some(r),
                 _ => None,

@@ -43,12 +43,12 @@ Disassembly of section .text:
                	jne	<addr>
                	cmpl	$0xa5a5a5a5, 0x2c(%rsp) # imm = 0xA5A5A5A5
                	jne	<addr>
+               	leaq	0x8(%rsp), %rax
+               	leaq	0x10(%rsp), %rcx
                	movw	$0x6261, 0x8(%rsp)      # imm = 0x6261
                	movw	$0x0, 0x10(%rsp)
                	movw	$0x6463, 0xa(%rsp)      # imm = 0x6463
                	movw	$0x0, 0x12(%rsp)
-               	leaq	0x8(%rsp), %rax
-               	leaq	0x10(%rsp), %rcx
                	movw	$0x6665, 0xc(%rsp)      # imm = 0x6665
                	movw	$0x0, 0x14(%rsp)
                	movl	$0x6, %edx

@@ -521,10 +521,11 @@ impl Monitor for Watch<'_> {
         self.stops(data, frame.block_idx, loc)
     }
 
-    fn goto(&mut self, data: &mut FrameDebug, to: usize) {
+    fn goto(&mut self, data: &mut FrameDebug, to: usize) -> Result<(), C5Error> {
         if !data.visited.insert(to) {
             data.revisited = true;
         }
+        Ok(())
     }
 }
 
@@ -578,7 +579,7 @@ impl<H: Host, Runtime> VmDebugger<H, Runtime> {
         let mut dbg = Self {
             runtime: core::marker::PhantomData,
             launch: linked.launch,
-            options: RunOptions::default(),
+            options: linked.options,
             host,
             binding_names: linked.binding_names,
             ssa_funcs: linked.funcs,
@@ -1678,7 +1679,7 @@ impl<H: Host, Runtime> VmDebugger<H, Runtime> {
                         budget,
                     );
                 }
-                if sd.name == "__int128" {
+                if sd.is_int128() {
                     return self.decode_int128(name, unit_idx, addr, ty, mem);
                 }
                 if sd.is_vector {

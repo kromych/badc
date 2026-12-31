@@ -223,11 +223,13 @@ impl BinaryKind {
     }
 }
 
-/// How the frontends compile a project's Modula-2, C3, Zig and Fortran files:
-/// the CLI's `--m2-dialect=`, `--m2-checks` / `--m2-no-checks`, `--c3-checks` /
-/// `--c3-no-checks`, `--zig-no-stdlib`, `--zig-test` and `--zig-mode=`, and
-/// the Fortran source form, line length, default kinds, `-fimplicit-none` and
-/// `-cpp` / `-nocpp`.
+/// How the frontends compile a project's Modula-2, C3, Zig, Fortran and Rust
+/// files: the CLI's `--m2-dialect=`, `--m2-checks` / `--m2-no-checks`,
+/// `--c3-checks` / `--c3-no-checks`, `--zig-no-stdlib`, `--zig-test` and
+/// `--zig-mode=`, the Fortran source form, line length, default kinds,
+/// `-fimplicit-none` and `-cpp` / `-nocpp`, and `--edition=`, `--rust-test`,
+/// `--rust-no-checks`, and `--rust-debug-assertions` /
+/// `--rust-no-debug-assertions`.
 #[derive(Clone, Copy, Debug)]
 pub struct FrontendOptions {
     pub m2_dialect: badc::m2::Dialect,
@@ -242,6 +244,11 @@ pub struct FrontendOptions {
     pub fortran_default_int_kind: Option<u8>,
     pub fortran_implicit_none: bool,
     pub fortran_cpp: Option<bool>,
+    pub rust_edition: badc::rust::span::Edition,
+    pub rust_test: bool,
+    pub rust_checks: bool,
+    /// Without an option they are on unless the program is optimized.
+    pub rust_debug_assertions: Option<bool>,
 }
 
 impl Default for FrontendOptions {
@@ -259,6 +266,10 @@ impl Default for FrontendOptions {
             fortran_default_int_kind: None,
             fortran_implicit_none: false,
             fortran_cpp: None,
+            rust_edition: Default::default(),
+            rust_test: false,
+            rust_checks: true,
+            rust_debug_assertions: None,
         }
     }
 }
@@ -266,7 +277,7 @@ impl Default for FrontendOptions {
 /// The languages that take `option`, or `None` for one that goes to every unit
 /// or to the link.
 fn languages_of(option: &str) -> Option<&'static [UnitKind]> {
-    use UnitKind::{AsmWithCpp, C, C3, Fortran, Modula2, Zig};
+    use UnitKind::{AsmWithCpp, C, C3, Fortran, Modula2, Rust, Zig};
     const C_ONLY: &[&str] = &[
         "-std=",
         "-ansi",
@@ -313,6 +324,8 @@ fn languages_of(option: &str) -> Option<&'static [UnitKind]> {
         Some(&[C3])
     } else if is(&["--zig-"]) {
         Some(&[Zig])
+    } else if is(&["--rust-", "--edition="]) {
+        Some(&[Rust])
     } else {
         None
     }
@@ -671,6 +684,11 @@ pub fn parse_cli_flags(
             "--c3-no-checks" => frontend.c3_checks = false,
             "--zig-no-stdlib" => frontend.zig_stdlib = false,
             "--zig-test" => frontend.zig_test = true,
+            "--rust-test" => frontend.rust_test = true,
+            "--rust-checks" => frontend.rust_checks = true,
+            "--rust-no-checks" => frontend.rust_checks = false,
+            "--rust-debug-assertions" => frontend.rust_debug_assertions = Some(true),
+            "--rust-no-debug-assertions" => frontend.rust_debug_assertions = Some(false),
             "-ffree-form" | "--fortran-form=free" => {
                 frontend.fortran_form = Some(badc::fortran::SourceForm::Free);
             }
@@ -871,6 +889,13 @@ pub fn parse_cli_flags(
                         ));
                     }
                 });
+            }
+            _ if arg.starts_with("--edition=") => {
+                let year = &arg["--edition=".len()..];
+                let edition = badc::rust::span::Edition::named(year);
+                frontend.rust_edition = edition.ok_or_else(|| {
+                    format!("unknown Rust edition `{year}` (2015, 2018, 2021, 2024)")
+                })?;
             }
             _ if arg.starts_with("--subsystem=") => {
                 let kind = &arg["--subsystem=".len()..];

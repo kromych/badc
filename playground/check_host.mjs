@@ -159,6 +159,9 @@ const RETURN_7 = "int main(void) { return 7; }\n";
     "B2021",
     "main.zig:2:5: error: undeclared identifier `x` [B2021] [invalid-declaration]",
   ]);
+  const rust = request({ mode: "check", files: [{ name: "main.rs", content: "fn main() {\n    x = 1;\n}\n" }] });
+  assert.equal(rust.meta.ok, false);
+  assert.deepEqual(at(rust.meta.diagnostics[0]).slice(0, 4), ["main.rs", 2, 5, "B2021"]);
   const f90 = request({ mode: "check", files: [{ name: "p.f90", content: "program p\n  x = = 1\nend program p\n" }] });
   assert.equal(f90.meta.ok, false);
   assert.deepEqual(at(f90.meta.diagnostics[0]).slice(0, 4), ["p.f90", 2, 7, "B2020"]);
@@ -187,6 +190,10 @@ const RETURN_7 = "int main(void) { return 7; }\n";
       [["cmt", "! c"], ["kw", "program"], ["type", "real"], ["op", "::"], ["op", "="], ["num", "1.5d0"],
         ["kw", "print"], ["op", "*"], ["str", "'it''s'"], ["op", ".gt."], ["num", "1.0"], ["kw", "end"],
         ["kw", "program"]]],
+    rust: ["// c\n#[inline]\nfn f<'a>(s: &'a str) -> char { println!(\"{}\\n\", 1_0u8); 'x' }\n",
+      [["cmt", "// c"], ["pp", "#[inline"], ["kw", "fn"], ["op", "<"], ["macro", "'a"], ["op", ">"], ["op", ":"],
+        ["op", "&"], ["macro", "'a"], ["type", "str"], ["op", "->"], ["type", "char"], ["macro", "println!"],
+        ["str", '"{}'], ["esc", "\\n"], ["str", '"'], ["num", "1_0u8"], ["str", "'x'"]]],
     asm: ['# c\n  movq $7, %rax\n  .ascii "a\\n"\n1: b 1b\n',
       [["cmt", "# c"], ["kw", "movq"], ["num", "$7"], ["type", "%rax"], ["pp", ".ascii"], ["str", '"a'],
         ["esc", "\\n"], ["str", '"'], ["fn", "1:"], ["kw", "b"], ["num", "1b"]]],
@@ -318,6 +325,41 @@ export fn main() void = if (!same("a", "b")) abort("not the project's own runtim
   assert.equal(pg.runInterp(plain).meta.exit_code, 7);
   assert.equal((await pg.runWasm(plain)).meta.exit_code, 7);
   console.log("7. Hare modules by directory: private names, @symbol, use, messages: ok");
+}
+
+// 7b. A project has one Rust crate. It starts at the nearest `main.rs`, else
+//     `lib.rs`, from the active file's directory up, else at the active file;
+//     its modules are in files where the Reference says (items.mod.outlined).
+{
+  const rs = (tree) => Object.entries(tree).map(([name, content]) => ({ name, content }));
+  const exit = (code) => `fn main() { std::process::exit(${code}); }\n`;
+  const crate = rs({
+    "app/main.rs": `mod shape; #[path = "odd/place.rs"] mod other;\n${exit("shape::square::area(3) + other::ONE")}`,
+    "app/shape.rs": "pub mod square;\n",
+    "app/shape/square.rs": 'pub fn area(side: i32) -> i32 { side * side * include!("one.in") }\n',
+    "app/shape/one.in": "1",
+    "app/odd/place.rs": "pub const ONE: i32 = 1;\n",
+    "app/tool.rs": exit(5),
+    "solo.rs": exit(6),
+    "solo/lib.rs": "pub fn unused() {}\n",
+  });
+  const started = [
+    ["app/main.rs", 10], ["app/shape/square.rs", 10], ["app/odd/place.rs", 10], ["app/tool.rs", 10], ["solo.rs", 6],
+  ];
+  for (const [activeFile, code] of started) {
+    const { meta } = request({ files: crate, activeFile });
+    assert.equal(meta.exit_code, code, `${activeFile}: ${meta.error}`);
+  }
+  assert.equal(request({ files: crate.filter((f) => f.name !== "app/main.rs"), activeFile: "app/tool.rs" }).meta.exit_code, 5);
+  // Beside a program in C, the crate is the one with a root's name.
+  const mixed = [
+    { name: "main.c", content: "int seven(void);\nint main(void) { return seven(); }\n" },
+    ...rs({ "a.rs": exit(1), "lib.rs": '#[unsafe(no_mangle)] pub extern "C" fn seven() -> i32 { 7 }\n' }),
+  ];
+  assert.equal(request({ files: mixed }).meta.exit_code, 7);
+  const lost = request({ files: rs({ "main.rs": "mod gone;\nfn main() {}\n" }), mode: "check" }).meta.diagnostics[0];
+  assert.deepEqual([lost.file, lost.line, lost.text], ["main.rs", 1, "file not found for module `gone`: neither `gone.rs` nor `gone/mod.rs` exists"]);
+  console.log("7b. Rust crates by the active file: roots, files of modules, C beside: ok");
 }
 
 // 8. An option goes to the units whose language takes it. One that no unit

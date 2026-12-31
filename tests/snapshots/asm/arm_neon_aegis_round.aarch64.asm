@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -69,6 +69,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lt	<addr>
+               	add	x6, sp, #0x10
                	mov	x0, #0xc5c8             // =50632
                	strh	w0, [sp, #0x10]
                	mov	x0, #0xbfc2             // =49090
@@ -86,10 +87,8 @@ Disassembly of section .text:
                	mov	x0, #0x9b9e             // =39838
                	strh	w0, [sp, #0x1e]
                	add	x3, sp, #0x30
-               	mov	x6, sp
-               	ldr	q0, [sp]
-               	add	x7, sp, #0x10
-               	ldr	q1, [sp, #0x10]
+               	mov	x7, sp
+               	ldp	q0, q1, [sp]
                	adrp	x2, <addr>
                	add	x2, x2, <lo12>
                	ldr	q2, [x2]
@@ -100,11 +99,11 @@ Disassembly of section .text:
                	ldrb	w1, [x2, x0]
                	cmp	w1, #0x10
                	b.ge	<addr>
-               	ldrb	w1, [x7, x1]
+               	ldrb	w1, [x6, x1]
                	cmp	w4, w1
                	b.eq	<addr>
                	b	<addr>
-               	ldrb	w1, [x6, x0]
+               	ldrb	w1, [x7, x0]
                	cmp	w4, w1
                	b.ne	<addr>
                	add	x0, x0, #0x1
@@ -127,16 +126,10 @@ Disassembly of section .text:
                	add	sp, sp, #0x60
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x16, #0x7788            // =30600
-               	movk	x16, #0x5566, lsl #16
-               	movk	x16, #0x3344, lsl #32
-               	movk	x16, #0x1122, lsl #48
-               	fmov	d0, x16
-               	mov	x16, #0xff00            // =65280
-               	movk	x16, #0xddee, lsl #16
-               	movk	x16, #0xbbcc, lsl #32
-               	movk	x16, #0x99aa, lsl #48
-               	fmov	d1, x16
+               	adrp	x16, <addr>
+               	ldr	d0, [x16, #0x30]
+               	adrp	x16, <addr>
+               	ldr	d1, [x16, #0x38]
                	mov	v0.d[1], v1.d[0]
                	mov	x0, v0.d[0]
                	mov	x17, #0x7788            // =30600
@@ -224,38 +217,37 @@ Disassembly of section .text:
                	tbl	v1.16b, { v1.16b }, v2.16b
                	eor	v0.16b, v0.16b, v1.16b
                	mov	x5, #0x0                // =0
-               	add	x8, sp, #0x50
+               	add	x7, sp, #0x50
                	mov	x1, x5
                	and	x3, x1, #0xc
                	and	x4, x1, #0x3
                	add	x6, x3, x4
                	ldrb	w6, [x2, x6]
                	tst	x6, #0x80
-               	csel	x7, x0, x5, ne
-               	eor	x6, x7, x6, lsl #1
-               	and	x9, x6, #0xff
+               	csel	x8, x0, x5, ne
+               	eor	x6, x8, x6, lsl #1
+               	and	x8, x6, #0xff
                	add	x6, x4, #0x1
                	and	x6, x6, #0x3
                	add	x6, x3, x6
-               	ldrb	w7, [x2, x6]
-               	tst	x7, #0x80
-               	csel	x10, x0, x5, ne
-               	eor	x7, x10, x7, lsl #1
-               	and	x7, x7, #0xff
-               	eor	x7, x9, x7
                	ldrb	w6, [x2, x6]
-               	eor	x6, x7, x6
-               	add	x7, x4, #0x2
-               	and	x7, x7, #0x3
-               	add	x7, x3, x7
-               	ldrb	w7, [x2, x7]
-               	eor	x6, x6, x7
+               	tst	x6, #0x80
+               	csel	x9, x0, x5, ne
+               	eor	x9, x9, x6, lsl #1
+               	and	x9, x9, #0xff
+               	eor	x8, x8, x9
+               	eor	x6, x8, x6
+               	add	x8, x4, #0x2
+               	and	x8, x8, #0x3
+               	add	x8, x3, x8
+               	ldrb	w8, [x2, x8]
+               	eor	x6, x6, x8
                	add	x4, x4, #0x3
                	and	x4, x4, #0x3
                	add	x3, x3, x4
                	ldrb	w3, [x2, x3]
                	eor	x3, x6, x3
-               	strb	w3, [x8, x1]
+               	strb	w3, [x7, x1]
                	add	x1, x1, #0x1
                	cmp	w1, #0x10
                	b.lt	<addr>

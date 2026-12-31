@@ -6,8 +6,9 @@ use super::{
     MAX_PATH_LEN, MIN_MACOS, MIN_MACOS_INIT_OFFSETS, MachOWriter, NamedCounts, NamedFamily,
     NamedOut, PAGE_SIZE, SDK_MACOS, SECTION_64_SIZE, SEGMENT_COMMAND_64_SIZE, SYMTAB_COMMAND_SIZE,
     TLV_DESCRIPTOR_SIZE, Vec, build_version, format, id_dylib, load_dylib, load_dylinker, round_up,
-    tlv_storage_present, tlv_storage_sizes, uuid_command,
+    rpath, tlv_storage_present, tlv_storage_sizes, uuid_command,
 };
+use crate::badc_codegen::DylibLoad;
 
 impl<'a> MachOWriter<'a> {
     /// Whether the image lays out a thread-local template: a descriptor
@@ -139,8 +140,8 @@ impl<'a> MachOWriter<'a> {
             .imports
             .dylibs
             .iter()
-            .filter(|d| !d.main_executable)
-            .map(|d| load_dylib(&d.path))
+            .filter(|d| d.load != DylibLoad::MainExecutable)
+            .map(load_dylib)
             .collect();
         // dyld refuses an image built against SDK 15.4 or later that loads
         // no library; one that binds none loads libSystem.
@@ -148,7 +149,7 @@ impl<'a> MachOWriter<'a> {
             let runtime = crate::badc_codegen::ResolvedDylib::runtime_default(
                 crate::badc_codegen::Target::MacOSAarch64,
             );
-            c.dylib_lcs.push(load_dylib(&runtime.path));
+            c.dylib_lcs.push(load_dylib(&runtime));
         }
         let default_minos = if self.init_func_offsets.is_empty() {
             MIN_MACOS
@@ -170,7 +171,8 @@ impl<'a> MachOWriter<'a> {
             };
             id_dylib(&install_name)
         });
-        let dylibs_total: u64 = c.dylib_lcs.iter().map(|lc| lc.len() as u64).sum();
+        c.rpath_lcs = build.rpath.iter().map(|path| rpath(path)).collect();
+        let size = |lcs: &[Vec<u8>]| lcs.iter().map(|lc| lc.len() as u64).sum::<u64>();
         let paths = c.dylib_lcs.len() as u64 + u64::from(c.id_dylib.is_some());
         c.header_pad = CODESIGN_LC_PAD.max(build.mach_o.header_pad).max(
             match build.mach_o.header_pad_max_install_names {
@@ -192,7 +194,8 @@ impl<'a> MachOWriter<'a> {
             + SYMTAB_COMMAND_SIZE as u64
             + DYSYMTAB_COMMAND_SIZE as u64
             + c.dylinker.len() as u64
-            + dylibs_total
+            + size(&c.dylib_lcs)
+            + size(&c.rpath_lcs)
             + c.build_version.len() as u64
             + c.uuid.len() as u64
             + entry_lc_size

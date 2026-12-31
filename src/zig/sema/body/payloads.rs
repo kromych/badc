@@ -1,7 +1,8 @@
 //! Error and optional payloads, captures, and propagation.
 
-use super::super::CallPos;
 use super::super::comptime_val::*;
+use super::super::eval::HeldOperand;
+use super::super::{CallForm, CallPos, Peer};
 use super::{FnAnalyzer, LocalEntry, ResultLoc, Scope, UnwrapRef};
 use crate::zig::ast::*;
 use crate::zig::hir::*;
@@ -174,14 +175,16 @@ impl<'a> FnAnalyzer<'a> {
         };
         let diags = self.sema.reports;
         let decl_call = decl_call.and_then(|(c, args, lparen)| {
-            Some((self.decl_literal_fn(c, target_ty)?, args, lparen))
+            let callee = self.sema.callee_span(self.file, c);
+            Some((self.decl_literal_fn(c, target_ty)?, args, (callee, lparen)))
         });
         let inner = match decl_call {
-            Some((key, args, lparen)) => {
+            Some((key, args, (callee, lparen))) => {
                 let pos = CallPos {
                     span,
+                    callee,
                     lparen,
-                    inline: None,
+                    form: CallForm::Plain,
                     pointer_operand: false,
                 };
                 self.call_fn_template(&key, None, &args, None, pos)
@@ -220,7 +223,7 @@ impl<'a> FnAnalyzer<'a> {
 
     /// The operand of an unwrap that Zig evaluates by reference under `&`:
     /// a place, or a `try`, `catch` or `orelse` of one, recursively.
-    fn unwrap_ref_operand(&self, e: ExprId) -> Option<UnwrapRef> {
+    pub(super) fn unwrap_ref_operand(&self, e: ExprId) -> Option<UnwrapRef> {
         let ast = &self.sema.files[self.file.0 as usize].ast;
         let is_ref = |e: ExprId| {
             matches!(
@@ -304,23 +307,6 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// The place an unwrap under `&` reads: `place_expr` itself, or what the
-    /// pointer of a nested unwrap points to.
-    fn check_unwrap_place(&mut self, place_expr: ExprId, span: Span) -> HirExpr {
-        let Some(ptr) = self.check_addr_of_unwrap(place_expr, span) else {
-            return self.check_expr(place_expr, None);
-        };
-        let ty = match self.sema.types.get(ptr.ty) {
-            TypeKind::Pointer(p) => p.child,
-            _ => return ptr,
-        };
-        HirExpr {
-            kind: HirExprKind::Deref(Box::new(ptr)),
-            ty,
-            span,
-        }
-    }
-
     /// `&(place catch |capture| rhs)` or `&(place orelse rhs)`: a pointer into
     /// the payload at `place` while it holds one, else to the handler's value,
     /// as Zig takes the operand of `catch` and `orelse` by reference under `&`.
@@ -331,7 +317,7 @@ impl<'a> FnAnalyzer<'a> {
         rhs_expr: ExprId,
         span: Span,
     ) -> Option<HirExpr> {
-        let place = self.check_unwrap_place(place_expr, span);
+        let place = self.check_captured(place_expr, true);
         let (payload_ty, is_eu, err_ty) = match self.sema.types.get(place.ty) {
             TypeKind::ErrorUnion { err, payload } => (*payload, true, *err),
             TypeKind::Optional(c) => (*c, false, TypeId::ANYERROR),
@@ -387,7 +373,7 @@ impl<'a> FnAnalyzer<'a> {
                 }),
                 span,
             });
-            self.scopes.push(Scope::new());
+            self.enter_under(self.condition(span), Scope::new());
             if let Some(name) = capture {
                 let entry = LocalEntry::Runtime {
                     id: err,
@@ -429,36 +415,20 @@ impl<'a> FnAnalyzer<'a> {
             };
             (cond, payload)
         } else {
-            self.scopes.push(Scope::new());
+            self.enter_under(self.condition(span), Scope::new());
             let cond = self.non_null_hir(held.clone(), false, span);
             (cond, self.payload_hir(held, payload_ty, false, span))
         };
-        let handler = self.check_expr(rhs_expr, None);
-        self.scopes.pop();
-        let then_ty = self.place_ptr_ty(&payload, payload_ty, false);
-        let then_ptr = HirExpr {
-            kind: HirExprKind::AddrOf(Box::new(payload)),
-            ty: then_ty,
-            span,
-        };
+        let handler = self.check_expr_rl(rhs_expr, &ResultLoc::Ref(None));
+        self.leave();
+        let then_ptr = self.payload_addr(payload, holder_ty, span);
         let (else_ptr, res_ty) = if handler.ty == TypeId::NORETURN {
-            (handler, then_ty)
+            (handler, then_ptr.ty)
         } else {
-            let hty = match self.sema.comptime_only(handler.ty) {
-                true => payload_ty,
-                false => handler.ty,
-            };
-            let handler = self.coerce_hir(handler, hty);
-            let else_ty = self.place_ptr_ty(&handler, hty, true);
-            let then_at = Some(self.expr_span(place_expr));
-            let else_at = Some(self.expr_span(rhs_expr));
-            let res_ty = self.peer(span, (then_ty, then_at), (else_ty, else_at));
-            let else_ptr = HirExpr {
-                kind: HirExprKind::AddrOf(Box::new(handler)),
-                ty: else_ty,
-                span,
-            };
-            (self.coerce_hir(else_ptr, res_ty), res_ty)
+            let then_peer = Peer::typed(then_ptr.ty, Some(self.expr_span(place_expr)));
+            let else_peer = Peer::typed(handler.ty, Some(self.expr_span(rhs_expr)));
+            let res_ty = self.peer(span, then_peer, else_peer);
+            (self.coerce_hir(handler, res_ty), res_ty)
         };
         let then_ptr = self.coerce_hir(then_ptr, res_ty);
         let result = HirExpr {
@@ -486,7 +456,7 @@ impl<'a> FnAnalyzer<'a> {
     /// `&(try place)`: the address of the payload of the error union at `place`,
     /// which the check reads through a pointer rather than a copy.
     fn check_addr_of_try_place(&mut self, place_expr: ExprId, span: Span) -> Option<HirExpr> {
-        let place = self.check_unwrap_place(place_expr, span);
+        let place = self.check_captured(place_expr, true);
         if !matches!(self.sema.types.get(place.ty), TypeKind::ErrorUnion { .. }) {
             return None;
         }
@@ -742,6 +712,27 @@ impl<'a> FnAnalyzer<'a> {
         self.sema.types.place_ptr(child, attrs)
     }
 
+    /// `&place`, of the type that the place gives it.
+    pub(super) fn addr_of(&mut self, place: HirExpr, span: Span) -> HirExpr {
+        HirExpr {
+            ty: self.place_ptr_ty(&place, place.ty, false),
+            kind: HirExprKind::AddrOf(Box::new(place)),
+            span,
+        }
+    }
+
+    /// The address of `payload`, which is read from an optional or an error
+    /// union of type `holder`, as a `|*x|` capture, `catch`, or `orelse` gives it.
+    pub(super) fn payload_addr(&mut self, payload: HirExpr, holder: TypeId, span: Span) -> HirExpr {
+        let attrs = self.place_attrs(&payload);
+        let attrs = self.sema.types.payload_place(attrs, holder);
+        HirExpr {
+            ty: self.sema.types.place_ptr(payload.ty, attrs),
+            kind: HirExprKind::AddrOf(Box::new(payload)),
+            span,
+        }
+    }
+
     /// `lhs catch |capture| rhs` or `lhs orelse rhs` when `lhs` is
     /// comptime-known: only the branch it takes is analyzed, as Zig's
     /// branch on the operand analyzes it, the payload or the handler with
@@ -759,6 +750,10 @@ impl<'a> FnAnalyzer<'a> {
         let cv = self
             .known_operand(lhs)
             .filter(|v| !self.sema.null_unknown(&v.val))?;
+        let held = match rl {
+            ResultLoc::Ref(_) => self.held_operand(lhs, &cv),
+            _ => HeldOperand::TEMPORARY,
+        };
         let cv = if optional {
             self.sema.c_pointer_optional(cv)
         } else {
@@ -769,18 +764,25 @@ impl<'a> FnAnalyzer<'a> {
             | (TypeKind::Optional(payload), ComptimeVal::Optional(Some(v))) => {
                 let value = TypedComptime::new(payload, *v);
                 Some(match rl {
-                    ResultLoc::Ref(_) => self.const_data_addr(value, None, span),
-                    _ => self.comptime_to_hir(value, target_ty, span),
+                    ResultLoc::Ref(_) => {
+                        let step = (cv.ty, Some(ComptimePathStep::Payload));
+                        let ptr = self.sema.bind_payload(true, held, step, payload, value.val);
+                        self.comptime_to_hir(ptr, None, span)
+                    }
+                    _ => {
+                        let h = self.comptime_to_hir(value, target_ty, span);
+                        self.give(h, rl)
+                    }
                 })
             }
             (TypeKind::ErrorUnion { err, .. }, ComptimeVal::ErrorUnion(Err(code))) => {
-                self.scopes.push(Scope::new());
+                self.enter(Scope::new());
                 if let Some(name) = capture {
                     let e = TypedComptime::new(err, ComptimeVal::Error(code));
                     self.bind_local(String::from(name), LocalEntry::Comptime(e));
                 }
                 let handler = self.check_expr_rl(rhs_expr, rl);
-                self.scopes.pop();
+                self.leave();
                 Some(handler)
             }
             (TypeKind::Optional(_), ComptimeVal::Optional(None)) => {
@@ -830,11 +832,12 @@ impl<'a> FnAnalyzer<'a> {
         };
         // With no error possible the handler is not analyzed.
         if self.sema.error_set_empty(err_ty) {
-            return HirExpr {
+            let payload = HirExpr {
                 kind: HirExprKind::ErrorUnionPayload(Box::new(lhs)),
                 ty: payload_ty,
                 span,
             };
+            return self.give(payload, rl);
         }
         let tmp = self.alloc_local(String::from("__catch"), lhs.ty, false, None, span);
         let payload = HirExpr {
@@ -846,7 +849,7 @@ impl<'a> FnAnalyzer<'a> {
             ty: payload_ty,
             span,
         };
-        let payload = self.check_branch(payload, rl.ty());
+        let payload = self.give(payload, rl);
         let payload_ty = payload.ty;
         let err_local = self.alloc_local(
             capture.unwrap_or("__catch_err").into(),
@@ -856,7 +859,7 @@ impl<'a> FnAnalyzer<'a> {
             span,
         );
 
-        self.scopes.push(Scope::new());
+        self.enter_under(self.condition(span), Scope::new());
         if let Some(cname) = capture {
             self.bind_local(
                 String::from(cname),
@@ -887,26 +890,20 @@ impl<'a> FnAnalyzer<'a> {
             },
             _ => {
                 let at = Some(self.expr_span(lhs_expr));
-                let r = self.check_err_handler(rhs_expr, capture, (payload_ty, at), rl);
+                let r = self.check_err_handler(rhs_expr, capture, Peer::typed(payload_ty, at), rl);
                 self.check_branch(r, rl.ty())
             }
         };
-        self.scopes.pop();
+        self.leave();
 
-        let discard = *rl == ResultLoc::Discard;
-        let res_ty = if discard {
-            TypeId::VOID
-        } else if rhs.ty == TypeId::NORETURN {
+        let res_ty = if rhs.ty == TypeId::NORETURN {
             payload_ty
         } else {
-            let l_at = Some(self.expr_span(lhs_expr));
-            let r_at = Some(self.expr_span(rhs_expr));
-            self.merge_type(target_ty, span, (payload_ty, l_at), (rhs.ty, r_at))
+            let l_peer = self.peer_of(&payload, self.expr_span(lhs_expr));
+            let r_peer = self.peer_of(&rhs, self.expr_span(rhs_expr));
+            self.merge_type(target_ty, span, l_peer, r_peer)
         };
-        let ok_val = match discard {
-            true => self.discard_value(payload),
-            false => self.coerce_hir(payload, res_ty),
-        };
+        let ok_val = self.coerce_hir(payload, res_ty);
         let rhs_c = if rhs.ty == TypeId::NORETURN {
             rhs
         } else {

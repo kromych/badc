@@ -26,21 +26,15 @@ Disassembly of section .text:
                	int3
 
 <sum>:
-               	xorl	%eax, %eax
-               	movq	%rax, %rdx
-               	jmp	<addr>
-               	addq	%rcx, %rdx
-               	incq	%rax
-               	cmpl	$0x4, %eax
-               	jge	<addr>
-               	testb	$0x1, %al
-               	je	<addr>
-               	movq	%cs:(%rdi,%rax,8), %rcx
-               	orq	$0x1, %rcx
-               	jmp	<addr>
-               	movq	(%rdi,%rax,8), %rcx
-               	jmp	<addr>
-               	movq	%rdx, %rax
+               	movq	(%rdi), %rcx
+               	movq	0x8(%rdi), %rax
+               	orq	$0x1, %rax
+               	addq	%rcx, %rax
+               	movq	%rax, %rcx
+               	addq	0x10(%rdi), %rcx
+               	movq	0x18(%rdi), %rax
+               	orq	$0x1, %rax
+               	addq	%rcx, %rax
                	retq
 
 <main>:

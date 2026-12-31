@@ -33,18 +33,12 @@ Disassembly of section .text:
                	movq	$0x0, (%rsp)
                	andq	$-0x1000, %rsp          # imm = 0xF000
                	movq	$0x0, (%rsp)
-               	leaq	(%rsp), %rcx
-               	movq	%rcx, <rip> # <addr>
-               	movl	$0x1, %edx
-               	movb	%dl, (%rsp)
+               	leaq	(%rsp), %rax
+               	movq	%rax, <rip> # <addr>
+               	movb	$0x1, (%rsp)
                	movb	$0x2, 0xfff(%rsp)
-               	andl	$0xfff, %ecx            # imm = 0xFFF
-               	xorl	%eax, %eax
-               	testl	%ecx, %ecx
-               	cmovneq	%rax, %rdx
-               	testq	%rdx, %rdx
-               	je	<addr>
-               	cmpb	$0x2, 0xfff(%rsp)
+               	andl	$0xfff, %eax            # imm = 0xFFF
+               	testl	%eax, %eax
                	sete	%al
                	movzbq	%al, %rax
                	leave
@@ -61,35 +55,22 @@ Disassembly of section .text:
                	movq	$0x0, (%rsp)
                	andq	$-0x40, %rsp
                	movq	$0x0, (%rsp)
-               	leaq	(%rsp), %rcx
-               	movq	%rcx, <rip> # <addr>
-               	movl	$0x1, %edx
-               	movb	%dl, (%rsp)
+               	leaq	(%rsp), %rax
+               	movq	%rax, <rip> # <addr>
+               	movb	$0x1, (%rsp)
                	movb	$0x2, 0x1000(%rsp)
                	movb	$0x3, 0x2327(%rsp)
-               	andl	$0x3f, %ecx
-               	xorl	%eax, %eax
-               	testl	%ecx, %ecx
-               	cmovneq	%rax, %rdx
-               	testq	%rdx, %rdx
-               	je	<addr>
-               	cmpb	$0x2, 0x1000(%rsp)
-               	sete	%cl
-               	movzbq	%cl, %rcx
-               	testq	%rcx, %rcx
-               	je	<addr>
-               	cmpb	$0x3, 0x2327(%rsp)
+               	andl	$0x3f, %eax
+               	testl	%eax, %eax
                	sete	%al
                	movzbq	%al, %rax
                	leave
                	retq
-               	movq	%rax, %rcx
-               	jmp	<addr>
 
 <main>:
                	pushq	%rbp
                	movq	%rsp, %rbp
-               	subq	$0x180, %rsp            # imm = 0x180
+               	subq	$0xc0, %rsp
                	andq	$-0x40, %rsp
                	leaq	(%rsp), %rax
                	movq	%rax, <rip> # <addr>
@@ -99,10 +80,10 @@ Disassembly of section .text:
                	movw	%dx, 0x7e(%rsp)
                	testb	$0xf, %al
                	jne	<addr>
-               	leaq	0x120(%rsp), %rax
+               	leaq	(%rsp), %rax
                	movq	%rax, <rip> # <addr>
-               	movq	$0x7, 0x120(%rsp)
-               	movq	$0x8, 0x138(%rsp)
+               	movq	$0x7, (%rsp)
+               	movq	$0x8, 0x18(%rsp)
                	testb	$0xf, %al
                	jne	<addr>
                	leaq	(%rsp), %rax
@@ -111,20 +92,20 @@ Disassembly of section .text:
                	movq	%rsi, (%rsp)
                	testb	$0x1f, %al
                	jne	<addr>
-               	leaq	0x140(%rsp), %rax
-               	movb	%cl, 0x140(%rsp)
+               	leaq	0xa0(%rsp), %rax
+               	movb	%cl, 0xa0(%rsp)
+               	leaq	0x80(%rsp), %rcx
                	movb	%dl, 0x80(%rsp)
+               	leaq	(%rsp), %rdx
                	movb	$0x3, (%rsp)
                	movq	%rax, <rip> # <addr>
                	testb	$0xf, %al
                	jne	<addr>
-               	leaq	0x80(%rsp), %rax
-               	testb	$0x1f, %al
+               	testb	$0x1f, %cl
                	jne	<addr>
-               	leaq	(%rsp), %rax
-               	testb	$0x3f, %al
+               	testb	$0x3f, %dl
                	jne	<addr>
-               	cmpb	$0x1, 0x140(%rsp)
+               	cmpb	$0x1, 0xa0(%rsp)
                	jne	<addr>
                	cmpb	$0x2, 0x80(%rsp)
                	jne	<addr>
@@ -145,9 +126,9 @@ Disassembly of section .text:
                	movl	$0x6, %eax
                	leave
                	retq
-               	leaq	0xa0(%rsp), %rax
+               	leaq	(%rsp), %rax
                	movq	%rax, <rip> # <addr>
-               	movw	$0x4, 0xa0(%rsp)
+               	movw	$0x4, (%rsp)
                	testb	$0x1f, %al
                	jne	<addr>
                	cmpq	$0x0, <rip> # <addr>

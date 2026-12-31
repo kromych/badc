@@ -24,6 +24,7 @@ mod args;
 mod c3;
 #[cfg(feature = "c3")]
 mod c3_project;
+mod cache;
 mod compile;
 mod deps;
 mod diag;
@@ -55,6 +56,18 @@ mod preprocess;
 mod programs;
 mod rsp;
 mod runtime_sets;
+#[cfg(feature = "rust")]
+mod rust;
+#[cfg(feature = "rust")]
+mod rust_crates;
+#[cfg(feature = "rust")]
+mod rust_externs;
+#[cfg(feature = "rust")]
+mod rust_library;
+#[cfg(feature = "rust")]
+mod rust_macros;
+#[cfg(feature = "rust")]
+mod rust_records;
 mod script_link;
 pub(crate) mod stats;
 mod usage;

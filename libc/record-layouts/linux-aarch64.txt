@@ -4,9 +4,37 @@
 # and per member
 # `<name> <offset>` or, for a bit-field, `<name> bit <first bit> <width>`.
 
+arm_acle.h y
+typedef int8_t 1 1 signed
+typedef int16_t 2 2 signed
+typedef int32_t 4 4 signed
+typedef int64_t 8 8 signed
+typedef intptr_t 8 8 signed
+typedef intmax_t 8 8 signed
+typedef uint8_t 1 1 unsigned
+typedef uint16_t 2 2 unsigned
+typedef uint32_t 4 4 unsigned
+typedef uint64_t 8 8 unsigned
+typedef uintptr_t 8 8 unsigned
+typedef uintmax_t 8 8 unsigned
+typedef int_least8_t 1 1 signed
+typedef int_least16_t 2 2 signed
+typedef int_least32_t 4 4 signed
+typedef int_least64_t 8 8 signed
+typedef uint_least8_t 1 1 unsigned
+typedef uint_least16_t 2 2 unsigned
+typedef uint_least32_t 4 4 unsigned
+typedef uint_least64_t 8 8 unsigned
+typedef int_fast8_t 1 1 signed
+typedef int_fast16_t 8 8 signed
+typedef int_fast32_t 8 8 signed
+typedef int_fast64_t 8 8 signed
+typedef uint_fast8_t 1 1 unsigned
+typedef uint_fast16_t 8 8 unsigned
+typedef uint_fast32_t 8 8 unsigned
+typedef uint_fast64_t 8 8 unsigned
+
 arm_neon.h y
-struct uint8x16x4_t 64 16
-  val 0
 struct int8x8x2_t 16 8
   val 0
 struct int8x16x2_t 32 16
@@ -43,21 +71,132 @@ struct float32x2x2_t 16 8
   val 0
 struct float32x4x2_t 32 16
   val 0
-typedef int8_t 1 1 signed
-typedef int16_t 2 2 signed
-typedef int32_t 4 4 signed
-typedef int64_t 8 8 signed
-typedef uint8_t 1 1 unsigned
-typedef uint16_t 2 2 unsigned
-typedef uint32_t 4 4 unsigned
-typedef uint64_t 8 8 unsigned
+struct int8x8x3_t 24 8
+  val 0
+struct int8x8x4_t 32 8
+  val 0
+struct int8x16x3_t 48 16
+  val 0
+struct int8x16x4_t 64 16
+  val 0
+struct uint8x8x3_t 24 8
+  val 0
+struct uint8x8x4_t 32 8
+  val 0
+struct uint8x16x3_t 48 16
+  val 0
+struct uint8x16x4_t 64 16
+  val 0
+struct poly8x8x3_t 24 8
+  val 0
+struct poly8x8x4_t 32 8
+  val 0
+struct poly8x16x3_t 48 16
+  val 0
+struct poly8x16x4_t 64 16
+  val 0
+struct int16x4x3_t 24 8
+  val 0
+struct int16x4x4_t 32 8
+  val 0
+struct int16x8x3_t 48 16
+  val 0
+struct int16x8x4_t 64 16
+  val 0
+struct uint16x4x3_t 24 8
+  val 0
+struct uint16x4x4_t 32 8
+  val 0
+struct uint16x8x3_t 48 16
+  val 0
+struct uint16x8x4_t 64 16
+  val 0
+struct poly16x4x3_t 24 8
+  val 0
+struct poly16x4x4_t 32 8
+  val 0
+struct poly16x8x3_t 48 16
+  val 0
+struct poly16x8x4_t 64 16
+  val 0
+struct int32x2x3_t 24 8
+  val 0
+struct int32x2x4_t 32 8
+  val 0
+struct int32x4x3_t 48 16
+  val 0
+struct int32x4x4_t 64 16
+  val 0
+struct uint32x2x3_t 24 8
+  val 0
+struct uint32x2x4_t 32 8
+  val 0
+struct uint32x4x3_t 48 16
+  val 0
+struct uint32x4x4_t 64 16
+  val 0
+struct float32x2x3_t 24 8
+  val 0
+struct float32x2x4_t 32 8
+  val 0
+struct float32x4x3_t 48 16
+  val 0
+struct float32x4x4_t 64 16
+  val 0
+struct int64x1x2_t 16 8
+  val 0
+struct int64x1x3_t 24 8
+  val 0
+struct int64x1x4_t 32 8
+  val 0
+struct int64x2x2_t 32 16
+  val 0
+struct int64x2x3_t 48 16
+  val 0
+struct int64x2x4_t 64 16
+  val 0
+struct uint64x1x2_t 16 8
+  val 0
+struct uint64x1x3_t 24 8
+  val 0
+struct uint64x1x4_t 32 8
+  val 0
+struct uint64x2x2_t 32 16
+  val 0
+struct uint64x2x3_t 48 16
+  val 0
+struct uint64x2x4_t 64 16
+  val 0
+struct poly64x1x2_t 16 8
+  val 0
+struct poly64x1x3_t 24 8
+  val 0
+struct poly64x1x4_t 32 8
+  val 0
+struct poly64x2x2_t 32 16
+  val 0
+struct poly64x2x3_t 48 16
+  val 0
+struct poly64x2x4_t 64 16
+  val 0
+struct float64x1x2_t 16 8
+  val 0
+struct float64x1x3_t 24 8
+  val 0
+struct float64x1x4_t 32 8
+  val 0
+struct float64x2x2_t 32 16
+  val 0
+struct float64x2x3_t 48 16
+  val 0
+struct float64x2x4_t 64 16
+  val 0
 typedef poly8_t 1 1 unsigned
 typedef poly16_t 2 2 unsigned
 typedef poly64_t 8 8 unsigned
 typedef float32_t 4 4
 typedef float64_t 8 8
-typedef uint8x16x4_t 64 16
-  val 0
+typedef poly128_t 16 16
 typedef int8x8x2_t 16 8
   val 0
 typedef int8x16x2_t 32 16
@@ -94,6 +233,126 @@ typedef float32x2x2_t 16 8
   val 0
 typedef float32x4x2_t 32 16
   val 0
+typedef int8x8x3_t 24 8
+  val 0
+typedef int8x8x4_t 32 8
+  val 0
+typedef int8x16x3_t 48 16
+  val 0
+typedef int8x16x4_t 64 16
+  val 0
+typedef uint8x8x3_t 24 8
+  val 0
+typedef uint8x8x4_t 32 8
+  val 0
+typedef uint8x16x3_t 48 16
+  val 0
+typedef uint8x16x4_t 64 16
+  val 0
+typedef poly8x8x3_t 24 8
+  val 0
+typedef poly8x8x4_t 32 8
+  val 0
+typedef poly8x16x3_t 48 16
+  val 0
+typedef poly8x16x4_t 64 16
+  val 0
+typedef int16x4x3_t 24 8
+  val 0
+typedef int16x4x4_t 32 8
+  val 0
+typedef int16x8x3_t 48 16
+  val 0
+typedef int16x8x4_t 64 16
+  val 0
+typedef uint16x4x3_t 24 8
+  val 0
+typedef uint16x4x4_t 32 8
+  val 0
+typedef uint16x8x3_t 48 16
+  val 0
+typedef uint16x8x4_t 64 16
+  val 0
+typedef poly16x4x3_t 24 8
+  val 0
+typedef poly16x4x4_t 32 8
+  val 0
+typedef poly16x8x3_t 48 16
+  val 0
+typedef poly16x8x4_t 64 16
+  val 0
+typedef int32x2x3_t 24 8
+  val 0
+typedef int32x2x4_t 32 8
+  val 0
+typedef int32x4x3_t 48 16
+  val 0
+typedef int32x4x4_t 64 16
+  val 0
+typedef uint32x2x3_t 24 8
+  val 0
+typedef uint32x2x4_t 32 8
+  val 0
+typedef uint32x4x3_t 48 16
+  val 0
+typedef uint32x4x4_t 64 16
+  val 0
+typedef float32x2x3_t 24 8
+  val 0
+typedef float32x2x4_t 32 8
+  val 0
+typedef float32x4x3_t 48 16
+  val 0
+typedef float32x4x4_t 64 16
+  val 0
+typedef int64x1x2_t 16 8
+  val 0
+typedef int64x1x3_t 24 8
+  val 0
+typedef int64x1x4_t 32 8
+  val 0
+typedef int64x2x2_t 32 16
+  val 0
+typedef int64x2x3_t 48 16
+  val 0
+typedef int64x2x4_t 64 16
+  val 0
+typedef uint64x1x2_t 16 8
+  val 0
+typedef uint64x1x3_t 24 8
+  val 0
+typedef uint64x1x4_t 32 8
+  val 0
+typedef uint64x2x2_t 32 16
+  val 0
+typedef uint64x2x3_t 48 16
+  val 0
+typedef uint64x2x4_t 64 16
+  val 0
+typedef poly64x1x2_t 16 8
+  val 0
+typedef poly64x1x3_t 24 8
+  val 0
+typedef poly64x1x4_t 32 8
+  val 0
+typedef poly64x2x2_t 32 16
+  val 0
+typedef poly64x2x3_t 48 16
+  val 0
+typedef poly64x2x4_t 64 16
+  val 0
+typedef float64x1x2_t 16 8
+  val 0
+typedef float64x1x3_t 24 8
+  val 0
+typedef float64x1x4_t 32 8
+  val 0
+typedef float64x2x2_t 32 16
+  val 0
+typedef float64x2x3_t 48 16
+  val 0
+typedef float64x2x4_t 64 16
+  val 0
 
 stddef.h y
 typedef size_t 8 8 unsigned
@@ -102,28 +361,6 @@ typedef wchar_t 4 4 unsigned
 typedef max_align_t 32 16
   __max_align_ll 0
   __max_align_ld 16
-
-stdint.h y
-typedef intptr_t 8 8 signed
-typedef intmax_t 8 8 signed
-typedef uintptr_t 8 8 unsigned
-typedef uintmax_t 8 8 unsigned
-typedef int_least8_t 1 1 signed
-typedef int_least16_t 2 2 signed
-typedef int_least32_t 4 4 signed
-typedef int_least64_t 8 8 signed
-typedef uint_least8_t 1 1 unsigned
-typedef uint_least16_t 2 2 unsigned
-typedef uint_least32_t 4 4 unsigned
-typedef uint_least64_t 8 8 unsigned
-typedef int_fast8_t 1 1 signed
-typedef int_fast16_t 8 8 signed
-typedef int_fast32_t 8 8 signed
-typedef int_fast64_t 8 8 signed
-typedef uint_fast8_t 1 1 unsigned
-typedef uint_fast16_t 8 8 unsigned
-typedef uint_fast32_t 8 8 unsigned
-typedef uint_fast64_t 8 8 unsigned
 
 inttypes.h y
 typedef imaxdiv_t 16 8
@@ -212,7 +449,18 @@ typedef lldiv_t 16 8
   rem 8
 
 stdarg.h y
+typedef __gnuc_va_list 32 8
+  __stack 0
+  __gr_top 8
+  __vr_top 16
+  __gr_offs 24
+  __vr_offs 28
 typedef va_list 32 8
+  __stack 0
+  __gr_top 8
+  __vr_top 16
+  __gr_offs 24
+  __vr_offs 28
 
 stdatomic.h y
 typedef memory_order 4 4 unsigned
@@ -254,6 +502,10 @@ typedef atomic_ptrdiff_t 8 8 signed
 typedef atomic_intmax_t 8 8 signed
 typedef atomic_uintmax_t 8 8 unsigned
 typedef atomic_flag 1 1
+
+math.h y
+typedef float_t 4 4
+typedef double_t 8 8
 
 locale.h y
 struct lconv 96 8
@@ -298,6 +550,12 @@ struct sigevent 64 8
   sigev_notify 12
   sigev_notify_function 16
   sigev_notify_attributes 24
+struct ucontext_t 4560 16
+  uc_flags 0
+  uc_link 8
+  uc_stack 16
+  uc_sigmask 40
+  uc_mcontext 176
 typedef sig_atomic_t 4 4 signed
 typedef sig_t 8 8
 typedef sighandler_t 8 8
@@ -317,6 +575,21 @@ typedef stack_t 24 8
   ss_sp 0
   ss_flags 8
   ss_size 16
+typedef greg_t 8 8 unsigned
+typedef gregset_t 272 8
+typedef mcontext_t 4384 16
+  fault_address 0
+  regs 8
+  sp 256
+  pc 264
+  pstate 272
+  __reserved 288
+typedef ucontext_t 4560 16
+  uc_flags 0
+  uc_link 8
+  uc_stack 16
+  uc_sigmask 40
+  uc_mcontext 176
 
 time.h y
 struct tm 56 8
@@ -406,29 +679,6 @@ struct hostent 32 8
   h_addr_list 24
 typedef socklen_t 4 4 unsigned
 typedef sa_family_t 2 2 unsigned
-
-ucontext.h y
-struct ucontext_t 4560 16
-  uc_flags 0
-  uc_link 8
-  uc_stack 16
-  uc_sigmask 40
-  uc_mcontext 176
-typedef greg_t 8 8 unsigned
-typedef gregset_t 272 8
-typedef mcontext_t 4384 16
-  fault_address 0
-  regs 8
-  sp 256
-  pc 264
-  pstate 272
-  __reserved 288
-typedef ucontext_t 4560 16
-  uc_flags 0
-  uc_link 8
-  uc_stack 16
-  uc_sigmask 40
-  uc_mcontext 176
 
 sys/prctl.h y
 struct prctl_mm_map 104 8
@@ -1203,6 +1453,9 @@ struct __pthread_cleanup_frame 24 8
   __cancel_routine 0
   __cancel_arg 8
   __do_it 16
+struct __cancel_jmp_buf_tag 184 8
+  __cancel_jmp_buf 0
+  __mask_was_saved 176
 typedef pthread_mutex_t 48 8
   __size 0
   __align 0
@@ -1234,6 +1487,9 @@ typedef pthread_rwlockattr_t 8 8
 typedef pthread_t 8 8 unsigned
 typedef pthread_key_t 4 4 unsigned
 typedef pthread_once_t 4 4 signed
+typedef __pthread_unwind_buf_t 216 16
+  __cancel_jmp_buf 0
+  __pad 184
 
 semaphore.h y
 typedef sem_t 32 8

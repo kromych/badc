@@ -85,8 +85,7 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x3, %ebx
                	jmp	<addr>
-               	movq	0x78(%rsp), %rax
-               	cmpq	$0x47868c00, %rax       # imm = 0x47868C00
+               	cmpq	$0x47868c00, 0x78(%rsp) # imm = 0x47868C00
                	jne	<addr>
                	xorl	%ebx, %ebx
                	jmp	<addr>

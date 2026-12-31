@@ -30,6 +30,7 @@ use crate::bindings;
 use crate::flags::{BinaryKind, FrontendOptions, LanguageOptions};
 use crate::gfx::PlaygroundGfx;
 use crate::hare::{self, HareModule};
+use crate::rust;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum UnitKind {
@@ -42,6 +43,7 @@ pub enum UnitKind {
     C3,
     Zig,
     Fortran,
+    Rust,
 }
 
 impl UnitKind {
@@ -49,7 +51,7 @@ impl UnitKind {
     pub fn is_frontend(self) -> bool {
         matches!(
             self,
-            Self::Modula2 | Self::Hare | Self::C3 | Self::Zig | Self::Fortran
+            Self::Modula2 | Self::Hare | Self::C3 | Self::Zig | Self::Fortran | Self::Rust
         )
     }
 
@@ -63,6 +65,7 @@ impl UnitKind {
             Self::C3 => "C3",
             Self::Zig => "Zig",
             Self::Fortran => "Fortran",
+            Self::Rust => "Rust",
         }
     }
 }
@@ -83,8 +86,12 @@ pub struct ProjectFile {
 
 /// The units of the frontend languages among `files`: one per Hare module, and
 /// one per other language, holding all its files and named after its program
-/// module or its first file.
-fn frontend_units(files: &[ProjectFile], frontend: FrontendOptions) -> Vec<ProjectFile> {
+/// module or its first file. `active` is the file that the request names.
+fn frontend_units(
+    files: &[ProjectFile],
+    active: Option<&str>,
+    frontend: FrontendOptions,
+) -> Vec<ProjectFile> {
     let hare_files: Vec<&ProjectFile> = (files.iter())
         .filter(|f| f.kind == UnitKind::Hare)
         .collect();
@@ -93,6 +100,7 @@ fn frontend_units(files: &[ProjectFile], frontend: FrontendOptions) -> Vec<Proje
         UnitKind::C3,
         UnitKind::Zig,
         UnitKind::Fortran,
+        UnitKind::Rust,
     ]
     .into_iter()
     .filter_map(|kind| {
@@ -104,14 +112,16 @@ fn frontend_units(files: &[ProjectFile], frontend: FrontendOptions) -> Vec<Proje
                 UnitKind::Fortran => f.name.starts_with("main.") || is_fortran_program(&f.content),
                 _ => false,
             })
-            .or_else(|| {
-                (kind == UnitKind::Zig)
-                    .then(|| {
-                        members
-                            .iter()
-                            .find(|f| is_zig_root(&f.content, frontend.zig_test))
-                    })
-                    .flatten()
+            .or_else(|| match kind {
+                UnitKind::Zig => {
+                    let is_root = |f: &&&ProjectFile| is_zig_root(&f.content, frontend.zig_test);
+                    members.iter().find(is_root)
+                }
+                UnitKind::Rust => {
+                    let names: Vec<&str> = members.iter().map(|f| f.name.as_str()).collect();
+                    rust::root(&names, active).map(|i| &members[i])
+                }
+                _ => None,
             })
             .or(members.first())?;
         Some(ProjectFile {
@@ -561,8 +571,8 @@ fn c3_module_name(name: &str) -> String {
     }
 }
 
-/// Resolve a relative Zig `@import(...)` path against an in-memory project directory.
-fn resolve_zig_rel_path(from: &str, rel: &str) -> String {
+/// The path from the project's root of what the file `from` calls `rel`.
+pub fn resolve_rel_path(from: &str, rel: &str) -> String {
     let mut parts: Vec<&str> = match from.rsplit_once('/') {
         Some((dir, _)) => dir.split('/').filter(|s| !s.is_empty()).collect(),
         None => Vec::new(),
@@ -599,7 +609,7 @@ impl badc::zig::Loader for ProjectLoader<'_> {
                 text: String::from(bindings::PLAYGROUND_ZIG),
             }));
         }
-        let key = from.map_or_else(|| path.to_string(), |f| resolve_zig_rel_path(f, path));
+        let key = from.map_or_else(|| path.to_string(), |f| resolve_rel_path(f, path));
         let found = self.group.iter().find(|(name, _)| *name == key);
         Ok(found.map(|(name, text)| badc::zig::Loaded {
             key: name.clone(),
@@ -608,10 +618,9 @@ impl badc::zig::Loader for ProjectLoader<'_> {
         }))
     }
 
-    fn embed(&mut self, from: &str, path: &str) -> Option<Vec<u8>> {
-        self.virtual_files
-            .get(&resolve_zig_rel_path(from, path))
-            .cloned()
+    fn embed(&mut self, from: Option<&str>, path: &str) -> Option<Vec<u8>> {
+        let key = resolve_rel_path(from.unwrap_or_default(), path);
+        self.virtual_files.get(&key).cloned()
     }
 }
 
@@ -658,21 +667,9 @@ fn compile_zig(
             return Err(missing(format!("the project has no file `{}`", unit.name)));
         }
     }
-    let uses_playground = unit.group.iter().any(|(_, s)| {
-        s.lines().any(|line| {
-            let code = line.split("//").next().unwrap_or("");
-            code.contains("@import(\"playground\")")
-        })
-    });
     let has_user_pg = unit.group.iter().any(|(n, _)| n == "playground.zig");
-    if let Some(root_mod) = root_id
-        && uses_playground
-        && !has_user_pg
-        && let Some(pg_mod) = builder
-            .add_module(&mut loader, "playground", "<playground.zig>")
-            .map_err(missing)?
-    {
-        builder.add_dep(root_mod, "playground", pg_mod);
+    if let Some(root) = root_id.filter(|_| !has_user_pg) {
+        builder.add_dep(root, "playground", "<playground.zig>");
     }
     let loaded = match builder.finish(&mut loader, None) {
         Ok(loaded) => loaded,
@@ -696,8 +693,7 @@ fn compile_zig(
 
     zig::compile_graph(loaded.graph, &opts).map_err(|errs| {
         // A diagnostic in `builtin` or the bundled `std` points into that module.
-        let added: Vec<(&str, _, LineMap)> = (["builtin", "std"].into_iter())
-            .filter_map(|m| zig::added_module(m, &opts))
+        let added: Vec<(&str, _, LineMap)> = (zig::added_sources(&opts).into_iter())
             .map(|(path, text)| {
                 let map = LineMap::new(&text);
                 (path, text, map)
@@ -723,10 +719,11 @@ pub struct LinkedBuild {
 /// The first one carries the warnings of the command line.
 pub fn project_units(
     files: Vec<ProjectFile>,
+    active: Option<&str>,
     frontend: FrontendOptions,
     options: &LanguageOptions,
 ) -> Vec<ProjectFile> {
-    let frontend_units = frontend_units(&files, frontend);
+    let frontend_units = frontend_units(&files, active, frontend);
     let mut units: Vec<ProjectFile> = (files.into_iter())
         .filter(|f| f.kind != UnitKind::HeaderOrData && !f.kind.is_frontend())
         .chain(frontend_units)
@@ -778,6 +775,7 @@ fn compile_source(
         UnitKind::C3 => compile_c3(file, target, &copts),
         UnitKind::Zig => compile_zig(file, target, &base_copts.files),
         UnitKind::Fortran => compile_fortran(file, target, &copts),
+        UnitKind::Rust => rust::compile(file, target, &copts),
         UnitKind::HeaderOrData => Err(C5Error::Runtime(format!(
             "`{}` is not a compilable translation unit",
             file.name
@@ -1401,8 +1399,7 @@ pub fn build_multi_unit(
         export_all: export_all || binary_kind.is_shared(),
         export_data: export_all || binary_kind.is_shared(),
         format: target.binary_format(),
-        delay_load: Vec::new(),
-        guard_cf: false,
+        ..LinkOptions::default()
     };
 
     let mut merged = link_native_objects_with(&objs, &shared_libs, &link_opts)

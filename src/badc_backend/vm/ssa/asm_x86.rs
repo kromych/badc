@@ -170,6 +170,7 @@ pub(super) fn run_inline_asm(
         &asm.operands,
         asm.clobber_regs,
         asm.clobber_fp_regs,
+        asm.late_clobbers,
         &constant,
         // The register model holds every memory operand's address.
         &|_| false,
@@ -275,12 +276,13 @@ pub(super) fn run_inline_asm(
                 frame.regs[args[idx as usize] as usize],
                 AsmRegSize::from_width(asm.operands[idx as usize].width),
             ),
-            // Label / memory references are refused before this loop.
+            // Label, vector, and memory references are refused before this loop.
             AsmOpnd::Label { .. }
             | AsmOpnd::LabelAddr { .. }
             | AsmOpnd::ImmLabel { .. }
             | AsmOpnd::ImmSym { .. }
             | AsmOpnd::GotoLabel(_)
+            | AsmOpnd::VectorRef { .. }
             | AsmOpnd::Mem { .. }
             | AsmOpnd::AbsMem { .. }
             | AsmOpnd::AbsMemRef { .. }
@@ -310,6 +312,7 @@ pub(super) fn run_inline_asm(
             | AsmOpnd::ImmLabel { .. }
             | AsmOpnd::ImmSym { .. }
             | AsmOpnd::GotoLabel(_)
+            | AsmOpnd::VectorRef { .. }
             | AsmOpnd::Mem { .. }
             | AsmOpnd::AbsMem { .. }
             | AsmOpnd::AbsMemRef { .. }
@@ -347,6 +350,16 @@ pub(super) fn run_inline_asm(
             // an ahead-of-time / JIT construct, executed natively there.
             // The interpreter is single-threaded: a fence orders nothing.
             Mnemonic::Table("mfence" | "lfence" | "sfence") => {}
+            Mnemonic::Table("xchg") => {
+                let (a, size) = value_of(&ops[0], &xregs);
+                let (b, _) = value_of(&ops[1], &xregs);
+                let w = insn.suffix.unwrap_or(size);
+                for (to, value) in [(&ops[0], b), (&ops[1], a)] {
+                    if let Some(r) = dst_reg(to) {
+                        xregs[r] = merge_width(xregs[r], value, w);
+                    }
+                }
+            }
             Mnemonic::Table(name @ ("shld" | "shrd")) => {
                 let (count, _) = value_of(&ops[0], &xregs);
                 let (src, _) = value_of(&ops[1], &xregs);
@@ -452,7 +465,8 @@ pub(super) fn run_inline_asm(
             | Mnemonic::Mwait
             | Mnemonic::AddrReg { .. }
             | Mnemonic::Hlt
-            | Mnemonic::Prefix(_) => {
+            | Mnemonic::Prefix(_)
+            | Mnemonic::WidthPrefix(..) => {
                 // Interrupt-flag / cache / MSR-write / monitor-wait / halt
                 // control and the legacy prefixes: no observable effect on
                 // the VM's register model.
@@ -886,6 +900,27 @@ pub(super) fn run_x86_simd(
             let out = simd::eval(row.sem, &a, &[0u8; 16], 0, count);
             mem.write_bytes(reg(0), &out[..ret_n])?;
         }
+        Form::Count => {
+            let (a, count) = (arg(mem, 0)?, arg(mem, 1)?);
+            let count = u64::from_le_bytes(count[..8].try_into().unwrap());
+            let out = simd::eval(row.sem, &a, &[0u8; 16], 0, count);
+            mem.write_bytes(reg(0), &out[..ret_n])?;
+        }
+        Form::FromInt => {
+            let a = arg(mem, 0)?;
+            let x = frame.regs[args[2] as usize];
+            let x = if row.int_width == 4 {
+                i64::from(x as i32)
+            } else {
+                x
+            };
+            let out = simd::x86::eval_from_int(&mut mem.fp, row.sem, &a, x);
+            mem.write_bytes(reg(0), &out[..ret_n])?;
+        }
+        Form::Flag => {
+            let holds = eval_flag(mem, row, reg(1), reg(2))?;
+            mem.write_bytes(reg(0), &i32::from(holds).to_le_bytes())?;
+        }
         Form::Load => {
             let a = read(mem, reg(1))?;
             mem.write_bytes(reg(0), &a)?;
@@ -907,7 +942,14 @@ pub(super) fn run_x86_simd(
         }
         Form::MoveMask => {
             let a = read(mem, reg(1))?;
-            let x = simd::eval_movemask(&a);
+            let x = match row.sem {
+                simd::Sem::SignBits(w) => {
+                    let mut whole = [0u8; 64];
+                    whole[..16].copy_from_slice(&a);
+                    simd::x86::eval_sign_bits(&whole, w, n)
+                }
+                _ => simd::eval_movemask(&a),
+            };
             mem.write_bytes(reg(0), &(x as i64).to_le_bytes())?;
         }
         Form::Insert => {
@@ -928,6 +970,22 @@ pub(super) fn run_x86_simd(
     Ok(())
 }
 
+/// The condition of a `Form::Flag` row over the vectors at `a` and `b`.
+fn eval_flag(
+    mem: &Memory,
+    row: &crate::badc_codegen::x86_simd::SimdOp,
+    a: usize,
+    b: usize,
+) -> Result<bool, C5Error> {
+    let n = usize::from(row.bytes);
+    let mut operands = [[0u8; 64]; 2];
+    for (v, at) in operands.iter_mut().zip([a, b]) {
+        v[..n].copy_from_slice(mem.read_bytes(at, n)?);
+    }
+    let [a, b] = &operands;
+    Ok(crate::badc_codegen::simd::x86::eval_flag(row.sem, a, b, n))
+}
+
 /// [`run_x86_simd`] for an AVX2 or AVX-512 form over 32- or 64-byte vectors
 /// ([`crate::badc_codegen::simd::eval_wide`]).
 fn run_x86_simd_wide(
@@ -944,18 +1002,22 @@ fn run_x86_simd_wide(
             .map(|&a| host_index(frame.regs[a as usize]))
             .ok_or_else(|| C5Error::Runtime(format!("vm_ssa: {} lacks operand {i}", row.name)))
     };
-    let read = |mem: &Memory, addr: usize| -> Result<[u8; 64], C5Error> {
+    let read_n = |mem: &Memory, addr: usize, n: usize| -> Result<[u8; 64], C5Error> {
         let mut v = [0u8; 64];
         v[..n].copy_from_slice(mem.read_bytes(addr, n)?);
         Ok(v)
     };
+    let read = |mem: &Memory, addr: usize| read_n(mem, addr, n);
     let (imm8, zero) = (imm.unwrap_or(0), [0u8; 64]);
     let eval = |a: &[u8; 64], b: &[u8; 64], c: &[u8; 64], count: u64| {
         simd::eval_wide(row.sem, (a, b, c), imm8, count, n)
     };
     let out = match row.form {
         Form::Vv | Form::VvI => {
-            let (a, b) = (read(mem, operand(1)?)?, read(mem, operand(2)?)?);
+            let part = |mem: &Memory, i: usize| {
+                read_n(mem, operand(i + 1)?, usize::from(row.arg_bytes(i)))
+            };
+            let (a, b) = (part(mem, 0)?, part(mem, 1)?);
             // A floating-point row runs on each 16-byte part in the
             // interpreter's floating-point environment.
             let mut out = [0u8; 64];
@@ -987,20 +1049,12 @@ fn run_x86_simd_wide(
             }
             if float { out } else { eval(&a, &b, &c, 0) }
         }
-        Form::V if row.sem == simd::Sem::Convert(simd::Cvt::IntToDouble) => {
-            // The two output halves use consecutive pairs from a single XMM.
-            let mut out = [0u8; 64];
-            let src = mem.read_bytes(operand(1)?, usize::from(row.arg_bytes(0)))?;
-            for (lane, dest) in src
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(out.as_chunks_mut::<8>().0)
-            {
-                let x = i32::from_le_bytes(*lane);
-                dest.copy_from_slice(&f64::from(x).to_le_bytes());
+        Form::V | Form::VI if row.arg_bytes(0) != row.ret_bytes() => {
+            let a = read_n(mem, operand(1)?, usize::from(row.arg_bytes(0)))?;
+            match simd::x86::eval_resized(&mut mem.fp, row.sem, &a, imm8, n) {
+                Some(out) => out,
+                None => return Err(unknown(row, n)),
             }
-            out
         }
         Form::V | Form::VI => {
             let a = read(mem, operand(1)?)?;
@@ -1025,6 +1079,15 @@ fn run_x86_simd_wide(
                 None => frame.regs[args[2] as usize] as u64,
             };
             eval(&read(mem, operand(1)?)?, &zero, &zero, count)
+        }
+        Form::Count => {
+            let count = read_n(mem, operand(2)?, 8)?;
+            let count = u64::from_le_bytes(count[..8].try_into().unwrap());
+            eval(&read(mem, operand(1)?)?, &zero, &zero, count)
+        }
+        Form::Flag => {
+            let holds = eval_flag(mem, row, operand(1)?, operand(2)?)?;
+            return mem.write_bytes(operand(0)?, &i32::from(holds).to_le_bytes());
         }
         Form::Load | Form::Store => read(mem, operand(1)?)?,
         Form::Narrow => {
@@ -1081,19 +1144,19 @@ fn run_x86_simd_wide(
         }
         Form::MoveMask => {
             let a = read(mem, operand(1)?)?;
-            let mut m = 0u64;
-            for k in (0..n).step_by(16) {
-                m |= simd::eval_movemask(a[k..k + 16].try_into().unwrap()) << k;
-            }
+            let width = match row.sem {
+                simd::Sem::SignBits(w) => w,
+                _ => 1,
+            };
+            let m = simd::x86::eval_sign_bits(&a, width, n);
             mem.write_bytes(operand(0)?, &(m as i64).to_le_bytes())?;
             return Ok(());
         }
-        _ => {
-            return Err(C5Error::Runtime(format!(
-                "vm_ssa: {} has no {n}-byte form",
-                row.name
-            )));
-        }
+        _ => return Err(unknown(row, n)),
     };
-    mem.write_bytes(operand(0)?, &out[..n])
+    mem.write_bytes(operand(0)?, &out[..usize::from(row.ret_bytes())])
+}
+
+fn unknown(row: &crate::badc_codegen::x86_simd::SimdOp, bytes: usize) -> C5Error {
+    C5Error::Runtime(format!("vm_ssa: {} has no {bytes}-byte form", row.name))
 }

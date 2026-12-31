@@ -494,6 +494,83 @@ fn the_allocation_check_reports_a_shared_register_and_a_value_across_a_call() {
     );
 }
 
+/// `x * K >> 64` twice with one constant, the product of the first spilled in
+/// between: its site takes the first two registers of the scratch order that
+/// no value holds, and no value holds the constant's any longer. There the
+/// constant is set again; in a register past those two it is not.
+#[test]
+fn a_constant_does_not_outlive_its_register_as_scratch() {
+    const K: i64 = 0x5555_5555_5555_5556;
+    let binop = |op, lhs, rhs| Inst::Binop { op, lhs, rhs };
+    let insts = vec![
+        Inst::ParamRef {
+            idx: 0,
+            kind: LoadKind::I64,
+        },
+        Inst::Imm(K),
+        binop(BinOp::Mulhu, 0, 1),
+        Inst::BinopI {
+            op: BinOp::Mul,
+            lhs: 2,
+            rhs_imm: 6,
+        },
+        Inst::Imm(K),
+        binop(BinOp::Mulhu, 0, 4),
+        binop(BinOp::Sub, 5, 3),
+    ];
+    let func = FunctionSsa {
+        blocks: vec![crate::badc_codegen::ir::Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range: 0..7,
+            terminator: Terminator::Return(Some(6)),
+        }]
+        .into(),
+        insts: insts.into(),
+        ..Default::default()
+    };
+    // The constant in `r`, with the registers of `through` held across each
+    // instruction beside the parameter's.
+    let held = |r: u8, through: &[u8]| {
+        let reg = Place::IntReg;
+        let places = [
+            reg(7),
+            reg(r),
+            reg(2),
+            Place::Spill(0),
+            reg(r),
+            reg(2),
+            reg(0),
+        ];
+        let bit = |p: Place| match p {
+            Place::IntReg(r) => 1u16 << r,
+            _ => 0,
+        };
+        let touched = (func.insts.iter().zip(places)).map(|(inst, place)| {
+            let mut at = bit(place);
+            for_each_operand(inst, |v| at |= bit(places[v as usize]));
+            at
+        });
+        let through = through.iter().fold(1u16 << 7, |m, &r| m | 1 << r);
+        let sites = ScratchSites {
+            masks: super::super::liveness::RegisterMasks {
+                touched: touched.collect(),
+                through: vec![through; places.len()],
+                block_end: vec![0],
+            },
+            borrow_slot: 1,
+            writable: 0b1111_1100_0111,
+        };
+        let uses = [2, 1, 1, 1, 1, 1, 1];
+        imm_already_held(&func, &places, &uses, Some(&sites), Target::LinuxX64)[4]
+    };
+    assert!(!held(10, &[]));
+    assert!(!held(11, &[]));
+    assert!(held(9, &[]), "r10 and r11 are free");
+    assert!(!held(9, &[10]), "r11 and r9 are");
+    assert!(held(8, &[10]));
+}
+
 /// A reader that takes a floating load as its memory operand addresses
 /// the load there, so its site reads the load's address: a scratch the
 /// site takes to reload a spilled index is not the base's register.
@@ -535,7 +612,7 @@ fn a_folded_load_s_address_is_read_at_its_reader() {
         (
             &alloc.places,
             &alloc.use_counts,
-            &alloc.selection.branch_fused,
+            &alloc.selection,
             &alloc.folded.fp_literals,
             &alloc.folded.stack_load,
             &alloc.loop_saves,
@@ -2076,7 +2153,8 @@ fn allocate_c4_self_host() {
             // and a phi nothing reads, whose edge moves are
             // dropped. A value its call sets, or a local a stack argument
             // reads in place, takes none either: the call's marshaling does.
-            // Nor does a value the emitters skip.
+            // Nor does a value the emitters skip, or a comparison whose branch
+            // reads the flags.
             let kind = result_kind(&f.insts[i]);
             let read_by_call = alloc.folded.call_set.contains_key(&(i as u32))
                 || alloc.folded.stack_load.contains_key(&(i as u32));
@@ -2100,10 +2178,11 @@ fn allocate_c4_self_host() {
                         | Inst::AtomicCas16 { .. }
                         | Inst::Phi { .. }
                 );
+            let is_flags = alloc.selection.branch_fused[i];
             match kind {
                 ResultKind::Pred | ResultKind::None => assert_eq!(*p, Place::None),
                 ResultKind::Int | ResultKind::Fp => {
-                    if dead_dst {
+                    if dead_dst || is_flags {
                         continue;
                     }
                     assert!(
@@ -2458,10 +2537,10 @@ fn phi_back_edge_source_coalesces_with_phi_result() {
         use_counts: Default::default(),
         settled: Default::default(),
         cfg: Default::default(),
-        seh_scopes: Vec::new(),
-        block_seh: Vec::new(),
-        predicted: Vec::new(),
-        funclet_slots: Vec::new(),
+        seh_scopes: Default::default(),
+        block_seh: Default::default(),
+        predicted: Default::default(),
+        funclet_slots: Default::default(),
         name: alloc::string::String::new(),
         ent_pc: 0,
         end_pc: 0,
@@ -2473,6 +2552,7 @@ fn phi_back_edge_source_coalesces_with_phi_result() {
         is_always_inline: false,
         is_noinline: false,
         is_naked: false,
+        on_frames: Default::default(),
         is_noreturn: false,
         conv: crate::badc_codegen::target::CallConv::Target,
         general_regs_only: false,
@@ -2486,11 +2566,12 @@ fn phi_back_edge_source_coalesces_with_phi_result() {
         is_internal: false,
         const_params: 0,
         restrict_params: 0,
+        param_objects: Default::default(),
         inst_src: alloc::vec![crate::badc_codegen::ir::InstSrc::default(); insts.len()],
         f32_values: alloc::vec![false; insts.len()].into(),
         cmp32: Vec::new().into(),
         div32: Vec::new().into(),
-        low_word_tests: Vec::new(),
+        low_word_tests: Default::default(),
         param_fp_mask: crate::badc_codegen::ir::FpMask::EMPTY,
         param_widths: crate::badc_codegen::ir::ArgWidths::default(),
         agg_descs: alloc::vec::Vec::new(),
@@ -2502,30 +2583,32 @@ fn phi_back_edge_source_coalesces_with_phi_result() {
         ret_type_tag: None,
         indirect_result_slot: 0,
         computed_goto_targets: Default::default(),
-        label_data_relocs: Vec::new(),
+        label_data_relocs: Default::default(),
         jump_tables: Default::default(),
-        synthetic_base: 0,
         multi_cell_slots: Vec::new(),
-        array_slots: Vec::new(),
-        vector_objects: Vec::new(),
-        owned_params: Vec::new(),
+        array_slots: Default::default(),
+        vector_objects: Default::default(),
+        owned_params: Default::default(),
+        synthetic_base: 0,
+        unshared: Default::default(),
+        result_param: false,
         over_aligned: Default::default(),
         frame_align: 0,
         realign_region_bytes: 0,
         has_returns_twice_call: false,
-        did_unroll: false,
         did_inline: false,
         frees_rbp: false,
         edges_split: false,
         fenv_access: false,
         ret_low_word: false,
+        short_addresses: false,
         insts: insts.into(),
         blocks: blocks.into(),
-        extern_call_refs: Vec::new(),
-        extern_imm_code_refs: Vec::new(),
-        extern_imm_data_refs: Vec::new(),
-        extern_tls_refs: Vec::new(),
-        extra_param_widths: alloc::vec::Vec::new(),
+        extern_call_refs: Default::default(),
+        extern_imm_code_refs: Default::default(),
+        extern_imm_data_refs: Default::default(),
+        extern_tls_refs: Default::default(),
+        extra_param_widths: Default::default(),
     };
     for target in [
         Target::MacOSAarch64,
@@ -2628,7 +2711,7 @@ fn phi_chain(chain: usize) -> FunctionSsa {
         f32_values: alloc::vec![false; n].into(),
         cmp32: Vec::new().into(),
         div32: Vec::new().into(),
-        low_word_tests: Vec::new(),
+        low_word_tests: Default::default(),
         insts: insts.into(),
         blocks: alloc::vec![crate::badc_codegen::ir::Block {
             start_pc: 0,
@@ -2722,10 +2805,10 @@ fn func_with(insts: Vec<Inst>, blocks: Vec<crate::badc_codegen::ir::Block>) -> F
         use_counts: Default::default(),
         settled: Default::default(),
         cfg: Default::default(),
-        seh_scopes: Vec::new(),
-        block_seh: Vec::new(),
-        predicted: Vec::new(),
-        funclet_slots: Vec::new(),
+        seh_scopes: Default::default(),
+        block_seh: Default::default(),
+        predicted: Default::default(),
+        funclet_slots: Default::default(),
         name: alloc::string::String::new(),
         ent_pc: 0,
         end_pc: 0,
@@ -2737,6 +2820,7 @@ fn func_with(insts: Vec<Inst>, blocks: Vec<crate::badc_codegen::ir::Block>) -> F
         is_always_inline: false,
         is_noinline: false,
         is_naked: false,
+        on_frames: Default::default(),
         is_noreturn: false,
         conv: crate::badc_codegen::target::CallConv::Target,
         general_regs_only: false,
@@ -2750,11 +2834,12 @@ fn func_with(insts: Vec<Inst>, blocks: Vec<crate::badc_codegen::ir::Block>) -> F
         is_internal: false,
         const_params: 0,
         restrict_params: 0,
+        param_objects: Default::default(),
         inst_src: vec![crate::badc_codegen::ir::InstSrc::default(); n],
         f32_values: vec![false; n].into(),
         cmp32: Vec::new().into(),
         div32: Vec::new().into(),
-        low_word_tests: Vec::new(),
+        low_word_tests: Default::default(),
         param_fp_mask: crate::badc_codegen::ir::FpMask::EMPTY,
         param_widths: crate::badc_codegen::ir::ArgWidths::default(),
         agg_descs: Vec::new(),
@@ -2766,30 +2851,32 @@ fn func_with(insts: Vec<Inst>, blocks: Vec<crate::badc_codegen::ir::Block>) -> F
         ret_type_tag: None,
         indirect_result_slot: 0,
         computed_goto_targets: Default::default(),
-        label_data_relocs: Vec::new(),
+        label_data_relocs: Default::default(),
         jump_tables: Default::default(),
-        synthetic_base: 0,
         multi_cell_slots: Vec::new(),
-        array_slots: Vec::new(),
-        vector_objects: Vec::new(),
-        owned_params: Vec::new(),
+        array_slots: Default::default(),
+        vector_objects: Default::default(),
+        owned_params: Default::default(),
+        synthetic_base: 0,
+        unshared: Default::default(),
+        result_param: false,
         over_aligned: Default::default(),
         frame_align: 0,
         realign_region_bytes: 0,
         has_returns_twice_call: false,
-        did_unroll: false,
         did_inline: false,
         frees_rbp: false,
         edges_split: false,
         fenv_access: false,
         ret_low_word: false,
+        short_addresses: false,
         insts: insts.into(),
         blocks: blocks.into(),
-        extern_call_refs: Vec::new(),
-        extern_imm_code_refs: Vec::new(),
-        extern_imm_data_refs: Vec::new(),
-        extern_tls_refs: Vec::new(),
-        extra_param_widths: alloc::vec::Vec::new(),
+        extern_call_refs: Default::default(),
+        extern_imm_code_refs: Default::default(),
+        extern_imm_data_refs: Default::default(),
+        extern_tls_refs: Default::default(),
+        extra_param_widths: Default::default(),
     }
 }
 
@@ -2851,14 +2938,16 @@ fn indirect_call_target_is_read_once() {
             low_word_args: 0,
             arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
             callee_conv: crate::badc_codegen::target::CallConv::Target,
-            arg_aggs: Vec::new(),
+            arg_aggs: Default::default(),
             ret_agg: None,
             ret_slot_local: 0,
             parts: Vec::new(),
             pack: false,
-            extra_arg_widths: alloc::vec::Vec::new(),
+            extra_arg_widths: Default::default(),
             ret_type_tag: None,
             must_tail: false,
+            on_panic: Default::default(),
+            cells_around: 0,
         }
         .into(),
     };
@@ -3394,14 +3483,16 @@ fn a_read_by_a_skipped_instruction_crosses_no_call() {
                     low_word_args: 0,
                     arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                     callee_conv: crate::badc_codegen::target::CallConv::Target,
-                    arg_aggs: Vec::new(),
+                    arg_aggs: Default::default(),
                     ret_agg: None,
                     ret_slot_local: 0,
                     parts: Vec::new(),
                     pack: false,
-                    extra_arg_widths: alloc::vec::Vec::new(),
+                    extra_arg_widths: Default::default(),
                     ret_type_tag: None,
                     must_tail: false,
+                    on_panic: Default::default(),
+                    cells_around: 0,
                 }
                 .into(),
             },
@@ -3612,14 +3703,16 @@ fn a_result_register_stays_free_until_its_part() {
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                 callee_conv: crate::badc_codegen::target::CallConv::Target,
-                arg_aggs: Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack: false,
-                extra_arg_widths: alloc::vec::Vec::new(),
+                extra_arg_widths: Default::default(),
                 ret_type_tag: None,
                 must_tail: false,
+                on_panic: Default::default(),
+                cells_around: 0,
             }
             .into(),
         };
@@ -3674,6 +3767,50 @@ fn a_result_register_stays_free_until_its_part() {
     }
 }
 
+/// A part of a call's result that nothing reads leaves its register to the
+/// values before it, and one that is read does not.
+#[cfg(any(feature = "codegen_test", debug_assertions))]
+#[test]
+fn a_part_that_nothing_reads_leaves_its_register() {
+    let (target, result) = (Target::LinuxAarch64, [0u8, 1]);
+    let part = |slot| Inst::RetPart {
+        slot,
+        kind: LoadKind::I64,
+    };
+    for (read, is_free) in [(1, true), (2, false)] {
+        let call = Inst::Call {
+            target_pc: 0,
+            call: Default::default(),
+        };
+        let sum = Inst::Binop {
+            op: BinOp::Add,
+            lhs: 1,
+            rhs: read,
+        };
+        let func = store_func(vec![call, part(0), part(1), sum], 3);
+        let alloc = super::allocate(&func, target, FixedRegs::NONE);
+        let mut places = alloc.places.clone();
+        places[1] = Place::IntReg(result[1]);
+        if is_free {
+            places[2] = Place::None;
+        }
+        let reads = operands_read(&func, &alloc.use_counts);
+        let liveness = super::super::liveness::Liveness::compute_reading(&func, reads);
+        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            check_allocation(
+                &func,
+                &places,
+                (target, &RegBanks::new(target, FixedRegs::NONE)),
+                &liveness,
+                &[false; 4],
+                &alloc.use_counts,
+                (&|_, _| false, &alloc.call_saves),
+            )
+        }));
+        assert_eq!(checked.is_ok(), is_free, "{places:?}");
+    }
+}
+
 /// The parts of a call's result live across a second call and take
 /// callee-saved registers, which leaves the result registers to the
 /// values saved around the first call: none is saved in one, which its
@@ -3692,14 +3829,16 @@ fn a_value_saved_around_a_call_stays_off_its_result_registers() {
             low_word_args: 0,
             arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
             callee_conv: crate::badc_codegen::target::CallConv::Target,
-            arg_aggs: Vec::new(),
+            arg_aggs: Default::default(),
             ret_agg: None,
             ret_slot_local: 0,
             parts: Vec::new(),
             pack: false,
-            extra_arg_widths: alloc::vec::Vec::new(),
+            extra_arg_widths: Default::default(),
             ret_type_tag: None,
             must_tail: false,
+            on_panic: Default::default(),
+            cells_around: 0,
         }
         .into(),
     };
@@ -3973,7 +4112,7 @@ fn low_word_test_of_a_quadword_is_not_compared_in_memory() {
             }],
             0,
         );
-        f.low_word_tests = vec![low_word, false, false];
+        f.low_word_tests = vec![low_word, false, false].into();
         allocate(&f, Target::LinuxX64).selection.branch_fused[0]
     };
     assert!(build(LoadKind::I64, false));
@@ -4093,8 +4232,8 @@ fn a_lifetime_marker_in_the_window_keeps_the_fusion() {
 
 /// A dead pure inst in the window emits no code, so it cannot
 /// clobber flags; the fused compare keeps its single terminator
-/// use and its place, so its color stays in the used sets the
-/// prologue saves from.
+/// use, and on x86_64, whose lowering stages operands in it, its
+/// register. On aarch64 it writes none and takes none.
 #[test]
 fn dead_window_insts_do_not_block_fusion() {
     let f = branch_func(
@@ -4118,6 +4257,63 @@ fn dead_window_insts_do_not_block_fusion() {
         let alloc = allocate(&f, target);
         assert!(alloc.selection.branch_fused[1]);
         assert_eq!(alloc.use_counts[1], 1);
-        assert!(matches!(alloc.places[1], Place::IntReg(_)));
+        assert_eq!(
+            matches!(alloc.places[1], Place::IntReg(_)),
+            target.is_x86_64()
+        );
+        assert_eq!(alloc.places[1] == Place::None, target.is_aarch64());
     }
+}
+
+/// A comparison of two values that are read after it finds every
+/// caller-saved register taken. The branch takes the flags on aarch64, so
+/// no callee-saved register is saved for its result; a comparison that a
+/// store reads takes one.
+#[test]
+fn a_fused_comparison_opens_no_callee_saved_register() {
+    use crate::badc_codegen::ir::Block;
+    let target = Target::LinuxAarch64;
+    let live = RegBanks::new(target, FixedRegs::NONE).caller_gprs.len() as u32;
+    let build = |stored: bool| {
+        let mut insts: Vec<Inst> = (0..live).map(|_| load_i64()).collect();
+        insts.push(Inst::Binop {
+            op: BinOp::Lt,
+            lhs: 0,
+            rhs: 1,
+        });
+        if stored {
+            insts.push(store_of(live));
+        }
+        let entry = insts.len() as u32;
+        // Two reads each, so that the comparison takes a register last.
+        insts.extend((0..live).chain(0..live).map(store_of));
+        let end = insts.len() as u32;
+        let block = |inst_range, terminator| Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range,
+            terminator,
+        };
+        func_with(
+            insts,
+            vec![
+                block(
+                    0..entry,
+                    Terminator::Bz {
+                        cond: live,
+                        target: 2,
+                        fall_through: 1,
+                    },
+                ),
+                block(entry..end, Terminator::Return(None)),
+                block(end..end, Terminator::Return(None)),
+            ],
+        )
+    };
+    let fused = with_default_registers(|| allocate(&build(false), target));
+    assert!(fused.selection.branch_fused[live as usize]);
+    assert_eq!((fused.gpr_used.len(), fused.spill_count), (0, 0));
+    let stored = with_default_registers(|| allocate(&build(true), target));
+    assert!(!stored.selection.branch_fused[live as usize]);
+    assert_eq!(stored.gpr_used.len(), 1, "{:?}", stored.places);
 }

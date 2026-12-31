@@ -77,7 +77,7 @@ use super::tape::{At, Insertion, Undo};
 use crate::badc_codegen::passes::drop_redundant_extend::{
     compute_high_clear, compute_high_observed,
 };
-use crate::badc_codegen::passes::layout::{natural_loops, on_cycles, rpo_numbers};
+use crate::badc_codegen::passes::layout::{natural_loops, on_cycles};
 use crate::badc_codegen::target::Target;
 
 const NO_BLOCK: BlockId = BlockId::MAX;
@@ -250,7 +250,7 @@ struct CfgInfo {
     graph: alloc::sync::Arc<SuccGraph>,
     idom: alloc::sync::Arc<Vec<BlockId>>,
     preds: Preds,
-    loops: Vec<crate::badc_codegen::passes::layout::NaturalLoop>,
+    loops: alloc::sync::Arc<Vec<crate::badc_codegen::passes::layout::NaturalLoop>>,
     nests: Vec<Vec<usize>>,
     dest: Vec<BlockId>,
 }
@@ -260,8 +260,7 @@ impl CfgInfo {
         let graph = SuccGraph::current(func);
         let idom = dominators(func);
         let preds = graph.preds();
-        let rpo = rpo_numbers(func);
-        let loops = natural_loops(func, &idom, &preds, &rpo);
+        let loops = natural_loops(func);
         let nests = loop_nests(&loops, func.blocks.len());
         let dest = destinations_from(func, cyclic, &idom);
         CfgInfo {
@@ -406,6 +405,9 @@ fn plan_of(
     let mut high: Option<Vec<bool>> = None;
     let mut clear: Option<Vec<bool>> = None;
     let mut materializes = |v: ValueId, op: BinOp, imm: i64| {
+        if super::emit_common::tests_decrement(func, v) {
+            return false;
+        }
         let imm = if target.is_aarch64() {
             let word = crate::badc_codegen::passes::narrow::is_cmp32(&func.cmp32, v);
             crate::badc_codegen::aarch64::emit::cmp_imm_value(imm, word)
@@ -609,7 +611,7 @@ fn register_share(target: Target, fixed: FixedRegs) -> usize {
 }
 
 /// The block holding each instruction.
-fn block_of(func: &FunctionSsa) -> Vec<BlockId> {
+pub(crate) fn block_of(func: &FunctionSsa) -> Vec<BlockId> {
     let mut block_of = vec![NO_BLOCK; func.insts.len()];
     for (b, block) in func.blocks.iter().enumerate() {
         for v in block.inst_range.clone() {
@@ -833,7 +835,11 @@ fn plan_loads_with(
                 .rev()
                 .find(|&v| !matches!(alias.effect(func, v, dest), Effect::None))
             {
-                Some(w) if w + 1 == range.end => At::After(w),
+                // Nothing goes behind a call that a panic can leave.
+                Some(w) if w + 1 == range.end => match func.blocks[dest as usize].terminator {
+                    Terminator::Invoke { .. } => return None,
+                    _ => At::After(w),
+                },
                 Some(w) => At::Before(w + 1),
                 None => At::Before(at),
             };
@@ -1108,6 +1114,7 @@ fn invariant_op(func: &FunctionSsa, v: ValueId) -> bool {
             ..
         } => true,
         Inst::FpCast { .. } if !func.fenv_access => true,
+        Inst::Intrinsic { .. } => inst.is_fp_unary() && func.is_pure(inst),
         Inst::InlineAsm { ref asm, .. }
             if asm.is_pure_value()
                 && !asm.operands.iter().any(|o| {
@@ -1183,7 +1190,7 @@ fn plan_pure_with(
     // The site whose copy a moved value reads as, for the identity of a
     // later site's operands.
     let mut canon: Vec<ValueId> = (0..func.insts.len() as ValueId).collect();
-    let inputs = crate::badc_codegen::passes::cse::KeyInputs::new(func);
+    let inputs = crate::badc_codegen::passes::cse::KeyInputs::new(func, Vec::new());
     let mut group: HashMap<(ValueId, crate::badc_codegen::passes::cse::Key), usize> =
         HashMap::default();
     let mut out: Vec<PureHoist> = Vec::new();
@@ -1692,7 +1699,7 @@ fn apply_with_ids(func: &mut FunctionSsa, hoists: &[Hoist]) -> (Undo, Vec<ValueI
         &mut func.extern_imm_data_refs,
         &mut func.extern_tls_refs,
     ] {
-        table.sort_unstable();
+        table.as_mut_slice().sort_unstable();
     }
     // Rewrite each folded-immediate site to the register form over the
     // copy, reading the already-remapped lhs back off the tape.
@@ -1726,9 +1733,9 @@ fn apply_with_ids(func: &mut FunctionSsa, hoists: &[Hoist]) -> (Undo, Vec<ValueI
 /// when the allocation with them spills none and costs no more
 /// ([`placement_cost`]); below [`ONE_TRIAL`] instructions a second trial
 /// drops the copies the first spilled, or else those [`Room::losing`]
-/// names. Then the call-free unfolded wide immediates (a 10-byte `movabs`
-/// in a hot loop) are tried once, kept when they add no spill traffic and
-/// their profit outweighs a save they open.
+/// names. Then two of the call-free wide immediates that are left (a 10-byte
+/// `movabs` in a hot loop) are tried once with callee-saved registers, and
+/// kept when their profit outweighs the saves and the spill traffic.
 fn try_hoist_materials(
     func: &mut FunctionSsa,
     cx: super::selection::Context<'_>,
@@ -1745,6 +1752,7 @@ fn try_hoist_materials(
     let room = Room::of(func, target, fixed, now, dest, hoists);
     let mut active = room.screen(func, hoists.to_vec(), false);
     let mut spilled_wide: crate::hash::HashSet<(ValueId, Key)> = crate::hash::HashSet::default();
+    let (mut held, mut first): (Vec<Hoist>, _) = (Vec::new(), None);
     let rounds = if one_trial(func) { 1 } else { 2 };
     for round in 0..rounds {
         if active.is_empty() {
@@ -1758,7 +1766,8 @@ fn try_hoist_materials(
             .collect();
         let cost = placement_cost(func, &alt, target);
         if !spilled.contains(&true) && cost <= base_cost {
-            return Some((undo, alt, cost));
+            (held, first) = (active, Some((undo, alt, cost)));
+            break;
         }
         let losing = if spilled.contains(&true) {
             spilled.clone()
@@ -1768,7 +1777,7 @@ fn try_hoist_materials(
         };
         undo.restore(func);
         for (h, &s) in active.iter().zip(&spilled) {
-            if s && h.call_free && !h.unfold.is_empty() {
+            if s && h.call_free {
                 spilled_wide.insert((h.at, h.key));
             }
         }
@@ -1779,14 +1788,16 @@ fn try_hoist_materials(
             .filter_map(|(h, l)| (!l).then_some(h))
             .collect();
     }
-    let mut wide: Vec<Hoist> = hoists
-        .iter()
+    let is_held = |h: &Hoist| held.iter().any(|a| (a.at, a.key) == (h.at, h.key));
+    let mut wide: Vec<Hoist> = (hoists.iter())
         .filter(|h| {
             let shared_word = target.is_x86_64() && !h.redirect.is_empty()
                 && matches!(h.key, Key::Imm(k, false) if k > i32::MAX as i64 && u32::try_from(k).is_ok());
-            let wide = !h.unfold.is_empty()
-                && matches!(h.key, Key::Imm(k, false) if imm_cost(target, k) >= 2);
-            h.call_free && (wide || shared_word) && !spilled_wide.contains(&(h.at, h.key))
+            let wide = matches!(h.key, Key::Imm(k, false) if imm_cost(target, k) >= 2);
+            h.call_free
+                && (wide || shared_word)
+                && !is_held(h)
+                && !spilled_wide.contains(&(h.at, h.key))
         })
         .cloned()
         .collect();
@@ -1796,22 +1807,26 @@ fn try_hoist_materials(
             .then((a.at, a.key).cmp(&(b.at, b.key)))
     });
     wide.truncate(2);
-    let wide = room.screen(func, wide, true);
-    if wide.is_empty() {
-        return None;
+    let profit = |of: &[Hoist]| of.iter().map(|h| h.profit).sum::<u64>();
+    let more = room.screen(func, held.iter().cloned().chain(wide).collect(), true);
+    let gain = profit(&more).saturating_sub(profit(&held));
+    if gain == 0 {
+        return first;
     }
-    let base_traffic = super::split_ranges::spill_traffic(func, now);
-    let (undo, copy_ids) = apply_with_ids(func, &wide);
+    let first = first.map(|(undo, alloc, cost)| {
+        undo.restore(func);
+        (alloc, cost)
+    });
+    let (undo, copy_ids) = apply_with_ids(func, &more);
     let alt = super::reg_alloc::allocate_in(func, cx);
-    let any_spilled = (copy_ids.iter()).any(|&c| matches!(alt.places[c as usize], Place::Spill(_)));
-    let alt_traffic = super::split_ranges::spill_traffic(func, &alt);
+    let is_spilled = |&c: &ValueId| matches!(alt.places[c as usize], Place::Spill(_));
     let cost = placement_cost(func, &alt, target);
-    let profit: u64 = wide.iter().map(|h| h.profit).sum();
-    if !any_spilled && alt_traffic <= base_traffic && cost < base_cost.saturating_add(profit) {
+    let before = first.as_ref().map_or(base_cost, |f| f.1);
+    if !copy_ids.iter().any(is_spilled) && cost < before.saturating_add(gain) {
         return Some((undo, alt, cost));
     }
     undo.restore(func);
-    None
+    first.map(|(alloc, cost)| (apply_with_ids(func, &held).0, alloc, cost))
 }
 
 /// The registers the allocation `alloc` leaves in each destination's

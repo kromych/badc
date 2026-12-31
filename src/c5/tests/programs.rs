@@ -525,6 +525,28 @@ fn get_cpuid_leaf_checks() {
     }
 }
 
+/// The interpreter reads a template from `.intel_syntax` to `.att_syntax` as
+/// the native lowering does, and reports one that is malformed as it would.
+#[cfg(feature = "inline-asm")]
+#[test]
+fn the_interpreter_reads_intel_syntax() {
+    use crate::{Compiler, Target};
+    let run = |lines: &str| {
+        let src = format!(
+            "int main(void) {{ unsigned x = 20, y, z; \
+             __asm__(\".intel_syntax noprefix\\n\\t{lines}\\n\\t.att_syntax\\n\\tadd $1, %0\" \
+             : \"=&r\"(y), \"=&r\"(z) : \"r\"(x) : \"cc\"); return (int)y; }}"
+        );
+        let program = Compiler::with_options(src, Target::LinuxX64, Default::default())
+            .compile()
+            .expect("a template is read when it runs");
+        super::Vm::new(program).run()
+    };
+    let lines = "mov %1, %2\\n\\tmov %0, 1\\n\\txchg %0, %1\\n\\tadd %0, %2\\n\\tadd %0, %1";
+    assert_eq!(run(lines).expect("interpreted run"), 42);
+    assert!(run("mov %0, [").is_err());
+}
+
 /// The interpreter runs an inline asm template in the assembler syntax of
 /// the target the program was compiled for: AArch64 integer instructions on
 /// the general registers, its loads and stores of one register and `fmov` on
@@ -2113,6 +2135,90 @@ fn va_start_needs_a_variadic_function() {
     }
 }
 
+/// On x86-64 `va_start` initializes the `va_list` of its function's
+/// convention: on another one it would write 24 bytes over a pointer, or a
+/// pointer where the reader expects the record. clang rejects both. `va_arg`,
+/// `va_copy`, and `va_end` take a list of either convention, and the builtins
+/// that name one take that one.
+#[cfg(feature = "headers")]
+#[test]
+fn va_start_takes_the_list_of_its_function() {
+    use crate::{CompileOptions, Target};
+    for (target, own, other) in [
+        (Target::LinuxX64, "sysv", "ms"),
+        (Target::WindowsX64, "ms", "sysv"),
+        (Target::UefiX64, "ms", "sysv"),
+    ] {
+        let compile = |src: &str| {
+            let src = src
+                .replace("OTHER", &format!("__attribute__(({other}_abi))"))
+                .replace("SAME", &format!("__attribute__(({own}_abi))"))
+                .replace("other_", &format!("__builtin_{other}_"))
+                .replace("own_", &format!("__builtin_{own}_"));
+            let opts = CompileOptions::default().with_no_entry_point(true);
+            let src = format!("#include <stdarg.h>\n{src}");
+            let compiled = crate::Compiler::with_options(src, target, opts).compile();
+            compiled.map(|_| ()).map_err(|e| e.to_string())
+        };
+        let takes = format!(
+            "function with the {} convention, which takes a",
+            match other {
+                "ms" => "Microsoft x64",
+                _ => "System V",
+            }
+        );
+        let foreign = format!("{takes} `__builtin_{other}_va_list`");
+        let named = format!("`__builtin_{other}_va_end` takes a `__builtin_{other}_va_list`, not");
+        for (src, want) in [
+            (
+                "OTHER void f(int n, ...) { va_list ap; va_start(ap, n); }",
+                foreign.as_str(),
+            ),
+            (
+                "OTHER void f(int n, ...) { va_list ap; own_va_start(ap, n); }",
+                &foreign,
+            ),
+            (
+                "void f(int n, ...) { other_va_list ap; other_va_start(ap, n); }",
+                "convention, which takes a `va_list`",
+            ),
+            (
+                "void f(int n, ...) { va_list ap; other_va_end(ap); }",
+                &named,
+            ),
+            (
+                "void f(va_list a, other_va_list b) { va_copy(a, b); }",
+                "`__builtin_va_copy` are lists of two calling conventions",
+            ),
+        ] {
+            let err = compile(src).expect_err(src);
+            assert!(err.contains(want), "{target:?}: {src}\n{err}");
+        }
+        for src in [
+            "OTHER int f(int n, ...) { other_va_list ap, b; va_start(ap, n); va_copy(b, ap);\n\
+             int r = va_arg(b, int); va_end(b); other_va_end(ap); return r; }",
+            "void f(int n, ...) { own_va_list ap; va_list *p = &ap; own_va_start(*p, n); }",
+            "SAME int f(int n, ...) { va_list ap; va_start(ap, n); int r = va_arg(ap, int);\n\
+             va_end(ap); return r; }",
+            "SAME void f(int n, ...) { own_va_list ap, b; va_start(ap, n); va_copy(b, ap);\n\
+             va_list *p = &b; own_va_end(*p); va_end(ap); }",
+            "int f(other_va_list a) { other_va_list b; other_va_copy(b, a); return va_arg(b, int); }",
+            "typedef __builtin_va_list other_va_list; int f(other_va_list a) { return va_arg(a, int); }",
+        ] {
+            compile(src).unwrap_or_else(|e| panic!("{target:?}: {src}\n{e}"));
+        }
+    }
+    let src = "typedef char *va_list; void __va_start(va_list *, ...);\n\
+               __attribute__((sysv_abi)) void f(int n, ...) { va_list ap; __va_start(&ap, n); }";
+    let opts = CompileOptions::default().with_no_entry_point(true);
+    let e = crate::Compiler::with_options(src.to_string(), Target::WindowsX64, opts).compile();
+    let e = e.map(|_| ()).expect_err(src).to_string();
+    assert!(
+        e.contains("`__va_start` of a Microsoft x64 list in a function"),
+        "{e}"
+    );
+}
+
 /// C99 6.2.1p4: a parameter named like its function hides the function in
 /// the body, and the declarator still gives the type each `return`
 /// converts to. The fixture under the interpreter, for every target's data
@@ -3048,6 +3154,58 @@ fn label_addr_table_relocation() {
     // designated spellings all dispatch correctly, including across
     // calls and when the declaration's block is entered indirectly.
     assert_eq!(run_fixture("label_addr_table_relocation.c"), 0);
+}
+
+#[test]
+fn a_label_address_initializes_any_member_of_a_static_object() {
+    // GNU C labels as values: `&&label` is an address constant wherever the
+    // initializer of a static object names one, also behind a designator
+    // spelled like a variable.
+    let src = r#"
+typedef struct { union { const void *at; int op; }; union { long n; char c[4]; }; } Step;
+struct deep { int k; struct { const void *a[2]; } in; };
+static int run(int which, const void *at) {
+    static Step end[] = { { .at = &&done } };
+    static Step two[2] = { { .at = &&one }, { { .at = &&done }, { 7 } } };
+    static Step single = { .at = &&one };
+    static struct deep d = { 3, { { &&one, &&done } } };
+    static struct deep dd[2] = { [1] = { .in.a[1] = &&one } };
+    int n = 0;
+    switch (which) {
+    case 0: goto *end[0].at;
+    case 1: goto *two[0].at;
+    case 2: goto *two[1].at;
+    case 3: goto *single.at;
+    case 4: goto *d.in.a[0];
+    default: goto *dd[1].in.a[1];
+    }
+one:
+    n += 10;
+done:
+    return n + (int)two[1].n + d.k + (dd[0].in.a[1] == at);
+}
+int main(void) {
+    int bad = 0;
+    for (int i = 0; i < 6; i++)
+        bad |= (run(i, 0) != (i == 0 || i == 2 ? 11 : 21)) << i;
+    return bad;
+}
+"#;
+    assert_eq!(run_str(src), 0);
+}
+
+#[test]
+fn a_static_label_table_takes_constant_elements_only() {
+    // C17 6.7.9p4: an initializer of an object with static storage duration
+    // holds constant expressions, beside a label address, too.
+    let e = crate::Compiler::new(alloc::string::String::from(
+        "void *f(void);\n\
+         int g(int k) { static const void *const t[2] = {&&L, (void *)f()};\n\
+         goto *t[k]; L: return 1; }",
+    ))
+    .compile()
+    .unwrap_err();
+    assert!(alloc::format!("{e}").contains("constant"), "{e}");
 }
 
 #[test]
@@ -8433,6 +8591,10 @@ fn syscall_numbers_on_every_target() {
             crate::Target::MacOSAarch64 => &[None],
             crate::Target::WindowsX64
             | crate::Target::WindowsAarch64
+            | crate::Target::CorgosX64
+            | crate::Target::CorgosAarch64
+            | crate::Target::UefiX64
+            | crate::Target::UefiAarch64
             | crate::Target::Wasm32
             | crate::Target::Wasm32Wasi
             | crate::Target::Wasm64
@@ -9178,8 +9340,8 @@ fn an_asm_label_replaces_a_header_binding() {
             .expect("compiles");
         crate::Vm::new(program).run().expect("runs")
     };
-    use crate::Target::{LinuxX64, MacOSAarch64, WindowsX64};
-    for target in [LinuxX64, WindowsX64, MacOSAarch64] {
+    use crate::Target;
+    for target in [Target::LinuxX64, Target::WindowsX64, Target::MacOSAarch64] {
         assert_eq!(
             run(format!("{header}{label}{rest}"), target),
             42,
@@ -9197,7 +9359,7 @@ fn an_asm_label_replaces_a_header_binding() {
     let kept = "size_t strlen(const char *) __asm__(\"strlen\");\n\
                 static const char *volatile text = \"abc\";\n\
                 int main(void) { return (int)strlen(text); }\n";
-    assert_eq!(run(format!("{header}{kept}"), LinuxX64), 3);
+    assert_eq!(run(format!("{header}{kept}"), Target::LinuxX64), 3);
 }
 
 /// The tests that time a pass against a larger input; the test runner
@@ -10452,6 +10614,39 @@ fn clock_gettime_runs_under_the_interpreter_for_every_target() {
             if (clock_gettime(99, &a) != -1 || errno != EINVAL)
                 return 6;
             return 0;
+        }
+    "#;
+    for target in crate::Target::NATIVE {
+        let options = crate::CompileOptions::default();
+        let program = crate::Compiler::with_options(src.to_string(), target, options)
+            .compile()
+            .expect("compile");
+        assert_eq!(crate::Vm::new(program).run().expect("run"), 0, "{target:?}");
+    }
+}
+
+/// `va_arg` steps over a structure by the whole of its size, which 16 bits do
+/// not hold here.
+#[cfg(feature = "headers")]
+#[test]
+fn va_arg_steps_over_a_large_structure() {
+    let src = r#"
+        #include <stdarg.h>
+        typedef struct { char c[65536 + 24]; } large;
+        typedef struct { long long n[3]; } small;
+        static large first = { { 1 } };
+        static int read(int n, ...) {
+            va_list ap;
+            va_start(ap, n);
+            int a = va_arg(ap, large).c[0];
+            int next = va_arg(ap, int);
+            small b = va_arg(ap, small);
+            va_end(ap);
+            return a * 100 + next * 10 + (int)(b.n[0] + b.n[1] * b.n[2]);
+        }
+        int main(void) {
+            small second = { { 1, 2, 3 } };
+            return read(3, first, 5, second) == 157 ? 0 : 1;
         }
     "#;
     for target in crate::Target::NATIVE {

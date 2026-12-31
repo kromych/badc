@@ -6,62 +6,149 @@ use super::*;
 use crate::c5::ast::{expr_ty, mem_transfer_unit};
 
 impl<'a> Walker<'a> {
-    /// Alignment the address of the member at `field_off` in the
-    /// aggregate `obj` names is proven to satisfy, as [`Inst::Load`](crate::badc_codegen::ir::Inst::Load)
-    /// records it: zero when it already covers `width`. C99 6.3.2.3p7
-    /// lets the aggregate's own alignment stand for the base address,
-    /// and an unresolved layout keeps the natural assumption.
-    pub(super) fn member_align(&self, obj: ExprId, field_off: i64, width: u32) -> u8 {
-        let Some(base) = self.object_align(obj) else {
-            return 0;
-        };
-        access_align(offset_align(base, field_off), width)
+    /// The alignment that the access to the lvalue `id` records: zero when its place is
+    /// aligned for all `width` bytes, as [`Inst::Load`](crate::badc_codegen::ir::Inst::Load)
+    /// reads it.
+    pub(super) fn lvalue_align(&self, id: ExprId, width: u32) -> u8 {
+        match self.strict_align {
+            true => access_align(self.place_align(id), width),
+            false => 0,
+        }
     }
 
-    /// Alignment the address of the aggregate `e` names: its type's, or,
-    /// for a member or an element of an enclosing object, that object's
-    /// lowered by the member offset or the element stride, as a packed
-    /// aggregate's members are only as aligned as the aggregate itself. An
-    /// element of an array whose own alignment is not known takes its type's.
-    fn object_align(&self, e: ExprId) -> Option<u32> {
-        // A link of a member chain asks about the whole chain under it.
-        if !matches!(self.ast.expr(e), Expr::Member { .. } | Expr::Index { .. }) {
-            return self.object_align_of(e);
+    /// [`Self::lvalue_align`] of the `width` bytes at `field_off` in the aggregate at the
+    /// address `obj` yields.
+    pub(super) fn member_align(&self, obj: ExprId, field_off: i64, width: u32) -> u8 {
+        match self.strict_align {
+            true => access_align(offset_align(self.address_align(obj), field_off), width),
+            false => 0,
         }
+    }
+
+    /// [`Self::lvalue_align`] of what the pointer `e` points to.
+    pub(super) fn pointee_align(&self, e: ExprId, width: u32) -> u8 {
+        match self.strict_align {
+            true => access_align(self.address_align(e), width),
+            false => 0,
+        }
+    }
+
+    /// The alignment of the object that the lvalue `e` designates. A part of an object is as
+    /// aligned as its place in it, whatever its own type asks for: a member of a packed
+    /// aggregate, or an element of an array in one. Any other object has the alignment of
+    /// its type.
+    pub(super) fn place_align(&self, e: ExprId) -> u32 {
+        let part = match *self.ast.expr(e) {
+            Expr::Member { obj, field_off, .. } => (obj, field_off),
+            Expr::Index { array, ty, .. } => (array, self.value_size_align(ty).0 as i64),
+            Expr::Unary {
+                op: UnOp::Deref,
+                child,
+                ..
+            } => (child, 0),
+            // The address, as an assignment takes it.
+            Expr::Binary { ty, .. } if is_pointer_ty(ty) => return self.address_align(e),
+            Expr::Ident { ty, array_size, .. } if array_size != 0 => {
+                return self.type_align(self.quals.pointee_ty(ty));
+            }
+            ref other => return expr_ty(other).map_or(1, |ty| self.type_align(ty)),
+        };
+        // A link of a chain asks about the whole chain under it.
         if let Some(&held) = self.aligns.borrow().get(&e) {
             return held;
         }
-        let a = self.object_align_of(e);
-        self.aligns.borrow_mut().insert(e, a);
-        a
+        let align = offset_align(self.address_align(part.0), part.1);
+        self.aligns.borrow_mut().insert(e, align);
+        align
     }
 
-    /// [`Self::object_align`] of `e` from that of the object it is part of.
-    fn object_align_of(&self, e: ExprId) -> Option<u32> {
-        match self.ast.expr(e) {
-            Expr::Member { obj, field_off, .. } => {
-                Some(offset_align(self.object_align(*obj)?, *field_off))
+    /// The alignment of the address that is the value of `e`: that of an array or an
+    /// aggregate, which are their address, or of what a pointer points to, which its type
+    /// states (C17 6.3.2.3p7).
+    pub(super) fn address_align(&self, e: ExprId) -> u32 {
+        let node = self.ast.expr(e);
+        let Some(ty) = expr_ty(node) else {
+            return 1;
+        };
+        let aggregate = is_struct_value_ty(ty) || self.wide_ld(ty);
+        match *node {
+            Expr::Ident { array_size, .. } | Expr::Member { array_size, .. }
+                if array_size != 0 || aggregate =>
+            {
+                self.place_align(e)
             }
-            Expr::Index { array, ty, .. } => {
-                let stride = match self.struct_align_opt(*ty) {
-                    Some(_) => self.struct_size(*ty),
-                    None => super::types::type_size_bytes(*ty, self.target) as i64,
+            Expr::Index { .. }
+            | Expr::Unary {
+                op: UnOp::Deref, ..
+            } if aggregate => self.place_align(e),
+            Expr::Unary {
+                op: UnOp::AddrOf,
+                child,
+                ..
+            } => self.place_align(child),
+            // A row of an array of arrays: the array stepped by whole rows.
+            Expr::Binary {
+                op: BinOp::Add,
+                lhs,
+                rhs,
+                ..
+            } if self.points_to_array(ty) => {
+                let array = match expr_ty(self.ast.expr(lhs)).is_some_and(is_pointer_ty) {
+                    true => lhs,
+                    false => rhs,
                 };
-                let base = self
-                    .object_align(*array)
-                    .or_else(|| self.struct_align_opt(*ty))?;
-                Some(offset_align(base, stride.max(1)))
+                offset_align(self.address_align(array), self.struct_size(ty))
             }
-            other => expr_ty(other).and_then(|t| self.struct_align_opt(t)),
+            Expr::Ternary { then_e, else_e, .. } => {
+                (self.address_align(then_e)).min(self.address_align(else_e))
+            }
+            Expr::Comma { rhs, .. } => self.address_align(rhs),
+            Expr::Assign { lhs, .. } if aggregate => self.place_align(lhs),
+            Expr::Cast { child, .. } if aggregate && self.is_aggregate(child) => {
+                self.address_align(child)
+            }
+            Expr::StmtExpr {
+                block, value_item, ..
+            } if aggregate => (self.stmt_expr_value(block, value_item))
+                .map_or(1, |value| self.address_align(value)),
+            _ if aggregate => self.value_size_align(ty).1 as u32,
+            _ if is_pointer_ty(ty) => self.type_align(self.quals.pointee_ty(ty)),
+            _ => 1,
         }
     }
 
-    /// [`Self::member_align`] for an lvalue expression: only a member
-    /// access lowers the bound.
-    pub(super) fn lvalue_align(&self, id: ExprId, width: u32) -> u8 {
-        match self.ast.expr(id) {
-            Expr::Member { obj, field_off, .. } => self.member_align(*obj, *field_off, width),
-            _ => 0,
+    /// The alignment of an object of the type `ty`: the one that the name of the type gives
+    /// it, or that of its layout.
+    fn type_align(&self, ty: i64) -> u32 {
+        let natural = || self.value_size_align(ty).1.max(1) as u32;
+        self.quals.lowered_align(ty).unwrap_or_else(natural)
+    }
+
+    /// Whether the value of `e` is an address: that of an aggregate, or of a `long double` that
+    /// is held in memory.
+    pub(super) fn is_aggregate(&self, e: ExprId) -> bool {
+        expr_ty(self.ast.expr(e)).is_some_and(|ty| is_struct_value_ty(ty) || self.wide_ld(ty))
+    }
+
+    /// Whether `ty` is a pointer to an array, whose bytes [`Self::struct_size`] gives.
+    fn points_to_array(&self, ty: i64) -> bool {
+        struct_ptr_depth(ty) == 1
+            && is_struct_ty(ty)
+            && (self.structs.get(struct_id_of(ty))).is_some_and(|s| s.is_array)
+    }
+
+    /// The expression whose value the statement expression over `block` has.
+    fn stmt_expr_value(&self, block: StmtId, value_item: u32) -> Option<ExprId> {
+        let mut item = match self.ast.stmt(block) {
+            Stmt::Compound(items) => *items.get(value_item as usize)?,
+            _ => block,
+        };
+        while let Stmt::Labeled { body, .. } = self.ast.stmt(item) {
+            item = *body;
+        }
+        match self.ast.stmt(item) {
+            Stmt::Expr(e) => Some(*e),
+            _ => None,
         }
     }
 
@@ -114,9 +201,9 @@ impl<'a> Walker<'a> {
     }
 
     /// Walk `id` as an rvalue a copy consumer will read the bytes of.
-    /// An aggregate in a named address space is copied into a frame slot
-    /// through that segment first and the slot's address stands in;
-    /// every other expression walks unchanged.
+    /// An aggregate in a named address space, or at an address below the
+    /// alignment of its type, is copied into a frame slot first and the
+    /// slot's address stands in; every other expression walks unchanged.
     pub(super) fn walk_copy_operand(
         &mut self,
         b: &mut SsaBuilder,
@@ -134,30 +221,53 @@ impl<'a> Walker<'a> {
         id: ExprId,
         v: ValueId,
     ) -> Result<ValueId, WalkError> {
-        let Some(ty) = self.seg_aggregate_ty(id) else {
+        let Some(ty) = expr_ty(self.ast.expr(id)).filter(|&ty| is_struct_value_ty(ty)) else {
             return Ok(v);
         };
         let seg = self.access_seg(id, ty)?;
-        let size = self.struct_size(ty);
-        let align = self.struct_align(ty);
-        let slot = b.alloc_synthetic_struct(size, i64::from(align));
+        self.aligned_copy(b, id, v, ty, seg)
+    }
+
+    /// The value of the `long double` lvalue `id` at `addr`, for a format that is held in
+    /// memory: its address, or that of an aligned copy.
+    pub(super) fn read_wide_ld(
+        &mut self,
+        b: &mut SsaBuilder,
+        id: ExprId,
+        addr: ValueId,
+        ty: i64,
+    ) -> Result<ValueId, WalkError> {
+        self.aligned_copy(b, id, addr, ty, AsmSeg::None)
+    }
+
+    fn aligned_copy(
+        &mut self,
+        b: &mut SsaBuilder,
+        id: ExprId,
+        v: ValueId,
+        ty: i64,
+        seg: AsmSeg,
+    ) -> Result<ValueId, WalkError> {
+        let (size, align) = self.value_size_align(ty);
+        let at = match self.strict_align {
+            true => self.address_align(id).min(align as u32),
+            false => align as u32,
+        };
+        if seg == AsmSeg::None && at >= align as u32 {
+            return Ok(v);
+        }
+        let slot = b.alloc_synthetic_struct(size as i64, align as i64);
         let dst = b.local_addr(slot);
         let vol = is_volatile_ty(ty) || self.expr_is_volatile(id);
-        seg_copy_bytes(b, dst, AsmSeg::None, v, seg, size, align, vol, false);
+        seg_copy_bytes(b, dst, AsmSeg::None, v, seg, size as i64, at, vol, false);
         Ok(dst)
     }
 
-    /// Whether a value of type `ty` crosses a call on `conv`, as an argument
-    /// or the result, in the FP register bank rather than as a `long double`
-    /// image.
-    pub(super) fn crosses_in_fp_reg(
-        &self,
-        conv: crate::badc_codegen::target::CallConv,
-        ty: i64,
-    ) -> bool {
-        super::types::is_floating_scalar(ty)
-            && !(is_long_double_scalar(ty)
-                && crate::c5::compiler::long_double_agg_desc(self.target, conv).is_some())
+    /// Whether a value of type `ty` crosses a call, as an argument or the
+    /// result, in the FP register bank rather than as a `long double` image
+    /// or its address.
+    pub(super) fn crosses_in_fp_reg(&self, ty: i64) -> bool {
+        super::types::is_floating_scalar(ty) && !self.wide_ld(ty)
     }
 
     /// Volatility of a read-modify-write access. A slot is the object's

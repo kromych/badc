@@ -1,16 +1,7 @@
 // stddef.h -- the standard "common definitions" header.
-// `size_t` and `ptrdiff_t` are pointer-wide on every 64-bit
-// host: 8 bytes on LP64 (Linux/macOS) where `long` already
-// matches a pointer, and 8 bytes on LLP64 (Windows) where
-// `long` is only 32 bits and we have to fall back to
-// `long long` to keep the right width. `wchar_t` follows the
-// width the driver selected, reported as `__SIZEOF_WCHAR_T__`.
-//
-// C99 7.17p2: `size_t` is the unsigned integer type of the
-// result of `sizeof`. A signed underlying type makes
-// `~(size_t)0` evaluate to -1 instead of the max value and
-// silently corrupts the `((size_t)-1) / N`-style allocation
-// caps that user code derives from `SIZE_MAX`.
+// `size_t` is the type of the result of `sizeof`, and `ptrdiff_t` that of
+// a difference of pointers (C17 7.19p2). The compiler names both, as the
+// ABI of the target has them.
 //
 // NULL is the canonical zero pointer literal. `offsetof` is
 // `__builtin_offsetof`, as gcc's and clang's headers define it:
@@ -18,13 +9,8 @@
 // object, where the `&((T*)0)->m` shape forms addresses.
 #pragma once
 
-#ifdef __BADC_WINDOWS__
-typedef unsigned long long size_t;
-typedef long long ptrdiff_t;
-#else
-typedef unsigned long size_t;
-typedef long ptrdiff_t;
-#endif
+typedef __SIZE_TYPE__ size_t;
+typedef __PTRDIFF_TYPE__ ptrdiff_t;
 
 // Width and signedness both come from the target ABI: 2 bytes and
 // unsigned on Windows, whose wide-string APIs take UTF-16 code units,

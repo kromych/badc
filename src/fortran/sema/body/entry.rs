@@ -129,6 +129,7 @@ impl ProcAnalyzer<'_, '_, '_> {
             false,
         );
         ids.push(local);
+        self.shared_lids.extend(&ids);
         self.equiv_groups.push(HirEquivGroup {
             size: 8,
             align: 8,

@@ -34,81 +34,15 @@ Disassembly of section .text:
                	retq
 
 <fill>:
-               	xorl	%eax, %eax
-               	cmpq	$0x8, %rsi
-               	jl	<addr>
-               	movq	%rsi, %rax
-               	andq	$-0x4, %rax
-               	movq	%rax, %rdx
-               	shlq	$0x3, %rdx
-               	xorl	%ecx, %ecx
-               	vpxor	%xmm0, %xmm0, %xmm0
-               	movl	$0x1, %r8d
-               	vextracti128	$0x0, %ymm0, %xmm15
-               	vpinsrq	$0x1, %r8, %xmm15, %xmm15
-               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
-               	movl	$0x2, %r8d
-               	vextracti128	$0x1, %ymm0, %xmm15
-               	vpinsrq	$0x0, %r8, %xmm15, %xmm15
-               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x3, %r8d
-               	vextracti128	$0x1, %ymm0, %xmm15
-               	vpinsrq	$0x1, %r8, %xmm15, %xmm15
-               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x4, %r11d
-               	vmovq	%r11, %xmm1
-               	vpbroadcastq	%xmm1, %ymm1
-               	movl	$0xa, %r11d
-               	vmovq	%r11, %xmm2
-               	vpbroadcastq	%xmm2, %ymm2
-               	vpaddq	%ymm2, %ymm0, %ymm3
-               	leaq	(%rdi,%rcx), %r8
-               	vmovups	%ymm3, (%r8)
-               	vpaddq	%ymm1, %ymm0, %ymm0
-               	addq	$0x20, %rcx
-               	cmpq	%rdx, %rcx
-               	jne	<addr>
-               	vzeroupper
-               	cmpq	%rsi, %rax
-               	jge	<addr>
-               	leaq	0xa(%rax), %rcx
-               	movq	%rcx, (%rdi,%rax,8)
-               	incq	%rax
-               	cmpq	%rsi, %rax
-               	jl	<addr>
+               	movq	$0xa, (%rdi)
+               	movq	$0xb, 0x8(%rdi)
+               	movq	$0xc, 0x10(%rdi)
                	retq
 
 <sum>:
-               	xorl	%eax, %eax
-               	cmpq	$0x8, %rsi
-               	jl	<addr>
-               	movq	%rsi, %rax
-               	andq	$-0x4, %rax
-               	movq	%rax, %rdx
-               	shlq	$0x3, %rdx
-               	xorl	%ecx, %ecx
-               	vpxor	%xmm0, %xmm0, %xmm0
-               	vpaddq	(%rdi,%rcx), %ymm0, %ymm0
-               	addq	$0x20, %rcx
-               	cmpq	%rdx, %rcx
-               	jne	<addr>
-               	vmovdqa	%xmm0, %xmm1
-               	vextracti128	$0x1, %ymm0, %xmm0
-               	vpaddq	%xmm0, %xmm1, %xmm0
-               	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
-               	vpaddq	%xmm1, %xmm0, %xmm0
-               	vmovq	%xmm0, %rcx
-               	vzeroupper
-               	cmpq	%rsi, %rax
-               	jge	<addr>
-               	addq	(%rdi,%rax,8), %rcx
-               	incq	%rax
-               	cmpq	%rsi, %rax
-               	jl	<addr>
-               	movq	%rcx, %rax
+               	movq	(%rdi), %rax
+               	addq	0x8(%rdi), %rax
                	retq
-               	movq	%rax, %rcx
-               	jmp	<addr>
 
 <main>:
                	subq	$0x48, %rsp

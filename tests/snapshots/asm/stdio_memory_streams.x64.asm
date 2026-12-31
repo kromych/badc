@@ -98,17 +98,17 @@ Disassembly of section .text:
                	cmpq	$0x6, 0x30(%rsp)
                	jne	<addr>
                	movq	0x28(%rsp), %rdi
-               	leaq	<rip>, %rsi
-               	movl	$0x6, %edx
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	testq	%rax, %rax
+               	movl	(%rdi), %eax
+               	xorl	$0x650a6261, %eax       # imm = 0x650A6261
+               	movzwq	0x4(%rdi), %rcx
+               	xorl	$0x646e, %ecx           # imm = 0x646E
+               	orl	%ecx, %eax
+               	testl	%eax, %eax
                	je	<addr>
                	movl	$0x4, %eax
                	popq	%rbx
                	addq	$0x80, %rsp
                	retq
-               	movq	0x28(%rsp), %rdi
                	callq	<addr>
                	leaq	0x50(%rsp), %rdi
                	leaq	<rip>, %rax

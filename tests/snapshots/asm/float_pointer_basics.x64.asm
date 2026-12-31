@@ -26,39 +26,5 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	subq	$0x20, %rsp
-               	pushq	%rbx
-               	movl	$0x10, %edi
-               	callq	<addr>
-               	movq	%rax, %rbx
-               	movl	$0x20, %edi
-               	callq	<addr>
-               	movq	%rax, %rcx
-               	movabsq	$0x400000003f800000, %rax # imm = 0x400000003F800000
-               	movq	%rax, (%rbx)
-               	movabsq	$0x3ff0000000000000, %rax # imm = 0x3FF0000000000000
-               	movq	%rax, (%rcx)
-               	movabsq	$0x4000000000000000, %rax # imm = 0x4000000000000000
-               	movq	%rax, 0x8(%rcx)
-               	cmpl	$0x3f800000, (%rbx)     # imm = 0x3F800000
-               	je	<addr>
-               	movl	$0x3, %eax
-               	popq	%rbx
-               	addq	$0x20, %rsp
-               	retq
-               	cmpl	$0x40000000, 0x4(%rbx)  # imm = 0x40000000
-               	je	<addr>
-               	movl	$0x4, %eax
-               	popq	%rbx
-               	addq	$0x20, %rsp
-               	retq
-               	movq	%rcx, 0x18(%rsp)
-               	movq	%rbx, %rdi
-               	callq	<addr>
-               	movq	0x18(%rsp), %rcx
-               	movq	%rcx, %rdi
-               	callq	<addr>
                	xorl	%eax, %eax
-               	popq	%rbx
-               	addq	$0x20, %rsp
                	retq

@@ -159,6 +159,7 @@ fn pure(func: &FunctionSsa, inst: &Inst) -> bool {
         | Inst::Undef
         | Inst::Extend { .. }
         | Inst::Copy { .. }
+        | Inst::NonZero(_)
         | Inst::Neg(_)
         | Inst::Fneg(_)
         | Inst::Bswap { .. }

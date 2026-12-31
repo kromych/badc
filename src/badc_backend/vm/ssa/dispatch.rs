@@ -1,11 +1,11 @@
 //! Library symbol lookup and external call dispatch.
 
 use super::{
-    AccessKind, Allocation, C5Error, Host, HostCall, LoadKind, Memory, STDIO_ERRNO,
-    STDIO_FILE_BYTES, StoreKind, ToString, Vec, VmMemory, alloc_size, ended_signal, exit_signal,
-    fd, format, fortify, guest_alloc, host_index, host_index_u64, libc_size, libc_three_arg,
-    load_from_memory, locale, math, printf, read_cstring, scan, sort, stat, std_stream_object,
-    store_to_memory, stream, stream_fd, string, strtox, system, win32,
+    AccessKind, C5Error, Host, HostCall, LoadKind, Memory, STDIO_ERRNO, STDIO_FILE_BYTES,
+    StoreKind, ToString, Vec, VmMemory, ended_signal, exit_signal, fd, format, fortify, heap,
+    host_index, libc_size, libc_three_arg, load_from_memory, locale, math, printf, read_cstring,
+    scan, stat, std_stream_object, store_to_memory, stream, stream_fd, string, strtox, system,
+    win32, win32_process,
 };
 
 /// The exports of a platform's C library that [`dispatch_callext`] runs as
@@ -56,12 +56,14 @@ pub(in super::super) fn interp_supplies(name: &str) -> bool {
         || printf::NAMES.contains(&name)
         || scan::NAMES.contains(&name)
         || locale::NAMES.contains(&name)
+        || heap::NAMES.contains(&name)
         || stream::NAMES.contains(&name)
         || fd::NAMES.contains(&name)
         || stat::NAMES.contains(&name)
-        || sort::NAMES.contains(&name)
+        || super::engine::runs(name)
         || system::NAMES.contains(&name)
         || win32::NAMES.contains(&name)
+        || win32_process::NAMES.contains(&name)
         || matches!(
             name,
             "exit"
@@ -85,10 +87,6 @@ pub(in super::super) fn interp_supplies(name: &str) -> bool {
                 | "_lseeki64"
                 | "copy_file_range"
                 | "close"
-                | "malloc"
-                | "calloc"
-                | "realloc"
-                | "free"
                 | "__iob_func"
                 | "__acrt_iob_func"
                 | "errno_location"
@@ -239,6 +237,9 @@ pub(super) fn dispatch_callext<H: Host>(
     if let Some(r) = win32::call(name, args, mem, host) {
         return r;
     }
+    if let Some(r) = win32_process::call(name, args, mem, host) {
+        return r;
+    }
     if let Some(r) = stream::call(name, args, mem, host) {
         return r;
     }
@@ -249,6 +250,9 @@ pub(super) fn dispatch_callext<H: Host>(
         return r;
     }
     if let Some(r) = locale::call(name, args, mem) {
+        return r;
+    }
+    if let Some(r) = heap::call(name, args, mem) {
         return r;
     }
     if let Some(r) = printf::call(name, args, mem, host) {
@@ -495,54 +499,6 @@ pub(super) fn dispatch_callext<H: Host>(
             mem.closed(fd);
             Ok(host.close(fd))
         }
-        // `void *malloc(size_t n)` -- bump-pointer heap. A null pointer
-        // with `errno` set to ENOMEM when the space cannot be allocated
-        // (C99 7.20.3), as the C libraries do.
-        "malloc" => {
-            let n = alloc_size(name, args, 0)?;
-            Ok(guest_alloc(mem, Some(n)))
-        }
-        // `void *calloc(size_t nmemb, size_t size)` (C99 7.20.3.1): a
-        // product past `size_t` is space that cannot be allocated. The
-        // heap hands out zeroed bytes.
-        "calloc" => {
-            let n = alloc_size(name, args, 0)?.checked_mul(alloc_size(name, args, 1)?);
-            Ok(guest_alloc(mem, n))
-        }
-        // `void *realloc(void *ptr, size_t size)` (C99 7.20.3.4): a new
-        // object holding the old one's bytes up to the lesser size; when
-        // it cannot be allocated, a null pointer, and the old object
-        // stays as it was.
-        "realloc" => {
-            let ptr = args.first().copied().unwrap_or(0);
-            let n = alloc_size(name, args, 1)?;
-            if ptr == 0 {
-                return Ok(guest_alloc(mem, Some(n)));
-            }
-            let p = host_index(ptr);
-            let Some(old) = mem.allocation_at(p) else {
-                return Err(C5Error::Runtime(format!(
-                    "realloc of unknown pointer 0x{p:x} (not returned by malloc)"
-                )));
-            };
-            let Allocation { len, freed, id, .. } = mem.allocations[old];
-            if freed && mem.track_pointers {
-                return Err(C5Error::Runtime(format!(
-                    "realloc of allocation #{id} at 0x{p:x} after it was freed"
-                )));
-            }
-            let base = guest_alloc(mem, Some(n));
-            if base != 0 {
-                mem.copy_within(host_index(base), p, len.min(host_index_u64(n)))?;
-                if !freed {
-                    mem.release(old);
-                }
-            }
-            Ok(base)
-        }
-        "free" => mem
-            .free(host_index(args.first().copied().unwrap_or(0)))
-            .map(|()| 0),
         // The bundled headers reach a stream through its data symbol (`dlsym`
         // below) or `__acrt_iob_func(n)`, and `errno` through `errno_location()`.
         "__iob_func" => Ok(mem.stdio() as i64),

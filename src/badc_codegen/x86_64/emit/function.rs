@@ -82,18 +82,6 @@ fn schedule_place_moves(
     )
 }
 
-/// Sequentialize a parallel copy over xmm registers: leaves first, then a
-/// residual cycle through `scratch`, which lies outside the allocator's
-/// xmm pool.
-pub(super) fn schedule_xmm_reg_moves(code: &mut CodeBuf, moves: &mut Vec<(u8, u8)>, scratch: Reg) {
-    super::ssa::emit_common::schedule_reg_moves_via_scratch(
-        code,
-        moves,
-        scratch.0,
-        |code, t, s| emit_movapd_xmm_xmm(code, Reg(t), Reg(s)),
-    );
-}
-
 /// The x86_64 moves the shared parallel-copy scheduler emits.
 impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::X64Backend {
     const ARCH: &'static str = "x86_64";
@@ -437,10 +425,10 @@ pub(crate) fn emit_function(
             asm_text_abs_refs,
             asm_text_labels,
             abs_addr_refs,
-            fp_literals: Vec::new(),
+            literals: Vec::new(),
         };
         let entry_mark = out.mark();
-        let steps = flag_steps(func, alloc, abi.strict_align);
+        let steps = flag_steps(func, alloc, abi.strict_align, &plan);
         out.cx.code.windows = match padding {
             super::super::BranchPadding::Off => BranchWindows::default(),
             all_jumps => {
@@ -484,6 +472,7 @@ pub(crate) fn emit_function(
             branch_short: Vec::new(),
             seh_placed: Vec::new(),
             exits: Vec::new(),
+            landings: Vec::new(),
             block_addr_fixups: Vec::new(),
             jump_table_fixups: Vec::new(),
         };
@@ -524,9 +513,8 @@ fn repeated_blocks(func: &FunctionSsa) -> Vec<bool> {
 /// 256-bit instruction (`inst_wide`) and reads or writes no narrower value
 /// in the FP file. A clear in an outer loop serves the loops it holds.
 fn dirty_loops(func: &FunctionSsa, alloc: &Allocation, inst_wide: &[bool]) -> Vec<bool> {
-    use super::ssa::mem2reg::{SuccGraph, dominators};
     use super::ssa::reg_alloc::VecWidth;
-    use crate::badc_codegen::passes::layout::{LoopForest, natural_loops, rpo_numbers};
+    use crate::badc_codegen::passes::layout::{LoopForest, natural_loops};
     let n = func.blocks.len();
     let narrow = |v: u32| {
         let inst = &func.insts[v as usize];
@@ -537,9 +525,7 @@ fn dirty_loops(func: &FunctionSsa, alloc: &Allocation, inst_wide: &[bool]) -> Ve
         func.insts[i as usize].for_each_operand(|o| any |= narrow(o));
         any
     };
-    let rpo = rpo_numbers(func);
-    let idom = dominators(func);
-    let loops = natural_loops(func, &idom, &SuccGraph::current(func).preds(), &rpo);
+    let loops = natural_loops(func);
     let forest = LoopForest::build(n, &loops);
     let mut own_wide = alloc::vec![false; loops.len()];
     for (b, l) in forest.innermost.iter().enumerate() {
@@ -568,8 +554,8 @@ fn dirty_loops(func: &FunctionSsa, alloc: &Allocation, inst_wide: &[bool]) -> Ve
 
 /// Per value, whether it is a frame object's address that only indexed
 /// accesses read, as their base; an instruction that emits nothing reads
-/// nothing.
-fn frame_bases_only(func: &FunctionSsa, alloc: &Allocation) -> Vec<bool> {
+/// nothing, and a vector instruction what its memory operand is made of.
+pub(super) fn frame_bases_only(func: &FunctionSsa, alloc: &Allocation) -> Vec<bool> {
     let n = func.insts.len();
     let mut only = alloc::vec![false; n];
     let mut read = alloc::vec![false; n];
@@ -589,6 +575,9 @@ fn frame_bases_only(func: &FunctionSsa, alloc: &Allocation) -> Vec<bool> {
             && super::ssa::emit_common::inst_emits_nothing(func, u as u32, alloc)
         {
             continue;
+        }
+        if let Some(memory) = alloc.selection.vector_memory.get(&(u as u32)) {
+            memory.address().for_each(&mut other);
         }
         let integer = |bytes: u8| matches!(bytes, 1 | 2 | 4 | 8);
         let base = match inst {
@@ -672,6 +661,8 @@ struct FnEmit<'a, 'b> {
     /// Per recorded branch, whether the layout pass chose the rel8 form;
     /// empty on the first pass.
     branch_short: Vec<bool>,
+    /// Where panics leave the calls of the blocks.
+    landings: Vec<super::ssa::emit_common::OpenLanding>,
     /// `(lea_start, target_block)` per `Inst::BlockAddr`; the disp32 resolves
     /// against `block_offsets` once the layout is final.
     block_addr_fixups: Vec<(usize, u32)>,
@@ -718,7 +709,7 @@ impl FnEmit<'_, '_> {
             self.out.cx.prologue_native,
             self.out.cx.code.len(),
         );
-        self.out.cx.code.clear_reg_copies();
+        self.out.cx.code.begin_body();
         self.place_entry_params()?;
         self.entry_stored = self.out.cx.code.snapshot_stored();
         let body = self.emit_body()?;
@@ -763,10 +754,13 @@ impl FnEmit<'_, '_> {
         );
         self.patch_branches()?;
         self.materialize_jump_tables(rodata);
-        for (field, bits, width) in core::mem::take(&mut self.out.fp_literals) {
-            rodata.literals.load_disp32(field, bits, width);
+        for literal in core::mem::take(&mut self.out.literals) {
+            rodata.literals.load(literal, AddrPart::Disp32);
         }
         uw.end = self.out.cx.code.len() as u32;
+        let landings = self.landings.iter();
+        let landings = landings.map(|l| l.at(self.start, &self.block_offsets));
+        uw.landings = landings.collect();
         if !uw.leaf {
             uw.exits = core::mem::take(&mut self.exits);
         }
@@ -823,7 +817,7 @@ impl FnEmit<'_, '_> {
             );
             // The test and the early return run on every call: they pad
             // where the blocks they stand for do.
-            code.windows.enter_block(exit.test_block as usize);
+            code.windows.enter_block(exit.test_block as usize, false);
             let mut relocs = EarlyRelocs {
                 extern_data_names: self.fcx.extern_data_names,
                 data_fixups: self.out.cx.data_fixups,
@@ -858,7 +852,7 @@ impl FnEmit<'_, '_> {
         }
         // The frame is set up on every entry: it pads where the entry block
         // does.
-        code.windows.enter_block(0);
+        code.windows.enter_block(0, false);
         emit_prologue(
             code,
             func,
@@ -893,7 +887,7 @@ impl FnEmit<'_, '_> {
             exit_at,
             self.out.cx.ssa_line_rows,
         );
-        code.windows.enter_block(exit.exit_block as usize);
+        code.windows.enter_block(exit.exit_block as usize, false);
         let mut relocs = EarlyRelocs {
             extern_data_names: self.fcx.extern_data_names,
             data_fixups: self.out.cx.data_fixups,
@@ -1001,10 +995,11 @@ impl FnEmit<'_, '_> {
         let body = self.out.mark();
         for pass in 0.. {
             self.block_addr_fixups.clear();
-            self.out.fp_literals.clear();
+            self.out.literals.clear();
             self.jump_table_fixups.clear();
             self.seh_placed.clear();
             self.exits.clear();
+            self.landings.clear();
             self.out.cx.code.windows.prefixes.begin_pass();
             for block_idx in 0..self.fcx.func.blocks.len() {
                 if self.plan.is_skipped(block_idx) {
@@ -1017,6 +1012,7 @@ impl FnEmit<'_, '_> {
                     self.emit_block(block_idx)?;
                 }
             }
+            self.emit_landings();
             self.out.cx.code.windows.prefixes.hold();
             // A block left out stands where its edges land, for every
             // reader of the offsets.
@@ -1071,6 +1067,33 @@ impl FnEmit<'_, '_> {
             w.open = None;
         }
         Ok(body)
+    }
+
+    /// The code between a call that a panic leaves and the cleanup: the stack pointer and the
+    /// registers that the call would have reloaded.
+    fn emit_landings(&mut self) {
+        let FnCtx { alloc, frame, .. } = self.fcx;
+        for i in 0..self.landings.len() {
+            let landing = &self.landings[i];
+            let (saves, is_lowered) = (landing.saves(alloc), landing.is_lowered);
+            if saves.is_empty() && !is_lowered {
+                continue;
+            }
+            let cleanup = self.plan.resolve(landing.cleanup);
+            self.landings[i].before = Some(self.out.cx.code.len());
+            let code = &mut *self.out.cx.code;
+            code.begin_block();
+            if is_lowered {
+                emit_lea_r_mem(code, Reg::RSP, Reg::RBP, -(frame.frame_bytes as i32));
+                if frame.realign_align > 0 {
+                    emit_realign_rsp(code, frame);
+                }
+            }
+            for s in saves {
+                call_save(code, frame, s, false);
+            }
+            self.emit_local(LocalBranchKind::Jmp, cleanup);
+        }
     }
 
     /// Record where block `block_idx` starts for the scope table. Where the
@@ -1140,7 +1163,12 @@ impl FnEmit<'_, '_> {
             self.out.cx.code.begin_block();
         }
         self.out.cx.code.label_block(block_idx as u32);
-        self.out.cx.code.windows.enter_block(block_idx);
+        let is_answered = |cond: super::super::ir::ValueId| {
+            matches!(func.insts[cond as usize], Inst::Phi { .. })
+                && self.flag_steps[cond as usize].is_some()
+        };
+        let step_ahead = (block.terminator.operand()).is_some_and(is_answered);
+        (self.out.cx.code.windows).enter_block(block_idx, step_ahead);
         let at = self.out.cx.code.len();
         self.out.cx.code.windows.prefixes.enter_block(at);
         // A `__try` handler is entered with rsp where the exception left it:
@@ -1247,13 +1275,7 @@ impl FnEmit<'_, '_> {
         }
         let bit = |u: u32| int_reg(place_of(alloc, u)).map_or(0u16, |r| 1 << r.0);
         let mut reads = 0u16;
-        inst.for_each_operand(|u| {
-            reads |= bit(u);
-            // A load taken as the memory operand is addressed here.
-            if alloc.fp_mem_operand(u) || alloc.int_mem_operand(u) {
-                func.insts[u as usize].for_each_operand(|w| reads |= bit(w));
-            }
-        });
+        alloc.for_each_read(func, v, |u| reads |= bit(u));
         begin_inst_site(self.out.cx.code, plan, reads, bit(v));
         let lowered = self.lower_block_inst(block, v, tail_call);
         lowered.and(end_inst_site(self.out.cx.code))?;
@@ -1301,15 +1323,15 @@ impl FnEmit<'_, '_> {
         }
         // A conditional jump fuses with the instruction setting its flags:
         // the comparison it reads, or the step a counted loop closes on.
+        // A comparison that the flags of the step answer has no code.
         let branch_reads = matches!(block.terminator,
             Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } if cond == v);
-        if self.out.cx.code.windows.on
-            && ((branch_reads && alloc.selection.branch_fused.get(v as usize) == Some(&true))
-                || matches!(
-                    self.flag_steps.get(v as usize),
-                    Some(Some(FlagStep::Sets { .. }))
-                ))
-        {
+        let sets_flags = match self.flag_steps.get(v as usize).copied().flatten() {
+            Some(FlagStep::Sets { .. }) => true,
+            Some(FlagStep::Answered(_)) => false,
+            None => branch_reads && alloc.selection.branch_fused.get(v as usize) == Some(&true),
+        };
+        if self.out.cx.code.windows.on && sets_flags {
             self.open_branch_group(true);
         }
         super::ssa::emit_common::record_inst_src(
@@ -1340,9 +1362,11 @@ impl FnEmit<'_, '_> {
                     Reg(d),
                     self.fcx.frame.wide_regs,
                 );
-                self.out
-                    .fp_literals
-                    .push((field, *bits as u64, if single { 4 } else { 8 }));
+                self.out.literals.push(LiteralUse {
+                    site: field,
+                    bits: u128::from(*bits as u64),
+                    width: if single { 4 } else { 8 },
+                });
             }
             return Ok(());
         }
@@ -1528,6 +1552,18 @@ impl FnEmit<'_, '_> {
                 target,
                 fall_through,
             } => self.emit_cond_branch(block_idx, block_idx, cond, target, fall_through, false),
+            Terminator::Invoke { normal, cleanup } => {
+                let start = self.block_offsets[block_idx];
+                let landing = super::ssa::emit_common::OpenLanding::of(
+                    func,
+                    block,
+                    cleanup,
+                    self.out.cx.code,
+                    start,
+                );
+                self.landings.extend(landing);
+                self.jump_unless_next(block_idx, normal)
+            }
             Terminator::GotoIndirect { target } => self.emit_goto_indirect(target),
             // Table dispatch through the read-only blob; the preceding
             // bounds check proves the index in range. An image reads a
@@ -1658,9 +1694,12 @@ impl FnEmit<'_, '_> {
                     negate,
                 } => (taken, other, negate),
             };
-        let owner_block = &func.blocks[owner];
-        let stepped =
-            flag_step_cc(&self.flag_steps, owner_block, cond, negate).map(FusedBranch::Jcc);
+        // A test repeated elsewhere has no step ahead of it for a phi.
+        let is_ahead = matches!(func.insts[cond as usize], Inst::Phi { .. });
+        let stepped = (block_idx == owner || !is_ahead)
+            .then(|| flag_step_cc(&self.flag_steps, &func.blocks[owner], cond, negate))
+            .flatten()
+            .map(FusedBranch::Jcc);
         if let Some(fused) = stepped.or_else(|| fused_branch_cc(func, alloc, cond, negate)) {
             let first = self.open_branch_group(false);
             emit_fused_branch(
@@ -2047,18 +2086,31 @@ pub(super) fn emit_stack_probe(code: &mut CodeBuf) {
     super::encode::emit_mi(code, Mnem::Mov, 8, Reg::RSP, 0, 0);
 }
 
-/// Reserve the realigned region and align rsp down to `realign_align` (C11
-/// 6.7.5). The AND descends up to `realign_align - 1` bytes the probe
+/// Reserve the realigned region, if there is one, and align rsp down to
+/// `realign_align` (C11 6.7.5). The AND descends up to `realign_align - 1` bytes the probe
 /// schedule cannot see; when that can outrun the unprobed margin, a probe
 /// on each side keeps every step within a page of a touched address.
 fn emit_realign_rsp(code: &mut CodeBuf, frame: Frame) {
+    let mask = -(frame.realign_align as i32);
+    if frame.realign_align > STACK_PROBE_PAGE {
+        // The AND can skip pages. The allocation enters them all, with what
+        // the AND adds at most, which is taken back before it.
+        let slack = frame.realign_align - 8;
+        let bytes = frame.realign_region_bytes.saturating_add(slack);
+        emit_stack_alloc(code, bytes, Some(Reg::R11));
+        super::encode::emit_ri(code, Mnem::Add, 8, Reg::RSP, slack as i32);
+        super::encode::emit_ri(code, Mnem::And, 8, Reg::RSP, mask);
+        return;
+    }
     let slack = frame.realign_align - 1;
     let probe = frame.realign_region_bytes.saturating_add(slack) > MAX_UNPROBED_STACK_STEP;
-    emit_stack_alloc(code, frame.realign_region_bytes, Some(Reg::R11));
+    if frame.realign_region_bytes > 0 {
+        emit_stack_alloc(code, frame.realign_region_bytes, Some(Reg::R11));
+    }
     if probe {
         emit_stack_probe(code);
     }
-    super::encode::emit_ri(code, Mnem::And, 8, Reg::RSP, -(frame.realign_align as i32));
+    super::encode::emit_ri(code, Mnem::And, 8, Reg::RSP, mask);
     if probe {
         emit_stack_probe(code);
     }
@@ -3437,16 +3489,13 @@ fn upper_clears(
     }
     let wide = |v: ValueId| (alloc.wide.get(v as usize)).is_some_and(|&w| w >= VecWidth::V256);
     let dirties = |i: usize| {
-        let inst = &func.insts[i];
-        let mut any = wide(i as ValueId);
-        inst.for_each_operand(|o| any |= wide(o));
-        any || match inst {
-            Inst::Simd { op, .. } | Inst::SimdVal { op, .. } => {
-                crate::badc_codegen::simd::get(*op).bytes >= 32
-            }
-            Inst::Mzero { .. } | Inst::Mcpy { .. } => true,
-            _ => false,
+        let (inst, v) = (&func.insts[i], i as ValueId);
+        if super::ssa::emit_common::is_dead_pure(func, v, alloc) {
+            return false;
         }
+        let mut any = super::frame::is_wide_code(func, alloc, v);
+        inst.for_each_operand(|o| any |= wide(o));
+        any || matches!(inst, Inst::Mzero { .. } | Inst::Mcpy { .. })
     };
     let inst_wide: Vec<bool> = (0..func.insts.len()).map(dirties).collect();
     let runs_wide: Vec<bool> = (func.blocks.iter())

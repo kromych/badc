@@ -31,7 +31,7 @@ static uint32_t crc32_ref(uint32_t crc, const uint8_t *p, size_t len) {
     return ~c;
 }
 
-#if defined(__x86_64__) || defined(_M_X64)
+#if !defined(PERF_PORTABLE) && (defined(__x86_64__) || defined(_M_X64))
 #include <immintrin.h>
 #if defined(__GNUC__)
 #define PCLMUL __attribute__((target("pclmul,sse4.1")))

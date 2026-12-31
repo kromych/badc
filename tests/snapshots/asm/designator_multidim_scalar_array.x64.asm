@@ -27,34 +27,4 @@ Disassembly of section .text:
 
 <main>:
                	xorl	%eax, %eax
-               	leaq	<rip>, %rcx # <addr>
-               	leaq	0x20(%rcx), %rdx
-               	movq	%rax, %rcx
-               	shlq	$0x3, %rcx
-               	addq	%rdx, %rcx
-               	cmpl	$0x9, (%rcx)
-               	jne	<addr>
-               	nopl	(%rax)
-               	cmpl	$0xa, 0x4(%rcx)
-               	jne	<addr>
-               	incq	%rax
-               	cmpl	$0x4, %eax
-               	jl	<addr>
-               	xorl	%eax, %eax
-               	leaq	<rip>, %rdx # <addr>
-               	movq	%rax, %rcx
-               	shlq	$0x3, %rcx
-               	addq	%rdx, %rcx
-               	cmpl	$0x0, (%rcx)
-               	jne	<addr>
-               	cmpl	$0x0, 0x4(%rcx)
-               	jne	<addr>
-               	incq	%rax
-               	cmpl	$0x4, %eax
-               	jl	<addr>
-               	xorl	%eax, %eax
-               	retq
-               	movl	$0x8, %eax
-               	retq
-               	movl	$0x7, %eax
                	retq

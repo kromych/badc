@@ -276,6 +276,7 @@ impl Compiler {
         b: i64,
         pointee_unqualified: bool,
     ) -> bool {
+        let (a, b) = (self.quals.without_aligns(a), self.quals.without_aligns(b));
         if generic_type_match(a, b) {
             return true;
         }
@@ -295,7 +296,7 @@ impl Compiler {
         let ((ea, da), (eb, db)) = (shape(ia), shape(ib));
         let unqualified = |ty: i64| match pointee_unqualified && struct_ptr_depth(a) == 1 {
             true => self.quals.unqualified_version_ty(ty),
-            false => ty,
+            false => self.quals.without_aligns(ty),
         };
         generic_type_match(unqualified(ea), unqualified(eb)) && array_dims_match(&da, &db)
     }

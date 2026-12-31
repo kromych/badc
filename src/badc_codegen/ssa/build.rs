@@ -88,6 +88,14 @@ impl CCallee {
     }
 }
 
+/// A call [`SsaBuilder::c_call`] has made: the call, whose operands can be described further,
+/// and its value, which for a narrow integer result is what widens it.
+#[derive(Clone, Copy, Debug)]
+pub struct CCall {
+    pub call: ValueId,
+    pub value: ValueId,
+}
+
 /// The argument widths of a call of the C prototype whose parameters are `params`.
 pub fn prototype_arg_widths(
     params: &[i64],
@@ -303,14 +311,15 @@ impl SsaBuilder {
             ssp: crate::badc_codegen::ir::SspFacts::default(),
             n_params,
             is_variadic,
-            seh_scopes: Vec::new(),
-            block_seh: Vec::new(),
-            predicted: Vec::new(),
-            funclet_slots: Vec::new(),
+            seh_scopes: Default::default(),
+            block_seh: Default::default(),
+            predicted: Default::default(),
+            funclet_slots: Default::default(),
             is_inline: false,
             is_always_inline: false,
             is_noinline: false,
             is_naked: false,
+            on_frames: Default::default(),
             is_noreturn: false,
             conv: crate::badc_codegen::target::CallConv::Target,
             general_regs_only: false,
@@ -324,23 +333,24 @@ impl SsaBuilder {
             no_stack_protector: false,
             const_params: 0,
             restrict_params: 0,
+            param_objects: Default::default(),
             insts: Default::default(),
             inst_src: Vec::new(),
             blocks: Default::default(),
             use_counts: Default::default(),
             settled: Default::default(),
             cfg: Default::default(),
-            extern_call_refs: Vec::new(),
-            extern_imm_code_refs: Vec::new(),
-            extern_imm_data_refs: Vec::new(),
-            extern_tls_refs: Vec::new(),
+            extern_call_refs: Default::default(),
+            extern_imm_code_refs: Default::default(),
+            extern_imm_data_refs: Default::default(),
+            extern_tls_refs: Default::default(),
             f32_values: Default::default(),
             cmp32: Default::default(),
             div32: Default::default(),
-            low_word_tests: Vec::new(),
+            low_word_tests: Default::default(),
             param_fp_mask: crate::badc_codegen::ir::FpMask::EMPTY,
             param_widths: crate::badc_codegen::ir::ArgWidths::default(),
-            extra_param_widths: Vec::new(),
+            extra_param_widths: Default::default(),
             agg_descs: alloc::vec::Vec::new(),
             param_aggs: alloc::vec::Vec::new(),
             param_local_slots: alloc::vec::Vec::new(),
@@ -350,23 +360,25 @@ impl SsaBuilder {
             ret_type_tag: None,
             indirect_result_slot: 0,
             computed_goto_targets: Default::default(),
-            label_data_relocs: Vec::new(),
+            label_data_relocs: Default::default(),
             jump_tables: Default::default(),
-            synthetic_base: -1,
             multi_cell_slots: Vec::new(),
-            array_slots: Vec::new(),
-            vector_objects: Vec::new(),
-            owned_params: Vec::new(),
-            over_aligned: Vec::new(),
+            array_slots: Default::default(),
+            vector_objects: Default::default(),
+            owned_params: Default::default(),
+            synthetic_base: -1,
+            unshared: Default::default(),
+            result_param: false,
+            over_aligned: Default::default(),
             frame_align: 0,
             realign_region_bytes: 0,
             has_returns_twice_call: false,
-            did_unroll: false,
             did_inline: false,
             frees_rbp: false,
             edges_split: false,
             fenv_access: false,
             ret_low_word: false,
+            short_addresses: false,
         };
         let mut b = Self {
             func,
@@ -506,7 +518,7 @@ impl SsaBuilder {
         let mut levels = alloc::vec![FrameLevel {
             parent: self.func.ent_pc,
             slot_base: base,
-            slots: self.func.funclet_slots.clone(),
+            slots: self.func.funclet_slots.to_vec(),
             indirect,
             reached: alloc::collections::BTreeSet::new(),
             frame_slot: held,
@@ -536,7 +548,7 @@ impl SsaBuilder {
                 *slot = held + base;
             }
         }
-        self.func.funclet_slots = slots;
+        self.func.funclet_slots = slots.into();
         if let Some(p) = self.parent_frame.as_mut() {
             p.levels = levels;
         }
@@ -565,6 +577,10 @@ impl SsaBuilder {
 
     pub fn set_restrict_params(&mut self, mask: u64) {
         self.func.restrict_params = mask;
+    }
+
+    pub fn set_param_objects(&mut self, sizes: Vec<u64>) {
+        self.func.param_objects = sizes.into();
     }
 
     /// Enable the register-divisor modulo split. See [`Self::binop`].
@@ -606,6 +622,14 @@ impl SsaBuilder {
     /// Record a parameter whose entry copy [`crate::badc_codegen::ir::OwnedParam`] describes.
     pub fn add_owned_param(&mut self, p: crate::badc_codegen::ir::OwnedParam) {
         self.func.owned_params.push(p);
+    }
+
+    /// Record an object of a vector type based at `slot`, for
+    /// `FunctionSsa::vector_objects`.
+    pub fn add_vector_object(&mut self, slot: i64) {
+        if let Some(slot) = self.own_slot(slot) {
+            self.func.vector_objects.push(slot);
+        }
     }
 
     /// Record a declared array based at `slot`.
@@ -797,9 +821,7 @@ impl SsaBuilder {
     /// returning its index for a call's `arg_aggs` or the function's
     /// `param_aggs`.
     pub fn intern_agg_desc(&mut self, desc: crate::badc_codegen::ir::AggDesc) -> u32 {
-        let idx = self.func.agg_descs.len() as u32;
-        self.func.agg_descs.push(desc);
-        idx
+        desc.intern(&mut self.func.agg_descs)
     }
 
     /// Record the per-parameter aggregate map and the matching
@@ -823,17 +845,36 @@ impl SsaBuilder {
         self.func.indirect_result_slot = slot;
     }
 
+    /// Record the slots of the variables, which share no storage without -O.
+    pub fn set_unshared(&mut self, slots: Vec<i64>) {
+        self.func.unshared = slots.into();
+    }
+
+    /// Record the convention of the call `v` of a library function.
+    pub fn set_call_conv(&mut self, v: ValueId, conv: crate::badc_codegen::target::CallConv) {
+        if let Some(call) = self.func.insts[v as usize].call_operands_mut() {
+            call.callee_conv = conv;
+        }
+    }
+
+    /// Record that the first parameter is the address of the memory for the
+    /// result.
+    pub fn set_result_param(&mut self) {
+        self.func.result_param = true;
+    }
+
     /// Mark the call instruction whose result is `v` as returning the
     /// aggregate `agg_descs[ret_agg]` into the result temporary at
     /// frame slot `ret_slot_local`.
     pub fn set_call_ret_agg(&mut self, v: ValueId, ret_agg: u32, ret_slot_local: i64) {
         let ret_slot_local = self.call_result_slot(ret_slot_local);
-        // A vector result's temporary is an object of the vector type.
-        let vector = self
-            .func
-            .agg_descs
-            .get(ret_agg as usize)
-            .is_some_and(|d| d.vector);
+        // A vector result's temporary is an object of the vector type. The
+        // layout of one wider than 16 bytes is a single field where a register
+        // holds it.
+        let in_register = |d: &crate::badc_codegen::ir::AggDesc| {
+            d.is_vector() && (d.size <= 16 || d.fields.len() == 1)
+        };
+        let vector = (self.func.agg_descs.get(ret_agg as usize)).is_some_and(in_register);
         if vector && !self.func.vector_objects.contains(&ret_slot_local) {
             self.func.vector_objects.push(ret_slot_local);
         }
@@ -891,7 +932,7 @@ impl SsaBuilder {
                 let CallOperands { arg_widths, .. } = &mut **call;
                 *arg_widths = widths
             }
-            _ => {}
+            _ => debug_assert!(false, "argument widths of a value that is no call"),
         }
     }
 
@@ -904,9 +945,9 @@ impl SsaBuilder {
             Inst::Call { call, .. }
             | Inst::CallIndirect { call, .. }
             | Inst::CallExt { call, .. } => {
-                call.extra_arg_widths = extra;
+                call.extra_arg_widths = extra.into();
             }
-            _ => {}
+            _ => debug_assert!(false, "argument widths of a value that is no call"),
         }
     }
 
@@ -924,7 +965,7 @@ impl SsaBuilder {
 
     /// Record overflow parameter widths for parameters at index >= 64.
     pub fn set_extra_param_widths(&mut self, extra: Vec<u8>) {
-        self.func.extra_param_widths = extra;
+        self.func.extra_param_widths = extra.into();
     }
 
     /// Record the call's `low_word_args` ([`Inst::Call`]).
@@ -936,7 +977,7 @@ impl SsaBuilder {
                 let CallOperands { low_word_args, .. } = &mut **call;
                 *low_word_args = mask
             }
-            _ => {}
+            _ => debug_assert!(false, "arguments of a value that is no call"),
         }
     }
 
@@ -946,7 +987,7 @@ impl SsaBuilder {
             | Inst::CallIndirect { call, .. }
             | Inst::CallExt { call, .. } => {
                 let CallOperands { arg_aggs: a, .. } = &mut **call;
-                *a = arg_aggs;
+                *a = arg_aggs.into();
             }
             _ => {}
         }
@@ -1820,6 +1861,15 @@ impl SsaBuilder {
         })
     }
 
+    /// `v` as a value that the source language guarantees not to be zero
+    /// from here on ([`Inst::NonZero`]).
+    pub fn nonzero(&mut self, v: ValueId) -> ValueId {
+        match self.func.insts[v as usize] {
+            Inst::NonZero(_) | Inst::LocalAddr(_) => v,
+            _ => self.push(Inst::NonZero(v)),
+        }
+    }
+
     /// `Inst::Neg` -- two's-complement negation of the full 64-bit
     /// value, wrapping. A constant operand folds the same way.
     /// CSE-eligible.
@@ -1942,6 +1992,15 @@ impl SsaBuilder {
         id
     }
 
+    /// A float truncated to `int`, in a language that defines the conversion
+    /// only where the value fits (C17 6.3.1.4p1), as the mark of the extension
+    /// states. A conversion to a wider type and from there to `int` drops the
+    /// upper bits, and takes [`Self::extend`].
+    pub fn fp_to_fitting_int(&mut self, value: ValueId) -> ValueId {
+        let v = self.fp_cast(FpCastKind::FpToInt, value);
+        self.extend_marked(v, LoadKind::I32, true)
+    }
+
     /// `Inst::FpCast` producing a single-precision result. Used for the
     /// direct `int -> float` conversion (C99 6.3.1.4): the per-arch emit
     /// picks the single-precision converter (`scvtf s` / `cvtsi2ss`) from
@@ -2004,15 +2063,17 @@ impl SsaBuilder {
                 fp_arg_mask,
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
-                extra_arg_widths: Vec::new(),
+                extra_arg_widths: Default::default(),
                 ret_type_tag: None,
                 callee_conv,
-                arg_aggs: alloc::vec::Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack,
                 must_tail: false,
+                on_panic: Default::default(),
+                cells_around: 0,
             }
             .into(),
         })
@@ -2043,15 +2104,17 @@ impl SsaBuilder {
                 fp_arg_mask,
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
-                extra_arg_widths: Vec::new(),
+                extra_arg_widths: Default::default(),
                 ret_type_tag: None,
                 callee_conv,
-                arg_aggs: alloc::vec::Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack,
                 must_tail: false,
+                on_panic: Default::default(),
+                cells_around: 0,
             }
             .into(),
         });
@@ -2083,15 +2146,17 @@ impl SsaBuilder {
                 fp_arg_mask,
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
-                extra_arg_widths: Vec::new(),
+                extra_arg_widths: Default::default(),
                 ret_type_tag: None,
                 callee_conv,
-                arg_aggs: alloc::vec::Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack,
                 must_tail: false,
+                on_panic: Default::default(),
+                cells_around: 0,
             }
             .into(),
         })
@@ -2298,6 +2363,27 @@ impl SsaBuilder {
         self.close(Terminator::AsmGoto { table });
     }
 
+    /// Says what a panic does at the call just pushed.
+    pub fn set_on_panic(&mut self, on_panic: crate::badc_codegen::ir::OnPanic) {
+        if let Some(call) = self
+            .func
+            .insts
+            .last_mut()
+            .and_then(|i| i.call_operands_mut())
+        {
+            call.on_panic = on_panic;
+        }
+    }
+
+    /// Gives the call just pushed, the last instruction of the block, a cleanup, and goes on
+    /// where the call returns.
+    pub fn clean_up(&mut self, cleanup: BlockId) {
+        self.set_on_panic(crate::badc_codegen::ir::OnPanic::CleansUp);
+        let normal = self.new_block();
+        self.close(Terminator::Invoke { normal, cleanup });
+        self.switch_to(normal);
+    }
+
     /// Record that the function calls a returns-twice function (the
     /// setjmp family / vfork). See
     /// [`FunctionSsa::has_returns_twice_call`].
@@ -2322,14 +2408,9 @@ impl SsaBuilder {
     /// reserved bytes. Used for an aggregate temporary; an `align` above
     /// the slot's 8 bytes places it in the over-aligned region.
     pub fn alloc_synthetic_struct(&mut self, size: i64, align: i64) -> i64 {
-        let nslots = ((size + 7) / 8).max(1);
-        let mut base = 0;
-        for k in 0..nslots {
-            let s = self.alloc_synthetic_local();
-            if k == nslots - 1 {
-                base = s;
-            }
-        }
+        let nslots = (size / 8 + i64::from(size % 8 != 0)).max(1);
+        self.func.locals += nslots - 1;
+        let base = self.alloc_synthetic_local();
         // Record the multi-cell range so slot coalescing reserves the
         // interior cells, which carry no instruction reference.
         self.add_multi_cell(base, nslots);
@@ -2339,7 +2420,7 @@ impl SsaBuilder {
         base
     }
 
-    /// A call of `callee`, with the operands [`Self::call_ext`] takes.
+    /// The value of a call of `callee`, with the operands [`Self::call_ext`] takes.
     pub fn call_c(
         &mut self,
         callee: CCallee,
@@ -2347,9 +2428,23 @@ impl SsaBuilder {
         fp_arg_mask: crate::badc_codegen::ir::FpMask,
         fp_return: bool,
     ) -> ValueId {
+        self.c_call(callee, args, fp_arg_mask, fp_return).value
+    }
+
+    /// [`Self::call_c`] for a caller that describes the call further.
+    pub fn c_call(
+        &mut self,
+        callee: CCallee,
+        args: Vec<ValueId>,
+        fp_arg_mask: crate::badc_codegen::ir::FpMask,
+        fp_return: bool,
+    ) -> CCall {
         use crate::badc_codegen::ReturnExt;
         let (pc, fixed, ret, ret_tag, widths) = match callee {
-            CCallee::Binding(idx) => return self.call_ext(idx, args, fp_arg_mask, fp_return),
+            CCallee::Binding(idx) => {
+                let call = self.call_ext(idx, args, fp_arg_mask, fp_return);
+                return CCall { call, value: call };
+            }
             CCallee::External {
                 pc,
                 fixed,
@@ -2360,23 +2455,24 @@ impl SsaBuilder {
         };
         let n = args.len();
         let conv = crate::badc_codegen::target::CallConv::Target;
-        let v = self.call(pc, args, n, fp_return, fp_arg_mask, conv);
+        let call = self.call(pc, args, n, fp_return, fp_arg_mask, conv);
         if widths != crate::badc_codegen::ir::ArgWidths::default() {
-            self.set_call_arg_widths(v, widths);
+            self.set_call_arg_widths(call, widths);
         }
         if let Some(fixed) = fixed {
-            self.set_call_variadic(v, fixed);
+            self.set_call_variadic(call, fixed);
         }
-        self.set_call_ret_type_tag(v, Some(ret_tag));
-        match ret {
-            ReturnExt::None => v,
-            ReturnExt::Sign8 => self.extend(v, LoadKind::I8),
-            ReturnExt::Sign16 => self.extend(v, LoadKind::I16),
-            ReturnExt::Sign32 => self.extend(v, LoadKind::I32),
-            ReturnExt::Zero8 => self.binop_imm(BinOp::And, v, 0xff),
-            ReturnExt::Zero16 => self.binop_imm(BinOp::And, v, 0xffff),
-            ReturnExt::Zero32 => self.binop_imm(BinOp::And, v, 0xffff_ffff),
-        }
+        self.set_call_ret_type_tag(call, Some(ret_tag));
+        let value = match ret {
+            ReturnExt::None => call,
+            ReturnExt::Sign8 => self.extend(call, LoadKind::I8),
+            ReturnExt::Sign16 => self.extend(call, LoadKind::I16),
+            ReturnExt::Sign32 => self.extend(call, LoadKind::I32),
+            ReturnExt::Zero8 => self.binop_imm(BinOp::And, call, 0xff),
+            ReturnExt::Zero16 => self.binop_imm(BinOp::And, call, 0xffff),
+            ReturnExt::Zero32 => self.binop_imm(BinOp::And, call, 0xffff_ffff),
+        };
+        CCall { call, value }
     }
 
     /// `Inst::CallExt` -- libc / external call (see `cross_call`).
@@ -2397,11 +2493,12 @@ impl SsaBuilder {
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                 fp_return,
-                arg_aggs: alloc::vec::Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 pack,
                 must_tail: false,
+                on_panic: Default::default(),
                 ..Default::default()
             }
             .into(),
@@ -2482,14 +2579,21 @@ impl SsaBuilder {
     /// pre-allocated branch / loop targets that no flow ever
     /// reached. Without this, `finish()` would panic on an open
     /// block; the synthetic return is unreachable in practice
-    /// but keeps the SSA well-formed.
+    /// but keeps the SSA well-formed. It has no value in a function
+    /// that returns none.
     pub fn close_dead_blocks(&mut self) {
+        let mut ends = self.block_terminators.iter();
+        let is_void = ends.any(|t| matches!(t, Some((Terminator::Return(None), _))));
         let n = self.block_terminators.len();
         for i in 0..n {
             if self.block_terminators[i].is_none() {
                 self.switch_to(i as BlockId);
-                let zero = self.imm(0);
-                self.return_(zero);
+                if is_void {
+                    self.return_none();
+                } else {
+                    let zero = self.imm(0);
+                    self.return_(zero);
+                }
             }
         }
     }
@@ -2662,12 +2766,73 @@ mod tests {
         }
     }
 
+    /// The value of a call with a narrow result is what widens it. The operands are the call's.
+    #[test]
+    fn a_c_call_with_a_narrow_result_has_the_widths_of_the_prototype() {
+        use crate::badc_codegen::{Target, ir::FpMask, types};
+        let (int, ptr) = (types::Ty::Int as i64, types::void_ptr_ty());
+        for (target, width) in [(Target::Wasm32, 4), (Target::Wasm64, 8)] {
+            let mut b = SsaBuilder::hand_built(0, 0, false);
+            let args = alloc::vec![b.imm(1), b.imm(2), b.imm(3)];
+            let callee = CCallee::prototyped(1, &[ptr, int], int, true, target);
+            let c = b.c_call(callee, args, FpMask::EMPTY, false);
+            assert_ne!(c.call, c.value);
+            let widths = |b: &SsaBuilder| {
+                let call = b.func.insts[c.call as usize].call_operands();
+                [0, 1, 2].map(|i| call.expect("a call").arg_width_bytes(i))
+            };
+            assert_eq!(widths(&b), [width, 4, 8]);
+            let mut own = crate::badc_codegen::ir::ArgWidths::default();
+            own.set(2, 4);
+            b.set_call_arg_widths(c.call, own);
+            assert_eq!(widths(&b), [8, 8, 4]);
+        }
+    }
+
     /// The `BinopI` divisions and remainders of `func`.
     fn divmod_imms(func: &FunctionSsa) -> usize {
         let divmod = |op| matches!(op, BinOp::Div | BinOp::Divu | BinOp::Mod | BinOp::Modu);
         (func.insts.iter())
             .filter(|i| matches!(i, Inst::BinopI { op, .. } if divmod(*op)))
             .count()
+    }
+
+    /// The returns of a function are of one kind, those of its dead blocks included.
+    #[test]
+    fn a_dead_block_returns_as_the_function_does() {
+        for is_void in [false, true] {
+            let mut b = SsaBuilder::hand_built(0, 0, false);
+            b.new_block();
+            match is_void {
+                true => b.return_none(),
+                false => {
+                    let v = b.imm(1);
+                    b.return_(v);
+                }
+            }
+            b.close_dead_blocks();
+            let func = b.finish();
+            let mut returns = func.blocks.iter().map(|block| &block.terminator);
+            assert_eq!(returns.len(), 2);
+            assert!(returns.all(|t| matches!(t, Terminator::Return(v) if v.is_none() == is_void)));
+            assert_eq!(crate::badc_codegen::ssa::verify::check(&func), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_function_holds_each_aggregate_layout_once() {
+        let desc = |size| crate::badc_codegen::ir::AggDesc {
+            size,
+            align: 8,
+            member_align: 8,
+            fields: alloc::vec::Vec::new(),
+            homogeneous: None,
+            kind: crate::badc_codegen::ir::AggKind::Composite,
+        };
+        let mut b = SsaBuilder::hand_built(0, 0, false);
+        let indices = [16, 24, 16, 24, 32].map(|size| b.intern_agg_desc(desc(size)));
+        assert_eq!(indices, [0, 1, 0, 1, 2]);
+        assert_eq!(b.func.agg_descs.len(), 3);
     }
 
     /// A division or remainder by a constant is strength-reduced, or by

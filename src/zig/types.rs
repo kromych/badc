@@ -2,13 +2,14 @@
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::badc_codegen::target::{LongDoubleKind, Target};
+use crate::badc_codegen::target::{LongDoubleKind, PeSystem, Target};
 
 use super::ast::{ContainerLayout, ExprId, PtrSize};
-use super::sema::comptime_val::{ComptimeKey, ComptimeVal, int_eq};
+use super::sema::comptime_val::{ComptimeKey, ComptimeVal, int_eq, no_possible_value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TypeId(pub u32);
@@ -100,10 +101,10 @@ impl CallConvKind {
             Self::X86_64Sysv => "x86_64_sysv",
             Self::C => match target {
                 Target::MacOSAarch64 => "aarch64_aapcs_darwin",
-                Target::LinuxAarch64 => "aarch64_aapcs",
-                Target::WindowsAarch64 => "aarch64_aapcs_win",
-                Target::LinuxX64 => "x86_64_sysv",
-                Target::WindowsX64 => "x86_64_win",
+                Target::ElfAarch64(_) | Target::PeAarch64(PeSystem::Uefi) => "aarch64_aapcs",
+                Target::PeAarch64(PeSystem::Windows) => "aarch64_aapcs_win",
+                Target::ElfX64(_) => "x86_64_sysv",
+                Target::PeX64(_) => "x86_64_win",
                 Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
                     "wasm_mvp"
                 }
@@ -120,8 +121,9 @@ impl CallConvKind {
             "inline" | "Inline" => Self::Inline,
             "naked" | "Naked" => Self::Naked,
             _ if name == Self::C.zig_name(target) => Self::C,
-            "x86_64_win" if target == Target::LinuxX64 => Self::X86_64Win,
-            "x86_64_sysv" if target == Target::WindowsX64 => Self::X86_64Sysv,
+            "aarch64_aapcs_win" if matches!(target, Target::PeAarch64(_)) => Self::C,
+            "x86_64_win" if matches!(target, Target::ElfX64(_)) => Self::X86_64Win,
+            "x86_64_sysv" if matches!(target, Target::PeX64(_)) => Self::X86_64Sysv,
             _ => return None,
         })
     }
@@ -138,6 +140,17 @@ pub struct PlaceAttrs {
     pub is_allowzero: bool,
     pub align: Option<u64>,
     pub packed: Option<PackedOffset>,
+}
+
+impl PlaceAttrs {
+    /// Those of a constant with its type's alignment.
+    pub const CONSTANT: Self = Self {
+        is_const: true,
+        is_volatile: false,
+        is_allowzero: false,
+        align: None,
+        packed: None,
+    };
 }
 
 /// Where a bit pointer's child lies in the integer that holds it, Zig's
@@ -309,23 +322,36 @@ pub struct UnionInfo {
     /// A packed union's declared backing integer, `packed union(T)`.
     pub backing_ty: Option<TypeId>,
     pub fields: Vec<UnionFieldInfo>,
-    pub tag_offset: u64,
+    /// The offset of the tag, if the union stores one.
+    pub tag_offset: Option<u64>,
     pub payload_offset: u64,
-    pub payload_size: u64,
     pub size: u64,
     pub align: u64,
     pub container_id: Option<ContainerId>,
 }
 
 impl UnionInfo {
-    /// The tag stored beside the payload: the declared one or the safety tag.
-    pub fn runtime_tag(&self) -> Option<TypeId> {
+    /// The type of the tag: the declared one or the safety tag's.
+    pub fn tag_type(&self) -> Option<TypeId> {
         self.tag_ty.or(self.safety_tag)
+    }
+
+    /// The tag stored beside the payload, and its offset.
+    pub fn stored_tag(&self) -> Option<(TypeId, u64)> {
+        self.tag_type().zip(self.tag_offset)
+    }
+
+    /// The fields that can be active: those whose type has a value.
+    pub fn possible_fields<'a>(
+        &'a self,
+        types: &'a TypeTable,
+    ) -> impl Iterator<Item = &'a UnionFieldInfo> {
+        (self.fields.iter()).filter(|f| !no_possible_value(types, f.ty))
     }
 
     /// The field whose tag value is `v`.
     pub fn field_with_tag(&self, types: &TypeTable, v: &ComptimeVal) -> Option<usize> {
-        let ty = types.tag_int_ty(self.runtime_tag()?);
+        let ty = types.tag_int_ty(self.tag_type()?);
         (self.fields.iter()).position(|f| int_eq(types, ty, f.tag(), v))
     }
 }
@@ -368,9 +394,9 @@ pub enum TypeKind {
         payload: TypeId,
     },
     Fn(FnTypeInfo),
-    Struct(StructInfo),
-    Enum(EnumInfo),
-    Union(UnionInfo),
+    Struct(Rc<StructInfo>),
+    Enum(Rc<EnumInfo>),
+    Union(Rc<UnionInfo>),
     Opaque {
         name: String,
         container_id: Option<ContainerId>,
@@ -402,45 +428,43 @@ pub struct TypeTable {
     unresolved: BTreeSet<TypeId>,
 }
 
+/// The types that have a name of their own.
+const NAMED: [(&str, TypeId); 25] = [
+    ("anyerror", TypeId::ANYERROR),
+    ("anyopaque", TypeId::ANYOPAQUE),
+    ("bool", TypeId::BOOL),
+    ("c_char", TypeId::C_CHAR),
+    ("c_int", TypeId::C_INT),
+    ("c_long", TypeId::C_LONG),
+    ("c_longdouble", TypeId::C_LONGDOUBLE),
+    ("c_longlong", TypeId::C_LONGLONG),
+    ("c_short", TypeId::C_SHORT),
+    ("c_uint", TypeId::C_UINT),
+    ("c_ulong", TypeId::C_ULONG),
+    ("c_ulonglong", TypeId::C_ULONGLONG),
+    ("c_ushort", TypeId::C_USHORT),
+    ("comptime_float", TypeId::COMPTIME_FLOAT),
+    ("comptime_int", TypeId::COMPTIME_INT),
+    ("f128", TypeId::F128),
+    ("f16", TypeId::F16),
+    ("f32", TypeId::F32),
+    ("f64", TypeId::F64),
+    ("f80", TypeId::F80),
+    ("isize", TypeId::ISIZE),
+    ("noreturn", TypeId::NORETURN),
+    ("type", TypeId::TYPE),
+    ("usize", TypeId::USIZE),
+    ("void", TypeId::VOID),
+];
+
 /// Whether `name` is a primitive's, which a declaration may take only as
 /// `@"name"`: the names `std.zig.primitives` lists, and `i` or `u` followed
 /// by digits.
 pub fn is_primitive_name(name: &str) -> bool {
-    const NAMES: &[&str] = &[
-        "anyerror",
-        "anyframe",
-        "anyopaque",
-        "bool",
-        "c_char",
-        "c_int",
-        "c_long",
-        "c_longdouble",
-        "c_longlong",
-        "c_short",
-        "c_uint",
-        "c_ulong",
-        "c_ulonglong",
-        "c_ushort",
-        "comptime_float",
-        "comptime_int",
-        "f128",
-        "f16",
-        "f32",
-        "f64",
-        "f80",
-        "false",
-        "isize",
-        "noreturn",
-        "null",
-        "true",
-        "type",
-        "undefined",
-        "usize",
-        "void",
-    ];
     let int = name.strip_prefix(['i', 'u']);
     int.is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
-        || NAMES.contains(&name)
+        || NAMED.iter().any(|(n, _)| *n == name)
+        || matches!(name, "anyframe" | "false" | "null" | "true" | "undefined")
 }
 
 /// Zig's error for a name of the form of an integer type that names none:
@@ -483,7 +507,7 @@ impl TypeTable {
             comptime_only_final: BTreeMap::new(),
             unresolved: BTreeSet::new(),
         };
-        tt.intern_sentinel(ComptimeVal::Int(0));
+        tt.intern_sentinel(ComptimeVal::Int(0), ComptimeKey::Int(0));
         let push = |tt: &mut Self, k: TypeKind| -> TypeId {
             let id = TypeId(tt.types.len() as u32);
             tt.types.push(k);
@@ -551,7 +575,7 @@ impl TypeTable {
             push(
                 &mut tt,
                 TypeKind::Int {
-                    signed: true,
+                    signed: target.plain_char_signed(),
                     bits: 8
                 }
             ),
@@ -808,6 +832,18 @@ impl TypeTable {
         ))
     }
 
+    /// The number of elements that `ty` gives a list: an array, a vector, a
+    /// tuple, or a pointer to one.
+    pub fn fixed_len(&self, ty: TypeId) -> Option<usize> {
+        match self.get(ty) {
+            TypeKind::Array(a) => usize::try_from(a.len).ok(),
+            TypeKind::Vector(v) => Some(v.len as usize),
+            TypeKind::Struct(s) if s.is_tuple => Some(s.fields.len()),
+            TypeKind::Pointer(p) if p.size == PtrSize::One => self.fixed_len(p.child),
+            _ => None,
+        }
+    }
+
     pub fn intern_vector(&mut self, len: u32, child: TypeId) -> TypeId {
         let info = VectorTypeInfo { len, child };
         if let Some(&id) = self.vec_cache.get(&info) {
@@ -886,6 +922,20 @@ impl TypeTable {
         PlaceAttrs { align, ..base }
     }
 
+    /// The payload of the optional or error union `holder` in the place
+    /// `base` when the value is not known, by Zig's `analyzeOptionalPayloadPtr`
+    /// and `analyzeErrUnionPayloadPtr`: the latter keeps only that it is
+    /// constant. The payload of a known value keeps all, as by `ptrEuPayload`.
+    pub fn payload_place(&self, base: PlaceAttrs, holder: TypeId) -> PlaceAttrs {
+        match self.get(holder) {
+            TypeKind::ErrorUnion { .. } => PlaceAttrs {
+                is_const: base.is_const,
+                ..Default::default()
+            },
+            _ => base,
+        }
+    }
+
     /// Element `index` of type `elem` of the place `base`, by Zig's
     /// `elemPtrType`; an index known only at run time counts as 1.
     pub fn elem_place(&self, base: PlaceAttrs, elem: TypeId, index: Option<u64>) -> PlaceAttrs {
@@ -926,28 +976,6 @@ impl TypeTable {
         Some(of(a).min(of(b)) as u32)
     }
 
-    /// The slice of `child` that pointers `a` and `b` resolve to as peers:
-    /// their lower alignment, each qualifier either has, and `sentinel`.
-    pub fn peer_slice(
-        &mut self,
-        child: TypeId,
-        a: &PtrTypeInfo,
-        b: &PtrTypeInfo,
-        sentinel: Option<Sentinel>,
-    ) -> TypeId {
-        let align = self.peer_ptr_align(a, b);
-        self.intern_ptr(PtrTypeInfo {
-            size: PtrSize::Slice,
-            is_const: a.is_const || b.is_const,
-            is_volatile: a.is_volatile || b.is_volatile,
-            is_allowzero: a.is_allowzero || b.is_allowzero,
-            align,
-            sentinel,
-            child,
-            packed: None,
-        })
-    }
-
     /// The type of `&place` for a place of type `child` with `attrs`.
     /// The type of slicing elements `elem` reached through a place with
     /// `attrs` from `start` to `end`, as Zig's `analyzeSlice` gives it: a
@@ -976,9 +1004,9 @@ impl TypeTable {
         }
     }
 
-    /// The sentinel `val`, a comptime value of a sequence's element type.
-    pub fn intern_sentinel(&mut self, val: ComptimeVal) -> Sentinel {
-        let key = val.to_key();
+    /// The sentinel `val`, a comptime value of a sequence's element type,
+    /// whose key is `key`.
+    pub fn intern_sentinel(&mut self, val: ComptimeVal, key: ComptimeKey) -> Sentinel {
         if let Some(&s) = self.sentinel_ids.get(&key) {
             return s;
         }
@@ -998,7 +1026,7 @@ impl TypeTable {
         &self,
         v: &ComptimeVal,
         ty: TypeId,
-        bytes: &dyn Fn(&ComptimeVal) -> Option<Vec<u8>>,
+        bytes: &dyn Fn(&ComptimeVal, TypeId) -> Option<Vec<u8>>,
     ) -> String {
         let list = |items: Vec<String>| match items.is_empty() {
             true => String::from(".{}"),
@@ -1070,7 +1098,7 @@ impl TypeTable {
                 None => String::from(".{}"),
             },
             (ComptimeVal::Ptr(_) | ComptimeVal::Slice { .. }, TypeKind::Pointer(_)) => {
-                match bytes(v) {
+                match bytes(v, ty) {
                     Some(b) => format!("{:?}", String::from_utf8_lossy(&b)),
                     None => String::from("[pointer]"),
                 }
@@ -1081,7 +1109,7 @@ impl TypeTable {
 
     /// The sentinel `s` of a sequence of `child`, as a type's name gives it.
     fn sentinel_text(&self, s: Sentinel, child: TypeId) -> String {
-        self.value_text(self.sentinel_val(s), child, &|_| None)
+        self.value_text(self.sentinel_val(s), child, &|_, _| None)
     }
 
     /// The sentinel of the sequence a value of `ty` is sliced as.
@@ -1202,19 +1230,19 @@ impl TypeTable {
 
     pub fn alloc_struct(&mut self, info: StructInfo) -> TypeId {
         let id = TypeId(self.types.len() as u32);
-        self.types.push(TypeKind::Struct(info));
+        self.types.push(TypeKind::Struct(Rc::new(info)));
         id
     }
 
     pub fn alloc_enum(&mut self, info: EnumInfo) -> TypeId {
         let id = TypeId(self.types.len() as u32);
-        self.types.push(TypeKind::Enum(info));
+        self.types.push(TypeKind::Enum(Rc::new(info)));
         id
     }
 
     pub fn alloc_union(&mut self, info: UnionInfo) -> TypeId {
         let id = TypeId(self.types.len() as u32);
-        self.types.push(TypeKind::Union(info));
+        self.types.push(TypeKind::Union(Rc::new(info)));
         id
     }
 
@@ -1225,45 +1253,14 @@ impl TypeTable {
     }
 
     pub fn parse_primitive_name(&mut self, name: &str) -> Option<TypeId> {
-        match name {
-            "void" => Some(TypeId::VOID),
-            "noreturn" => Some(TypeId::NORETURN),
-            "bool" => Some(TypeId::BOOL),
-            "type" => Some(TypeId::TYPE),
-            "comptime_int" => Some(TypeId::COMPTIME_INT),
-            "comptime_float" => Some(TypeId::COMPTIME_FLOAT),
-            "anyerror" => Some(TypeId::ANYERROR),
-            "anyopaque" => Some(TypeId::ANYOPAQUE),
-            "usize" => Some(TypeId::USIZE),
-            "isize" => Some(TypeId::ISIZE),
-            "f16" => Some(TypeId::F16),
-            "f32" => Some(TypeId::F32),
-            "f64" => Some(TypeId::F64),
-            "f80" => Some(TypeId::F80),
-            "f128" => Some(TypeId::F128),
-            "c_char" => Some(TypeId::C_CHAR),
-            "c_short" => Some(TypeId::C_SHORT),
-            "c_ushort" => Some(TypeId::C_USHORT),
-            "c_int" => Some(TypeId::C_INT),
-            "c_uint" => Some(TypeId::C_UINT),
-            "c_long" => Some(TypeId::C_LONG),
-            "c_ulong" => Some(TypeId::C_ULONG),
-            "c_longlong" => Some(TypeId::C_LONGLONG),
-            "c_ulonglong" => Some(TypeId::C_ULONGLONG),
-            "c_longdouble" => Some(TypeId::C_LONGDOUBLE),
-            _ => {
-                let bytes = name.as_bytes();
-                if bytes.len() >= 2 && (bytes[0] == b'u' || bytes[0] == b'i') {
-                    let rest = &name[1..];
-                    if int_type_name_error(name).is_none()
-                        && let Ok(bits) = rest.parse::<u16>()
-                    {
-                        return Some(self.intern_int(bytes[0] == b'i', bits));
-                    }
-                }
-                None
-            }
+        if let Some((_, id)) = NAMED.iter().find(|(n, _)| *n == name) {
+            return Some(*id);
         }
+        let bits = name.strip_prefix(['i', 'u'])?;
+        if int_type_name_error(name).is_some() {
+            return None;
+        }
+        Some(self.intern_int(name.starts_with('i'), bits.parse().ok()?))
     }
 
     pub fn is_int(&self, id: TypeId) -> bool {
@@ -1361,19 +1358,6 @@ impl TypeTable {
                 TypeKind::Optional(child) => *child,
                 TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
                 _ => return ty,
-            };
-        }
-    }
-
-    /// The type a `.{ ... }` initializer builds for result type `t`: `t`
-    /// with every optional and error union around it removed, as Zig's
-    /// `optEuBaseType`.
-    pub fn init_result_type(&self, mut t: TypeId) -> TypeId {
-        loop {
-            t = match self.get(t) {
-                TypeKind::Optional(c) => *c,
-                TypeKind::ErrorUnion { payload, .. } => *payload,
-                _ => return t,
             };
         }
     }
@@ -1476,6 +1460,19 @@ impl TypeTable {
         match self.get(child) {
             TypeKind::Pointer(p) => !p.is_allowzero && p.size != PtrSize::C,
             TypeKind::ErrorSet(_) | TypeKind::AnyError => true,
+            _ => false,
+        }
+    }
+
+    /// Whether a value of type `ty` is one address, as Zig's
+    /// `isPtrAtRuntime`: a slice and an optional with a flag are not.
+    pub fn is_address(&self, ty: TypeId) -> bool {
+        match self.get(ty) {
+            TypeKind::Pointer(p) => p.size != PtrSize::Slice,
+            TypeKind::Optional(child) => {
+                matches!(self.get(*child), TypeKind::Pointer(p) if p.size != PtrSize::Slice)
+                    && self.optional_null_is_zero(*child)
+            }
             _ => false,
         }
     }
@@ -1654,14 +1651,8 @@ impl TypeTable {
                 }
             }
             TypeKind::ErrorUnion { payload, .. } => {
-                let psz = self.size_of(*payload);
-                if psz == 0 {
-                    2
-                } else {
-                    let pal = self.align_of(*payload).max(2);
-                    let poff = align_up(2, self.align_of(*payload).max(1));
-                    align_up(poff + psz, pal)
-                }
+                let end = self.error_union_payload_offset(*payload) + self.size_of(*payload);
+                align_up(end, self.align_of(*payload).max(2))
             }
             TypeKind::Enum(e) => {
                 self.assert_resolved(id);
@@ -1702,6 +1693,8 @@ impl TypeTable {
             TypeKind::Bool => 1,
             TypeKind::AnyError | TypeKind::ErrorSet(_) => 2,
             TypeKind::Int { bits, .. } => int_byte_size(*bits).clamp(1, 16),
+            // The halves of a float without a C type are 64-bit integers.
+            TypeKind::Float { .. } if self.soft_float(id) => 8,
             TypeKind::Float { bits } => (u64::from(bits.next_power_of_two()) / 8).clamp(1, 16),
             TypeKind::Pointer(_) => self.target.ptr_width_bytes() as u64,
             TypeKind::Array(a) => self.align_of(a.child),
@@ -1718,13 +1711,7 @@ impl TypeTable {
                     self.align_of(*child).max(1)
                 }
             }
-            TypeKind::ErrorUnion { payload, .. } => {
-                if self.size_of(*payload) == 0 {
-                    2
-                } else {
-                    self.align_of(*payload).max(2)
-                }
-            }
+            TypeKind::ErrorUnion { payload, .. } => self.align_of(*payload).max(2),
             TypeKind::Enum(e) => {
                 self.assert_resolved(id);
                 self.align_of(e.backing_ty)
@@ -1806,27 +1793,14 @@ impl TypeTable {
         if let Some(name) = self.inferred_names.get(&id) {
             return name.clone();
         }
+        if let Some((name, _)) = NAMED.iter().find(|(_, t)| *t == id) {
+            return String::from(*name);
+        }
         match id {
-            TypeId::VOID => return String::from("void"),
-            TypeId::NORETURN => return String::from("noreturn"),
-            TypeId::BOOL => return String::from("bool"),
-            TypeId::TYPE => return String::from("type"),
-            TypeId::COMPTIME_INT => return String::from("comptime_int"),
-            TypeId::COMPTIME_FLOAT => return String::from("comptime_float"),
             TypeId::NULL => return String::from("@TypeOf(null)"),
             TypeId::UNDEFINED => return String::from("@TypeOf(undefined)"),
             TypeId::ENUM_LITERAL => return String::from("@EnumLiteral()"),
-            TypeId::ANYERROR => return String::from("anyerror"),
-            TypeId::ANYOPAQUE => return String::from("anyopaque"),
             TypeId::GENERIC => return String::from("anytype"),
-            TypeId::USIZE => return String::from("usize"),
-            TypeId::ISIZE => return String::from("isize"),
-            TypeId::C_CHAR => return String::from("c_char"),
-            TypeId::C_INT => return String::from("c_int"),
-            TypeId::C_UINT => return String::from("c_uint"),
-            TypeId::C_LONG => return String::from("c_long"),
-            TypeId::C_ULONG => return String::from("c_ulong"),
-            TypeId::C_LONGDOUBLE => return String::from("c_longdouble"),
             _ => {}
         }
         match self.get(id) {
@@ -1933,14 +1907,8 @@ impl TypeTable {
                 s.size = self.size_of(bt);
                 s.align = self.align_of(bt).max(1);
             } else {
-                s.size = int_byte_size(bit_cursor.min(128) as u16);
-                if bit_cursor > 128 {
-                    s.size = u64::from(bit_cursor).div_ceil(8);
-                }
-                s.align = s.size.clamp(1, 16).next_power_of_two().min(16);
-                if s.size == 0 {
-                    s.align = 1;
-                }
+                s.size = int_byte_size(u16::try_from(bit_cursor).unwrap_or(u16::MAX));
+                s.align = s.size.clamp(1, 16);
             }
             return;
         }
@@ -1974,48 +1942,36 @@ impl TypeTable {
         s.size = align_up(offset, max_align);
     }
 
-    /// Compute layout for a union (bare, extern, packed, or tagged).
+    /// The layout of a union, by Zig's `resolveUnionLayout`: the tag or the
+    /// payload comes first, whichever has the larger alignment, the tag when
+    /// they are equal. Only the whole is padded. A union of which no more than
+    /// one field can be active stores no tag.
     pub fn layout_union(&self, u: &mut UnionInfo) {
-        let mut max_payload_size = 0u64;
-        let mut max_payload_align = 1u64;
-        for f in &mut u.fields {
-            let fsz = self.size_of(f.ty);
-            let fal = if f.align > 0 {
-                f.align
-            } else {
-                self.align_of(f.ty)
-            }
-            .max(1);
-            max_payload_size = max_payload_size.max(fsz);
-            if fsz > 0 {
-                max_payload_align = max_payload_align.max(fal);
-            }
+        let (mut payload_size, mut payload_align) = (0u64, 1u64);
+        for f in &u.fields {
+            let align = match f.align {
+                0 => self.align_of(f.ty),
+                a => a,
+            };
+            payload_size = payload_size.max(self.size_of(f.ty));
+            payload_align = payload_align.max(align);
         }
         if let Some(bt) = u.backing_ty {
-            (max_payload_size, max_payload_align) = (self.size_of(bt), self.align_of(bt).max(1));
+            (payload_size, payload_align) = (self.size_of(bt), self.align_of(bt).max(1));
         }
-        u.payload_size = max_payload_size;
-        if let Some(tag_ty) = u.runtime_tag() {
-            let tsz = self.size_of(tag_ty);
-            let tal = self.align_of(tag_ty).max(1);
-            u.tag_offset = 0;
-            if max_payload_size == 0 {
-                u.payload_offset = 0;
-                u.align = tal;
-                u.size = tsz;
-            } else {
-                let poff = align_up(tsz, max_payload_align);
-                let total_align = tal.max(max_payload_align);
-                u.payload_offset = poff;
-                u.align = total_align;
-                u.size = align_up(poff + max_payload_size, total_align);
-            }
-        } else {
-            u.tag_offset = 0;
-            u.payload_offset = 0;
-            u.align = max_payload_align;
-            u.size = align_up(max_payload_size, max_payload_align);
-        }
+        let stored = (u.tag_type()).filter(|_| u.possible_fields(self).nth(1).is_some());
+        let (tag_size, tag_align) = match stored {
+            Some(t) => (self.size_of(t), self.align_of(t).max(1)),
+            None => (0, 1),
+        };
+        let (tag_offset, payload_offset) = match tag_align >= payload_align {
+            true => (0, tag_size),
+            false => (align_up(payload_size, tag_align), 0),
+        };
+        u.tag_offset = stored.map(|_| tag_offset);
+        u.payload_offset = payload_offset;
+        u.align = tag_align.max(payload_align);
+        u.size = align_up(tag_size + payload_size, u.align);
     }
 
     /// Minimal unsigned integer type capable of holding `count` enum variants (`0..count`).

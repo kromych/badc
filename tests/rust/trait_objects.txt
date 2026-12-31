@@ -1,0 +1,914 @@
+== inherent impls for objects that differ in their auto traits
+trait Shape { fn area(&self) -> u32; } struct Sq(u32); impl Shape for Sq { fn area(&self) -> u32 { self.0 * self.0 } }
+impl dyn Shape { fn kind(&self) -> &'static str { "plain" } }
+impl dyn Shape + Send { fn kind(&self) -> &'static str { "send" } fn plain(&self) -> u32 { (self as &dyn Shape).area() + 1 } }
+impl dyn Shape + Send + Sync { fn kind(&self) -> &'static str { "both" } }
+trait Tag { fn tag(&self) -> u8; } impl Tag for Box<dyn Shape> { fn tag(&self) -> u8 { 1 } } impl Tag for Box<dyn Shape + Send> { fn tag(&self) -> u8 { 2 } }
+fn main() {
+    let (a, b, c): (Box<dyn Shape>, Box<dyn Shape + Send>, Box<dyn Sync + Shape + Send>) = (Box::new(Sq(1)), Box::new(Sq(2)), Box::new(Sq(3)));
+    println!("{} {} {} {} {} {}", a.kind(), b.kind(), c.kind(), a.tag(), b.tag(), b.plain());
+    let d: Box<dyn Shape> = c; let e: &dyn Shape = &*b; println!("{} {} {}", d.area(), d.kind(), e.kind());
+}
+-- prints
+plain send both 1 2 5
+9 plain plain
+== casts of Any with auto traits
+use std::any::Any; use std::rc::Rc; use std::sync::Arc;
+fn show(x: &(dyn Any + Send)) -> String { match x.downcast_ref::<String>() { Some(s) => s.clone(), None => format!("{x:?} {}", x.is::<u8>()) } }
+fn main() {
+    println!("{} {}", show(&String::from("s")), show(&3u8));
+    let b: Box<dyn Any + Send + Sync> = Box::new(5i32); let b = b.downcast::<u8>().unwrap_err(); println!("{:?}", b.downcast::<i32>().unwrap());
+    let mut m: Box<dyn Any + Send> = Box::new(vec![1]); m.downcast_mut::<Vec<i32>>().unwrap().push(2); println!("{:?}", m.downcast::<Vec<i32>>().unwrap());
+    let a: Arc<dyn Any + Send + Sync> = Arc::new(7u8); let r: Rc<dyn Any> = Rc::new("r"); println!("{:?} {:?}", a.downcast::<u8>(), r.downcast::<&str>());
+    let p = std::panic::catch_unwind(|| { std::panic::resume_unwind(Box::new(42u64)) }); println!("{:?}", p.unwrap_err().downcast_ref::<u64>());
+}
+-- wasm lacks unwinding
+-- prints
+s Any { .. } true
+5
+[1, 2]
+Ok(7) Ok("r")
+Some(42)
+== an object without the auto trait that is asked for
+trait T {} fn f(x: Box<dyn T>) -> Box<dyn T + Send> { x }
+fn main() {}
+-- error
+1:55 mismatched types
+== the auto traits of supertraits
+trait Base: Send {} trait Sub: Base { fn n(&self) -> u8 { 4 } } impl Base for u8 {} impl Sub for u8 {}
+fn need(x: Box<dyn Sub + Send>) -> u8 { x.n() } fn give(x: Box<dyn Sub>) -> u8 { need(x) }
+fn only(x: &(dyn Send + Sync)) -> usize { std::mem::size_of_val(x) }
+fn main() { println!("{} {}", give(Box::new(1u8)), only(&2u16)); }
+-- prints
+4 2
+== errors as objects with auto traits
+use std::error::Error; use std::fmt;
+#[derive(Debug)] struct E1(u8); impl fmt::Display for E1 { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "e{}", self.0) } } impl Error for E1 {}
+type R<T> = Result<T, Box<dyn Error + Send + Sync>>;
+fn f(n: u8) -> R<u8> { match n { 0 => Err("text")?, 1 => Err(E1(4))?, 2 => return Err(format!("n{n}").into()), 3 => Err(std::borrow::Cow::Borrowed("cow"))?, _ => {} } Ok(n) }
+fn g(n: u8) -> Result<u8, Box<dyn Error>> { let x: u8 = "300".parse::<u8>().or(Ok::<u8, E1>(n))?; if x == 1 { return Err(E1(9).into()); } if x == 2 { return Err("plain".into()); } Ok(f(9).map_err(|e| -> Box<dyn Error> { e })?) }
+fn main() {
+    for i in 0..5 { match f(i) { Ok(v) => println!("ok {v}"), Err(e) => println!("{e} {} {:?}", e.is::<E1>(), e.downcast_ref::<E1>().map(|e| e.0)) } }
+    println!("{:?} {} {:?}", g(1).unwrap_err().downcast::<E1>().map(|e| e.0).ok(), g(2).unwrap_err(), g(3).ok());
+    let e = std::io::Error::new(std::io::ErrorKind::Other, E1(6)); println!("{:?}", e.into_inner().unwrap().downcast::<E1>().unwrap());
+}
+-- prints
+text false None
+e4 true Some(4)
+n2 false None
+cow false None
+ok 4
+Some(9) plain Some(9)
+E1(6)
+== a method of an object can name an associated type through an alias
+type Made<M> = Result<<M as Maker>::Item, String>;
+
+trait Maker {
+    type Item;
+    fn make(&self, n: i32) -> Made<Self>;
+    fn boxed(self) -> Boxed<Self::Item>
+    where
+        Self: Sized + 'static,
+    {
+        Boxed(Box::new(self))
+    }
+}
+struct Boxed<T>(Box<dyn Maker<Item = T>>);
+impl<T> Maker for Boxed<T> {
+    type Item = T;
+    fn make(&self, n: i32) -> Made<Self> {
+        self.0.make(n)
+    }
+}
+struct Text;
+impl Maker for Text {
+    type Item = String;
+    fn make(&self, n: i32) -> Made<Self> {
+        if n < 0 { Err(format!("{n} is negative")) } else { Ok("x".repeat(n as usize)) }
+    }
+}
+
+fn main() {
+    let maker = Text.boxed();
+    println!("{:?} {:?}", maker.make(3), maker.boxed().make(-1));
+}
+-- prints
+Ok("xxx") Err("-1 is negative")
+== methods that objects do not have
+use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::Arc;
+trait Shape {
+    fn area(&self) -> u32;
+    fn new() -> Self where Self: Sized;
+    fn same(&self, other: &Self) -> bool where Self: Sized;
+    fn map<T>(&self, f: fn(u32) -> T) -> T where Self: Sized { f(self.area()) }
+    fn into_area(self) -> u32 where Self: Sized { self.area() }
+    fn by_box(self: Box<Self>) -> u32 { self.area() + 1 }
+    fn by_rc(self: Rc<Self>) -> u32 { self.area() + 2 }
+    fn by_arc(self: Arc<Self>) -> u32 { self.area() + 3 }
+    fn by_pin(self: Pin<&mut Self>) -> u32 { self.area() + 4 }
+    fn by_pinned_box(self: Pin<Box<Self>>) -> u32 { self.area() + 5 }
+}
+struct Square(u32);
+impl Shape for Square {
+    fn area(&self) -> u32 { self.0 * self.0 }
+    fn new() -> Self { Square(1) }
+    fn same(&self, other: &Self) -> bool { self.0 == other.0 }
+}
+trait Named { type Name; type Other where Self: Sized; fn name(&self) -> Self::Name; }
+trait Fixed: Named<Name = u8> {}
+struct N;
+impl Named for N { type Name = u8; type Other = (); fn name(&self) -> u8 { 7 } }
+impl Fixed for N {}
+fn main() {
+    let s = Square::new();
+    println!("{} {} {}", s.same(&Square(1)), s.map(|a| a * 10), s.into_area());
+    let mut square = Square(3);
+    let objects: [Box<dyn Shape>; 2] = [Box::new(Square(2)), Box::new(Square(3))];
+    println!("{:?}", objects.map(|o| o.by_box()));
+    println!("{} {}", (Rc::new(Square(2)) as Rc<dyn Shape>).by_rc(), (Arc::new(Square(2)) as Arc<dyn Shape>).by_arc());
+    println!("{} {}", (Pin::new(&mut square) as Pin<&mut dyn Shape>).by_pin(), (Box::pin(Square(1)) as Pin<Box<dyn Shape>>).by_pinned_box());
+    let (n, f): (&dyn Named<Name = u8>, &dyn Fixed) = (&N, &N);
+    println!("{} {}", n.name(), f.name());
+}
+-- prints
+true 10 1
+[5, 10]
+6 7
+13 6
+7 7
+== objects of a trait with a function without `self`
+trait T { fn f(); }
+fn g(b: Box<dyn T>) {}
+fn main() {}
+-- error
+2:13 the trait `T` is not dyn compatible
+== objects of a trait whose method returns `Self`
+trait T { fn f(&self) -> Self; }
+struct S { t: Box<dyn T> }
+fn main() {}
+-- error
+2:19 the trait `T` is not dyn compatible
+== objects of a trait whose method has type parameters
+trait T { fn f<X>(&self, x: X); }
+fn main() {
+    let t: Option<Box<dyn T>> = None;
+}
+-- error
+* the trait `T` is not dyn compatible
+== objects of a trait with an associated constant
+trait T { const C: u8; }
+type A = Box<dyn T>;
+fn f(a: A) {}
+fn main() {}
+-- error
+3:9 the trait `T` is not dyn compatible
+== objects of a trait with a supertrait that has none
+trait T: Clone {}
+impl dyn T {}
+fn main() {}
+-- error
+2:6 the trait `T` is not dyn compatible
+== objects of a trait with an async function
+trait T { async fn f(&self); }
+fn f(t: &dyn T) {}
+fn main() {}
+-- error
+2:10 the trait `T` is not dyn compatible
+== an object type without the type that its trait leaves open
+fn f(t: Box<dyn Iterator>) {}
+fn main() {}
+-- error
+* the value of the associated type `Item` in `Iterator` must be specified
+== an object type without a type of a supertrait
+trait T: std::ops::Deref {}
+fn main() {
+    let v = Vec::<Box<dyn T>>::new();
+}
+-- error
+* the value of the associated type `Target` in `Deref` must be specified
+== objects of a trait whose supertrait takes `Self` as an argument
+trait U<X: ?Sized> {}
+trait T: U<Self> {}
+fn f(t: &dyn T) {}
+fn main() {}
+-- error
+* the trait `T` is not dyn compatible
+== several bounds behind a reference need parentheses
+trait Shape {}
+
+fn area(_: &dyn Shape + Send) {}
+
+fn main() {}
+-- error
+3:13 ambiguous `+` in a type
+== several bounds behind a pointer need parentheses
+trait Shape {}
+
+fn area(_: *const dyn Shape + 'static) {}
+
+fn main() {}
+-- error
+3:19 ambiguous `+` in a type
+== several bounds in the result of a function trait need parentheses
+trait Shape {}
+
+fn make<F: Fn() -> &'static dyn Shape + Send>(_: F) {}
+
+fn main() {}
+-- error
+3:29 ambiguous `+` in a type
+== several bounds in the result of a function pointer need parentheses
+trait Shape {}
+
+type Make = fn() -> dyn Shape + Send;
+
+fn main() {}
+-- error
+3:21 ambiguous `+` in a type
+== parentheses around several bounds
+trait Shape {
+    fn area(&self) -> u32;
+}
+
+impl Shape for u32 {
+    fn area(&self) -> u32 {
+        *self
+    }
+}
+
+macro_rules! behind {
+    ($($name:ident: $t:ty),*) => {
+        $(fn $name(shape: &$t) -> u32 {
+            shape.area()
+        })*
+    };
+}
+
+behind!(any: dyn Shape + Send, one: dyn Shape);
+
+fn call<F: Fn() -> (&'static (dyn Shape + Send)) + Send>(f: F) -> u32 {
+    f().area()
+}
+
+fn main() {
+    let shape: &'static (dyn Shape + Send) = &5u32;
+    let pointer: fn() -> &'static u32 = || &6;
+    println!("{} {}", any(shape), one(shape));
+    println!("{} {}", call(|| &7u32), pointer().area());
+    println!("{}", *shape.area().to_string().as_str() == *"5" && 1 as u32 + 1 == 2);
+}
+-- prints
+5 5
+7 6
+true
+== a method whose where clause does not hold for the type
+trait Loud { fn shout(&self) -> String; }
+trait Item { type A; fn plain(&self) -> u8 { 1 } fn loud(&self) -> String where Self::A: Loud; fn made(&self) -> u8 where Self::A: Default { 2 } }
+impl<T: Copy> Item for T { type A = T; fn loud(&self) -> String where T: Loud { self.shout() } }
+impl Loud for u16 { fn shout(&self) -> String { format!("{self}!") } }
+fn main() {
+    let (a, b): (&dyn Item<A = u8>, &dyn Item<A = u16>) = (&1u8, &2u16);
+    println!("{} {} {} {} {}", a.plain(), a.made(), b.plain(), b.loud(), b.made());
+}
+-- prints
+1 2 1 2! 2
+== an object cannot call what does not hold for its associated type
+trait Loud { fn shout(&self); }
+trait Item { type A; fn loud(&self) where Self::A: Loud; }
+impl<T: Copy> Item for T { type A = T; fn loud(&self) where T: Loud { self.shout() } }
+fn main() {
+    let a: &dyn Item<A = u8> = &1u8;
+    a.loud();
+}
+-- errors
+6:7 the trait bound `u8: Loud` is not satisfied
+== an object type has its trait only if its associated types meet their bounds
+trait Setup { type From: Copy; fn get(&self) -> Self::From; }
+trait Sub: Setup {}
+trait Clause where Self::X: Copy { type X; }
+fn copy<U: Setup + ?Sized>(from: &U::From) -> U::From { *from }
+fn a<T>(t: &T) -> T { copy::<dyn Setup<From = T>>(t) }
+fn b<T: Copy>(t: &T) -> T { copy::<dyn Setup<From = T>>(t) }
+fn c<T>(x: &dyn Setup<From = T>) -> T { x.get() }
+fn need<T: Setup + ?Sized>() {}
+fn d() { need::<dyn Sub<From = String>>(); need::<dyn Sub<From = u8>>(); }
+fn clause<T: Clause + ?Sized>() {}
+fn e() { clause::<dyn Clause<X = String>>(); }
+fn items<I: Iterator + ?Sized>() {}
+fn f() { items::<dyn Iterator<Item = str>>(); }
+fn main() {}
+-- errors
+5:30 *
+7:43 *
+9:17 *
+11:19 *
+13:18 *
+== objects of traits with constant parameters
+use std::any::TypeId;
+
+trait Sized3<const N: usize = 3> {
+    fn array(&self) -> [u8; N];
+    fn len(&self) -> usize {
+        N
+    }
+}
+
+impl<const N: usize> Sized3<N> for u8 {
+    fn array(&self) -> [u8; N] {
+        [*self; N]
+    }
+}
+
+trait Mixed<A, const N: u8, B> {
+    fn get(&self, a: A, b: B) -> String;
+}
+
+impl<A: std::fmt::Debug, const N: u8, B: std::fmt::Debug> Mixed<A, N, B> for () {
+    fn get(&self, a: A, b: B) -> String {
+        format!("{a:?} {N} {b:?}")
+    }
+}
+
+trait Seven: Mixed<char, 7, bool> {}
+impl Seven for () {}
+
+fn of<const N: usize>(x: &dyn Sized3<N>) -> (Vec<u8>, usize) {
+    (x.array().to_vec(), x.len())
+}
+
+fn by_bound<X: ?Sized + Mixed<char, 7, bool>>(x: &X) -> String {
+    x.get('x', true)
+}
+
+fn main() {
+    println!("{:?} {:?}", of::<2>(&5), of::<4>(&6));
+    let plain: &dyn Sized3 = &7;
+    println!("{:?} {}", plain.array(), plain.len());
+    let boxed: Box<dyn Mixed<u16, 9, &str>> = Box::new(());
+    println!("{}", boxed.get(1, "b"));
+    let seven: &dyn Seven = &();
+    println!("{}", by_bound(seven));
+    println!("{}", TypeId::of::<dyn Sized3<2>>() == TypeId::of::<dyn Sized3<3>>());
+    println!("{}", TypeId::of::<dyn Sized3>() == TypeId::of::<dyn Sized3<3>>());
+}
+-- prints
+([5, 5], 2) ([6, 6, 6, 6], 4)
+[7, 7, 7] 3
+1 9 "b"
+'x' 7 true
+false
+true
+== casts of pointers to objects without a principal trait and to structs that end in objects
+trait Tr<'a, T> {
+    fn get(&self) -> T;
+}
+
+impl<'a> Tr<'a, i64> for i64 {
+    fn get(&self) -> i64 {
+        *self
+    }
+}
+
+trait Name {
+    type Out;
+}
+
+impl Name for i32 {
+    type Out = i64;
+}
+
+struct Last<'a>(dyn Tr<'a, <i32 as Name>::Out>);
+struct Wrapped<T: ?Sized>(T);
+
+fn shorter<'a>(x: *mut dyn for<'b> Tr<'b, i64>) -> *mut dyn Tr<'a, i64> {
+    x as _
+}
+
+fn other_autos<'a: 'b, 'b>(x: *mut (dyn Send + 'a)) -> *mut (dyn Sync + 'b) {
+    x as _
+}
+
+fn main() {
+    let mut x = 5i64;
+    let general: *mut dyn for<'b> Tr<'b, i64> = &mut x;
+    let one = shorter(general);
+    println!("{}", unsafe { &*one }.get());
+    let last = one as *mut Last;
+    println!("{}", unsafe { &*last }.0.get());
+    let wrapped = one as *mut Wrapped<dyn Tr<i64>>;
+    println!("{}", unsafe { &*wrapped }.0.get());
+    let plain: *mut (dyn Send + 'static) = &mut x;
+    println!("{}", std::ptr::addr_eq(other_autos(plain), general));
+}
+-- prints
+5
+5
+5
+true
+== an object of a trait with bounds on an associated type of its supertrait
+use std::fmt::Debug;
+trait TError: Debug {}
+impl TError for () {}
+trait SuperTrait { type Error; fn name(&self) -> String { "super".into() } }
+trait Trait: SuperTrait<Error: TError> { fn own(&self) -> u32 { 7 } }
+impl<T> Trait for T where T: SuperTrait, T::Error: TError {}
+struct A;
+impl SuperTrait for A { type Error = (); }
+fn main() {
+    let b: Box<dyn Trait<Error = ()>> = Box::new(A);
+    println!("{} {}", b.own(), b.name());
+}
+-- prints
+7 super
+== an object becomes one of a supertrait whatever its trait demands of implementors
+trait Holds {}
+impl<'a> Holds for &'a S {}
+trait A<T> { fn a(&self, t: T) -> T; }
+trait B<T, U> { fn b(&self, t: T) -> U; }
+trait Sub<T, U>: A<T> + B<T, U> where for<'a> &'a Self: Holds {}
+struct S;
+impl<T> A<T> for S { fn a(&self, t: T) -> T { t } }
+impl B<u8, String> for S { fn b(&self, t: u8) -> String { format!("b {t}") } }
+impl Sub<u8, String> for S {}
+fn upcast<'a, T, U>(x: &'a dyn Sub<T, U>) -> &'a dyn B<T, U> { x }
+fn main() {
+    println!("{}", upcast::<u8, String>(&S).b(5));
+}
+-- prints unlike rustc
+b 5
+== supertraits that differ in the lifetimes that a function type binds
+trait Super<U> {
+    fn which(&self) -> &'static str;
+}
+impl Super<fn(&'static u8)> for u8 {
+    fn which(&self) -> &'static str {
+        "for one lifetime"
+    }
+}
+impl Super<for<'a> fn(&'a u8)> for u8 {
+    fn which(&self) -> &'static str {
+        "for all lifetimes"
+    }
+}
+trait Sub: Super<fn(&'static u8)> + Super<for<'a> fn(&'a u8)> {}
+impl Sub for u8 {}
+
+fn main() {
+    let sub: &dyn Sub = &1u8;
+    let one: &dyn Super<fn(&'static u8)> = sub;
+    let all: &dyn Super<for<'a> fn(&'a u8)> = sub;
+    println!("{}, {}", one.which(), all.which());
+}
+-- prints
+for one lifetime, for all lifetimes
+== methods that track their callers
+use std::panic::Location;
+
+trait Tracks {
+    #[track_caller]
+    fn declared(&self) -> u32;
+    fn only_in_impl(&self) -> u32;
+    #[track_caller]
+    fn provided(&self) -> u32 {
+        Location::caller().line()
+    }
+}
+impl Tracks for u8 {
+    fn declared(&self) -> u32 {
+        Location::caller().line()
+    }
+    #[track_caller]
+    fn only_in_impl(&self) -> u32 {
+        Location::caller().line()
+    }
+}
+
+fn main() {
+    let object: &dyn Tracks = &1u8;
+    println!("{}", object.declared());
+    // The table has a stand-in for a method that only the impl marks.
+    println!("{}", object.only_in_impl());
+    println!("{}", object.provided());
+    println!("{}", 1u8.only_in_impl());
+    let boxed: Box<dyn Tracks> = Box::new(2u8);
+    println!("{}", boxed.declared());
+}
+-- prints
+24
+17
+27
+28
+30
+== impls of traits for objects that have them already
+use std::any::Any;
+trait Base {
+    fn name(&self) -> u8;
+}
+trait Middle: Base {}
+trait Derived: Middle + Send {}
+trait Other {}
+trait Generic<T> {}
+trait OfGeneric: Generic<u8> {}
+trait NotForObjects: Base {
+    fn new() -> Self;
+}
+impl Base for dyn Derived {
+    fn name(&self) -> u8 {
+        1
+    }
+}
+impl Middle for dyn Derived {}
+impl Derived for dyn Derived {}
+impl Other for dyn Derived {}
+impl Base for dyn Other {
+    fn name(&self) -> u8 {
+        2
+    }
+}
+impl Base for dyn Middle + Send {
+    fn name(&self) -> u8 {
+        3
+    }
+}
+impl Generic<u16> for dyn OfGeneric {}
+impl Generic<u8> for dyn Generic<u16> {}
+impl Generic<u8> for dyn Any {}
+impl Base for Box<dyn Middle> {
+    fn name(&self) -> u8 {
+        4
+    }
+}
+impl Base for &dyn Middle {
+    fn name(&self) -> u8 {
+        5
+    }
+}
+fn main() {}
+-- errors
+13:1 *
+18:1 *
+19:1 *
+26:1 *
+31:1 *
+32:1 *
+== only supertraits make another object of an object
+trait All<T> { fn number(&self) -> u32; }
+impl<T, U: ?Sized> All<T> for U { fn number(&self) -> u32 { 7 } }
+trait Up<T> { fn up(&self) -> T; }
+trait Sub: Up<u8> + Up<u16> {}
+impl<U: ?Sized + Sub> Up<u32> for U { fn up(&self) -> u32 { 3 } }
+fn same(x: &dyn All<u8>) -> &dyn All<()> { x }
+fn others(x: &dyn Sub) -> &dyn Up<u32> { x }
+fn boxed(x: Box<dyn Sub + Send>) -> Box<dyn Up<u32>> { x }
+fn main() {}
+-- errors
+6:44 mismatched types
+7:42 mismatched types
+8:56 mismatched types
+== an object with several supertraits that fit does not become one of them
+trait Up<T> { fn up(&self) -> T; }
+trait Sub: Up<u8> + Up<u16> {}
+struct S;
+impl Up<u8> for S { fn up(&self) -> u8 { 1 } }
+impl Up<u16> for S { fn up(&self) -> u16 { 2 } }
+impl Sub for S {}
+trait One: Up<u8> {}
+impl One for S {}
+fn main() {
+    let s: &dyn Sub = &S;
+    let later: &dyn Up<_> = s;
+    let number: u16 = later.up();
+    let one: &dyn One = &S;
+    let up: &dyn Up<_> = one;
+    println!("{number} {}", up.up());
+    let many: Box<dyn Sub> = Box::new(S);
+    let one_of: Box<dyn Up<_>> = many;
+    let byte: u8 = one_of.up();
+    println!("{byte}");
+}
+-- errors
+11:29 mismatched types
+17:34 mismatched types
+== the arguments of the one supertrait that fits are inferred
+trait Up<T> { fn up(&self) -> T; }
+trait All<T> { fn number(&self) -> u32; }
+impl<T, U: ?Sized> All<T> for U { fn number(&self) -> u32 { 7 } }
+struct S;
+impl Up<u8> for S { fn up(&self) -> u8 { 1 } }
+trait One: Up<u8> {}
+impl One for S {}
+fn hidden() -> &'static dyn All<impl Sized> {
+    if false {
+        let own = hidden();
+        let _: &'static dyn All<u16> = own;
+    }
+    &1
+}
+fn main() {
+    let one: &dyn One = &S;
+    let up: &dyn Up<_> = one;
+    println!("{}", up.up());
+    let boxed: Box<dyn One + Send> = Box::new(S);
+    let up: Box<dyn Up<_>> = boxed;
+    println!("{} {}", up.up() + 1, hidden().number());
+}
+-- prints
+1
+2 7
+== an impl beside the supertrait of an object leaves an argument open
+trait Name { const NAME: &'static str; }
+impl Name for u8 { const NAME: &'static str = "u8"; }
+impl Name for u16 { const NAME: &'static str = "u16"; }
+trait Tr<X: Name> { fn name(&self) -> &'static str { X::NAME } }
+impl<X: Name, U: ?Sized> Tr<X> for U {}
+trait Sub: Tr<u8> {}
+struct S;
+impl Sub for S {}
+fn name_of<X: Name, U: Tr<X> + ?Sized>(u: &U) -> &'static str { u.name() }
+fn main() {
+    let x: &dyn Sub = &S;
+    name_of(x);
+}
+-- errors
+12:5 type annotations needed
+== a method call on an object takes the method of its supertrait
+trait Name { const NAME: &'static str; }
+impl Name for u8 { const NAME: &'static str = "u8"; }
+impl Name for u16 { const NAME: &'static str = "u16"; }
+trait Tr<X: Name> { fn name(&self) -> &'static str { X::NAME } }
+impl<X: Name, U: ?Sized> Tr<X> for U {}
+trait Sub: Tr<u8> {}
+struct S;
+impl Sub for S {}
+fn name_of<X: Name, U: Tr<X> + ?Sized>(u: &U) -> &'static str { u.name() }
+fn main() {
+    let x: &dyn Sub = &S;
+    println!("{} {}", x.name(), name_of::<u16, _>(x));
+}
+-- prints
+u8 u16
+== an object of a trait with a clause about references to `Self` as its second parent
+trait Mark {}
+impl<'a> Mark for &'a Thing {}
+trait One<T> {
+    fn one(&self, t: T) -> &'static str;
+}
+trait Two<T, U> {
+    fn two(&self, t: T) -> &'static str;
+    fn three(&self) -> &'static str {
+        "three"
+    }
+}
+trait Both<T, U>: One<T> + Two<T, U>
+where
+    for<'a> &'a Self: Mark,
+{
+}
+struct Thing;
+impl<T> One<T> for Thing {
+    fn one(&self, _: T) -> &'static str {
+        "one"
+    }
+}
+impl<T, U> Two<T, U> for Thing {
+    fn two(&self, _: T) -> &'static str {
+        "two"
+    }
+}
+impl<T, U> Both<T, U> for Thing {}
+#[inline(never)]
+fn second<T, U>(x: &dyn Both<T, U>) -> &dyn Two<T, U> {
+    x
+}
+#[inline(never)]
+fn first<T, U>(x: &dyn Both<T, U>) -> &dyn One<T> {
+    x
+}
+fn main() {
+    let two = second::<u8, u16>(&Thing);
+    println!("{} {} {}", two.two(1), two.three(), first::<u8, u16>(&Thing).one(1));
+}
+-- prints unlike rustc
+two three one
+== the bound of an object stays what it is inside of a shared cell
+use std::cell::Cell;
+use std::rc::Rc;
+
+trait Keep {}
+type Shared<'b, 'a> = Rc<Cell<&'b mut (dyn Keep + 'a)>>;
+
+pub fn shorter<'b, 'a>(cell: Shared<'b, 'static>) -> Shared<'b, 'a> {
+    cell
+}
+
+fn main() {}
+-- error
+8:5 lifetime may not live long enough
+== the bound of an object stays what it is behind a pointer to a reference
+trait Keep {}
+
+pub fn shorter<'b, 'a>(x: Box<&'b mut (dyn Keep + 'static)>) -> Box<&'b mut (dyn Keep + 'a)> {
+    x
+}
+
+fn main() {}
+-- error
+4:5 lifetime may not live long enough
+== the bound of an object that a pointer leads to can get shorter
+use std::cell::{Cell, RefCell, RefMut};
+use std::pin::Pin;
+use std::rc::Rc;
+
+trait Name {
+    fn name(&self) -> String;
+}
+impl Name for u8 {
+    fn name(&self) -> String {
+        format!("u8 {self}")
+    }
+}
+struct Last<T: ?Sized> {
+    count: u8,
+    last: T,
+}
+type Lent<'b, 'a> = &'b mut (dyn Name + 'a);
+
+fn in_cell<'b, 'a>(x: Cell<Lent<'b, 'static>>) -> Cell<Lent<'b, 'a>> {
+    x
+}
+fn in_shared<'a>(x: Cell<&'static dyn Name>) -> Cell<&'a dyn Name> {
+    x
+}
+fn boxed<'a>(x: RefCell<Box<dyn Name>>) -> RefCell<Box<dyn Name + 'a>> {
+    if true { x } else { loop {} }
+}
+fn pinned<'b, 'a>(x: Pin<Lent<'b, 'static>>) -> Pin<Lent<'b, 'a>> {
+    x
+}
+fn guard<'b, 'a>(x: RefMut<'b, dyn Name + 'static>) -> RefMut<'b, dyn Name + 'a> {
+    x
+}
+fn whole<'a>(x: Rc<RefCell<dyn Name>>) -> Rc<RefCell<dyn Name + 'a>> {
+    x
+}
+fn at_end<'b, 'a>(x: &'b mut Last<dyn Name + 'static>) -> &'b mut Last<dyn Name + 'a> {
+    x
+}
+
+fn main() {
+    let (mut a, mut b) = (1, 2);
+    println!("{}", in_cell(Cell::new(&mut a)).into_inner().name());
+    println!("{}", in_shared(Cell::new(&7)).get().name());
+    println!("{}", boxed(RefCell::new(Box::new(3))).borrow().name());
+    let b = Pin::new(&mut b);
+    let b: Pin<Lent<'_, 'static>> = b;
+    println!("{}", pinned(b).name());
+    let cell: Rc<RefCell<dyn Name>> = Rc::new(RefCell::new(4u8));
+    println!("{}", guard(cell.borrow_mut()).name());
+    println!("{}", whole(cell).borrow().name());
+    let mut last = Last { count: 5, last: 6u8 };
+    let last = at_end(&mut last);
+    println!("{} {}", last.count, last.last.name());
+}
+-- prints
+u8 1
+u8 7
+u8 3
+u8 2
+u8 4
+u8 4
+5 u8 6
+== an object at the end of a struct that leads back to itself
+use std::marker::PhantomData;
+
+trait Name {}
+struct Inner<A, T: ?Sized> {
+    next: Option<Box<A>>,
+    of: PhantomData<T>,
+}
+struct Outer<T: ?Sized> {
+    count: u8,
+    rest: Inner<Outer<T>, T>,
+}
+
+fn same<'b, 'a>(x: &'b mut Outer<dyn Name + 'a>) -> &'b mut Outer<dyn Name + 'a> {
+    let y = x;
+    y
+}
+
+fn main() {
+    let rest = Inner { next: None, of: PhantomData };
+    let mut outer: Outer<dyn Name> = Outer { count: 3, rest };
+    let outer = same(&mut outer);
+    println!("{} {}", outer.count, outer.rest.next.is_none());
+}
+-- prints
+3 true
+== a struct that loses its size keeps the lifetimes of its other parameters
+trait Stored {
+    type Of<T>: ?Sized;
+}
+struct Sized4;
+struct Unsized;
+impl Stored for Sized4 {
+    type Of<T> = [T; 4];
+}
+impl Stored for Unsized {
+    type Of<T> = [T];
+}
+struct Holds<T, S: Stored>(u8, S::Of<T>);
+
+pub fn same<'a, 'b>(x: &'a Holds<&'b u8, Sized4>) -> &'a Holds<&'b u8, Unsized> {
+    x
+}
+
+pub fn shorter<'a>(x: &'a Holds<&'static u8, Sized4>) -> &'a Holds<&'a u8, Unsized> {
+    x
+}
+
+fn main() {}
+-- error
+19:5 lifetime may not live long enough
+== the lifetimes that a type binds inside of the trait of an object are not those of the object
+type Text = &'static u8;
+
+trait Upper<T> {
+    fn upper(&self) -> Option<T> {
+        None
+    }
+}
+trait Lower<T>: Upper<T> {}
+
+pub fn callable(x: Box<dyn for<'n> Fn(fn(&'n u8), &'n u8)>) -> Box<dyn for<'n> Fn(for<'l> fn(&'l u8), &'n u8)> {
+    x
+}
+pub fn some(x: Box<dyn for<'n> Fn(fn(&'n u8))>) -> Box<dyn Fn(for<'l> fn(&'l u8))> {
+    x
+}
+pub fn all(x: Box<dyn Fn(for<'l> fn(&'l u8))>) -> Box<dyn for<'n> Fn(fn(&'n u8))> {
+    x
+}
+pub fn nested(x: Box<dyn for<'n> Fn(Box<dyn Fn(fn(&'n u8)) + 'n>)>) -> Box<dyn for<'n> Fn(Box<dyn Fn(for<'l> fn(&'l u8)) + 'n>)> {
+    x
+}
+pub fn upper(x: Box<dyn for<'n> Lower<(fn(&'n u8), &'n u8)>>) -> Box<dyn for<'n> Upper<(for<'l> fn(&'l u8), &'n u8)>> {
+    x
+}
+pub fn one_of_all(x: Box<dyn for<'n> Lower<&'n u8>>) -> Box<dyn Upper<Text>> {
+    x
+}
+pub fn all_of_one(x: Box<dyn Lower<Text>>) -> Box<dyn for<'n> Upper<&'n u8>> {
+    x
+}
+pub fn fewer(x: Box<dyn for<'n, 'm> Fn(&'n u8, &'m u8)>) -> Box<dyn for<'n> Fn(&'n u8, &'n u8)> {
+    x
+}
+pub fn more(x: Box<dyn for<'n> Fn(&'n u8, &'n u8)>) -> Box<dyn for<'n, 'm> Fn(&'n u8, &'m u8)> {
+    x
+}
+
+fn main() {}
+-- errors
+11:5 *
+14:5 *
+17:5 *
+20:5 *
+23:5 *
+29:5 *
+35:5 *
+== a cast between raw pointers looks at the objects that structs end in
+use std::cell::Cell;
+
+trait Shows {}
+impl<T> Shows for T {}
+trait Of<'t> {}
+struct Slot<'t>(&'t u8);
+impl<'t> Of<'t> for Slot<'t> {}
+struct Last<A, T: ?Sized>(A, T);
+
+pub fn any_type<'a, S>(x: *const Cell<S>) -> *const Cell<dyn Shows + 'a> {
+    x as *const Cell<dyn Shows + 'a>
+}
+pub fn long_type<'a, S: 'a>(x: *const Cell<S>) -> *const Cell<dyn Shows + 'a> {
+    x as *const Cell<dyn Shows + 'a>
+}
+pub fn longer<'a>(x: *mut Last<u8, Last<u8, &'a u8>>) -> *mut Last<u8, Last<u8, dyn Shows>> {
+    x as *mut Last<u8, Last<u8, dyn Shows>>
+}
+pub fn in_cell<'a>(x: *const Cell<Slot<'static>>) -> *const Cell<dyn Of<'a> + 'a> {
+    x as *const Cell<dyn Of<'a> + 'a>
+}
+pub fn beside_it<'a>(x: *mut Last<&'a u8, u8>) -> *mut Last<&'static u8, dyn Shows> {
+    x as *mut Last<&'static u8, dyn Shows>
+}
+pub fn elements<'a>(x: *const Cell<[&'a u8; 1]>) -> *const Cell<[&'static u8]> {
+    x as *const Cell<[&'static u8]>
+}
+
+fn main() {}
+-- errors
+11:5 the parameter type `S` may not live long enough
+17:5 lifetime may not live long enough
+20:5 lifetime may not live long enough

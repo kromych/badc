@@ -206,12 +206,12 @@ Disassembly of section .text:
                	movsd	<rip>, %xmm0 # <addr>
                	movsd	<rip>, %xmm1 # <addr>
                	callq	<addr>
-               	movl	$0x1, %ebx
-               	xorl	%eax, %eax
                	ucomisd	<rip>, %xmm0
-               	movq	%rax, %r10
-               	cmovpq	%rbx, %r10
-               	cmoveq	%r10, %rbx
+               	setne	%bl
+               	movzbq	%bl, %rbx
+               	setp	%r10b
+               	movzbq	%r10b, %r10
+               	orq	%r10, %rbx
                	movq	<rip>, %rdi # <addr>
                	movq	<rip>, %rsi # <addr>
                	movq	<rip>, %rdx # <addr>
@@ -269,24 +269,24 @@ Disassembly of section .text:
                	movq	%rbx, %rax
                	orq	$0x20, %rax
                	ucomisd	<rip>, %xmm0
-               	cmovneq	%rax, %rbx
-               	cmovpq	%rax, %rbx
+               	movq	%rbx, %r10
+               	cmovpq	%rax, %r10
+               	cmoveq	%r10, %rax
                	shlq	%r14
-               	leaq	(%rbp,%r14), %rax
-               	leaq	(%r15,%r15,2), %rcx
-               	addq	%rcx, %rax
+               	leaq	(%rbp,%r14), %rcx
+               	leaq	(%r15,%r15,2), %rdx
+               	addq	%rdx, %rcx
                	shlq	$0x2, %r13
-               	addq	%r13, %rax
-               	leaq	(%r12,%r12,4), %rcx
-               	addq	%rcx, %rax
-               	movq	0x38(%rsp), %rcx
-               	imulq	$0x6, %rcx, %rcx
-               	addq	%rcx, %rax
-               	movq	%rbx, %rcx
-               	orq	$0x40, %rcx
-               	cmpq	$0x12d, %rax            # imm = 0x12D
-               	cmoveq	%rbx, %rcx
-               	movq	%rcx, %rax
+               	addq	%r13, %rcx
+               	leaq	(%r12,%r12,4), %rdx
+               	addq	%rdx, %rcx
+               	movq	0x38(%rsp), %rdx
+               	imulq	$0x6, %rdx, %rdx
+               	addq	%rdx, %rcx
+               	movq	%rax, %rdx
+               	orq	$0x40, %rdx
+               	cmpq	$0x12d, %rcx            # imm = 0x12D
+               	cmovneq	%rdx, %rax
                	popq	%rbx
                	popq	%rbp
                	popq	%r12

@@ -162,17 +162,14 @@ Disassembly of section .text:
                	andq	$-0x20, %rax
                	xorl	%ecx, %ecx
                	vpxor	%xmm2, %xmm2, %xmm2
-               	movl	$0x1, %r11d
-               	vmovd	%r11d, %xmm3
-               	vpbroadcastb	%xmm3, %ymm3
                	vpxor	%xmm1, %xmm1, %xmm1
                	vmovaps	%ymm1, %ymm0
                	leaq	(%rdi,%rcx), %rdx
-               	vmovups	(%rdx), %ymm4
-               	vpcmpeqb	%ymm2, %ymm4, %ymm4
-               	vpand	%ymm3, %ymm4, %ymm4
-               	vpsadbw	%ymm1, %ymm4, %ymm4
-               	vpaddq	%ymm4, %ymm0, %ymm0
+               	vmovups	(%rdx), %ymm3
+               	vpcmpeqb	%ymm2, %ymm3, %ymm3
+               	vpand	<rip>, %ymm3, %ymm3
+               	vpsadbw	%ymm1, %ymm3, %ymm3
+               	vpaddq	%ymm3, %ymm0, %ymm0
                	addq	$0x20, %rcx
                	cmpq	%rax, %rcx
                	jne	<addr>
@@ -226,7 +223,6 @@ Disassembly of section .text:
                	movb	$-0x22, <rip> # <addr>
                	movb	$-0x9, <rip> # <addr>
                	movb	$-0x11, <rip> # <addr>
-               	movb	$0x8, <rip> # <addr>
                	movb	$0x0, <rip> # <addr>
                	movb	$0x19, <rip> # <addr>
                	movb	$0x11, <rip> # <addr>

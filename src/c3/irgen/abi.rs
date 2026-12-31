@@ -11,7 +11,7 @@ use crate::Target;
 use crate::badc_codegen::abi_classify::{
     AggClass, FlatField, HomogeneousAggregate, ScalarKind, classify_aggregate, is_abi_vector_width,
 };
-use crate::badc_codegen::ir::AggDesc;
+use crate::badc_codegen::ir::{AggDesc, AggKind};
 
 use crate::c3::types::{TypeId, TypeKind, TypeTable};
 
@@ -47,33 +47,39 @@ impl C3ReturnAbi {
 /// Build the host-ABI `AggDesc` for any C3 aggregate type.
 pub(crate) fn build_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -> AggDesc {
     let ut = types.underlying_repr(ty);
-    let size = if (matches!(target, Target::MacOSAarch64 | Target::WindowsAarch64)
+    let size = if (matches!(target, Target::MacOSAarch64 | Target::PeAarch64(_))
         || target.is_wasm())
         && is_empty_struct(types, ut)
     {
         0
     } else {
-        types.size_of(ut) as u32
+        u32::try_from(types.size_of(ut)).unwrap_or(u32::MAX)
     };
     let align = types.align_of(ut).max(1) as u32;
     let member_align = member_align_of(types, ut);
     let mut fields = Vec::new();
-    if size <= 64 {
+    if size <= AggDesc::MAX_CLASSIFIED {
         flatten_type_fields(types, target, ut, 0, true, 0, &mut fields);
     }
-    let homogeneous = if size <= 64 {
+    let homogeneous = if size <= AggDesc::MAX_CLASSIFIED {
         homogeneous_aggregate(types, target, ut)
     } else {
         None
     };
-    let vector = types.is_vector(ut);
+    let kind = if types.is_vector(ut) {
+        AggKind::Vector
+    } else if types.is_int128(ut) {
+        AggKind::Int128
+    } else {
+        AggKind::Composite
+    };
     AggDesc {
         size,
         align,
         member_align,
         fields,
         homogeneous,
-        vector,
+        kind,
     }
 }
 
@@ -94,20 +100,20 @@ pub(crate) fn c3_param_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -
     if !matches!(
         target,
         Target::MacOSAarch64
-            | Target::LinuxAarch64
-            | Target::WindowsAarch64
-            | Target::LinuxX64
-            | Target::WindowsX64
+            | Target::ElfAarch64(_)
+            | Target::PeAarch64(_)
+            | Target::ElfX64(_)
+            | Target::PeX64(_)
     ) {
         return None;
     }
     let desc = build_agg_desc(types, target, ty);
     if desc.homogeneous.is_none() {
-        if target == Target::WindowsX64 {
+        if matches!(target, Target::PeX64(_)) {
             if !matches!(desc.size, 1 | 2 | 4 | 8) {
                 return None;
             }
-        } else if desc.size > 16 && target != Target::LinuxX64 {
+        } else if desc.size > 16 && !matches!(target, Target::ElfX64(_)) {
             return None;
         }
     }
@@ -127,9 +133,9 @@ pub(crate) fn c3_passes_by_reference(
     let size = types.size_of(ty);
     let homogeneous = || homogeneous_aggregate(types, target, ty).is_some();
     match target {
-        Target::LinuxAarch64 | Target::MacOSAarch64 => size > 16 && !homogeneous(),
-        Target::WindowsAarch64 => size > 16 && (variadic || !homogeneous()),
-        Target::WindowsX64 => !matches!(size, 1 | 2 | 4 | 8),
+        Target::ElfAarch64(_) | Target::MacOSAarch64 => size > 16 && !homogeneous(),
+        Target::PeAarch64(_) => size > 16 && (variadic || !homogeneous()),
+        Target::PeX64(_) => !matches!(size, 1 | 2 | 4 | 8),
         Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
             !variadic && c3_param_agg_desc(types, target, ty).is_none()
         }
@@ -150,15 +156,15 @@ pub(crate) fn c3_return_abi(types: &TypeTable, target: Target, ty: TypeId) -> C3
         };
     }
     let aarch64 = target.is_aarch64();
-    let win64 = target == Target::WindowsX64;
-    if !aarch64 && !matches!(target, Target::LinuxX64 | Target::WindowsX64) {
+    let win64 = matches!(target, Target::PeX64(_));
+    if !aarch64 && !matches!(target, Target::ElfX64(_) | Target::PeX64(_)) {
         return C3ReturnAbi::OutPtr;
     }
     let desc = build_agg_desc(types, target, ty);
     if desc.homogeneous.is_some() {
         return C3ReturnAbi::Regs(desc);
     }
-    if win64 {
+    if win64 && desc.is_vector() && !types.is_simd_vector(ty) {
         if matches!(desc.size, 1 | 2 | 4 | 8) {
             C3ReturnAbi::Regs(desc)
         } else {
@@ -245,8 +251,7 @@ fn flatten_type_fields(
             let sz = types.size_of(ut) as u32;
             let ek = scalar_kind_of(types, elem);
             let single_fp_vector = len == 1 && ek.is_fp_scalar();
-            let whole = is_abi_vector_width(sz) || (sz == 32 && target == Target::LinuxX64);
-            if whole {
+            if is_abi_vector_width(sz, target) {
                 out.push(FlatField {
                     offset: base_off,
                     size: sz,

@@ -73,7 +73,8 @@ the system shared libraries.
 `objs/`; `$BADC_QEMU_VERIFY_SSA=1` compiles every unit under `--verify-ssa`, so
 a pass that breaks the SSA form fails that unit's compile with the pass, the
 function and the violation named; `$BADC_QEMU_JOBS` sets the compile
-parallelism.
+parallelism. `$BADC_QEMU_STEP=build` stops ahead of the boot check, and
+`$BADC_QEMU_STEP=boot` runs that alone, on the emulator that this badc has made.
 
 ## Boot check
 

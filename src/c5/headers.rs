@@ -10,10 +10,11 @@
 //! `_WIN32`) to pick the right `#pragma dylib(...)` and
 //! `#pragma binding(...)`. Each entry also names the targets it is served
 //! on: those whose C library, SDK or compiler ships the header, as
-//! `libc/header-targets.txt` records them, plus the ones
-//! `BEYOND_REFERENCE` gives a reason for. On any other target the name
-//! is not found, as with the system compilers, so `__has_include` and
-//! `#include` probes select the target's own interfaces.
+//! `libc/header-targets.txt` records them, without the ones
+//! `SHORT_OF_REFERENCE` and with the ones `BEYOND_REFERENCE` gives a
+//! reason for. On any other target the name is not found, as with the
+//! system compilers, so `__has_include` and `#include` probes select the
+//! target's own interfaces.
 //!
 //! Adding a header: drop the file under `libc/include/` (a header the
 //! compiler provides rather than the C library, as `COMPILER_HEADERS` lists
@@ -41,6 +42,10 @@ impl TargetSet {
             Target::Wasm32Wasi => 64,
             Target::Wasm64 => 128,
             Target::Wasm64Wasi => 256,
+            Target::CorgosAarch64 => 512,
+            Target::CorgosX64 => 1024,
+            Target::UefiAarch64 => 2048,
+            Target::UefiX64 => 4096,
         })
     }
 
@@ -66,15 +71,22 @@ const POSIX: TargetSet = MACOS.or(LINUX);
 const ALL: TargetSet = POSIX.or(WINDOWS);
 const ALL_WASI: TargetSet = ALL.or(WASI);
 const POSIX_WASI: TargetSet = POSIX.or(WASI);
-/// Every target including WebAssembly, for freestanding compiler headers.
-const COMPILER_ALL: TargetSet = ALL.or(WASM);
+const CORGOS: TargetSet = TargetSet::of(Target::CorgosAarch64).or(TargetSet::of(Target::CorgosX64));
+const UEFI: TargetSet = TargetSet::of(Target::UefiAarch64).or(TargetSet::of(Target::UefiX64));
+/// Every target, also those without a C library, for the headers of the compiler.
+const COMPILER_ALL: TargetSet = ALL.or(WASM).or(CORGOS).or(UEFI);
 /// A header only other bundled headers include: no reference toolchain ships
 /// the name, so a program's `#include` does not find it.
 const INTERNAL: TargetSet = TargetSet(0);
-const X86_64: TargetSet = TargetSet::of(Target::LinuxX64).or(TargetSet::of(Target::WindowsX64));
+const X86_64: TargetSet = TargetSet::of(Target::LinuxX64)
+    .or(TargetSet::of(Target::WindowsX64))
+    .or(TargetSet::of(Target::CorgosX64))
+    .or(TargetSet::of(Target::UefiX64));
 const AARCH64: TargetSet = MACOS
     .or(TargetSet::of(Target::LinuxAarch64))
-    .or(TargetSet::of(Target::WindowsAarch64));
+    .or(TargetSet::of(Target::WindowsAarch64))
+    .or(TargetSet::of(Target::CorgosAarch64))
+    .or(TargetSet::of(Target::UefiAarch64));
 
 /// The registry entry spelled `name` between the `#include` delimiters
 /// (`"sys/syscall.h"`), whichever targets it is served on.
@@ -142,6 +154,15 @@ pub(super) const BEYOND_REFERENCE: &[(&str, TargetSet, &str)] = &[
         "libc/lib/pattern.c defines regcomp, regexec, regerror and regfree",
     ),
 ];
+
+/// The headers that a target's reference toolchain has and badc does not
+/// serve there, with those targets and the reason.
+#[cfg(test)]
+const SHORT_OF_REFERENCE: &[(&str, TargetSet, &str)] = &[(
+    "unwind.h",
+    WINDOWS,
+    "its functions are in gcc's runtime library; MSVC has no such header, and Windows unwinds by RtlVirtualUnwind",
+)];
 
 /// Extension headers the references ship only for inclusion behind
 /// `<immintrin.h>` (an `#error` alone, the table's `f`); badc's include
@@ -237,7 +258,7 @@ pub(super) const INTRINSIC_HEADERS: &[&str] = &[
 /// The rest of the headers that live in the compiler's own include
 /// directory rather than with the C library: C99 4p6's freestanding set,
 /// C11's `<stdalign.h>`, `<stdnoreturn.h>` and `<stdatomic.h>`, C23's
-/// `<stdckdint.h>`, `<mm_malloc.h>`, `<cpuid.h>`, and clang's `<ptrcheck.h>`. badc's `<tgmath.h>` and `<inttypes.h>`
+/// `<stdckdint.h>`, `<mm_malloc.h>`, `<cpuid.h>`, `<unwind.h>`, and clang's `<ptrcheck.h>`. badc's `<tgmath.h>` and `<inttypes.h>`
 /// are built on its `<math.h>` and `<stdlib.h>` and stay with the library.
 const COMPILER_HEADERS: &[&str] = &[
     "float.h",
@@ -254,6 +275,7 @@ const COMPILER_HEADERS: &[&str] = &[
     "ptrcheck.h",
     "mm_malloc.h",
     "cpuid.h",
+    "unwind.h",
 ];
 
 /// Whether `name` is a C library header the registry carries, other than
@@ -389,7 +411,7 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("stddef.h", COMPILER_ALL, compiler),
     header!("stdint.h", COMPILER_ALL, compiler),
     header!("inttypes.h", ALL_WASI),
-    header!("setjmp.h", COMPILER_ALL),
+    header!("setjmp.h", ALL.or(WASM)),
     header!("limits.h", COMPILER_ALL, compiler),
     header!("string.h", ALL_WASI),
     header!("sched.h", ALL_WASI),
@@ -449,6 +471,7 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("fcntl.h", ALL_WASI),
     header!("syslog.h", POSIX),
     header!("execinfo.h", POSIX),
+    header!("unwind.h", POSIX, compiler),
     header!("sys/types.h", ALL_WASI),
     header!("sys/uio.h", POSIX_WASI),
     header!("sys/ipc.h", POSIX),
@@ -534,6 +557,10 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("sys/resource.h", POSIX),
     header!("wctype.h", ALL_WASI),
     header!("sys/ioctl.h", POSIX),
+    header!("sys/ioccom.h", MACOS),
+    header!("sys/filio.h", MACOS),
+    header!("sys/ttycom.h", MACOS),
+    header!("asm/ioctls.h", LINUX),
     header!("sys/time.h", ALL_WASI),
     header!("sys/times.h", POSIX),
     header!("termios.h", POSIX),
@@ -581,6 +608,7 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("corecrt.h", WINDOWS),
     header!("_timeval.h", WINDOWS),
     header!("__badc_timeval.h", INTERNAL),
+    header!("__badc_off_t.h", INTERNAL),
     header!("__badc_crt.h", INTERNAL),
     header!("__badc_wstring.h", INTERNAL),
     header!("__badc_wstdlib.h", INTERNAL),
@@ -1233,7 +1261,8 @@ mod tests {
 
     /// Each entry is served on the targets whose reference toolchain ships
     /// it -- the `y` and `p` cells of `libc/header-targets.txt`, which
-    /// `scripts/measure_header_targets.py` writes -- and on those
+    /// `scripts/measure_header_targets.py` writes -- without those
+    /// `SHORT_OF_REFERENCE` gives a reason for, and on those
     /// `BEYOND_REFERENCE` gives a reason for, which the reference lacks.
     #[cfg(feature = "headers")]
     #[test]
@@ -1277,13 +1306,22 @@ mod tests {
                     "{name}: a reason recorded where the reference ships it"
                 ));
             }
-            let checked = TargetSet(targets.0 & measured_mask.0);
-            if checked != measured.or(beyond) {
+            let short = (SHORT_OF_REFERENCE.iter().filter(|e| e.0 == name))
+                .fold(TargetSet(0), |set, e| set.or(e.1));
+            if short.0 & !measured.0 != 0 {
                 failures.push(alloc::format!(
-                    "{name}: served on {:?}, measured {:?}, beyond the reference {:?}",
+                    "{name}: a reason recorded where the reference lacks it"
+                ));
+            }
+            let checked = TargetSet(targets.0 & measured_mask.0);
+            if checked != TargetSet(measured.0 & !short.0).or(beyond) {
+                failures.push(alloc::format!(
+                    "{name}: served on {:?}, measured {:?}, beyond the reference {:?}, \
+                     short of it {:?}",
                     ids(checked),
                     ids(measured),
-                    ids(beyond)
+                    ids(beyond),
+                    ids(short)
                 ));
             }
         }

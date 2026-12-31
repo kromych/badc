@@ -1,7 +1,8 @@
 //! CLI integration tests for the Zig frontend (`--features "full zig"`).
 
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 mod common;
 use common::TempDir;
@@ -18,6 +19,902 @@ fn exe_path(dir: &std::path::Path, stem: &str) -> PathBuf {
     } else {
         dir.join(stem)
     }
+}
+
+/// The output of `cmd`; `None` once it has run `secs` seconds, when the
+/// process is killed.
+fn output_within(cmd: &mut Command, secs: u64) -> Option<Output> {
+    let mut child = (cmd.stdout(Stdio::null()).stderr(Stdio::piped()))
+        .spawn()
+        .expect("start badc");
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while child.try_wait().expect("wait for badc").is_none() {
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Some(child.wait_with_output().expect("read badc's messages"))
+}
+
+/// A jump out of a deferred expression runs the deferred expressions, that
+/// one among them, so its analysis has to end by itself.
+#[test]
+fn zig_ends_for_a_jump_out_of_a_deferred_expression() {
+    let dir = TempDir::new("badc-cli-zig-defer-jump");
+    let src = dir.join("jump.zig");
+    let out_of = |what| format!("{what} defer expression");
+    for (stmt, what) in [
+        ("defer return;", "cannot return from"),
+        ("errdefer return;", "cannot return from"),
+        ("defer { if (b) return; }", "cannot return from"),
+        ("defer h(b) catch return;", "cannot return from"),
+        ("defer { defer return; }", "cannot return from"),
+        ("defer h(b) catch {}; defer return;", "cannot return from"),
+        ("defer try h(b);", "'try' not allowed inside"),
+        ("errdefer try h(b);", "'try' not allowed inside"),
+        ("while (b) { defer break; }", "cannot break out of"),
+        ("l: { defer break :l; }", "cannot break out of"),
+        ("while (b) { defer continue; }", "cannot continue out of"),
+    ] {
+        let program = format!(
+            "fn h(b: bool) error{{X}}!void {{\n    if (b) return error.X;\n}}\n\
+             fn g(b: bool) error{{X}}!void {{\n    {stmt}\n    return h(b);\n}}\n\
+             export fn f(b: bool) void {{\n    g(b) catch {{}};\n}}\n\
+             comptime {{\n    g(false) catch {{}};\n}}\n"
+        );
+        std::fs::write(&src, program).unwrap();
+        let out = output_within(badc().arg("-fsyntax-only").arg(&src), 20)
+            .unwrap_or_else(|| panic!("{stmt}: the analysis does not end"));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{stmt}");
+        assert!(err.contains(&out_of(what)), "{stmt}: {err}");
+    }
+}
+
+/// A call has as many arguments as the function has parameters, and at least so
+/// many when the function is variadic. Those of a method are counted without
+/// the receiver. The error is at the callee, for a field access at its `.`.
+#[test]
+fn zig_calls_have_the_number_of_arguments_that_the_function_takes() {
+    let dir = TempDir::new("badc-cli-zig-argument-count");
+    let src = dir.join("call.zig");
+    let head = r#"fn plain(x: u32) u32 { return x; }
+inline fn inlined(x: u32) u32 { return x; }
+fn generic(comptime T: type, x: T, y: anytype) T { return x + y; }
+fn none() u32 { return 1; }
+extern fn puts(s: [*:0]const u8) c_int;
+extern fn printf(s: [*:0]const u8, ...) c_int;
+const S = struct {
+    fn method(s: S, x: u8) u8 { _ = s; return x; }
+    fn reads(s: *const S) u8 { _ = s; return 1; }
+    fn make(x: u8) S { _ = x; return .{}; }
+};
+const one: S = .{};
+const known: *const fn (u32) u32 = &plain;
+var held: *const fn (u32) u32 = &plain;
+"#;
+    // Each call with the column of the callee in it, and the place of the
+    // function's declaration, when the call has a known function.
+    let calls = [
+        (
+            "plain(1, 2)",
+            1,
+            "expected 1 argument(s), found 2",
+            Some("1:1"),
+        ),
+        ("plain()", 1, "expected 1 argument(s), found 0", Some("1:1")),
+        ("none(1)", 1, "expected 0 argument(s), found 1", Some("4:1")),
+        (
+            "inlined(1, 2)",
+            1,
+            "expected 1 argument(s), found 2",
+            Some("2:8"),
+        ),
+        (
+            "inlined()",
+            1,
+            "expected 1 argument(s), found 0",
+            Some("2:8"),
+        ),
+        (
+            "generic(u32, 1)",
+            1,
+            "expected 3 argument(s), found 2",
+            Some("3:1"),
+        ),
+        (
+            "generic(u32, 1, 2, 3)",
+            1,
+            "expected 3 argument(s), found 4",
+            Some("3:1"),
+        ),
+        ("puts()", 1, "expected 1 argument(s), found 0", Some("5:8")),
+        (
+            "puts(\"a\", 1)",
+            1,
+            "expected 1 argument(s), found 2",
+            Some("5:8"),
+        ),
+        (
+            "printf()",
+            1,
+            "expected at least 1 argument(s), found 0",
+            Some("6:8"),
+        ),
+        (
+            "one.method()",
+            4,
+            "member function expected 1 argument(s), found 0",
+            Some("8:5"),
+        ),
+        (
+            "one.method(1, 2)",
+            4,
+            "member function expected 1 argument(s), found 2",
+            Some("8:5"),
+        ),
+        (
+            "one.reads(1)",
+            4,
+            "member function expected 0 argument(s), found 1",
+            Some("9:5"),
+        ),
+        (
+            "S.method(.{})",
+            2,
+            "expected 2 argument(s), found 1",
+            Some("8:5"),
+        ),
+        (
+            "known(1, 2)",
+            1,
+            "expected 1 argument(s), found 2",
+            Some("1:1"),
+        ),
+        ("held()", 1, "expected 1 argument(s), found 0", None),
+        (
+            "@call(.auto, plain, .{ 1, 2 })",
+            14,
+            "expected 1 argument(s), found 2",
+            Some("1:1"),
+        ),
+        (
+            "@call(.auto, plain, .{})",
+            14,
+            "expected 1 argument(s), found 0",
+            Some("1:1"),
+        ),
+        (
+            "@call(.auto, S.method, .{ one, 1, 2 })",
+            15,
+            "expected 2 argument(s), found 3",
+            Some("8:5"),
+        ),
+    ];
+    let check = |stmt: &str, line: &str, want: Option<(usize, &str, Option<&str>)>| {
+        std::fs::write(&src, format!("{head}{line}\n")).unwrap();
+        let out = (badc().arg("-fsyntax-only").arg(&src).output()).expect("run badc");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.success(), want.is_none(), "{stmt}: {err}");
+        if let Some((column, message, declared)) = want {
+            let first = err.lines().next().unwrap_or_default();
+            let at = format!("call.zig:15:{column}: error: {message}");
+            assert!(first.contains(&at), "{stmt}: {err}");
+            let note = declared.map(|at| format!("call.zig:{at}: note: function declared here"));
+            assert_eq!(
+                err.contains("function declared here"),
+                note.is_some(),
+                "{stmt}: {err}"
+            );
+            assert!(note.is_none_or(|n| err.contains(&n)), "{stmt}: {err}");
+        }
+    };
+    for (call, column, message, declared) in calls {
+        // `puts` and `printf` have no value at comptime, and `held` is a variable.
+        let run_time_only = (["puts", "printf", "held"].iter()).any(|f| call.starts_with(f));
+        let forms = [("_ = ", ""), ("_ = comptime ", ""), ("_ = @TypeOf(", ")")];
+        for (before, after) in &forms[..if run_time_only { 1 } else { 3 }] {
+            let line = format!("pub fn main() void {{ {before}{call}{after}; }}");
+            let at = line.find(call).unwrap() + column;
+            check(call, &line, Some((at, message, declared)));
+        }
+    }
+    check(
+        "a decl literal",
+        "pub fn main() void { const x: S = .make(1, 2); _ = x; }",
+        Some((36, "expected 1 argument(s), found 2", Some("10:5"))),
+    );
+    for taken in [
+        "plain(1)",
+        "generic(u8, 1, @as(u8, 2))",
+        "printf(\"a\")",
+        "printf(\"%d %d\", @as(c_int, 1), @as(c_int, 2))",
+        "one.method(1)",
+        "S.method(one, 1)",
+        "@call(.auto, plain, .{1})",
+        "plain(return)",
+    ] {
+        check(
+            taken,
+            &format!("pub fn main() void {{ _ = {taken}; }}"),
+            None,
+        );
+    }
+}
+
+/// An operand that does not complete is the last thing that an expression or
+/// a statement does, after the effects of the operands before it.
+#[test]
+fn zig_ends_at_an_operand_that_does_not_complete() {
+    let head = r#"const std = @import("std");
+const S = struct { a: u32 = 1, b: u32 = 2,
+    fn m(s: S, x: u32) u32 { return s.a + x; }
+    fn p(s: *S, x: u32) u32 { s.a += x; return s.a; } };
+const Pk = packed struct { a: u4, b: u4 };
+const U = union(enum) { x: u32, y: u8 };
+const E = enum(u8) { a, b };
+var trace: u32 = 0;
+fn note(n: u32) u32 { trace = trace * 10 + n; return n; }
+fn plain(x: u32) u32 { return x; }
+fn two(a: u32, b: u32) u32 { return a + b; }
+fn big(a: S, b: [3]u32, c: u32) u32 { return a.a + b[1] + c; }
+fn agg(a: u32, b: S) S { return .{ .a = a, .b = b.b }; }
+inline fn inl(a: u32, b: u32) u32 { return a + b; }
+fn gen(comptime T: type, a: T, b: anytype) T { return a + b; }
+fn fails(a: u32) error{Bad}!u32 { return if (a > 100) error.Bad else a; }
+fn opt(a: u32) ?u32 { return a; }
+fn dead() noreturn { std.process.exit(7); }
+extern fn abs(x: c_int) c_int;
+extern fn printf(f: [*:0]const u8, ...) c_int;
+var held: *const fn (u32, u32) u32 = &two;
+var arr = [4]u32{ 1, 2, 3, 4 };
+var sl: []u32 = &arr;
+var st: S = .{};
+var pk: Pk = .{ .a = 1, .b = 2 };
+var un: U = .{ .x = 3 };
+var ap: *u32 = &arr[1];
+var v4: @Vector(4, u32) = .{ 1, 2, 3, 4 };
+var at: u32 = 0;
+var fl: f64 = 1;
+fn reset() void {
+    arr = .{ 1, 2, 3, 4 }; st = .{}; pk = .{ .a = 1, .b = 2 }; un = .{ .x = 3 };
+    at = 0; sl = &arr; ap = &arr[1]; trace = 0;
+}
+fn show(i: u32, r: u32) void {
+    std.debug.print("{d}: {d} {d} {d},{d},{d}\n", .{ i, r, trace, arr[1], st.a, at });
+}
+"#;
+    // What each form returns, the `note`s that run, and what it stores.
+    let forms = [
+        (
+            "5 0 2,1,0",
+            r#"plain(RET) | two(RET, note(1)) | big(st, arr[0..3].*, RET) | big(st, RET, note(2))
+big(RET, arr[0..3].*, 1) | inl(RET, note(1)) | gen(u32, RET, note(1)) | abs(RET)
+printf("%d", RET) | @call(.never_inline, two, .{ RET, note(1) }) | st.m(RET) | st.p(RET)
+S.m(st, RET) | S.m(RET, 1) | plain(plain(plain(RET))) | -%RET | ~RET | !RET | -RET
+RET and (note(1) == 1) | RET or (note(1) == 1) | _ = S{ .a = RET, .b = note(1) };
+_ = Pk{ .a = 1, .b = RET }; | _ = U{ .x = RET }; | @as(U, .{ .x = RET })
+_ = [2]u32{ RET, note(1) }; | arr[RET] | sl[RET] | arr[RET..note(2)] | sl[RET..] | sl[0..RET]
+arr[0..2 :RET] | sl.ptr[RET] | v4[RET] | &arr[RET] | RET[0] | RET.a | RET.* | RET.?
+if (RET) 1 else 2 | _ = switch (RET) { else => 1 }; | fails(RET) catch 1 | opt(RET) orelse 1
+@as(?u32, null) orelse RET | two(@as(?u32, null) orelse RET, note(1)) | opt(RET).?
+@as(u8, @intCast(RET)) | @as(u8, @truncate(RET)) | @as(f32, @floatFromInt(RET))
+@max(RET, note(1)) | @addWithOverflow(RET, note(1)) | @divFloor(RET, note(1)) | @popCount(RET)
+@clz(RET) | @ctz(RET) | @byteSwap(RET) | @bitReverse(RET) | @abs(RET) | @sqrt(RET) | @floor(RET)
+@mulAdd(f64, fl, RET, fl) | @mulAdd(f64, fl, fl, RET) | @intFromBool(RET) | @intFromEnum(RET)
+@tagName(RET) | @errorName(RET) | @intFromPtr(RET) | @as(*u32, @ptrFromInt(RET))
+@as(*u32, @ptrCast(RET)) | @as(*u32, @alignCast(RET)) | @as(E, @fromBackingInt(RET))
+@field(RET, "a") | @as(@Vector(2, u32), @splat(RET)) | @reduce(.Add, RET)
+@select(u32, @as(@Vector(4, bool), @splat(true)), v4, RET) | @select(u32, RET, v4, v4)
+@shuffle(u32, v4, RET, @Vector(2, i32){ 0, 1 })
+@shuffle(u32, RET, v4, @Vector(2, i32){ 0, 1 }) | @memcpy(arr[0..2], RET)
+@memcpy(RET, arr[0..2]) | @memset(arr[0..2], RET) | @memset(RET, 1) | @memmove(arr[0..2], RET)
+@atomicLoad(u32, RET, .seq_cst) | @atomicStore(u32, &at, RET, .seq_cst)
+@atomicRmw(u32, &at, .Add, RET, .seq_cst) | @atomicRmw(u32, RET, .Add, note(1), .seq_cst)
+@cmpxchgStrong(u32, &at, RET, note(1), .seq_cst, .seq_cst)
+@cmpxchgWeak(u32, RET, 0, 1, .seq_cst, .seq_cst) | @prefetch(RET, .{}) | @call(.auto, RET, .{1})
+asm volatile ("" : [r] "=r" (-> u32) : [x] "r" (RET)) | std.debug.print("{d}", .{RET})
+arr[RET] = 1; | sl[RET] = note(1); | st.a = RET; | st = RET; | pk.a = RET;
+pk = .{ .a = 1, .b = RET }; | un = .{ .x = RET }; | ap.* = RET; | RET = 1; | st.a += RET;
+pk.b +%= RET; | ap.* -= RET; | arr = RET; | sl = RET; | v4[1] = RET; | v4 = @splat(RET);
+at = RET; | _ = RET; | _ = &RET; | var x: S = .{ .a = RET }; _ = &x;
+const x: ?S = .{ .a = RET }; _ = x; | if (RET) {} | if (opt(RET)) |v| at = v;
+if (fails(RET)) |v| { at = v; } else |_| {} | while (RET) {} | while (opt(RET)) |v| at = v;
+while (at < 3) : (at += RET) {} | while (at < 3) : (at += 1) { _ = plain(RET); }
+for (RET) |x| at = x; | for (arr[0..RET]) |x| at = x; | for (RET..3) |x| at = @intCast(x);
+for (arr, RET) |x, y| at = x + y; | for (arr, 0..) |x, i| { _ = i; _ = two(x, RET); }
+switch (RET) { else => {} } | errdefer _ = note(1); _ = plain(RET);
+asm volatile ("" : : [x] "r" (RET)); | comptime var n = 0; n = RET;
+@setRuntimeSafety(false); _ = arr[RET]; | _ = std.mem.eql(u8, "a", RET);
+std.debug.assert(RET); | sl[0..2 :RET] | RET.m(1) | RET(1) | @call(.auto, two, RET)
+_ = switch (un) { .x => |v| two(v, RET), .y => 1 }; | &plain(RET) | "abc"[RET]
+for (&arr) |*x| { _ = two(x.*, RET); }
+const x: u32, var y: u32 = .{ RET, note(1) }; _ = x; _ = &y;
+var x: [2]u32 = undefined; x[0], x[RET] = .{ note(1), note(2) };
+{ { _ = plain(RET); } } at = 3; | _ = plain(RET); at = 3; | try fails(RET);
+nosuspend { _ = plain(RET); } | var f = &plain; _ = &f; _ = f(RET);"#,
+        ),
+        (
+            "5 1 2,1,0",
+            r#"two(note(1), RET) | agg(note(1), RET) | inl(note(1), RET) | gen(u32, note(1), RET)
+printf("%d %d", note(1), RET) | held(note(1), RET) | @call(.auto, two, .{ note(1), RET })
+two(two(note(1), RET), note(2)) | note(1) << RET | note(1) >> RET | (note(1) == 1) and RET
+_ = S{ .a = note(1), .b = RET }; | @as(S, .{ .a = note(1), .b = RET })
+_ = [2]u32{ note(1), RET }; | @as([2]u32, .{ note(1), RET }) | _ = .{ note(1), RET };
+_ = .{ .a = note(1), .b = RET }; | _ = &[2]u32{ note(1), RET };
+@as([]const u32, &.{ note(1), RET }) | @as(@Vector(2, u32), .{ note(1), RET })
+arr[note(1)..RET] | sl[note(1)..RET] | if (note(1) == 1) RET else note(2)
+if (note(1) == 1) RET else RET | two(if (note(1) == 1) RET else RET, note(2))
+_ = switch (note(1)) { 1 => RET, else => note(2) };
+two(switch (note(1)) { 1 => RET, else => RET }, note(2)) | @min(note(1), RET)
+@addWithOverflow(note(1), RET) | @mulWithOverflow(note(1), RET) | @shlWithOverflow(note(1), RET)
+@divTrunc(note(1), RET) | @mod(note(1), RET) | @rem(note(1), RET) | @divExact(note(1), RET)
+@shlExact(note(1), RET) | @shrExact(note(1), RET)
+@cmpxchgStrong(u32, &at, note(1), RET, .seq_cst, .seq_cst)
+two(note(1), while (true) { return 5; }) | arr[note(1)] = RET; | sl[note(1)] = RET;
+st = .{ .a = note(1), .b = RET }; | arr[note(1)] += RET; | arr = .{ 1, 2, note(1), RET };
+const x: u32, const y: u32 = .{ note(1), RET }; _ = x; _ = y;
+var x: u32 = 0; x, at = .{ note(1), RET }; | if (note(1) == 1) { return 5; } else { return 6; }
+for (note(1)..RET) |x| at = @intCast(x); | switch (note(1)) { 1 => _ = plain(RET), else => {} }
+sw: switch (note(1)) { 1 => continue :sw plain(RET), else => {} }
+defer _ = note(1); _ = plain(RET); | S.m(.{ .a = note(1), .b = RET }, note(2))
+two(note(1), S.m(.{ .a = RET }, note(2))) | inl(plain(note(1)), plain(RET))
+inl(inl(note(1), RET), note(2)) | @call(.always_inline, two, .{ note(1), RET })
+@call(.auto, held, .{ note(1), RET })
+_ = switch (note(1)) { 0...5 => |v| two(v, RET), else => 1 };
+(if (note(1) == 1) RET else st).a | (if (note(1) == 1) RET else st).m(note(2))
+std.debug.print("{d} {d}", .{ note(1), RET }) | (&arr)[note(1)..][RET] | arr[note(1)..][0..RET]
+inline for (.{ 1, 2 }) |x| { _ = two(note(x), RET); }
+inline while (true) { _ = two(note(1), RET); } | st = agg(note(1), .{ .b = RET });
+st = if (note(1) == 1) RET else .{}; | st = switch (note(1)) { 1 => RET, else => .{} };
+arr = if (note(1) == 1) RET else .{ 1, 2, 3, 4 }; | sl[note(1)..][0] = RET;
+sl[note(1)..RET][0] = 1; | (if (note(1) == 2) &at else RET).* = note(2);
+if (note(1) == 1) { _ = plain(RET); } at = 1; | if (note(1) == 1 and RET) {}
+while (note(1) == 1 and RET) {}
+switch (note(1)) { 1 => { _ = plain(RET); at = 3; }, else => {} }
+{ _ = two(note(1), RET); _ = note(2); } | { @setRuntimeSafety(false); _ = arr[note(1)..RET]; }"#,
+        ),
+        (
+            "5 12 2,1,0",
+            r#"@min(note(1), note(2), RET) | agg(note(1), .{ .a = note(2), .b = RET }).a
+big(.{ .a = note(1) }, .{ note(2), RET, note(3) }, note(4))
+two(note(1), if (note(2) == 2) RET else RET)
+@as([2]S, .{ .{ .a = note(1) }, .{ .a = note(2), .b = RET } })
+@as([2][2]u32, .{ .{ note(1), note(2) }, .{ RET, note(3) } })
+var x: [2]u32 = undefined; x[0], x[note(1)] = .{ note(2), RET };
+if (note(1) == 2) _ = plain(RET) else _ = two(note(2), RET);
+_ = note(1); _ = two(note(2), RET); _ = note(3);"#,
+        ),
+        (
+            "0 1 2,1,0",
+            r#"(note(1) == 2) and RET | (note(1) == 1) or RET | b: { arr[note(1)] = break :b; }
+inline for (0..2) |_| { _ = two(note(1), break); } | (opt(note(1)) orelse RET)
+(fails(note(1)) catch RET)
+lbl: for (0..3) |_| { for (0..3) |_| { _ = two(note(1), break :lbl); } }
+b: { errdefer at = note(3); _ = two(note(1), break :b); }"#,
+        ),
+        (
+            "5 101 2,1,0",
+            r#"fails(note(101)) catch RET | two(fails(note(101)) catch RET, note(2))
+(fails(note(101)) catch |e| two(@intFromError(e), RET))
+(fails(note(101)) catch |e| switch (e) { error.Bad => RET })"#,
+        ),
+        (
+            "0 12 2,1,2",
+            r#"b: { _ = two(note(1), break :b); } at = note(2);
+b: { st = .{ .a = note(1), .b = break :b }; } at = note(2);
+(if (note(1) == 1) &at else RET).* = note(2);"#,
+        ),
+        (
+            "0 13 2,1,3",
+            r#"for (0..2) |_| { _ = two(note(1), break); } at = note(3);
+at = b: { _ = two(note(1), break :b note(3)); };
+b: { defer at = note(3); _ = two(note(1), break :b); }"#,
+        ),
+        (
+            "0 12 2,1,0",
+            r#"(if (note(1) == 2) RET else st).m(note(2))
+while (true) { at = two(note(1), if (note(2) == 2) break else 3); }
+sw: switch (note(1)) { 1 => _ = two(note(2), break :sw), else => {} }"#,
+        ),
+        (
+            "0 12 2,2,0",
+            r#"st = b: { _ = two(note(1), break :b .{ .a = note(2), .b = 3 }); };
+st.a = b: { _ = two(note(1), break :b note(2)); };
+st = if (note(1) == 2) RET else .{ .a = note(2) };"#,
+        ),
+        (
+            "0 0 2,1,0",
+            r#"b: { _ = plain(break :b); } | while (true) { _ = plain(break); }"#,
+        ),
+        (
+            "0 11 2,1,0",
+            r#"for (0..2) |_| { _ = two(note(1), continue); }
+inline for (0..2) |_| { _ = two(note(1), continue); }"#,
+        ),
+        (
+            "0 111 2,1,3",
+            r#"lbl: while (at < 3) : (at += 1) { while (true) { _ = two(note(1), continue :lbl); } }
+lbl: while (at < 3) : (at += 1) { while (true) { arr[note(1)] = continue :lbl; } }"#,
+        ),
+        (
+            "0 12 2,1,9",
+            r#"at = b: { if (note(1) == 1) { _ = two(note(2), break :b 9); } break :b 8; };
+at = sw: switch (note(1)) { 1 => two(note(2), break :sw 9), else => 4 };"#,
+        ),
+        (
+            "0 1 2,1,4",
+            r#"if (note(1) == 2 and RET) {} else at = 4; | if (note(1) == 1 or RET) at = 4;"#,
+        ),
+        (
+            "0 134 2,1,0",
+            r#"two(if (note(1) == 2) RET else note(3), note(4))"#,
+        ),
+        ("2 12 2,1,0", r#"two(note(1), return note(2))"#),
+        (
+            "5 21 2,1,1",
+            r#"{ defer at = note(1); _ = two(note(2), RET); }"#,
+        ),
+        (
+            "0 0 2,1,2",
+            r#"while (at < 2) { at += 1; _ = plain(continue); }"#,
+        ),
+        (
+            "0 1 2,1,3",
+            r#"at = b: { break :b two(note(1), break :b 3); };"#,
+        ),
+        (
+            "5 1011 2,1,0",
+            r#"(fails(note(101)) catch |e| switch (e) { error.Bad => two(note(1), RET) })"#,
+        ),
+        (
+            "5 13 2,1,0",
+            r#"while (true) { at = two(note(1), if (note(3) == 2) break else RET); }"#,
+        ),
+        (
+            "0 111 2,1,0",
+            r#"lbl: for (0..3) |_| { for (0..3) |_| { _ = two(note(1), continue :lbl); } }"#,
+        ),
+        (
+            "5 143 2,1,3",
+            r#"{ defer at = note(3); defer _ = note(4); _ = two(note(1), RET); }"#,
+        ),
+        (
+            "99 13 2,1,3",
+            r#"{ errdefer at = note(3); _ = two(note(1), return error.X); }"#,
+        ),
+        (
+            "0 1323 2,1,0",
+            r#"for (0..2) |i| { defer _ = note(3); if (i == 0) { _ = two(note(1), continue); } else { _ = plain(note(2)); } }"#,
+        ),
+        (
+            "0 1 2,1,9",
+            r#"at = b: { st = .{ .a = note(1), .b = break :b 9 }; };"#,
+        ),
+        ("0 0 2,1,9", r#"at = b: { arr[break :b 9] = 1; };"#),
+        (
+            "0 1 2,1,7",
+            r#"at = if (note(1) == 1) b: { _ = plain(break :b 7); } else RET;"#,
+        ),
+        (
+            "0 2 2,1,9",
+            r#"at = two(b: { _ = plain(break :b 7); }, note(2));"#,
+        ),
+        (
+            "0 0 6,1,0",
+            r#"arr = b: { _ = plain(break :b .{ 5, 6, 7, 8 }); };"#,
+        ),
+        (
+            "0 123 2,1,3",
+            r#"sw: switch (note(1)) { 1 => { _ = two(note(2), continue :sw 3); }, 3 => at = note(3), else => {} }"#,
+        ),
+        (
+            "0 124 2,1,4",
+            r#"sw: switch (note(1)) { 1 => { _ = two(note(2), break :sw); }, else => {} } at = note(4);"#,
+        ),
+        (
+            "0 12 2,1,7",
+            r#"at = sw: switch (note(1)) { 1 => two(note(2), continue :sw 7), else => |v| v };"#,
+        ),
+        (
+            "5 2 2,1,0",
+            r#"var x: [2]u32 = undefined; x[0], x[1] = .{ note(2), RET };"#,
+        ),
+        (
+            "5 123 3,1,0",
+            r#"arr[note(1)], arr[note(2)] = .{ note(3), RET };"#,
+        ),
+        ("5 1 1,1,0", r#"ap.*, at = .{ note(1), RET };"#),
+        (
+            "0 1 2,1,1",
+            r#"if (note(1) == 2) { _ = plain(RET); } at = 1;"#,
+        ),
+        ("5 0 2,1,2", r#"while (at < 2 or RET) at += 1;"#),
+    ];
+    // Those that end the program, or never end.
+    let compiled = r#"two(note(1), unreachable) | two(note(1), dead()) | two(dead(), note(1)) | dead() + note(1)
+plain(plain(note(1)) + dead()) | plain(@panic("x")) | if (dead()) 1 else 2 | arr[dead()]
+_ = S{ .a = note(1), .b = dead() }; | two(note(1), while (true) {}) | defer at = plain(dead());"#;
+    let split = |forms: &str| -> Vec<String> {
+        (forms.lines().flat_map(|l| l.split(" | ")))
+            .map(|form| form.replace("RET", "(return 5)"))
+            .map(|form| match form.ends_with([';', '}']) {
+                true => form,
+                false => format!("_ = {form};"),
+            })
+            .collect()
+    };
+    let (mut program, mut calls, mut want) = (String::from(head), String::new(), Vec::new());
+    for (result, form) in
+        (forms.iter()).flat_map(|(r, f)| split(f).into_iter().map(move |f| (r, f)))
+    {
+        let i = want.len();
+        program += &format!("fn t{i}() anyerror!u32 {{ {form} return 0; }}\n");
+        calls += &format!("reset(); show({i}, t{i}() catch 99);\n");
+        want.push((format!("{i}: {result}"), form));
+    }
+    for (i, form) in split(compiled).iter().enumerate() {
+        program += &format!("fn c{i}() u32 {{ {form} return 0; }}\n");
+        calls += &format!("_ = &c{i};\n");
+    }
+    program += &format!("pub fn main() void {{\n{calls}}}\n");
+    let dir = TempDir::new("badc-cli-zig-ends");
+    let src = dir.join("ends.zig");
+    std::fs::write(&src, &program).unwrap();
+    for level in ["-O0", "-O"] {
+        let exe = exe_path(&dir, "ends");
+        let mut build = badc();
+        build
+            .args([level, "--verify-ssa"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&exe);
+        let out = build.output().expect("run badc");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{level}: {err}");
+        let out = Command::new(&exe).output().expect("run the program");
+        let got = String::from_utf8_lossy(&out.stderr);
+        for (got, (want, form)) in got.lines().zip(&want) {
+            assert_eq!(got, want, "{level}: {form}");
+        }
+        assert_eq!(got.lines().count(), want.len(), "{level}: {got}");
+    }
+}
+
+/// What a program prints arrives whole on stdout and stderr, however long it
+/// is, and a log message names its level and scope.
+#[test]
+fn zig_prints_long_texts_and_log_messages() {
+    let src = r#"const std = @import("std");
+pub fn main() !void {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const long: [100000]u8 = @splat('a');
+    var stdout = std.Io.File.stdout().writerStreaming(io, &.{});
+    try stdout.interface.print("[{s}]\n", .{&long});
+    var buffer: [100]u8 = undefined;
+    var buffered = std.Io.File.stdout().writer(io, &buffer);
+    for (0..30) |i| try buffered.interface.print("{d:0>5}", .{i});
+    try buffered.interface.flush();
+    std.debug.print("[{s:*>100005}]\n", .{&long});
+    std.log.info("{d} of {d}", .{ 1, 2 });
+    std.log.scoped(.net).warn("{s}", .{"slow"});
+    std.log.err("{t}", .{error.Bad});
+    std.log.debug("not in a release", .{});
+}
+"#;
+    let dir = TempDir::new("badc-cli-zig-print");
+    let path = dir.join("print.zig");
+    std::fs::write(&path, src).unwrap();
+    let long = "a".repeat(100000);
+    let numbers: String = (0..30).map(|i| format!("{i:05}")).collect();
+    for (level, last) in [("-O0", "debug: not in a release\n"), ("-O", "")] {
+        let exe = exe_path(&dir, "print");
+        let mut build = badc();
+        build.arg(level).arg(&path).arg("-o").arg(&exe);
+        assert!(build.status().expect("run badc").success());
+        let out = Command::new(&exe).output().expect("run the program");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            format!("[{long}]\n{numbers}"),
+            "{level}"
+        );
+        let log = "info: 1 of 2\nwarning(net): slow\nerror: Bad\n";
+        let want = format!("[*****{long}]\n{log}{last}");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), want, "{level}");
+    }
+}
+
+/// What the program `src` does with the arguments `args` and the variables
+/// `envs`: as an executable at both levels, run by the JIT, and interpreted
+/// for this host, Linux, and Windows. `check` also gets the name of the way.
+fn in_all_modes(src: &str, args: &[&str], envs: &[(&str, &str)], check: impl Fn(&str, &Output)) {
+    let dir = TempDir::new("badc-cli-zig-modes");
+    let path = dir.join("program.zig");
+    std::fs::write(&path, src).unwrap();
+    for level in ["-O0", "-O"] {
+        let exe = exe_path(&dir, "program");
+        let mut build = badc();
+        build.args([level, "--verify-ssa"]);
+        let out = build
+            .arg(&path)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .expect("run badc");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{level}: {err}");
+        let mut run = Command::new(&exe);
+        let out = run.args(args).envs(envs.iter().copied()).output();
+        check(level, &out.expect("run the program"));
+    }
+    for mode in [
+        &["--jit"][..],
+        &["--interp"],
+        &["--interp", "--target=linux-x64"],
+        &["--interp", "--target=windows-x64"],
+    ] {
+        let mut run = badc();
+        run.args(mode)
+            .arg(&path)
+            .args(args)
+            .envs(envs.iter().copied());
+        check(&mode.join(" "), &run.output().expect("run badc"));
+    }
+}
+
+/// The program that Zig's language reference begins with, whose `main` gets the
+/// state that the start code makes.
+#[test]
+fn zig_main_prints_through_the_io_of_its_parameter() {
+    let src = r#"const std = @import("std");
+
+pub fn main(init: std.process.Init) !void {
+    try std.Io.File.stdout().writeStreamingAll(init.io, "Hello, World!\n");
+}
+"#;
+    in_all_modes(src, &[], &[], |mode, out| {
+        assert_eq!(out.status.code(), Some(0), "{mode}: {out:?}");
+        assert_eq!(out.stdout, b"Hello, World!\n", "{mode}");
+        assert_eq!(out.stderr, b"", "{mode}");
+    });
+}
+
+/// `std.process.Init` has the arguments and the environment as they were given,
+/// two allocators, and the streams.
+#[test]
+fn zig_main_receives_the_state_of_the_process() {
+    let args = [
+        "a",
+        "b c",
+        "",
+        "q\"uote\\",
+        "\\\\\"",
+        "tail\\ \\",
+        "gr\u{fc}n \u{10437}",
+    ];
+    let envs = [
+        ("GREETING", "hello there"),
+        ("EMPTY", ""),
+        ("UNICODE", "\u{fc}=\u{10437}"),
+    ];
+    let shown: String = (args.iter().zip(1..))
+        .map(|(arg, i)| format!("{i}: '{arg}' {}\n", arg.len()))
+        .collect();
+    let total: usize = args.iter().map(|arg| arg.len()).sum();
+    let want = format!(
+        "Hello, World!\n{shown}true {total} false\n\
+         GREETING [hello there]\nEMPTY []\nUNICODE [\u{fc}=\u{10437}]\nABSENT [(none)]\n\
+         true false false\ngetAlloc [hello there]\nEnvironmentVariableMissing\n\
+         1 changed true false\na=a c=c d=d 3\n4950 499500\n"
+    );
+    let src = include_str!("cli_zig/process_init.zig");
+    in_all_modes(src, &args, &envs, |mode, out| {
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{mode}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{mode}");
+        assert_eq!(out.status.code(), Some(args.len() as i32 + 1), "{mode}");
+    });
+}
+
+/// `Io.random` gives bytes of the system's generator, in any number and in no
+/// two calls or runs the same.
+#[test]
+fn zig_random_bytes_are_those_of_the_system() {
+    let src = include_str!("cli_zig/random_bytes.zig");
+    let seen = std::cell::RefCell::new(std::collections::HashSet::new());
+    for _ in 0..2 {
+        in_all_modes(src, &[], &[], |mode, out| {
+            assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{mode}");
+            assert_eq!(out.status.code(), Some(0), "{mode}");
+            let text = String::from_utf8(out.stdout.clone()).unwrap();
+            assert_eq!(text.lines().count(), 3, "{mode}: {text}");
+            for line in text.lines() {
+                let is_new = seen.borrow_mut().insert(line.to_string());
+                assert!(is_new, "{mode}: {line} again");
+            }
+        });
+    }
+}
+
+/// What `main` returns is the exit status, and an error is reported on the
+/// standard error stream with status 1.
+#[test]
+fn zig_main_ends_the_program_with_what_it_returns() {
+    for (main, status, text) in [
+        ("() void {}", 0, ""),
+        ("() u8 { return 3; }", 3, ""),
+        ("() !u8 { return 4; }", 4, ""),
+        ("() noreturn { std.process.exit(5); }", 5, ""),
+        ("() !void { return error.Bad; }", 1, "error: Bad\n"),
+        ("() !u8 { return error.Bad; }", 1, "error: Bad\n"),
+        (
+            "() error{Bad}!noreturn { return error.Bad; }",
+            1,
+            "error: Bad\n",
+        ),
+        ("(_: std.process.Init) void {}", 0, ""),
+        ("(_: std.process.Init) u8 { return 6; }", 6, ""),
+        (
+            "(_: std.process.Init) !void { return error.Bad; }",
+            1,
+            "error: Bad\n",
+        ),
+        (
+            "(init: std.process.Init.Minimal) u8 { return @intCast(init.args.vector.len % 1); }",
+            0,
+            "",
+        ),
+        (
+            "(_: std.process.Init.Minimal) !u8 { return error.Bad; }",
+            1,
+            "error: Bad\n",
+        ),
+    ] {
+        let src = format!("const std = @import(\"std\");\npub fn main{main}\n");
+        in_all_modes(&src, &[], &[], |mode, out| {
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(err, text, "{main}: {mode}");
+            assert_eq!(out.status.code(), Some(status), "{main}: {mode}");
+            assert_eq!(out.stdout, b"", "{main}: {mode}");
+        });
+    }
+}
+
+/// A `main` that the start code cannot call is refused.
+#[test]
+fn zig_main_has_a_signature_that_the_start_code_can_call() {
+    let dir = TempDir::new("badc-cli-zig-main");
+    let path = dir.join("main.zig");
+    let returns = "expected return type of main to be 'void', '!void', 'noreturn', 'u8', or '!u8'";
+    for (main, message) in [
+        ("() u32 { return 3; }", returns),
+        ("() ?u8 { return 3; }", returns),
+        ("() !u32 { return 3; }", returns),
+        ("(_: u8) void {}", "error: "),
+        (
+            "(_: std.process.Init, _: u8) void {}",
+            "expected 2 argument(s), found 1",
+        ),
+    ] {
+        let src = format!("const std = @import(\"std\");\npub fn main{main}\n");
+        std::fs::write(&path, src).unwrap();
+        let out = badc().arg("-fsyntax-only").arg(&path).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains(message),
+            "{main}: {err}"
+        );
+    }
+}
+
+/// The calls that an error lists are those of the program.
+#[test]
+fn zig_errors_in_main_do_not_name_the_start_code() {
+    let dir = TempDir::new("badc-cli-zig-notes");
+    let path = dir.join("notes.zig");
+    let src = "const std = @import(\"std\");\n\
+               fn check(comptime n: u32) void {\n    if (n > 2) @compileError(\"too big\");\n}\n\
+               pub fn main(_: std.process.Init) void {\n    check(3);\n}\n";
+    std::fs::write(&path, src).unwrap();
+    let out = badc().arg("-fsyntax-only").arg(&path).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("notes.zig:3:16: error: too big"), "{err}");
+    assert_eq!(err.matches("called from here").count(), 1, "{err}");
+    assert!(!err.contains("start.zig"), "{err}");
+}
+
+/// `init.gpa` names what the program has not freed in a debug build, which
+/// does not change the exit status; the arena frees what it has given.
+#[test]
+fn zig_main_reports_the_memory_that_it_has_not_freed() {
+    let src = r#"const std = @import("std");
+pub fn main(init: std.process.Init) !u8 {
+    _ = try init.arena.allocator().alloc(u32, 1000);
+    const freed = try init.gpa.alloc(u16, 9);
+    _ = try init.gpa.alloc(u32, 7);
+    init.gpa.free(freed);
+    return 2;
+}
+"#;
+    in_all_modes(src, &[], &[], |mode, out| {
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{mode}: {err}");
+        if mode == "-O" {
+            return assert_eq!(err, "", "{mode}");
+        }
+        let lines: Vec<&str> = err.lines().collect();
+        assert_eq!(lines.len(), 1, "{mode}: {err}");
+        assert!(
+            lines[0].starts_with("error(SafeAllocator): leaked [addr: "),
+            "{err}"
+        );
+        assert!(lines[0].contains(", len: 28 (0x1c) align: 4]"), "{err}");
+    });
+}
+
+/// The start code is written for each system.
+#[test]
+fn zig_main_with_a_parameter_compiles_for_every_target() {
+    let dir = TempDir::new("badc-cli-zig-main-targets");
+    let path = dir.join("init.zig");
+    std::fs::write(&path, include_str!("cli_zig/process_init.zig")).unwrap();
+    for target in [
+        "linux-x64",
+        "linux-aarch64",
+        "macos-aarch64",
+        "windows-x64",
+        "windows-arm64",
+        "wasm32-wasi",
+        "wasm64-wasi",
+    ] {
+        for level in ["-O0", "-O"] {
+            let mut build = badc();
+            build.args([level, "--verify-ssa", &format!("--target={target}")]);
+            let out = build
+                .arg(&path)
+                .arg("-o")
+                .arg(dir.join("init"))
+                .output()
+                .unwrap();
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{target} {level}: {err}");
+        }
+    }
+}
+
+/// `write` may take a part of the bytes: the rest follows. The program has a
+/// `write` of its own that takes seven at a time.
+#[cfg(unix)]
+#[test]
+fn zig_prints_on_after_a_short_write() {
+    let src = r#"const std = @import("std");
+const Part = extern struct { base: [*]const u8, len: usize };
+extern fn writev(fd: c_int, parts: *const Part, n: c_int) isize;
+export fn write(fd: c_int, bytes: [*]const u8, n: usize) isize {
+    return writev(fd, &.{ .base = bytes, .len = @min(n, 7) }, 1);
+}
+pub fn main() void {
+    std.debug.print("{s} and {d}\n", .{ "a text of more than seven bytes", 12345678 });
+}
+"#;
+    let dir = TempDir::new("badc-cli-zig-short");
+    let path = dir.join("short.zig");
+    std::fs::write(&path, src).unwrap();
+    let exe = exe_path(&dir, "short");
+    assert!(
+        badc()
+            .arg(&path)
+            .arg("-o")
+            .arg(&exe)
+            .status()
+            .expect("run badc")
+            .success()
+    );
+    let out = Command::new(&exe).output().expect("run the program");
+    let want = "a text of more than seven bytes and 12345678\n";
+    assert_eq!(String::from_utf8_lossy(&out.stderr), want);
 }
 
 #[test]
@@ -375,7 +1272,13 @@ fn zig_modules_have_their_own_imports() {
         ),
         (
             "both.zig",
-            "const t = @import(\"types.zig\");\npub fn main() u8 {\n    return t.local;\n}\n",
+            "const m = @import(\"types\");\nconst t = @import(\"types.zig\");\n\
+             pub fn main() u8 {\n    return t.local + m.local;\n}\n",
+        ),
+        (
+            "both_later.zig",
+            "const t = @import(\"types.zig\");\nconst m = @import(\"types\");\n\
+             pub fn main() u8 {\n    return t.local + m.local;\n}\n",
         ),
     ];
     for (name, text) in files {
@@ -404,6 +1307,7 @@ fn zig_modules_have_their_own_imports() {
     );
     assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(42));
 
+    let types_dep = [format!("--zig-dep=types={}", path("types.zig"))];
     for (root, flags, want) in [
         (
             "other.zig",
@@ -412,8 +1316,13 @@ fn zig_modules_have_their_own_imports() {
         ),
         (
             "both.zig",
-            &[format!("--zig-dep=types={}", path("types.zig"))][..],
+            &types_dep[..],
             "file exists in modules 'types' and 'root'",
+        ),
+        (
+            "both_later.zig",
+            &types_dep[..],
+            "file exists in modules 'root' and 'types'",
         ),
     ] {
         let out = badc()
@@ -425,6 +1334,40 @@ fn zig_modules_have_their_own_imports() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && err.contains(want), "{root}: {err}");
     }
+}
+
+/// `@embedFile` of a dependency's name takes its root file, whatever the
+/// file holds; a dependency no file imports is not read as Zig.
+#[test]
+fn embed_file_takes_the_root_file_of_a_dependency() {
+    let dir = TempDir::new("badc-cli-zig-embed-dep");
+    let path = |name: &str| dir.join(name).display().to_string();
+    std::fs::write(dir.join("glyphs.ttf"), [0xffu8, 0, 7, 40]).unwrap();
+    std::fs::write(dir.join("notes.txt"), "not zig {").unwrap();
+    std::fs::write(
+        dir.join("main.zig"),
+        r#"
+const glyphs = @embedFile("glyphs");
+fn asset(comptime name: []const u8) []const u8 {
+    return @embedFile("gly" ++ name);
+}
+pub fn main() u8 {
+    if (glyphs[0] != 0xff or glyphs.len != 4 or glyphs[4] != 0) return 1;
+    if (@embedFile("notes.txt").len != 9) return 2;
+    return asset("phs")[3] + glyphs[2] - 5;
+}
+"#,
+    )
+    .unwrap();
+    let out = badc()
+        .args(["--zig-no-stdlib", "--interp"])
+        .arg(format!("--zig-dep=glyphs={}", path("glyphs.ttf")))
+        .arg(format!("--zig-dep=notes={}", path("notes.txt")))
+        .arg(dir.join("main.zig"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(42), "{err}");
 }
 
 #[test]
@@ -1173,6 +2116,36 @@ fn zig_std_reports_an_older_library_at_the_supplied_path() {
     );
 }
 
+/// The locals of a library that `--zig-std` gives are checked as those of a
+/// program are.
+#[test]
+fn zig_std_checks_the_supplied_library() {
+    let dir = TempDir::new("badc-zig-checked-std");
+    let std_dir = dir.join("std");
+    std::fs::create_dir(&std_dir).unwrap();
+    std::fs::write(std_dir.join("lang.zig"), "").unwrap();
+    std::fs::write(
+        std_dir.join("std.zig"),
+        "pub fn f() void {\n    const unused = 1;\n}\n",
+    )
+    .unwrap();
+    let root = dir.join("root.zig");
+    std::fs::write(&root, "export fn demo() void {}\n").unwrap();
+    let out = badc()
+        .arg("--zig-std")
+        .arg(&std_dir)
+        .arg("-fsyntax-only")
+        .arg(&root)
+        .output()
+        .unwrap();
+    let msg = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{msg}");
+    assert!(
+        msg.contains("std.zig:2:11: error: unused local constant"),
+        "{msg}"
+    );
+}
+
 #[test]
 fn zig_driver_rules() {
     let dir = TempDir::new("badc-cli-zig-rules");
@@ -1254,7 +2227,7 @@ fn zig_driver_rules() {
     let out = badc().arg("-fsyntax-only").arg(&in_std).output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("<std>:") && stderr.contains("@typeInfo(T)"),
+        stderr.contains("<std>/math.zig:") && stderr.contains("@typeInfo(T)"),
         "{stderr}"
     );
 }

@@ -51,107 +51,102 @@ Disassembly of section .text:
                	movl	$0x5, %eax
                	retq
                	movq	<rip>, %rcx # <addr>
-               	addq	$0x4, %rax
-               	cmpq	%rax, %rcx
+               	leaq	0x4(%rax), %rdx
+               	cmpq	%rdx, %rcx
                	je	<addr>
                	movl	$0x6, %eax
                	retq
-               	movq	<rip>, %rax # <addr>
-               	leaq	<rip>, %rcx # <addr>
-               	cmpq	%rcx, %rax
+               	cmpq	%rax, <rip> # <addr>
                	je	<addr>
                	movl	$0x7, %eax
                	retq
-               	movq	<rip>, %rax # <addr>
+               	movq	<rip>, %rcx # <addr>
                	leaq	<rip>, %rsi # <addr>
-               	leaq	0x20(%rsi), %rcx
-               	cmpq	%rcx, %rax
+               	leaq	0x20(%rsi), %rdx
+               	cmpq	%rdx, %rcx
                	je	<addr>
                	movl	$0x8, %eax
                	retq
-               	movq	<rip>, %rcx # <addr>
-               	leaq	<rip>, %rax # <addr>
-               	leaq	0x40(%rax), %rdx
-               	cmpq	%rdx, %rcx
+               	movq	<rip>, %rdx # <addr>
+               	leaq	<rip>, %rcx # <addr>
+               	leaq	0x40(%rcx), %rdi
+               	cmpq	%rdi, %rdx
                	je	<addr>
                	movl	$0x9, %eax
                	retq
-               	movq	%rcx, %rdx
-               	subq	%rax, %rdx
-               	cmpq	$0x40, %rdx
+               	movq	%rdx, %rdi
+               	subq	%rcx, %rdi
+               	cmpq	$0x40, %rdi
                	je	<addr>
                	movl	$0xa, %eax
                	retq
-               	cmpq	%rcx, <rip> # <addr>
+               	cmpq	%rdx, <rip> # <addr>
                	jne	<addr>
-               	cmpq	%rcx, <rip> # <addr>
+               	cmpq	%rdx, <rip> # <addr>
                	je	<addr>
                	movl	$0xb, %eax
                	retq
-               	movq	<rip>, %rcx # <addr>
-               	leaq	<rip>, %rdx # <addr>
-               	subq	%rdx, %rcx
-               	cmpq	$0x10, %rcx
+               	movq	<rip>, %rdx # <addr>
+               	leaq	<rip>, %rdi # <addr>
+               	subq	%rdi, %rdx
+               	cmpq	$0x10, %rdx
                	je	<addr>
                	movl	$0xc, %eax
                	retq
-               	movq	<rip>, %rcx # <addr>
-               	subq	%rsi, %rcx
-               	cmpq	$0x30, %rcx
+               	movq	<rip>, %rdx # <addr>
+               	subq	%rsi, %rdx
+               	cmpq	$0x30, %rdx
                	je	<addr>
                	movl	$0xd, %eax
                	retq
-               	movq	<rip>, %rcx # <addr>
-               	movq	%rcx, %rsi
-               	subq	%rax, %rsi
-               	cmpq	$0x1, %rsi
+               	movq	<rip>, %rdx # <addr>
+               	movq	%rdx, %r8
+               	subq	%rcx, %r8
+               	cmpq	$0x1, %r8
                	je	<addr>
                	movl	$0xe, %eax
                	retq
-               	cmpq	%rcx, <rip> # <addr>
+               	cmpq	%rdx, <rip> # <addr>
                	je	<addr>
                	movl	$0xf, %eax
                	retq
-               	cmpq	%rcx, <rip> # <addr>
+               	cmpq	%rdx, <rip> # <addr>
                	je	<addr>
                	movl	$0x10, %eax
                	retq
-               	cmpq	%rcx, <rip> # <addr>
+               	cmpq	%rdx, <rip> # <addr>
                	je	<addr>
                	movl	$0x11, %eax
                	retq
-               	movq	%rax, %rsi
-               	subq	<rip>, %rsi # <addr>
-               	cmpq	$0x1, %rsi
+               	movq	%rcx, %r8
+               	subq	<rip>, %r8 # <addr>
+               	cmpq	$0x1, %r8
                	je	<addr>
                	movl	$0x12, %eax
                	retq
-               	subq	<rip>, %rax # <addr>
-               	cmpq	$0x10, %rax
+               	movq	%rcx, %r8
+               	subq	<rip>, %r8 # <addr>
+               	cmpq	$0x10, %r8
                	je	<addr>
                	movl	$0x13, %eax
                	retq
-               	subq	<rip>, %rdx # <addr>
-               	cmpq	$0x4, %rdx
+               	subq	<rip>, %rdi # <addr>
+               	cmpq	$0x4, %rdi
                	je	<addr>
                	movl	$0x14, %eax
                	retq
-               	leaq	<rip>, %rax # <addr>
                	subq	<rip>, %rax # <addr>
                	cmpq	$0x8, %rax
                	je	<addr>
                	movl	$0x15, %eax
                	retq
                	movq	<rip>, %rax # <addr>
-               	leaq	<rip>, %rcx # <addr>
                	addq	$0x18, %rcx
                	cmpq	%rcx, %rax
                	je	<addr>
                	movl	$0x16, %eax
                	retq
-               	movq	<rip>, %rax # <addr>
-               	leaq	<rip>, %rcx # <addr>
-               	cmpq	%rcx, %rax
+               	cmpq	%rsi, <rip> # <addr>
                	je	<addr>
                	movl	$0x17, %eax
                	retq

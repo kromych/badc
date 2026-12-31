@@ -6,6 +6,7 @@ mod hare;
 mod json;
 mod link;
 mod program;
+mod rust;
 mod wasm_build;
 
 use std::alloc::{Layout, alloc, dealloc};
@@ -587,6 +588,7 @@ fn classify_file(name: &str, single_file_asm_override: Option<bool>) -> UnitKind
                 "c3" => UnitKind::C3,
                 "zig" => UnitKind::Zig,
                 "fortran" => UnitKind::Fortran,
+                "rust" => UnitKind::Rust,
                 "asm" => UnitKind::Asm,
                 _ => unreachable!(),
             };
@@ -603,6 +605,7 @@ fn project_extensions() {
     for ext in badc::fortran::SourceForm::extensions() {
         assert_eq!(classify_file(&format!("p.{ext}"), None), UnitKind::Fortran);
     }
+    assert_eq!(classify_file("p.rs", None), UnitKind::Rust);
     assert_eq!(classify_file("p.S", None), UnitKind::AsmWithCpp);
     assert_eq!(classify_file("p.sx", None), UnitKind::AsmWithCpp);
     assert_eq!(classify_file("p.SX", None), UnitKind::HeaderOrData);
@@ -1344,7 +1347,12 @@ fn handle_request(req: &[u8], resumable: bool) -> u64 {
         }
     }
 
-    let units = link::project_units(project_files, parsed.frontend, &parsed.language_options);
+    let units = link::project_units(
+        project_files,
+        active_file_name.as_deref(),
+        parsed.frontend,
+        &parsed.language_options,
+    );
     let units: Vec<&ProjectFile> = units.iter().collect();
 
     if units.is_empty() {

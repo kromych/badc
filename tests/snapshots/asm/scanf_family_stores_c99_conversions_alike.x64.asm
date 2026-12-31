@@ -206,66 +206,66 @@ Disassembly of section .text:
                	negq	%r14
                	testl	%eax, %eax
                	cmovgeq	%rax, %r14
-               	movl	0x14(%r15), %eax
                	cmpl	$-0x4, %eax
                	jne	<addr>
                	movss	0x40(%rsp), %xmm0
                	ucomiss	%xmm0, %xmm0
-               	setne	%al
-               	movzbq	%al, %rax
-               	setp	%r10b
-               	movzbq	%r10b, %r10
-               	orq	%r10, %rax
-               	movslq	%r14d, %rsi
-               	cmpb	$-0x56, 0x50(%rsp,%rsi)
-               	movl	$0x1, %ecx
-               	je	<addr>
-               	xorl	%edx, %edx
-               	testl	%r14d, %r14d
                	setne	%cl
                	movzbq	%cl, %rcx
-               	cmpl	$0x4, %ebx
-               	cmovlq	%rdx, %rcx
-               	testq	%rcx, %rcx
+               	setp	%r10b
+               	movzbq	%r10b, %r10
+               	orq	%r10, %rcx
+               	movslq	%r14d, %rsi
+               	cmpb	$-0x56, 0x50(%rsp,%rsi)
+               	movl	$0x1, %eax
                	je	<addr>
-               	leal	-0x1(%r14), %edx
-               	movslq	%edx, %rdx
-               	cmpb	$0x0, 0x50(%rsp,%rdx)
-               	sete	%dl
-               	movzbq	%dl, %rdx
-               	xorl	%ecx, %ecx
-               	testq	%rdx, %rdx
+               	xorl	%eax, %eax
+               	testl	%r14d, %r14d
+               	setne	%dil
+               	movzbq	%dil, %rdi
+               	cmpl	$0x4, %ebx
+               	cmovlq	%rax, %rdi
+               	xorl	%eax, %eax
+               	testq	%rdi, %rdi
+               	je	<addr>
+               	leal	-0x1(%r14), %r8d
+               	movslq	%r8d, %r8
+               	cmpb	$0x0, 0x50(%rsp,%r8)
+               	sete	%dil
+               	movzbq	%dil, %rdi
+               	testq	%rdi, %rdi
                	je	<addr>
                	cmpb	$0x0, %cs:0x50(%rsp,%rsi)
-               	sete	%cl
-               	movzbq	%cl, %rcx
+               	sete	%al
+               	movzbq	%al, %rax
                	cmpl	0x10(%r15), %ebp
                	jne	<addr>
-               	testl	%eax, %eax
-               	je	<addr>
                	testl	%ecx, %ecx
+               	je	<addr>
+               	testl	%eax, %eax
                	jne	<addr>
                	jmp	<addr>
-               	nop
+               	movq	%rax, %rdi
+               	jmp	<addr>
                	cmpl	$-0x8, %eax
                	jne	<addr>
                	movsd	0x48(%rsp), %xmm0
                	ucomisd	%xmm0, %xmm0
-               	setne	%al
-               	movzbq	%al, %rax
+               	setne	%cl
+               	movzbq	%cl, %rcx
                	setp	%r10b
                	movzbq	%r10b, %r10
-               	orq	%r10, %rax
+               	orq	%r10, %rcx
                	jmp	<addr>
                	movq	0x18(%r15), %rsi
                	movslq	%r14d, %rdx
                	callq	<addr>
                	movslq	%eax, %rax
                	testq	%rax, %rax
-               	sete	%al
-               	movzbq	%al, %rax
+               	sete	%cl
+               	movzbq	%cl, %rcx
                	jmp	<addr>
-               	leaq	0x60(%rsp), %rdi
+               	leaq	%cs:0x60(%rsp), %rdi
                	leaq	0xe0(%rsp), %rsi
                	leaq	0x50(%rsp), %rdx
                	movb	$0x0, %al
@@ -274,14 +274,14 @@ Disassembly of section .text:
                	jmp	<addr>
                	cmpl	$0x4, %ebx
                	jl	<addr>
-               	leaq	%cs:0x60(%rsp), %rdi
+               	leaq	0x60(%rsp), %rdi
                	leaq	0xe0(%rsp), %rsi
                	leaq	0x50(%rsp), %rdx
                	movb	$0x0, %al
                	callq	<addr>
                	movq	%rax, %rbp
                	jmp	<addr>
-               	movq	%cs:0x8(%r15), %rsi
+               	movq	0x8(%r15), %rsi
                	movq	%r14, %rdi
                	leaq	0x50(%rsp), %rdx
                	movb	$0x0, %al
@@ -307,7 +307,7 @@ Disassembly of section .text:
                	movq	%rax, %rbp
                	jmp	<addr>
                	movq	%cs:(%r15), %rdi
-               	movq	%cs:0x8(%r15), %rsi
+               	movq	0x8(%r15), %rsi
                	leaq	0x50(%rsp), %rdx
                	movb	$0x0, %al
                	callq	<addr>

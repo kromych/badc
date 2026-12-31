@@ -102,8 +102,6 @@ Disassembly of section .text:
 <member_copy>:
                	subq	$0x28, %rsp
                	leaq	(%rsp), %rax
-               	movq	%rdi, (%rsp)
-               	movq	%rsi, 0x8(%rsp)
                	movq	%rsi, 0x10(%rsp)
                	movq	%rdi, 0x18(%rsp)
                	leaq	0x10(%rax), %rcx
@@ -157,7 +155,7 @@ Disassembly of section .text:
 
 <take>:
                	leaq	(%rdi,%rdi,2), %rax
-               	addq	%rsi, %rax
+               	addq	$0x4, %rax
                	retq
 
 <by_value_arg>:
@@ -177,14 +175,11 @@ Disassembly of section .text:
                	retq
 
 <make_large>:
-               	subq	$0x18, %rsp
-               	movq	%rdi, (%rsp)
+               	movq	%rdi, %rax
                	leaq	0x2(%rsi), %rcx
-               	movq	(%rsp), %rax
                	movq	%rsi, (%rax)
                	movq	$0x1, 0x8(%rax)
                	movq	%rcx, 0x10(%rax)
-               	addq	$0x18, %rsp
                	retq
 
 <large_return_inlined>:
@@ -600,8 +595,8 @@ Disassembly of section .text:
                	callq	<addr>
                	movq	%rbx, %rcx
                	shlq	%rcx
-               	addq	$0x4, %rcx
-               	cmpq	%rcx, %rax
+               	leaq	0x4(%rcx), %rdx
+               	cmpq	%rdx, %rax
                	je	<addr>
                	movl	$0x15, %eax
                	popq	%rbx
@@ -609,9 +604,7 @@ Disassembly of section .text:
                	retq
                	movq	$0x0, 0x120(%rsp)
                	movq	%rbx, 0x128(%rsp)
-               	movq	%rbx, %rax
-               	shlq	%rax
-               	movq	%rax, 0x130(%rsp)
+               	movq	%rcx, 0x130(%rsp)
                	leaq	(%rbx,%rbx,2), %rax
                	movq	%rax, 0x138(%rsp)
                	movq	%rbx, %rax

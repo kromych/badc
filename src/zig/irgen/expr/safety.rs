@@ -1,8 +1,10 @@
 //! Runtime safety checks, panic calls, and traps.
 
+use super::super::addr::Addr;
 use super::super::panic::{PANIC_ARGS, SIGNED_OPERAND, STR_OPERAND};
 use super::super::wide_int::*;
 use super::{FnIrGen, IntWords, IrVal};
+use crate::badc_codegen::bigint::BigInt;
 use crate::badc_codegen::ir::{ArgWidths, BinOp, FpMask, LoadKind, ValueId};
 use crate::badc_codegen::op::Intrinsic;
 use crate::badc_codegen::target::CallConv;
@@ -53,28 +55,32 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.call_panic_fn([p0, l0, first, p1, l1, second, n]);
     }
 
+    /// The tag value `tag` as an operand of the type `tag_ty`.
+    pub(super) fn tag_operand(&mut self, tag: &BigInt, tag_ty: TypeId) -> IrVal {
+        match self.types().wide_int_signed(tag_ty) {
+            Some(_) => self.store_big_int(tag, tag_ty),
+            None => IrVal::Scalar(self.b.imm(tag.low_u128() as i64)),
+        }
+    }
+
     /// Panics unless the union at `addr` of `union_ty`, tagged or with a
     /// safety tag, has the field
     /// `field_idx` active, naming the active field as Zig's default handler
     /// does.
-    pub(super) fn check_union_field(&mut self, addr: ValueId, union_ty: TypeId, field_idx: usize) {
+    pub(super) fn check_union_field(&mut self, addr: Addr, union_ty: TypeId, field_idx: usize) {
         let TypeKind::Union(u) = self.types().get(union_ty).clone() else {
             return;
         };
-        let (Some(tag_ty), Some(field)) = (u.runtime_tag(), u.fields.get(field_idx)) else {
+        let (Some(tag_ty), Some(field)) = (u.tag_type(), u.fields.get(field_idx)) else {
             return;
         };
-        let taddr = self.b.binop_imm(BinOp::Add, addr, u.tag_offset as i64);
-        let tv = self.load_val_from_addr(taddr, tag_ty);
+        let tv = self.union_tag(addr, union_ty);
         let want = tag_value(self.types(), tag_ty, field.tag());
         let (words, signed) = self.int_words(tv, tag_ty);
         let same = self.words_match(&words, &want, &want, signed);
         let other = self.b.binop_imm(BinOp::Eq, same, 0);
         let text = format!("access of union field '{}' while field '", field.name);
-        let accessed = match self.types().wide_int_signed(tag_ty) {
-            Some(_) => self.store_big_int(&want, tag_ty),
-            None => IrVal::Scalar(self.b.imm(want.low_u128() as i64)),
-        };
+        let accessed = self.tag_operand(&want, tag_ty);
         let args = [(tv, tag_ty), (accessed, tag_ty)];
         self.check_or_panic_with(other, |this| {
             if this.call_panic_handler(PanicFn::InactiveUnionField, &args, Some(tag_ty)) {
@@ -307,16 +313,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if self.types().optional_null_is_zero(child) {
             let p = if self.types().is_slice(child) {
                 let addr = self.as_addr(ov, opt_ty);
-                self.b.load(addr, self.m.ptr_load_kind())
+                self.load_slice_ptr(addr)
             } else {
                 self.as_scalar(ov, opt_ty)
             };
             return self.b.binop_imm(BinOp::Ne, p, 0);
         }
         let addr = self.as_addr(ov, opt_ty);
-        let foff = self.types().optional_flag_offset(child) as i64;
-        let faddr = self.b.binop_imm(BinOp::Add, addr, foff);
-        let flag = self.b.load(faddr, LoadKind::U8);
+        let flag = self.types().optional_flag_offset(child);
+        let flag = addr.at(&mut self.b, flag);
+        let flag = flag.load(&mut self.b, LoadKind::U8);
         self.b.binop_imm(BinOp::Ne, flag, 0)
     }
 
@@ -537,12 +543,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
         let (addr, empty) = match src_slice {
             true => {
-                let ptr_lk = self.m.ptr_load_kind();
                 let at = self.as_addr(ov, src_ty);
-                let len_at = self.b.binop_imm(BinOp::Add, at, self.m.ptr_size() as i64);
-                let len = self.b.load(len_at, ptr_lk);
+                let len = self.load_slice_len(at);
                 (
-                    self.b.load(at, ptr_lk),
+                    self.load_slice_ptr(at),
                     Some(self.b.binop_imm(BinOp::Eq, len, 0)),
                 )
             }

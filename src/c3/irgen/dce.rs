@@ -327,9 +327,6 @@ impl DceCtx<'_> {
             | TypedExprKind::Local(_) => {}
             TypedExprKind::Global(gid) => self.enqueue_glob(*gid),
             TypedExprKind::FnRef(fid) => self.enqueue_fn(*fid),
-            TypedExprKind::ExternFnRef(fid) => {
-                self.reachable.extern_fns.insert(*fid);
-            }
             TypedExprKind::Deref(sub)
             | TypedExprKind::AddrOf(sub)
             | TypedExprKind::Field { base: sub, .. }

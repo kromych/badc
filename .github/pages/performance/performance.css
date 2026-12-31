@@ -1,0 +1,129 @@
+/* The performance page. The site's stylesheet has light colors only and styles tables for prose. */
+:root {
+  --surface: #ffffff;
+  --raised: #f6f8fa;
+  --ink: #191919;
+  --soft: #595959;
+  --line: #d0d7de;
+  --hairline: #e7e7e7;
+  --track: #efefef;
+  --axis: #8a8a8a;
+  --ahead: #257de0;
+  --behind: #ec4647;
+  --neither: #8a8a8a;
+  --link: #0757ba;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --surface: #191919;
+    --raised: #242424;
+    --ink: #efefef;
+    --soft: #a8a8a8;
+    --line: #474747;
+    --hairline: #303030;
+    --track: #383838;
+    --axis: #9c9c9c;
+    --ahead: #338ced;
+    --behind: #eb6263;
+    --neither: #9c9c9c;
+    --link: #6aabf1;
+  }
+}
+
+body, body .markdown-body { background: var(--surface); color: var(--ink); }
+.markdown-body a { color: var(--link); }
+#perf { font-size: 1rem; line-height: 1.5; }
+#perf h1 { margin-top: 0; border-color: var(--hairline); }
+#perf [hidden] { display: none; }
+#perf code { background: var(--raised); color: inherit; }
+
+/* Tables: the theme makes them scrolling blocks with a border around each cell. */
+#perf table { display: table; width: 100%; margin: 0; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+#perf tr, #perf tr:nth-child(2n) { background: none; border: 0; }
+#perf th, #perf td { padding: .4rem .6rem; border: 0; border-bottom: 1px solid var(--hairline); text-align: left; vertical-align: middle; }
+#perf caption { padding: 0 0 .4rem; color: var(--soft); font-size: .85rem; text-align: left; }
+#perf .number { text-align: right; white-space: nowrap; }
+
+#perf button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+#perf button:hover { text-decoration: underline; }
+#perf :is(button, select, input, summary, a, pre):focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+
+/* The medians per language. */
+#perf #overview { max-width: 38rem; margin: 1rem 0 1.5rem; }
+#perf #overview td button { display: grid; grid-template-columns: minmax(4rem, 1fr) 3.5rem; align-items: center; gap: .6rem; width: 100%; min-height: 1.75rem; }
+
+/* A ratio: from the middle to the right where badc is behind, to the left where it is ahead. */
+#perf .track { position: relative; display: block; height: .5rem; background: var(--track); }
+#perf .track::after { content: ""; position: absolute; left: 50%; top: -.15rem; bottom: -.15rem; border-left: 1px solid var(--axis); }
+#perf .track i { position: absolute; top: 0; bottom: 0; }
+#perf i.ahead { background: var(--ahead); border-radius: 4px 0 0 4px; }
+#perf i.behind { background: var(--behind); border-radius: 0 4px 4px 0; }
+#perf i.neither { background: var(--neither); }
+#perf td.ratio .track { display: inline-block; width: 7rem; margin-right: .75rem; vertical-align: middle; }
+#perf td.ratio > span:last-child { display: inline-block; min-width: 3.5rem; }
+#perf .loose { position: absolute; cursor: help; }
+
+/* The controls. */
+#perf form { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); align-items: end; gap: .75rem; padding: .9rem; background: var(--raised); border: 1px solid var(--hairline); border-radius: 6px; }
+#perf label { display: grid; gap: .2rem; margin: 0; color: var(--soft); font-size: .85rem; font-weight: 400; }
+#perf label.long { grid-column: span 2; }
+#perf :is(select, input) { width: 100%; min-width: 0; height: 2.25rem; margin: 0; padding: 0 .5rem; font: inherit; font-size: .95rem; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; }
+#perf :is(#reset, #retry) { height: 2.25rem; padding: 0 .9rem; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; }
+
+#perf #results { margin: 1rem 0 1.5rem; scroll-margin-top: 1rem; }
+#perf #results[aria-busy="true"] #table { opacity: .5; }
+#perf .state { margin: 0 0 .25rem; }
+#perf .legend { display: flex; flex-wrap: wrap; gap: .1rem 1.25rem; margin: 0 0 .5rem; color: var(--soft); font-size: .85rem; }
+#perf .legend i { display: inline-block; width: 1rem; height: .5rem; }
+#perf #table > caption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#perf #table > thead th { position: sticky; top: 0; z-index: 1; background: var(--surface); border-bottom: 1px solid var(--line); font-size: .9rem; }
+#perf #table > thead button { min-height: 1.75rem; font-weight: 600; }
+#perf .arrow { display: inline-block; width: 1em; }
+#perf .row:hover > * { background: var(--raised); }
+#perf .row th { font-weight: 400; }
+#perf .toggle { min-height: 1.75rem; text-align: left; }
+#perf .toggle::before { content: "\25b8"; display: inline-block; width: 1.1em; color: var(--soft); }
+#perf .toggle[aria-expanded="true"]::before { content: "\25be"; }
+#perf .narrow { display: none; }
+
+#perf .more > td { padding: .75rem 1rem 1rem 1.7rem; background: var(--raised); }
+#perf .more :is(h3, h4) { margin: .75rem 0 .25rem; font-size: 1rem; }
+#perf .more :is(p, ul) { margin: .5rem 0; max-width: 60rem; font-size: .9rem; }
+#perf table.small { width: auto; font-size: .9rem; }
+#perf table.small :is(th, td) { padding: .15rem 1rem .15rem 0; }
+#perf table.small tr > :not(:first-child) { text-align: right; }
+#perf table.small tbody th { font-weight: 400; }
+
+#perf details { margin: .75rem 0; }
+#perf summary { cursor: pointer; font-weight: 600; }
+#perf details details { margin-left: 1rem; }
+#perf details details summary { font-weight: 400; }
+#perf details h3 { font-size: 1rem; margin: 1rem 0 .25rem; }
+#perf details > p, #perf #findings p { max-width: 46rem; }
+#perf figure { margin: .5rem 0; }
+#perf figcaption { color: var(--soft); font-size: .85rem; }
+#perf pre { max-height: 24rem; overflow: auto; padding: .6rem .8rem; font-size: .8rem; line-height: 1.4; color: inherit; background: var(--raised); border: 1px solid var(--hairline); }
+
+/* On a phone the columns that say what a row is move below the name of the kernel. */
+@media (max-width: 48rem) {
+  #perf .wide { display: none; }
+  #perf .narrow { display: block; padding-left: 1.1em; color: var(--soft); font-size: .8rem; }
+  #perf form { grid-template-columns: 1fr 1fr; }
+  #perf :is(th, td) { padding: .4rem .25rem; }
+  #perf #overview td button { grid-template-columns: minmax(2.5rem, 1fr) 3rem; gap: .35rem; }
+  #perf #table { font-size: .9rem; }
+  #perf #table > thead th { font-size: .8rem; white-space: normal; }
+  #perf .row th { min-width: 7.6rem; overflow-wrap: anywhere; }
+  #perf td.ratio .track { display: block; width: 100%; min-width: 3rem; margin: 0 0 .2rem; }
+  #perf td.ratio > span:last-child { min-width: 0; }
+  #perf .more > td { padding: .5rem; }
+  #perf table.small { font-size: .8rem; }
+  #perf table.small :is(th, td) { padding-right: .6rem; }
+}
+
+@media (forced-colors: active) {
+  #perf .track { border: 1px solid; }
+  #perf .track i { background: Highlight; forced-color-adjust: none; }
+}

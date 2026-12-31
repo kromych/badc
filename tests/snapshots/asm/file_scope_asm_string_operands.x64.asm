@@ -26,17 +26,17 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	pushq	%rax
-               	leaq	<rip>, %rdi # <addr>
-               	leaq	<rip>, %rsi # <addr>
-               	movl	$0x10, %edx
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	testq	%rax, %rax
+               	leaq	<rip>, %rax # <addr>
+               	movq	(%rax), %rcx
+               	movabsq	$0x4600454443004241, %r11 # imm = 0x4600454443004241
+               	xorq	%r11, %rcx
+               	movq	0x8(%rax), %rax
+               	movabsq	$0x4a0049484700, %r11   # imm = 0x4A0049484700
+               	xorq	%r11, %rax
+               	orq	%rax, %rcx
+               	testq	%rcx, %rcx
                	je	<addr>
                	movl	$0x1, %eax
-               	popq	%r11
                	retq
                	movl	$0x2a, %eax
-               	popq	%r11
                	retq

@@ -89,7 +89,7 @@ def judge(name: str, demo: Path, verdicts: Verdicts, record: bool, *,
     """Compare `verdicts` with the host's manifest, or with `record` write it.
     `scope` selects the keys the run covered; a record keeps the others.
     Returns whether the run passes against the manifest; a host without one
-    fails."""
+    fails, and so does a record of a run in which nothing passes."""
     target = target or host()
     path = manifest_path(demo, target)
     shown = path.relative_to(demo).as_posix()
@@ -101,6 +101,9 @@ def judge(name: str, demo: Path, verdicts: Verdicts, record: bool, *,
     expected = read(path)
     if record:
         kept = {k for k in expected or () if not in_scope(k)}
+        if not kept | passing:
+            out(f"{name}: FAIL: nothing passes, so {shown} is not recorded")
+            return False
         write(path, kept | passing)
         out(f"{name}: recorded {len(kept | passing)} keys in {shown}")
         return True
@@ -142,6 +145,13 @@ def self_test() -> int:
         except ValueError:
             pass
         assert v.count("s ") == (2, 3)
+        # A run in which nothing passes records nothing.
+        nothing = Verdicts()
+        nothing.add("s a.mod", False)
+        assert not judge("t", demo, nothing, True, target="linux-x64", out=lines.append)
+        assert not judge("t", demo, Verdicts(), True, target="linux-x64", out=lines.append)
+        assert not manifest_path(demo, "linux-x64").exists() and "nothing passes" in lines[0]
+        lines.clear()
         # A host without a manifest fails, naming the file.
         assert not judge("t", demo, v, False, target="linux-x64", out=lines.append)
         assert lines[-1] == "t: FAIL: no expected/linux-x64.txt; record it with --record", lines

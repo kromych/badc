@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -93,23 +93,21 @@ Disassembly of section .text:
 <declarator_vs_typedef>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x20
-               	mov	x0, #0x1                // =1
-               	str	w0, [sp, #0x18]
+               	sub	sp, sp, #0x10
                	fmov	d0, #3.00000000
                	str	d0, [sp]
                	mov	x0, sp
                	and	x0, x0, #0xf
                	cbz	w0, <addr>
                	mov	x0, #0x35               // =53
-               	add	sp, sp, #0x20
+               	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
                	ldr	d1, [sp]
                	fadd	d0, d0, d1
                	fcvtzs	x0, d0
                	sub	x0, x0, #0x6
-               	add	sp, sp, #0x20
+               	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
 

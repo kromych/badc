@@ -6,9 +6,7 @@ use badc::m2::{
     TypedProgram, UnitKind, analyze_modules_with_options, is_stdlib_module, lower_to_program_named,
     parse_with_options, resolve_stdlib_modules_for_target, stdlib::collect_unit_imports,
 };
-use badc::{
-    Compiler, NativeOptions, OnDemandSources, Vm, emit_native_with_options, parse_native_elf,
-};
+use badc::{Compiler, NativeOptions, OnDemandSources, emit_native_with_options, parse_native_elf};
 
 use super::args::Cli;
 use super::diag::{
@@ -591,7 +589,7 @@ fn run_in_process(
         .with_required(cli.link.required.clone())
         .with_programs(extras, ahead);
     if cli.mode == Mode::Interp {
-        run_vm(&cli, primary, &sources, prog_args)
+        super::vm::interpret(&cli, primary, &sources, prog_args)
     }
     run_jit(&cli, &primary, &sources, &prog_args)
 }
@@ -688,28 +686,6 @@ fn jit_dylibs(inputs: &Inputs) -> Vec<(String, String)> {
             (format!("__badc_m2_jit_dylib_{idx}"), path)
         })
         .collect()
-}
-
-fn run_vm(cli: &Cli, primary: badc::Program, sources: &OnDemandSources, args: Vec<String>) -> ! {
-    let mut vm = Vm::with_sources(primary, badc::StdHost::default(), sources).with_args(args);
-    if cli.track_pointers {
-        vm = vm.with_pointer_tracking();
-    }
-    if cli.trace {
-        vm = vm.with_trace();
-    }
-    if cli.codegen.dump_ssa {
-        eprint!("{}", vm.ssa_dump());
-    }
-    match vm.run() {
-        Ok(res) => {
-            use std::io::Write;
-            let _ = std::io::stdout().flush();
-            let _ = std::io::stderr().flush();
-            std::process::exit(res as i32);
-        }
-        Err(e) => fail(e),
-    }
 }
 
 fn run_jit(

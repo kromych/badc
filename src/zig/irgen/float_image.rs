@@ -8,6 +8,8 @@ use crate::badc_codegen::ir::{BinOp, BitCountOp, FpCastKind, LoadKind, StoreKind
 use crate::badc_codegen::ssa::build::SsaBuilder;
 use crate::badc_codegen::target::{LongDoubleKind, Target};
 
+use super::addr::Addr;
+
 const SIGN: i64 = i64::MIN;
 const MANT52: i64 = (1 << 52) - 1;
 const EXP64_MAX: i64 = 0x7ff << 52;
@@ -24,26 +26,26 @@ fn native(target: Target, bits: u16) -> Option<(LoadKind, StoreKind)> {
 }
 
 /// The binary64 value of the `bits`-bit float stored at `addr`.
-pub(crate) fn load(b: &mut SsaBuilder, target: Target, addr: ValueId, bits: u16) -> ValueId {
+pub(super) fn load(b: &mut SsaBuilder, target: Target, addr: Addr, bits: u16) -> ValueId {
     if let Some((kind, _)) = native(target, bits) {
-        return b.load(addr, kind);
+        return addr.load(b, kind);
     }
-    let lo = b.load(addr, LoadKind::I64);
-    let hi_addr = b.binop_imm(BinOp::Add, addr, 8);
+    let lo = addr.load(b, LoadKind::I64);
+    let high = addr.at(b, 8);
     let r = if bits == 80 {
-        let sign_exp = b.load(hi_addr, LoadKind::U16);
+        let sign_exp = high.load(b, LoadKind::U16);
         narrow_f80(b, lo, sign_exp)
     } else {
-        let hi = b.load(hi_addr, LoadKind::I64);
+        let hi = high.load(b, LoadKind::I64);
         narrow_f128(b, lo, hi)
     };
     b.fp_cast(FpCastKind::BitsFp, r)
 }
 
 /// Store the binary64 `val` at `addr` as a `bits`-bit float.
-pub(crate) fn store(b: &mut SsaBuilder, target: Target, addr: ValueId, val: ValueId, bits: u16) {
+pub(super) fn store(b: &mut SsaBuilder, target: Target, addr: Addr, val: ValueId, bits: u16) {
     if let Some((_, kind)) = native(target, bits) {
-        b.store(addr, val, kind);
+        addr.store(b, val, kind);
         return;
     }
     let x = b.fp_cast(FpCastKind::FpBits, val);
@@ -54,9 +56,8 @@ pub(crate) fn store(b: &mut SsaBuilder, target: Target, addr: ValueId, val: Valu
         let (lo, hi) = widen_f128(b, x);
         (lo, hi, StoreKind::I64)
     };
-    b.store(addr, lo, StoreKind::I64);
-    let hi_addr = b.binop_imm(BinOp::Add, addr, 8);
-    b.store(hi_addr, hi, hi_kind);
+    addr.store(b, lo, StoreKind::I64);
+    addr.at(b, 8).store(b, hi, hi_kind);
 }
 
 fn op(b: &mut SsaBuilder, o: BinOp, x: ValueId, y: ValueId) -> ValueId {

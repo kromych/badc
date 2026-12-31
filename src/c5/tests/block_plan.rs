@@ -649,7 +649,7 @@ fn a_block_left_out_has_no_line_row() {
                if (p[i] == 0)\n\
                continue;\n\
                char buf[16];\n\
-               s += p[i];\n\
+               s += p[i] / n;\n\
                }\n\
                return s;\n}\n";
     for target in [Target::LinuxX64, Target::LinuxAarch64] {

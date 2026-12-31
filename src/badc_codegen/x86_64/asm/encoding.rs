@@ -561,7 +561,8 @@ pub(super) fn instruction_segment(
 pub fn addr_size(insn: &AsmInsn, mode: table::Mode) -> u8 {
     let of = |b: AsmMemBase| match b {
         AsmMemBase::Reg { size, .. } => Some(size.bytes()),
-        AsmMemBase::Ref(_) => None,
+        AsmMemBase::Ref { is_long: true, .. } => Some(4),
+        AsmMemBase::Ref { .. } | AsmMemBase::VectorRef { .. } => None,
     };
     insn.operands
         .iter()
@@ -858,10 +859,10 @@ fn encode_bespoke(
         Mnemonic::RawBytes => Err(String::from(
             "inline asm: raw bytes not routed through encode",
         )),
-        Mnemonic::Prefix(b) => {
+        Mnemonic::Prefix(_) | Mnemonic::WidthPrefix(..) => {
             // The instruction it applies to is the next entry, so the prefix
             // byte precedes any operand-size prefix that instruction emits.
-            code.push(b);
+            code.extend(mnemonic.prefix_byte(mode)?);
             Ok(())
         }
         // `encode_in` routes it to the catalog.

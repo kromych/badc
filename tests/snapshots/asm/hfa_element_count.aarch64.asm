@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -218,11 +218,6 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x60
-               	add	x0, sp, #0x58
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	ldr	x16, [x1]
-               	str	x16, [x0]
                	add	x0, sp, #0x8
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
@@ -248,7 +243,8 @@ Disassembly of section .text:
                	fmov	s1, #2.00000000
                	stp	s0, s1, [sp]
                	fmov	d1, #0.50000000
-               	ldr	d0, [sp, #0x58]
+               	adrp	x0, <page>
+               	ldr	d0, [x0]
                	bl	<addr>
                	fmov	d3, #0.50000000
                	fcmp	d0, d3
@@ -334,15 +330,15 @@ Disassembly of section .text:
                	str	x16, [x1]
                	ldr	w16, [x0, #0x8]
                	str	w16, [x1, #0x8]
-               	ldr	s0, [sp, #0x8]
+               	ldr	s0, [sp, #0x50]
                	fmov	s1, #1.00000000
                	fcmp	s0, s1
                	b.ne	<addr>
-               	ldr	s0, [sp, #0xc]
+               	ldr	s0, [sp, #0x54]
                	fmov	s1, #2.00000000
                	fcmp	s0, s1
                	b.ne	<addr>
-               	ldr	s0, [sp, #0x10]
+               	ldr	s0, [sp, #0x58]
                	fmov	s1, #3.00000000
                	fcmp	s0, s1
                	b.eq	<addr>
@@ -360,15 +356,15 @@ Disassembly of section .text:
                	stp	x16, x17, [x1]
                	ldr	x16, [x0, #0x10]
                	str	x16, [x1, #0x10]
-               	ldr	d0, [sp, #0x18]
+               	ldr	d0, [sp, #0x48]
                	fmov	d1, #1.00000000
                	fcmp	d0, d1
                	b.ne	<addr>
-               	ldr	d0, [sp, #0x20]
+               	ldr	d0, [sp, #0x50]
                	fmov	d1, #2.00000000
                	fcmp	d0, d1
                	b.ne	<addr>
-               	ldr	d0, [sp, #0x28]
+               	ldr	d0, [sp, #0x58]
                	fmov	d1, #3.00000000
                	fcmp	d0, d1
                	b.eq	<addr>
@@ -386,15 +382,15 @@ Disassembly of section .text:
                	stp	x16, x17, [x1]
                	ldr	x16, [x0, #0x10]
                	str	x16, [x1, #0x10]
-               	ldr	d0, [sp, #0x30]
+               	ldr	d0, [sp, #0x48]
                	fmov	d1, #1.00000000
                	fcmp	d0, d1
                	b.ne	<addr>
-               	ldr	d0, [sp, #0x38]
+               	ldr	d0, [sp, #0x50]
                	fmov	d1, #2.00000000
                	fcmp	d0, d1
                	b.ne	<addr>
-               	ldr	d0, [sp, #0x40]
+               	ldr	d0, [sp, #0x58]
                	fmov	d1, #3.00000000
                	fcmp	d0, d1
                	b.eq	<addr>
@@ -409,11 +405,11 @@ Disassembly of section .text:
                	mov	x1, sp
                	ldr	x16, [x0]
                	str	x16, [x1]
-               	ldr	s0, [sp]
+               	ldr	s0, [sp, #0x58]
                	fmov	s1, #1.00000000
                	fcmp	s0, s1
                	b.ne	<addr>
-               	ldr	s0, [sp, #0x4]
+               	ldr	s0, [sp, #0x5c]
                	fmov	s1, #2.00000000
                	fcmp	s0, s1
                	b.eq	<addr>

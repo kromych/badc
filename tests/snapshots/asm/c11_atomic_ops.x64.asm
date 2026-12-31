@@ -27,7 +27,8 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x28, %rsp
-               	movl	$0x64, (%rsp)
+               	movl	$0x64, %edx
+               	movl	%edx, (%rsp)
                	leaq	(%rsp), %rcx
                	movl	(%rcx), %eax
                	cmpl	$0x64, %eax
@@ -44,8 +45,8 @@ Disassembly of section .text:
                	movl	$0x2, %eax
                	addq	$0x28, %rsp
                	retq
-               	movl	$0x5, %edx
-               	movq	%rdx, %rax
+               	movl	$0x5, %esi
+               	movq	%rsi, %rax
                	lock
                	xaddl	%eax, (%rcx)
                	cmpl	$0xfa, %eax
@@ -64,7 +65,7 @@ Disassembly of section .text:
                	xaddl	%eax, (%rcx)
                	cmpl	$0xff, %eax
                	je	<addr>
-               	movq	%rdx, %rax
+               	movq	%rsi, %rax
                	addq	$0x28, %rsp
                	retq
                	cmpl	$0xcd, (%rsp)
@@ -72,10 +73,10 @@ Disassembly of section .text:
                	movl	$0x6, %eax
                	addq	$0x28, %rsp
                	retq
-               	movl	$0xf00, %esi            # imm = 0xF00
+               	movl	$0xf00, %edi            # imm = 0xF00
                	movl	(%rcx), %eax
                	movq	%rax, %r10
-               	orq	%rsi, %r10
+               	orq	%rdi, %r10
                	lock
                	cmpxchgl	%r10d, (%rcx)
                	jne	<addr>
@@ -89,10 +90,10 @@ Disassembly of section .text:
                	movl	$0x8, %eax
                	addq	$0x28, %rsp
                	retq
-               	movl	$0xff, %esi
+               	movl	$0xff, %edi
                	movl	(%rcx), %eax
                	movq	%rax, %r10
-               	andq	%rsi, %r10
+               	andq	%rdi, %r10
                	lock
                	cmpxchgl	%r10d, (%rcx)
                	jne	<addr>
@@ -106,10 +107,10 @@ Disassembly of section .text:
                	movl	$0xa, %eax
                	addq	$0x28, %rsp
                	retq
-               	movl	$0xf, %esi
+               	movl	$0xf, %edi
                	movl	(%rcx), %eax
                	movq	%rax, %r10
-               	xorq	%rsi, %r10
+               	xorq	%rdi, %r10
                	lock
                	cmpxchgl	%r10d, (%rcx)
                	jne	<addr>
@@ -124,9 +125,9 @@ Disassembly of section .text:
                	addq	$0x28, %rsp
                	retq
                	movl	$0x7, %eax
-               	movq	%rax, %rdi
-               	xchgl	%edi, (%rcx)
-               	cmpl	$0xc2, %edi
+               	movq	%rax, %r8
+               	xchgl	%r8d, (%rcx)
+               	cmpl	$0xc2, %r8d
                	je	<addr>
                	movl	$0xd, %eax
                	addq	$0x28, %rsp
@@ -136,17 +137,16 @@ Disassembly of section .text:
                	movl	$0xe, %eax
                	addq	$0x28, %rsp
                	retq
-               	leaq	(%rsp), %rcx
-               	movl	$0x63, %edi
+               	movl	$0x63, %r8d
                	movl	%eax, %eax
                	lock
-               	cmpxchgl	%edi, (%rcx)
+               	cmpxchgl	%r8d, (%rcx)
                	cmpl	$0x7, %eax
                	sete	%al
                	movzbq	%al, %rax
                	cmpl	$0x1, %eax
                	je	<addr>
-               	movq	%rsi, %rax
+               	movq	%rdi, %rax
                	addq	$0x28, %rsp
                	retq
                	cmpl	$0x63, (%rsp)
@@ -154,10 +154,10 @@ Disassembly of section .text:
                	movl	$0x10, %eax
                	addq	$0x28, %rsp
                	retq
-               	movl	$0x4d2, %esi            # imm = 0x4D2
-               	movl	%edx, %eax
+               	movl	$0x4d2, %edi            # imm = 0x4D2
+               	movl	%esi, %eax
                	lock
-               	cmpxchgl	%esi, (%rcx)
+               	cmpxchgl	%edi, (%rcx)
                	cmpl	$0x5, %eax
                	jne	<addr>
                	movl	$0x11, %eax
@@ -175,7 +175,7 @@ Disassembly of section .text:
                	retq
                	movb	$-0x38, 0x8(%rsp)
                	leaq	0x8(%rsp), %rcx
-               	movl	$0x64, %eax
+               	movq	%rdx, %rax
                	lock
                	xaddb	%al, (%rcx)
                	andl	$0xff, %eax

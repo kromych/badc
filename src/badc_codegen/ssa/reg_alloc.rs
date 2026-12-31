@@ -76,7 +76,7 @@ use core::cmp::Reverse;
 
 use super::super::ir::{
     AtomicRmwOp, BinOp, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, Terminator,
-    ValueId,
+    ValueId, VecBits,
 };
 use super::FixedRegs;
 use crate::badc_codegen::target::Target;
@@ -373,6 +373,20 @@ impl Allocation {
         self.emitted().fp_mem_operand.contains(&v)
     }
 
+    /// x86-64: apply `f` to the values whose registers the code of `v` reads:
+    /// its operands, and those of the loads it takes as its memory operand.
+    pub(crate) fn for_each_read(&self, func: &FunctionSsa, v: ValueId, mut f: impl FnMut(ValueId)) {
+        if let Some(memory) = self.selection.vector_memory.get(&v) {
+            memory.address().for_each(&mut f);
+        }
+        func.insts[v as usize].for_each_operand(|u| {
+            f(u);
+            if self.fp_mem_operand(u) || self.int_mem_operand(u) {
+                func.insts[u as usize].for_each_operand(&mut f);
+            }
+        });
+    }
+
     /// x86-64: whether the integer load at `v` is folded into its sole consumer
     /// as a memory operand.
     pub(crate) fn int_mem_operand(&self, v: ValueId) -> bool {
@@ -419,7 +433,13 @@ impl Allocation {
             }
             EmitOnly {
                 arm_forms: self.folded.arm.resolve(self, &high_observed),
-                imm_held: imm_already_held(func, &self.places, &self.use_counts, target),
+                imm_held: imm_already_held(
+                    func,
+                    &self.places,
+                    &self.use_counts,
+                    self.scratch_sites.as_ref(),
+                    target,
+                ),
                 fp_mem_operand: if target.is_x86_64() {
                     fp_memory_operands(func, &self.use_counts, self.folded.fp_literals.clone())
                 } else {
@@ -1760,7 +1780,7 @@ impl RoundInput<'_> {
                     (
                         &places,
                         &use_counts,
-                        &selection.branch_fused,
+                        &selection,
                         &folded.fp_literals,
                         &folded.stack_load,
                         &loop_code,

@@ -57,7 +57,7 @@ impl<'a> Walker<'a> {
     /// address.
     pub(super) fn is_int128_value_ty(&self, ty: i64) -> bool {
         is_struct_value_ty(ty)
-            && (self.structs.get(struct_id_of(ty))).is_some_and(|s| s.name == "__int128")
+            && (self.structs.get(struct_id_of(ty))).is_some_and(|s| s.is_int128())
     }
 }
 

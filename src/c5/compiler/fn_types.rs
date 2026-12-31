@@ -597,7 +597,7 @@ impl Compiler {
                 // The target's own convention is what the attribute naming it became.
                 let name = |c: CallConv| match c {
                     CallConv::Ms => "ms_abi",
-                    CallConv::Target if self.target == crate::Target::WindowsX64 => "ms_abi",
+                    CallConv::Target if matches!(self.target, crate::Target::PeX64(_)) => "ms_abi",
                     CallConv::SysV | CallConv::Target => "sysv_abi",
                     CallConv::Sve => "aarch64_sve_pcs",
                 };

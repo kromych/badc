@@ -5,106 +5,100 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
                	brk	#0x1
                	brk	#0x1
-               	brk	#0x1
 
 <main>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0xa0
+               	sub	sp, sp, #0x80
                	mov	x0, #0x1a               // =26
                	bl	<addr>
                	tbnz	w0, #0xd, <addr>
                	mov	x0, #0x0                // =0
-               	add	sp, sp, #0xa0
+               	add	sp, sp, #0x80
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x15, #0x0               // =0
-               	mov	x1, #0x1b3              // =435
-               	movk	x1, #0x100, lsl #32
-               	adrp	x14, <page>
-               	adrp	x0, <page>
-               	add	x8, sp, #0x70
-               	add	x9, sp, #0x60
-               	add	x5, sp, #0x40
-               	add	x6, sp, #0x30
-               	add	x10, sp, #0x20
-               	add	x11, sp, #0x10
-               	mov	x12, sp
-               	add	x13, sp, #0x88
-               	mov	x3, #0x0                // =0
-               	cmp	w3, #0x10
+               	mov	x7, #0x0                // =0
+               	mov	x0, #0x1b3              // =435
+               	movk	x0, #0x100, lsl #32
+               	adrp	x6, <page>
+               	adrp	x9, <page>
+               	add	x4, sp, #0x70
+               	add	x5, sp, #0x60
+               	mov	x2, #0x0                // =0
+               	cmp	w2, #0x10
                	b.ge	<addr>
                	b	<addr>
-               	strb	w4, [x9, x3]
-               	add	x3, x3, #0x1
-               	cmp	w3, #0x10
+               	strb	w3, [x5, x2]
+               	add	x2, x2, #0x1
+               	cmp	w2, #0x10
                	b.lt	<addr>
-               	str	x2, [x14, #0x10]
+               	str	x1, [x6, #0x10]
                	b	<addr>
-               	ldr	x2, [x14, #0x10]
-               	eor	x2, x2, x2, lsl #13
-               	eor	x2, x2, x2, lsr #7
-               	eor	x2, x2, x2, lsl #17
-               	and	x4, x2, #0x7
-               	cbnz	x4, <addr>
-               	mov	x4, #0x80               // =128
+               	ldr	x1, [x6, #0x10]
+               	eor	x1, x1, x1, lsl #13
+               	eor	x1, x1, x1, lsr #7
+               	eor	x1, x1, x1, lsl #17
+               	and	x3, x1, #0x7
+               	cbnz	x3, <addr>
+               	mov	x3, #0x80               // =128
                	b	<addr>
-               	ubfx	x7, x2, #8, #8
-               	cmp	w4, #0x1
+               	ubfx	x8, x1, #8, #8
+               	cmp	w3, #0x1
                	mov	x16, #0xff              // =255
-               	csel	x4, x16, x7, eq
+               	csel	x3, x16, x8, eq
                	b	<addr>
                	ldr	q0, [sp, #0x60]
-               	mov	x3, #0x0                // =0
-               	cmp	w3, #0x10
+               	mov	x2, #0x0                // =0
+               	cmp	w2, #0x10
                	b.ge	<addr>
                	b	<addr>
-               	strb	w4, [x8, x3]
-               	add	x3, x3, #0x1
-               	cmp	w3, #0x10
+               	strb	w3, [x4, x2]
+               	add	x2, x2, #0x1
+               	cmp	w2, #0x10
                	b.lt	<addr>
-               	str	x2, [x14, #0x10]
+               	str	x1, [x6, #0x10]
                	b	<addr>
-               	ldr	x2, [x14, #0x10]
-               	eor	x2, x2, x2, lsl #13
-               	eor	x2, x2, x2, lsr #7
-               	eor	x2, x2, x2, lsl #17
-               	and	x4, x2, #0x7
-               	cbnz	x4, <addr>
-               	mov	x4, #0x80               // =128
+               	ldr	x1, [x6, #0x10]
+               	eor	x1, x1, x1, lsl #13
+               	eor	x1, x1, x1, lsr #7
+               	eor	x1, x1, x1, lsl #17
+               	and	x3, x1, #0x7
+               	cbnz	x3, <addr>
+               	mov	x3, #0x80               // =128
                	b	<addr>
-               	ubfx	x7, x2, #8, #8
-               	cmp	w4, #0x1
+               	ubfx	x8, x1, #8, #8
+               	cmp	w3, #0x1
                	mov	x16, #0xff              // =255
-               	csel	x4, x16, x7, eq
+               	csel	x3, x16, x8, eq
                	b	<addr>
                	ldr	q1, [sp, #0x70]
-               	ldr	x2, [x14, #0x10]
-               	eor	x2, x2, x2, lsl #13
-               	eor	x2, x2, x2, lsr #7
-               	eor	x2, x2, x2, lsl #17
-               	fmov	s2, w2
-               	eor	x2, x2, x2, lsl #13
-               	eor	x2, x2, x2, lsr #7
-               	eor	x2, x2, x2, lsl #17
+               	ldr	x1, [x6, #0x10]
+               	eor	x1, x1, x1, lsl #13
+               	eor	x1, x1, x1, lsr #7
+               	eor	x1, x1, x1, lsl #17
+               	fmov	s2, w1
+               	eor	x1, x1, x1, lsl #13
+               	eor	x1, x1, x1, lsr #7
+               	eor	x1, x1, x1, lsl #17
                	mov	v3.16b, v2.16b
-               	mov	v3.s[1], w2
-               	eor	x2, x2, x2, lsl #13
-               	eor	x2, x2, x2, lsr #7
-               	eor	x2, x2, x2, lsl #17
+               	mov	v3.s[1], w1
+               	eor	x1, x1, x1, lsl #13
+               	eor	x1, x1, x1, lsr #7
+               	eor	x1, x1, x1, lsl #17
                	mov	v2.16b, v3.16b
-               	mov	v2.s[2], w2
-               	eor	x2, x2, x2, lsl #13
-               	eor	x2, x2, x2, lsr #7
-               	eor	x2, x2, x2, lsl #17
-               	str	x2, [x14, #0x10]
-               	mov	v2.s[3], w2
+               	mov	v2.s[2], w1
+               	eor	x1, x1, x1, lsl #13
+               	eor	x1, x1, x1, lsr #7
+               	eor	x1, x1, x1, lsl #17
+               	str	x1, [x6, #0x10]
+               	mov	v2.s[3], w1
                	mov	v4.16b, v2.16b
                	usdot	v4.4s, v0.16b, v1.16b
                	str	q4, [sp]
@@ -112,14 +106,14 @@ Disassembly of section .text:
                	mov	d5, v0.d[1]
                	fmov	d6, d1
                	usdot	v4.2s, v5.8b, v6.8b
-               	str	d4, [sp, #0x88]
+               	fmov	x1, d4
                	mov	v4.16b, v2.16b
                	usdot	v4.4s, v0.16b, v1.4b[2]
                	str	q4, [sp, #0x10]
                	fmov	d4, d0
                	mov	d5, v1.d[1]
                	usdot	v3.2s, v4.8b, v5.4b[1]
-               	str	d3, [sp, #0x90]
+               	fmov	x2, d3
                	mov	v3.16b, v2.16b
                	sudot	v3.4s, v0.16b, v1.4b[3]
                	str	q3, [sp, #0x20]
@@ -127,7 +121,7 @@ Disassembly of section .text:
                	fmov	d4, d0
                	fmov	d5, d1
                	sudot	v3.2s, v4.8b, v5.4b[0]
-               	str	d3, [sp, #0x98]
+               	fmov	x3, d3
                	mov	v3.16b, v2.16b
                	smmla	v3.4s, v0.16b, v1.16b
                	str	q3, [sp, #0x30]
@@ -136,104 +130,367 @@ Disassembly of section .text:
                	str	q3, [sp, #0x40]
                	usmmla	v2.4s, v0.16b, v1.16b
                	str	q2, [sp, #0x50]
-               	mov	x2, #0x0                // =0
-               	cmp	w2, #0x10
-               	b.hs	<addr>
-               	ldr	x3, [x0, #0x18]
-               	ldrb	w4, [x12, x2]
-               	eor	x3, x3, x4
-               	mul	x3, x3, x1
-               	add	x2, x2, #0x1
-               	cmp	w2, #0x10
-               	b.lo	<addr>
-               	str	x3, [x0, #0x18]
-               	mov	x2, #0x0                // =0
-               	cmp	w2, #0x8
-               	b.hs	<addr>
-               	ldr	x3, [x0, #0x18]
-               	ldrb	w4, [x13, x2]
-               	eor	x3, x3, x4
-               	mul	x3, x3, x1
-               	add	x2, x2, #0x1
-               	cmp	w2, #0x8
-               	b.lo	<addr>
-               	str	x3, [x0, #0x18]
-               	mov	x2, #0x0                // =0
-               	cmp	w2, #0x10
-               	b.hs	<addr>
-               	ldr	x3, [x0, #0x18]
-               	ldrb	w4, [x11, x2]
-               	eor	x3, x3, x4
-               	mul	x3, x3, x1
-               	add	x2, x2, #0x1
-               	cmp	w2, #0x10
-               	b.lo	<addr>
-               	str	x3, [x0, #0x18]
-               	add	x4, sp, #0x90
-               	mov	x2, #0x0                // =0
-               	cmp	w2, #0x8
-               	b.hs	<addr>
-               	ldr	x3, [x0, #0x18]
-               	ldrb	w7, [x4, x2]
-               	eor	x3, x3, x7
-               	mul	x3, x3, x1
-               	add	x2, x2, #0x1
-               	cmp	w2, #0x8
-               	b.lo	<addr>
-               	str	x3, [x0, #0x18]
-               	mov	x2, #0x0                // =0
-               	cmp	w2, #0x10
-               	b.hs	<addr>
-               	ldr	x3, [x0, #0x18]
-               	ldrb	w4, [x10, x2]
-               	eor	x3, x3, x4
-               	mul	x3, x3, x1
-               	add	x2, x2, #0x1
-               	cmp	w2, #0x10
-               	b.lo	<addr>
-               	str	x3, [x0, #0x18]
-               	add	x4, sp, #0x98
-               	mov	x2, #0x0                // =0
-               	cmp	w2, #0x8
-               	b.hs	<addr>
-               	ldr	x3, [x0, #0x18]
-               	ldrb	w7, [x4, x2]
-               	eor	x3, x3, x7
-               	mul	x3, x3, x1
-               	add	x2, x2, #0x1
-               	cmp	w2, #0x8
-               	b.lo	<addr>
-               	str	x3, [x0, #0x18]
-               	mov	x2, #0x0                // =0
-               	ldr	x3, [x0, #0x18]
-               	ldrb	w4, [x6, x2]
-               	eor	x3, x3, x4
-               	mul	x3, x3, x1
-               	str	x3, [x0, #0x18]
-               	add	x2, x2, #0x1
-               	cmp	w2, #0x10
-               	b.lo	<addr>
-               	mov	x2, #0x0                // =0
-               	ldr	x3, [x0, #0x18]
-               	ldrb	w4, [x5, x2]
-               	eor	x3, x3, x4
-               	mul	x3, x3, x1
-               	str	x3, [x0, #0x18]
-               	add	x2, x2, #0x1
-               	cmp	w2, #0x10
-               	b.lo	<addr>
-               	add	x3, sp, #0x50
-               	mov	x2, #0x0                // =0
-               	ldr	x4, [x0, #0x18]
-               	ldrb	w7, [x3, x2]
-               	eor	x4, x4, x7
-               	mul	x4, x4, x1
-               	str	x4, [x0, #0x18]
-               	add	x2, x2, #0x1
-               	cmp	w2, #0x10
-               	b.lo	<addr>
-               	add	x15, x15, #0x1
-               	cmp	w15, #0x3e8
+               	ldr	x8, [x9, #0x18]
+               	ldrb	w10, [sp]
+               	eor	x8, x8, x10
+               	mul	x8, x8, x0
+               	ldrb	w10, [sp, #0x1]
+               	eor	x8, x8, x10
+               	mul	x8, x8, x0
+               	ldrb	w10, [sp, #0x2]
+               	eor	x8, x8, x10
+               	mul	x8, x8, x0
+               	ldrb	w10, [sp, #0x3]
+               	eor	x8, x8, x10
+               	mul	x8, x8, x0
+               	ldrb	w10, [sp, #0x4]
+               	eor	x8, x8, x10
+               	mul	x8, x8, x0
+               	ldrb	w10, [sp, #0x5]
+               	eor	x8, x8, x10
+               	mul	x8, x8, x0
+               	ldrb	w10, [sp, #0x6]
+               	eor	x8, x8, x10
+               	mul	x8, x8, x0
+               	ldrb	w10, [sp, #0x7]
+               	eor	x8, x8, x10
+               	mul	x8, x8, x0
+               	ldrb	w10, [sp, #0x8]
+               	eor	x8, x8, x10
+               	mul	x8, x8, x0
+               	ldrb	w10, [sp, #0x9]
+               	eor	x8, x8, x10
+               	mul	x8, x8, x0
+               	ldrb	w10, [sp, #0xa]
+               	eor	x8, x8, x10
+               	mul	x8, x8, x0
+               	ldrb	w10, [sp, #0xb]
+               	eor	x8, x8, x10
+               	mul	x8, x8, x0
+               	ldrb	w10, [sp, #0xc]
+               	eor	x8, x8, x10
+               	mul	x8, x8, x0
+               	ldrb	w10, [sp, #0xd]
+               	eor	x8, x8, x10
+               	mul	x8, x8, x0
+               	ldrb	w10, [sp, #0xe]
+               	eor	x8, x8, x10
+               	mul	x8, x8, x0
+               	ldrb	w10, [sp, #0xf]
+               	eor	x8, x8, x10
+               	mul	x8, x8, x0
+               	and	x10, x1, #0xff
+               	eor	x8, x8, x10
+               	mul	x8, x8, x0
+               	ubfx	x10, x1, #8, #8
+               	eor	x8, x8, x10
+               	mul	x8, x8, x0
+               	ubfx	x10, x1, #16, #8
+               	eor	x8, x8, x10
+               	mul	x8, x8, x0
+               	ubfx	x10, x1, #24, #8
+               	eor	x8, x8, x10
+               	mul	x8, x8, x0
+               	ubfx	x10, x1, #32, #8
+               	eor	x8, x8, x10
+               	mul	x8, x8, x0
+               	ubfx	x10, x1, #40, #8
+               	eor	x8, x8, x10
+               	mul	x8, x8, x0
+               	ubfx	x10, x1, #48, #8
+               	eor	x8, x8, x10
+               	mul	x8, x8, x0
+               	eor	x1, x8, x1, lsr #56
+               	mul	x1, x1, x0
+               	ldrb	w8, [sp, #0x10]
+               	eor	x1, x1, x8
+               	mul	x1, x1, x0
+               	ldrb	w8, [sp, #0x11]
+               	eor	x1, x1, x8
+               	mul	x1, x1, x0
+               	ldrb	w8, [sp, #0x12]
+               	eor	x1, x1, x8
+               	mul	x1, x1, x0
+               	ldrb	w8, [sp, #0x13]
+               	eor	x1, x1, x8
+               	mul	x1, x1, x0
+               	ldrb	w8, [sp, #0x14]
+               	eor	x1, x1, x8
+               	mul	x1, x1, x0
+               	ldrb	w8, [sp, #0x15]
+               	eor	x1, x1, x8
+               	mul	x1, x1, x0
+               	ldrb	w8, [sp, #0x16]
+               	eor	x1, x1, x8
+               	mul	x1, x1, x0
+               	ldrb	w8, [sp, #0x17]
+               	eor	x1, x1, x8
+               	mul	x1, x1, x0
+               	ldrb	w8, [sp, #0x18]
+               	eor	x1, x1, x8
+               	mul	x1, x1, x0
+               	ldrb	w8, [sp, #0x19]
+               	eor	x1, x1, x8
+               	mul	x1, x1, x0
+               	ldrb	w8, [sp, #0x1a]
+               	eor	x1, x1, x8
+               	mul	x1, x1, x0
+               	ldrb	w8, [sp, #0x1b]
+               	eor	x1, x1, x8
+               	mul	x1, x1, x0
+               	ldrb	w8, [sp, #0x1c]
+               	eor	x1, x1, x8
+               	mul	x1, x1, x0
+               	ldrb	w8, [sp, #0x1d]
+               	eor	x1, x1, x8
+               	mul	x1, x1, x0
+               	ldrb	w8, [sp, #0x1e]
+               	eor	x1, x1, x8
+               	mul	x1, x1, x0
+               	ldrb	w8, [sp, #0x1f]
+               	eor	x1, x1, x8
+               	mul	x1, x1, x0
+               	and	x8, x2, #0xff
+               	eor	x1, x1, x8
+               	mul	x1, x1, x0
+               	ubfx	x8, x2, #8, #8
+               	eor	x1, x1, x8
+               	mul	x1, x1, x0
+               	ubfx	x8, x2, #16, #8
+               	eor	x1, x1, x8
+               	mul	x1, x1, x0
+               	ubfx	x8, x2, #24, #8
+               	eor	x1, x1, x8
+               	mul	x1, x1, x0
+               	ubfx	x8, x2, #32, #8
+               	eor	x1, x1, x8
+               	mul	x1, x1, x0
+               	ubfx	x8, x2, #40, #8
+               	eor	x1, x1, x8
+               	mul	x1, x1, x0
+               	ubfx	x8, x2, #48, #8
+               	eor	x1, x1, x8
+               	mul	x1, x1, x0
+               	eor	x1, x1, x2, lsr #56
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x20]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x21]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x22]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x23]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x24]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x25]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x26]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x27]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x28]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x29]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x2a]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x2b]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x2c]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x2d]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x2e]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x2f]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	and	x2, x3, #0xff
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ubfx	x2, x3, #8, #8
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ubfx	x2, x3, #16, #8
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ubfx	x2, x3, #24, #8
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ubfx	x2, x3, #32, #8
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ubfx	x2, x3, #40, #8
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ubfx	x2, x3, #48, #8
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	eor	x1, x1, x3, lsr #56
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x30]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x31]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x32]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x33]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x34]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x35]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x36]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x37]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x38]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x39]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x3a]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x3b]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x3c]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x3d]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x3e]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x3f]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x40]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x41]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x42]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x43]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x44]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x45]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x46]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x47]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x48]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x49]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x4a]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x4b]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x4c]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x4d]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x4e]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x4f]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x50]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x51]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x52]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x53]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x54]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x55]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x56]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x57]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x58]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x59]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x5a]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x5b]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x5c]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x5d]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x5e]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	ldrb	w2, [sp, #0x5f]
+               	eor	x1, x1, x2
+               	mul	x1, x1, x0
+               	str	x1, [x9, #0x18]
+               	add	x7, x7, #0x1
+               	cmp	w7, #0x3e8
                	b.lt	<addr>
                	adrp	x0, <page>
                	ldr	x0, [x0, <lo12>]
@@ -244,6 +501,6 @@ Disassembly of section .text:
                	cmp	x0, x17
                	mov	x17, #0x1               // =1
                	csel	x0, xzr, x17, eq
-               	add	sp, sp, #0xa0
+               	add	sp, sp, #0x80
                	ldp	x29, x30, [sp], #0x10
                	ret

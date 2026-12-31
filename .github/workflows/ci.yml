@@ -1016,7 +1016,7 @@ jobs:
     needs: test
     name: feature combos
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/rust
@@ -1061,20 +1061,22 @@ jobs:
           cargo fmt --check
           cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
 
-  # badc's Modula-2, Hare, C3, Zig and Fortran frontends, each an opt-in
+  # badc's Modula-2, Hare, C3, Zig, Fortran, and Rust frontends, each an opt-in
   # feature outside `full`: their lints and documentation links, their unit
   # and CLI tests, and the Modula-2, Hare and C3 frontends over their
   # languages' vendored suites. One runner per object format. The Hare smoke
   # runs on Linux here; the local gate runs it on macOS and Windows as well.
   # A C3 program importing C3's standard library does not link on Windows yet
   # (the C3 driver adds no Windows system library), so C3's suites run on
-  # Linux and macOS.
+  # Linux and macOS. The Rust frontend's tests, which take as long as all
+  # others, have rows of their own; a debug build runs its unit tests only.
   frontends:
     needs: test
-    name: frontends (${{ matrix.os }})
+    name: ${{ matrix.group == 'rust' && 'Rust frontend' || 'frontends' }} (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
+        group: [others, rust]
         os:
           - ubuntu-latest
           - ubuntu-24.04-arm
@@ -1082,7 +1084,7 @@ jobs:
           - windows-11-arm
           - macos-latest
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 80
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/rust
@@ -1091,25 +1093,26 @@ jobs:
           python-version: '3.x'
       - uses: Swatinem/rust-cache@v2
         with:
-          key: frontends-${{ matrix.os }}
+          key: frontends-${{ matrix.group }}-${{ matrix.os }}
       - name: cargo clippy (frontends)
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.group == 'others' && matrix.os == 'ubuntu-latest'
         run: python scripts/frontend_checks.py clippy
       - name: cargo doc (frontends' links)
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.group == 'others' && matrix.os == 'ubuntu-latest'
         run: python scripts/frontend_checks.py doc
         env:
           RUSTDOCFLAGS: -D warnings -A rustdoc::private_intra_doc_links
       - name: badc with the frontends
+        if: matrix.group == 'others'
         run: python scripts/frontend_checks.py build
       - name: frontend unit tests
-        run: python scripts/frontend_checks.py unit
+        run: python scripts/frontend_checks.py unit --group ${{ matrix.group }}
       - name: frontend CLI tests
-        run: python scripts/frontend_checks.py cli
+        run: python scripts/frontend_checks.py cli --group ${{ matrix.group }}
       # The general perf job uses the C-only artifact. Reuse the Fortran
       # driver just built here and report native times without a speed gate.
       - name: Fortran stencil and reference DGEMM
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.group == 'others' && matrix.os == 'ubuntu-latest'
         shell: bash
         run: |
           python demos/fortran/setup.py
@@ -1118,24 +1121,29 @@ jobs:
       # On macOS the debug libtest image exceeds ld's compact unwind limit.
       - name: frontend unit tests (debug)
         if: matrix.os == 'ubuntu-latest'
-        run: python scripts/frontend_checks.py debug-unit
+        run: python scripts/frontend_checks.py debug-unit --group ${{ matrix.group }}
       - name: frontend CLI tests (debug)
-        if: runner.os == 'macOS'
-        run: python scripts/frontend_checks.py debug-cli
+        if: matrix.group == 'others' && runner.os == 'macOS'
+        run: python scripts/frontend_checks.py debug-cli --group others
       # Each runner builds the libgm2 helpers with its C++ compiler.
       - name: Modula-2 suites (gm2, ACK)
+        if: matrix.group == 'others'
         run: python demos/modula2/smoke.py
         env:
           BADC_M2_REQUIRE_LIBGM2: "1"
       - name: Hare toolchain built with badc, and badc --hare over its tests
-        if: runner.os == 'Linux'
+        if: matrix.group == 'others' && runner.os == 'Linux'
         run: python demos/hare/smoke.py
       - name: C3 compiler built with badc
-        if: runner.os != 'Windows'
+        if: matrix.group == 'others' && runner.os != 'Windows'
         run: python demos/c3/smoke.py
       - name: C3 frontend over C3's suites
-        if: runner.os != 'Windows'
+        if: matrix.group == 'others' && runner.os != 'Windows'
         run: python demos/c3/frontend_smoke.py
+      # The tests above have built the badc that this runs.
+      - name: a Rust program over popular crates, and their suites
+        if: matrix.group == 'rust'
+        run: python demos/rust/smoke.py
 
   snapshots-clean:
     name: snapshots clean

@@ -64,7 +64,7 @@ concurrency:
 env:
   # The commit of kromych/AllYouNeedIsDoom the live playground bundles, in
   # full; empty leaves DOOM out.
-  AYNID_COMMIT: 1ee56dca295f3c81472d792bc42ab321f7c1977d
+  AYNID_COMMIT: 8acee101b09d44f38eee7fe6fcc9ce517d886ea2
 
 jobs:
   build:
@@ -128,6 +128,10 @@ jobs:
         env:
           CHROME: /usr/bin/google-chrome
         run: node playground/check_mcp.mjs
+      # The VS Code extension, also as its package, which holds the page's
+      # modules that it imports.
+      - name: check the VS Code extension
+        run: node vscode/test/run_tests.mjs
       # After the checks, which run every example to its end.
       - name: add DOOM
         if: env.AYNID_COMMIT != ''
@@ -144,8 +148,8 @@ jobs:
           # pages that give none, and the URL of the canonical links are
           # named here.
           printf '%s\n' 'theme: jekyll-theme-primer' 'title: badc' \
-              'tagline: Compiler for C, C3, Hare, Modula-2, Fortran, and Zig' \
-              'description: Compilers for C, C3, Fortran, Hare, Modula-2, and Zig with a shared optimizer, assembler, and linker. Build native programs for Linux, macOS, and Windows or WebAssembly modules with or without WASI.' \
+              'tagline: Compiler for C, C3, Hare, Modula-2, Fortran, Rust, and Zig' \
+              'description: Compilers for C, C3, Fortran, Hare, Modula-2, Rust, and Zig with a shared optimizer, assembler, and linker. Build native programs for Linux, macOS, and Windows or WebAssembly modules with or without WASI.' \
               'url: https://badc.dev' > _src/_config.yml
           # The theme's own layout ends every page with an edit link built
           # from the staged path, which exists in no branch of this
@@ -163,9 +167,8 @@ jobs:
           cp LICENSE _src/LICENSE
           cp CONTRIBUTING.md _src/CONTRIBUTING.md
           cp -R doc _src/doc
-          # The page that charts the CI benchmark runs, served at /performance/.
-          mkdir -p _src/performance
-          cp .github/pages/performance.md _src/performance/index.md
+          # The benchmark results, served at /performance/.
+          cp -R .github/pages/performance _src/performance
           find demos src -name '*.md' -not -path '*/.cache/*' | while read -r f
           do
             mkdir -p "_src/$(dirname "$f")"
@@ -188,6 +191,14 @@ jobs:
           # Copied after the Jekyll build, so the module is not scanned as
           # a page.
           cp -R playground/site _site/playground
+      # In the runner's Chrome, with the CI data answered by the check: the
+      # selections and their URLs, failed fetches, both color schemes, the
+      # layout on a phone, and the names that assistive technology reads.
+      - name: check the performance page
+        timeout-minutes: 5
+        env:
+          CHROME: /usr/bin/google-chrome
+        run: node .github/pages/check_performance.mjs --site _site
       - name: add the development playground
         env:
           GH_TOKEN: ${{ github.token }}

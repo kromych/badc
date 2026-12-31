@@ -397,7 +397,7 @@ impl Sema {
         let arr_ty = self.types.intern_array(len as u64, child, None);
         ComptimeVal::Slice {
             ptr: ComptimePtr::Const {
-                val: Box::new(ComptimeVal::Array(elems)),
+                val: Box::new(ComptimeVal::Array(elems.into())),
                 ty: arr_ty,
             },
             len,
@@ -473,7 +473,7 @@ fn opt(v: Option<ComptimeVal>) -> ComptimeVal {
 fn str_val(s: &str) -> ComptimeVal {
     ComptimeVal::Slice {
         ptr: ComptimePtr::Bytes {
-            bytes: s.as_bytes().to_vec(),
+            bytes: s.as_bytes().to_vec().into(),
             offset: 0,
             nul_terminated: true,
             within: None,

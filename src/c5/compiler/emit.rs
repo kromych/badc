@@ -860,6 +860,11 @@ impl Compiler {
         }
     }
 
+    /// [`lexer::push_symbol`](crate::c5::lexer::push_symbol) for the tables of this unit.
+    pub(super) fn push_symbol(&mut self, symbol: crate::badc_codegen::symbol::Symbol) -> usize {
+        crate::c5::lexer::push_symbol(&mut self.symbols, &mut self.symbol_index, symbol)
+    }
+
     /// Save the binding of `idx` in its `outer` record. Used at
     /// function-body scope when a parameter or local declaration shadows an
     /// outer name; the function-exit cleanup pass restores it.
@@ -1155,8 +1160,8 @@ impl Compiler {
             // `VariableInfo` list is assembled (the declared locals are
             // not yet collected at this point).
             multi_cell_slots: alloc::vec::Vec::new(),
-            array_slots: alloc::vec::Vec::new(),
-            vector_objects: alloc::vec::Vec::new(),
+            array_slots: Default::default(),
+            vector_objects: Default::default(),
             over_aligned_slots: alloc::vec::Vec::new(),
             ssp: crate::badc_codegen::ir::SspFacts::default(),
             label_data_slots: core::mem::take(&mut self.pending_label_relocs),

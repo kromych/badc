@@ -91,8 +91,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 let mut fpm = FpMask::EMPTY;
                 fpm.set(0);
                 let r = self.b.call_c(round_b, alloc::vec![f], fpm, true);
-                let i = self.b.fp_cast(FpCastKind::FpToInt, r);
-                self.coerce_rval_base(RVal::Scalar(i), BaseType::INT8, res_base)
+                self.coerce_rval_base(RVal::Scalar(r), BaseType::Real(8), res_base)
             }
             Floor | Ceiling => {
                 let Some((RVal::Scalar(v), bt)) = arg0 else {
@@ -105,8 +104,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     Intrinsic::Ceil
                 };
                 let r = self.b.intrinsic(intr as i64, alloc::vec![f]);
-                let i = self.b.fp_cast(FpCastKind::FpToInt, r);
-                self.coerce_rval_base(RVal::Scalar(i), BaseType::INT8, res_base)
+                self.coerce_rval_base(RVal::Scalar(r), BaseType::Real(8), res_base)
             }
             Aint | Anint => {
                 let Some((RVal::Scalar(v), bt)) = arg0 else {
@@ -1342,7 +1340,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 for &bits in &table {
                     bytes.extend_from_slice(&bits.to_le_bytes());
                 }
-                let tbl_off = self.m.alloc_data(&bytes, 8, true);
+                let tbl_off = self.m.intern_const(bytes, 8);
                 let in_b = self.b.binop_imm(BinOp::Ult, cls_v, table.len() as i64);
                 let idx_s = self.b.alloc_synthetic_local();
                 let def_i = self.b.imm(1);
@@ -1483,12 +1481,12 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     let mut fp2 = FpMask::EMPTY;
                     fp2.set(0);
                     fp2.set(1);
-                    let r = self.b.call_c(na_b, alloc::vec![x, dir], fp2, true);
+                    let c = self.b.c_call(na_b, alloc::vec![x, dir], fp2, true);
                     let mut w = ArgWidths::default();
                     w.set(0, 4);
                     w.set(1, 4);
-                    self.b.set_call_arg_widths(r, w);
-                    let r = self.b.mark_f32(r);
+                    self.b.set_call_arg_widths(c.call, w);
+                    let r = self.b.mark_f32(c.value);
                     RVal::Scalar(r)
                 } else {
                     let x = self.to_f64(*v0, *bt0);

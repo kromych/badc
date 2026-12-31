@@ -1,0 +1,3931 @@
+== wakers and pointers to values
+#![feature(box_as_ptr)]
+use std::future::Future; use std::pin::{Pin, pin}; use std::sync::{Arc, atomic::*}; use std::task::*; use std::ptr::NonNull; use std::collections::BTreeSet;
+struct Count(AtomicU32); impl Wake for Count { fn wake(self: Arc<Self>) { self.0.fetch_add(1, Ordering::SeqCst); } fn wake_by_ref(self: &Arc<Self>) { self.0.fetch_add(100, Ordering::SeqCst); } }
+struct Plain(AtomicU32); impl Wake for Plain { fn wake(self: Arc<Self>) { self.0.fetch_add(1, Ordering::SeqCst); } }
+fn step(p: Poll<Result<u8, u16>>) -> Poll<Result<String, u32>> { let v = p?; v.map(|n| Ok(format!("v{n}"))) }
+fn item(p: Poll<Option<Result<u8, u16>>>) -> Poll<Option<Result<u8, u32>>> { match p? { Poll::Ready(Some(n)) => Poll::Ready(Some(Ok(n + 1))), Poll::Ready(None) => Poll::Ready(None), Poll::Pending => Poll::Pending } }
+static CLONES: AtomicU32 = AtomicU32::new(0); static DROPS: AtomicU32 = AtomicU32::new(0);
+unsafe fn vclone(p: *const ()) -> RawWaker { CLONES.fetch_add(1, Ordering::SeqCst); RawWaker::new(p, &VT) } unsafe fn vnop(_: *const ()) {} unsafe fn vdrop(_: *const ()) { DROPS.fetch_add(1, Ordering::SeqCst); }
+static VT: RawWakerVTable = RawWakerVTable::new(vclone, vnop, vnop, vdrop);
+struct Yield(u8); impl Future for Yield { type Output = u8; fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u8> { if self.0 == 0 { return Poll::Ready(7); } self.0 -= 1; cx.waker().wake_by_ref(); Poll::Pending } }
+fn main() {
+    println!("{:?} {:?} {:?} {:?}", step(Poll::Ready(Ok(1))), step(Poll::Ready(Err(2))), step(Poll::Pending), Poll::Ready(3).map(|x| x + 1));
+    println!("{:?} {:?} {:?} {:?}", item(Poll::Ready(Some(Ok(1)))), item(Poll::Ready(Some(Err(2)))), item(Poll::Ready(None)), item(Poll::Pending));
+    println!("{:?} {:?} {}", Poll::Ready(1).cmp(&Poll::Pending), Poll::Ready(1).partial_cmp(&Poll::Ready(2)), Poll::<u8>::from(3).is_ready());
+    println!("{:?} {:?}", Poll::Ready(Ok::<u8, u8>(1)).map_ok(|x| x as u32 + 300), Poll::Ready(Some(Err::<u8, u8>(1))).map_err(|x| x as u32 + 300));
+    let c = Arc::new(Count(AtomicU32::new(0))); let w: Waker = c.clone().into(); let w2 = w.clone(); println!("{} {}", w.will_wake(&w2), Arc::strong_count(&c)); w2.wake(); w.wake_by_ref(); println!("{} {}", c.0.load(Ordering::SeqCst), Arc::strong_count(&c)); drop(w); println!("{}", Arc::strong_count(&c));
+    let c = Arc::new(Plain(AtomicU32::new(0))); let w = Waker::from(c.clone()); w.wake_by_ref(); w.wake_by_ref(); println!("{} {}", c.0.load(Ordering::SeqCst), Arc::strong_count(&c)); println!("{}", w.will_wake(Waker::noop()));
+    { let v = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VT)) }; let mut u = v.clone(); u.clone_from(&v); let q = v.clone(); q.wake(); } println!("{} {}", CLONES.load(Ordering::SeqCst), DROPS.load(Ordering::SeqCst));
+    let n = Waker::noop(); println!("{} {}", n.will_wake(&n.clone()), format!("{n:?}").starts_with("Waker { data: 0x"));
+    let mut f = pin!(Yield(3)); let mut cx = Context::from_waker(&w); let mut k = 0; let v = loop { match f.as_mut().poll(&mut cx) { Poll::Ready(v) => break v, Poll::Pending => k += 1 } }; println!("{v} {k} {}", c.0.load(Ordering::SeqCst)); println!("{}", format!("{cx:?}").starts_with("Context { waker: Waker { data: 0x"));
+    let mut a = [1u8, 2, 3, 4]; let p = NonNull::from(&mut a).cast::<u8>(); unsafe { println!("{} {} {}", p.add(2).read(), p.add(3).offset_from(p), p.add(3).offset_from_unsigned(p.add(1))); p.add(1).write(9); p.swap(p.add(1)); println!("{:?} {}", a, p.replace(5)); let s = NonNull::slice_from_raw_parts(p, 3); println!("{:?} {} {}", s.as_ref(), s.len(), s.is_empty()); p.copy_to(p.add(1), 3); p.write_bytes(0, 1); } println!("{a:?}");
+    let mut b = Box::new(5u32); let (q, r) = (Box::as_ptr(&b), Box::as_mut_ptr(&mut b)); println!("{}", std::ptr::eq(q, r));
+    let x: [u16; 3] = [1, 2, 3]; let mut y = [0u16; 3]; unsafe { std::ptr::copy_nonoverlapping(x.as_ptr(), y.as_mut_ptr(), 3); std::ptr::swap(&raw mut y[0], &raw mut y[2]); } println!("{y:?}"); let mut set = BTreeSet::new(); set.insert(NonNull::from(&x[0])); println!("{}", set.contains(&NonNull::from(&x[0])));
+}
+-- prints
+Ready(Ok("v1")) Ready(Err(2)) Pending Ready(4)
+Ready(Some(Ok(2))) Ready(Some(Err(2))) Ready(None) Pending
+Less Some(Less) true
+Ready(Ok(301)) Ready(Some(Err(301)))
+true 3
+101 2
+1
+2 2
+false
+2 2
+true true
+7 3 5
+true
+3 3 2
+[5, 1, 3, 4] 9
+[5, 1, 3] 3 false
+[0, 5, 1, 3]
+true
+[3, 2, 1]
+true
+== addresses of constants
+struct V { f: unsafe fn(*const ()), g: fn() } struct T<W>(std::marker::PhantomData<W>);
+impl<W> T<W> { const V: V = V { f: Self::a, g: b }; unsafe fn a(_: *const ()) {} fn one() -> &'static V { &Self::V } fn two() -> &'static V { &Self::V } }
+fn b() {} const N: [u32; 3] = [1, 2, 3]; const S: &str = "abc"; const R: &V = &T::<u8>::V; static ST: V = V { f: T::<u8>::a, g: b };
+fn main() {
+    println!("{}", std::ptr::eq(T::<u8>::one(), T::<u8>::two())); println!("{}", std::ptr::eq(T::<u8>::one(), R));
+    let (x, y): (&'static [u32; 3], &'static [u32; 3]) = (&N, &N); println!("{} {}", std::ptr::eq(x, y), std::ptr::eq(S, S)); println!("{}", std::ptr::eq(R, R));
+    println!("{}", T::<u8>::one().f as usize == R.f as usize);
+}
+-- prints
+true
+true
+true true
+true
+true
+== addresses as text
+use std::net::*;
+
+fn main() {
+    let v6 = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 1, 0, 0, 1);
+    let v4 = Ipv4Addr::new(192, 0, 2, 1);
+    println!("{v4} {v6} {:?} {}", IpAddr::from(v4), v4.to_ipv6_mapped());
+    println!("[{v4:>12}] [{v6:<20}] [{:^9}]", Ipv6Addr::LOCALHOST);
+    let scoped = SocketAddrV6::new(v6, 80, 0, 7);
+    println!("{} {scoped:?}", SocketAddr::from((v4, 8080)));
+    println!("{} {:?} {}", v4 & Ipv4Addr::from(0xffff_0000), !v4, v4 | Ipv4Addr::LOCALHOST);
+    for text in ["1.2.3.4", "01.2.3.4", "1.2.3", "::", "1::2::3", "::ffff:1.2.3.4", "1:2:3:4:5:6:7::"] {
+        println!("{text}: {:?}", text.parse::<IpAddr>());
+    }
+    for text in ["[::1%4]:80", "1.2.3.4:65536", "[::1]:", "::1:80"] {
+        match text.parse::<SocketAddr>() {
+            Ok(addr) => println!("{text}: {addr} {}", addr.port()),
+            Err(e) => println!("{text}: {e}"),
+        }
+    }
+}
+-- prints
+192.0.2.1 2001:db8::1:0:0:1 192.0.2.1 ::ffff:192.0.2.1
+[   192.0.2.1] [2001:db8::1:0:0:1   ] [   ::1   ]
+192.0.2.1:8080 [2001:db8::1:0:0:1%7]:80
+192.0.0.0 63.255.253.254 255.0.2.1
+1.2.3.4: Ok(1.2.3.4)
+01.2.3.4: Err(AddrParseError(Ip))
+1.2.3: Err(AddrParseError(Ip))
+::: Ok(::)
+1::2::3: Err(AddrParseError(Ip))
+::ffff:1.2.3.4: Ok(::ffff:1.2.3.4)
+1:2:3:4:5:6:7::: Ok(1:2:3:4:5:6:7:0)
+[::1%4]:80: [::1%4]:80 80
+1.2.3.4:65536: invalid socket address syntax
+[::1]:: invalid socket address syntax
+::1:80: invalid socket address syntax
+== a connection of two sockets
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::*;
+use std::time::Duration;
+
+fn main() -> io::Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let client = std::thread::spawn(move || -> io::Result<String> {
+        let mut stream = TcpStream::connect(addr)?;
+        stream.write_all(b"hello")?;
+        stream.shutdown(Shutdown::Write)?;
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer)?;
+        Ok(answer)
+    });
+    let (mut stream, peer) = listener.accept()?;
+    println!("{} {}", peer.ip(), stream.peer_addr()? == peer);
+    let mut text = String::new();
+    stream.read_to_string(&mut text)?;
+    stream.write_all(text.to_uppercase().as_bytes())?;
+    drop(stream);
+    println!("{text} {}", client.join().unwrap()?);
+
+    let stream = TcpStream::connect(addr)?;
+    let _other = listener.accept()?;
+    stream.set_nodelay(true)?;
+    stream.set_ttl(41)?;
+    println!("{} {}", stream.nodelay()?, stream.ttl()?);
+    println!("{:?}", stream.set_read_timeout(Some(Duration::ZERO)).map_err(|e| e.to_string()));
+    stream.set_read_timeout(Some(Duration::from_millis(20)))?;
+    let late = (&stream).read(&mut [0]).map_err(|e| e.kind());
+    println!("{}", matches!(late, Err(ErrorKind::WouldBlock | ErrorKind::TimedOut)));
+    stream.set_nonblocking(true)?;
+    println!("{:?}", (&stream).read(&mut [0]).map_err(|e| e.kind()));
+    println!("{:?}", TcpStream::connect(&[][..]).map(drop).map_err(|e| e.to_string()));
+    Ok(())
+}
+-- wasm lacks sockets
+-- prints
+127.0.0.1 true
+hello HELLO
+true 41
+Err("cannot set a 0 duration timeout")
+true
+Err(WouldBlock)
+Err("could not resolve to any addresses")
+== messages between sockets
+use std::io;
+use std::net::*;
+
+fn main() -> io::Result<()> {
+    let a = UdpSocket::bind("127.0.0.1:0")?;
+    let b = UdpSocket::bind(("127.0.0.1", 0))?;
+    let mut buffer = [0; 8];
+    println!("{}", a.send_to(b"one", b.local_addr()?)?);
+    println!("{:?}", b.peek_from(&mut buffer).map(|(n, from)| (n, Ok(from) == a.local_addr().map_err(|_| ()))));
+    let (n, from) = b.recv_from(&mut buffer)?;
+    b.connect(from)?;
+    println!("{:?} {}", &buffer[..n], b.send(b"three")?);
+    println!("{} {}", a.recv(&mut buffer)?, b.peer_addr()? == from);
+    a.set_broadcast(true)?;
+    a.set_multicast_ttl_v4(7)?;
+    println!("{} {}", a.broadcast()?, a.multicast_ttl_v4()?);
+    println!("{:?}", a.set_multicast_ttl_v4(300).map_err(|e| e.kind()));
+    Ok(())
+}
+-- wasm lacks sockets
+-- prints
+3
+Ok((3, true))
+[111, 110, 101] 5
+5 true
+true 7
+Err(InvalidInput)
+== arithmetic with 128 bits
+fn show(a: u128, b: u128) {
+    println!("{} {}", a / b, a % b);
+}
+fn main() {
+    let n = u128::MAX;
+    show(n, 1);
+    show(n, 10);
+    show(n, u64::MAX as u128);
+    show(n, u64::MAX as u128 + 1);
+    show(n - 5, n);
+    show(0x1234_5678_9abc_def0 << 64 | 77, 0xffff_ffff_0000_0001);
+    show(1 << 100, (1 << 70) + 3);
+    let m = i128::MIN;
+    println!("{} {} {}", m / 7, m % 7, (m + 1) / -1);
+    println!("{} {}", -17i128 / 5, -17i128 % 5);
+}
+-- prints
+340282366920938463463374607431768211455 0
+34028236692093846346337460743176821145 5
+18446744073709551617 0
+18446744073709551615 18446744073709551615
+0 340282366920938463463374607431768211450
+1311768467769210216 11150031896934533861
+1073741823 1180591620714190077955
+-24305883351495604533098186245126300818 -2 170141183460469231731687303715884105727
+-3 -2
+== durations and points in time
+use std::time::*;
+
+fn main() {
+    let texts = [
+        Duration::from_millis(1500),
+        Duration::from_nanos(999_999_999),
+        Duration::from_micros(12),
+        Duration::from_nanos(7),
+        Duration::ZERO,
+        Duration::MAX,
+    ];
+    for d in texts {
+        let text = format!("{d:?} {d:.1?} {d:.0?} [{d:>14.3?}] [{d:*^+9.2?}]");
+        println!("{}", text.escape_default());
+    }
+    println!("{:?}", Duration::from_secs(2).mul_f32(1.1));
+    println!("{} {}", size_of::<Option<Duration>>(), size_of::<Option<Instant>>());
+    let now = Instant::now();
+    let year = Duration::from_secs(365 * 24 * 60 * 60);
+    println!("{:?} {}", now - (now - year), (now - year).elapsed() >= year);
+    println!("{:?}", now.checked_add(Duration::MAX));
+    println!("{:?}", (UNIX_EPOCH - year).duration_since(UNIX_EPOCH));
+    let total: Duration = texts[..3].iter().sum();
+    println!("{total:?} {:?}", Duration::try_from_secs_f64(-1.0).map_err(|e| e.to_string()));
+}
+-- prints
+1.5s 1.5s 2s [        1.500s] [*+1.50s**]
+999.999999ms 1000.0ms 1000ms [    1000.000ms] [+1000.00ms]
+12\u{b5}s 12.0\u{b5}s 12\u{b5}s [      12.000\u{b5}s] [+12.00\u{b5}s*]
+7ns 7.0ns 7ns [       7.000ns] [*+7.00ns*]
+0ns 0.0ns 0ns [       0.000ns] [*+0.00ns*]
+18446744073709551615.999999999s 18446744073709551616.0s 18446744073709551616s [18446744073709551616.000s] [+18446744073709551616.00s]
+2.200000048s
+16 16
+31536000s true
+None
+Err(SystemTimeError(31536000s))
+2.500011999s Err("cannot convert float seconds to Duration: value is negative")
+== readers and writers with buffers
+use std::io::{self, prelude::*, BufReader, BufWriter, Cursor, ErrorKind, IoSlice, LineWriter, SeekFrom};
+
+/// Reads two bytes at most, and is interrupted every third time.
+struct Slow<'a>(&'a [u8], u32);
+impl Read for Slow<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.1 += 1;
+        if self.1 % 3 == 0 {
+            return Err(ErrorKind::Interrupted.into());
+        }
+        let n = buf.len().min(2);
+        self.0.read(&mut buf[..n])
+    }
+}
+/// Keeps the parts that were written.
+#[derive(Default, Debug)]
+struct Parts(Vec<String>);
+impl Write for Parts {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.push(String::from_utf8_lossy(buf).into_owned());
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.push("flush".into());
+        Ok(())
+    }
+}
+
+fn main() -> io::Result<()> {
+    let text = b"one\r\ntwo\nthree";
+    let lines: Vec<String> = BufReader::with_capacity(4, Slow(text, 0)).lines().collect::<Result<_, _>>()?;
+    println!("{lines:?}");
+    let mut all = String::new();
+    Slow(text, 0).chain(&b"!?"[..]).take(15).read_to_string(&mut all)?;
+    println!("{all:?} {:?}", Slow(text, 0).take(4).bytes().size_hint());
+    println!("{:?}", Slow(text, 0).read_exact(&mut [0; 20]).map_err(|e| e.to_string()));
+    println!("{:?}", (&b"\xff"[..]).read_to_string(&mut all).map_err(|e| e.kind()));
+    println!("{:?}", io::copy(&mut Slow(text, 0), &mut all_of(&mut Vec::new()))?);
+
+    let mut lines = LineWriter::with_capacity(8, Parts::default());
+    for part in ["a", "b\nc", "d", "efghijkl", "m\n", "n"] {
+        write!(lines, "{part}")?;
+    }
+    println!("{:?}", lines.into_inner()?);
+    let mut buffered = BufWriter::with_capacity(4, Parts::default());
+    buffered.write_vectored(&[IoSlice::new(b"ab"), IoSlice::new(b"c"), IoSlice::new(b"de")])?;
+    println!("{buffered:?}");
+    buffered.flush()?;
+    println!("{:?}", buffered.get_ref());
+
+    let mut cursor = Cursor::new(vec![1, 2, 3]);
+    cursor.seek(SeekFrom::End(2))?;
+    cursor.write_all(&[9])?;
+    println!("{cursor:?} {:?}", cursor.seek(SeekFrom::Current(-7)).map_err(|e| e.kind()));
+    let mut reader = BufReader::with_capacity(4, Cursor::new(b"0123456789"));
+    reader.read_exact(&mut [0; 3])?;
+    reader.seek_relative(-2)?;
+    let mut rest = [0; 3];
+    reader.read_exact(&mut rest)?;
+    println!("{rest:?} {} {}", reader.stream_position()?, reader.get_ref().position());
+    Ok(())
+}
+fn all_of(v: &mut Vec<u8>) -> impl Write {
+    v
+}
+-- prints
+["one", "two", "three"]
+"one\r\ntwo\nthree!" (0, Some(4))
+Err("failed to fill whole buffer")
+Err(InvalidData)
+14
+Parts(["ab\n", "cd", "efghijkl", "m\n", "n"])
+BufWriter { writer: Parts([]), buffer: 3/4 }
+Parts(["abc", "flush"])
+Cursor { inner: [1, 2, 3, 0, 0, 9], pos: 6 } Err(InvalidInput)
+[49, 50, 51] 4 4
+== a process, its arguments, its environment, and its streams
+use std::env;
+use std::io::{self, prelude::*, ErrorKind};
+use std::process::{Command, ExitCode, Stdio};
+
+fn child(mut args: env::Args) -> ExitCode {
+    match args.next().as_deref() {
+        Some("show") => {
+            let args: Vec<_> = args.map(|a| a.escape_default().to_string()).collect();
+            println!("{args:?} {:?} {:?}", env::var("SET_FOR_CHILD"), env::var("GONE"));
+            ExitCode::SUCCESS
+        }
+        Some("upper") => {
+            for line in io::stdin().lines() {
+                println!("{}", line.unwrap().to_uppercase());
+            }
+            ExitCode::from(3)
+        }
+        Some("both") => {
+            // More than a pipe holds.
+            for _ in 0..3000 {
+                eprintln!("{}", "e".repeat(99));
+                println!("{}", "o".repeat(99));
+            }
+            ExitCode::SUCCESS
+        }
+        _ => std::process::exit(77),
+    }
+}
+
+fn main() -> ExitCode {
+    let mut args = env::args();
+    args.next();
+    if args.len() > 0 {
+        return child(args);
+    }
+    let this = env::current_exe().unwrap();
+    let command = || {
+        let mut c = Command::new(&this);
+        c.env("SET_FOR_CHILD", "yes no").env_remove("GONE");
+        c
+    };
+    unsafe { env::set_var("GONE", "still here") };
+    let tricky = ["", "a b", "\"", "\\", "c\\\"d", "e\\\\", "f \\", "%PATH%", "tab\tend", "\u{fc}"];
+    let out = command().arg("show").args(tricky).output().unwrap();
+    println!("{:?} {} {}", out.status.code(), out.status.success(), out.stderr.len());
+    print!("{}", String::from_utf8(out.stdout).unwrap());
+
+    let mut c = command().arg("upper").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    c.stdin.take().unwrap().write_all(b"one\ntwo\n").unwrap();
+    let mut text = String::new();
+    c.stdout.take().unwrap().read_to_string(&mut text).unwrap();
+    println!("{text:?} {:?} {:?}", c.wait().unwrap().code(), c.try_wait().unwrap().is_some());
+
+    let out = command().arg("both").output().unwrap();
+    println!("{} {} {}", out.status.success(), out.stdout.len() / 3000, out.stderr.len() / 3000);
+    println!("{:?}", command().arg("fail").status().unwrap().code());
+    let missing = Command::new("a program that does not exist").spawn();
+    println!("{:?}", missing.map(drop).map_err(|e| e.kind() == ErrorKind::NotFound));
+    let mut c = command().arg("upper").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+    c.kill().unwrap();
+    println!("{} {:?}", c.wait().unwrap().success(), c.stdin.is_none());
+    let (from, mut to) = io::pipe().unwrap();
+    to.write_all(b"through a pipe").unwrap();
+    drop(to);
+    println!("{} {}", io::read_to_string(from).unwrap(), this.is_absolute());
+    ExitCode::SUCCESS
+}
+-- wasm lacks processes
+-- prints
+Some(0) true 0
+["", "a b", "\\\"", "\\\\", "c\\\\\\\"d", "e\\\\\\\\", "f \\\\", "%PATH%", "tab\\tend", "\\u{fc}"] Ok("yes no") Err(NotPresent)
+"ONE\nTWO\n" Some(3) true
+true 100 100
+Some(77)
+Err(true)
+false true
+through a pipe true
+== the environment and lists of paths
+use std::env;
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+fn main() {
+    let name = "BADC_TEST_VARIABLE";
+    println!("{:?} {:?}", env::var(name), env::var_os(name));
+    unsafe { env::set_var(name, "a=b c") };
+    println!("{:?} {}", env::var(name), env::vars().any(|(k, v)| k == name && v == "a=b c"));
+    unsafe { env::remove_var(name) };
+    println!("{:?} {}", env::var_os(name), env::vars_os().any(|(k, _)| k == name));
+    let paths = [PathBuf::from("one"), PathBuf::from("two three")];
+    let joined: OsString = env::join_paths(&paths).unwrap();
+    println!("{}", env::split_paths(&joined).eq(paths));
+    println!("{} {}", env::args().count(), env::args_os().len());
+    let before = env::current_dir().unwrap();
+    env::set_current_dir("..").unwrap();
+    println!("{}", before.starts_with(env::current_dir().unwrap()));
+}
+-- prints
+Err(NotPresent) None
+Ok("a=b c") true
+None false
+true
+1 1
+true
+== ordered maps behave like sorted lists
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+struct Rng(u64);
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 33) as usize % n
+    }
+}
+type List = Vec<(u32, Rc<u32>)>;
+
+fn check(map: &BTreeMap<u32, Rc<u32>>, list: &List) {
+    assert_eq!(map.len(), list.len());
+    assert!(map.iter().eq(list.iter().map(|(k, v)| (k, v))));
+    assert!(map.values().rev().eq(list.iter().map(|(_, v)| v).rev()));
+}
+fn step(map: &mut BTreeMap<u32, Rc<u32>>, list: &mut List, r: &mut Rng, all: &Rc<u32>) {
+    let key = r.below(400) as u32;
+    let at = list.binary_search_by_key(&key, |e| e.0);
+    match r.below(12) {
+        0..=4 => {
+            let old = map.insert(key, all.clone());
+            assert_eq!(old.is_some(), at.is_ok());
+            if let Err(at) = at {
+                list.insert(at, (key, all.clone()));
+            }
+        }
+        5..=7 => {
+            assert_eq!(map.remove(&key).is_some(), at.is_ok());
+            if let Ok(at) = at {
+                list.remove(at);
+            }
+        }
+        8 => {
+            let high = map.split_off(&key);
+            let at = at.unwrap_or_else(|at| at);
+            check(&high, &list[at..].to_vec());
+            assert_eq!(map.len(), at);
+            map.extend(high);
+        }
+        9 => {
+            let (from, to) = (key.min(200), key.max(200));
+            let taken: Vec<_> = map.extract_if(from..to, |k, _| k % 5 == 0).collect();
+            let is_taken = |k: &u32| (from..to).contains(k) && k % 5 == 0;
+            assert!(taken.iter().eq(list.iter().filter(|e| is_taken(&e.0))));
+            list.retain(|e| !is_taken(&e.0));
+        }
+        10 => {
+            assert!(map.range(key..).map(|e| *e.0).eq(list.iter().map(|e| e.0).filter(|k| *k >= key)));
+            let copy: BTreeMap<_, _> = list.iter().rev().cloned().collect();
+            assert!(copy == *map);
+            let mut rest = copy.into_iter();
+            assert_eq!(rest.nth(3), list.get(3).cloned());
+            assert_eq!(rest.next_back(), list[list.len().min(4)..].last().cloned());
+        }
+        _ => {
+            assert_eq!(map.pop_first(), (!list.is_empty()).then(|| list.remove(0)));
+            assert_eq!(map.pop_last(), list.pop());
+        }
+    }
+    check(map, list);
+}
+fn main() {
+    let all = Rc::new(0);
+    let mut r = Rng(1);
+    for _ in 0..20 {
+        let (mut map, mut list) = (BTreeMap::new(), Vec::new());
+        for _ in 0..500 {
+            step(&mut map, &mut list, &mut r, &all);
+        }
+    }
+    println!("{} left", Rc::strong_count(&all) - 1);
+    let mut map = BTreeMap::from([(3, 'c'), (1, 'a'), (3, 'd')]);
+    println!("{map:?} {:?} {:?} {:?}", map.keys(), map.range(2..), map.first_key_value());
+    println!("{:?}", map.entry(1));
+    println!("{:?}", map.entry(2));
+    *map.entry(2).or_insert('x') = 'y';
+    println!("{:?}", map.into_values());
+    let empty = std::panic::catch_unwind(|| BTreeMap::from([(1, 1)]).range(3..2).count());
+    println!("{}", empty.is_err());
+}
+-- wasm lacks unwinding
+-- prints
+0 left
+{1: 'a', 3: 'd'} [1, 3] [(3, 'd')] Some((1, 'a'))
+Entry(OccupiedEntry { key: 1, value: 'a' })
+Entry(VacantEntry(2))
+['a', 'y', 'd']
+true
+== operations on ordered sets
+use std::collections::BTreeSet;
+
+fn main() {
+    let a = BTreeSet::from([1, 2, 3, 5, 8, 13]);
+    let b: BTreeSet<_> = (0..40).filter(|n| n % 2 == 1).collect();
+    println!("{:?} {:?}", a.difference(&b).collect::<Vec<_>>(), a.intersection(&b));
+    println!("{:?} {:?}", &a & &b, a.union(&b).count());
+    println!("{:?} {:?}", (&a ^ &b).len(), (&a - &b).is_subset(&a));
+    println!("{:?} {:?}", a.is_subset(&b), a.is_disjoint(&BTreeSet::from([4, 6])));
+    let far = BTreeSet::from([13, 20]);
+    println!("{:?} {:?}", a.intersection(&far), a.difference(&far));
+    println!("{:?} {:?}", a.range(3..=8), a.iter().rev().max());
+    let mut c = a.clone();
+    println!("{} {:?} {:?} {:?}", c.insert(4), c.replace(4), c.take(&5), c.pop_last());
+    c.retain(|n| n % 2 == 0);
+    println!("{c:?}");
+    println!("{:?}", c.into_iter());
+}
+-- prints
+[2, 8] Intersection(Stitch { a: Iter([1, 2, 3, 5, 8, 13]), b: Iter([1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31, 33, 35, 37, 39]) })
+{1, 3, 5, 13} 22
+18 true
+false true
+Intersection(Answer(Some(13))) Difference(Iterate(Iter([1, 2, 3, 5, 8])))
+Range { iter: [(3, SetValZST), (5, SetValZST), (8, SetValZST)] } Some(13)
+true Some(4) Some(5) Some(13)
+{2, 4, 8}
+IntoIter { iter: [(2, SetValZST), (4, SetValZST), (8, SetValZST)] }
+== small conversions of the library
+use std::ffi::CString;
+use std::fmt::NumBuffer;
+
+fn main() {
+    println!("{} {}", i64::MIN.format_into(&mut NumBuffer::new()), 0u8.format_into(&mut NumBuffer::new()));
+    println!("{:?} {}", "ab".parse::<CString>(), "a\0b".parse::<CString>().is_err());
+    let units = [0x34, 0xD8, 0x1E, 0xDD, 0x6d, 0x00, 0x00, 0xD8];
+    println!("{} {}", String::from_utf16le(&units[..6]).unwrap().escape_unicode(), String::from_utf16le(&units).is_err());
+    println!("{}", String::from_utf16be_lossy(&units[..7]).escape_unicode());
+    println!("{}", String::from_utf8(b"a\xffb".to_vec()).unwrap_err().into_utf8_lossy().escape_unicode());
+    println!("{:?} {:?}", vec![[1, 2], [3, 4]].into_flattened(), std::alloc::Layout::new::<(u8, u16)>());
+    let mut boxed = Box::new([1, 2, 3]).into_iter();
+    println!("{:?} {boxed:?}", boxed.next_back());
+    println!("{:?}", u128::MAX.carrying_mul_add(u128::MAX, u128::MAX, u128::MAX));
+}
+-- prints
+-9223372036854775808 0
+Ok("ab") true
+\u{1d11e}\u{6d} true
+\u{34d8}\u{1edd}\u{6d00}\u{fffd}
+\u{61}\u{fffd}\u{62}
+[1, 2, 3, 4] Layout { size: 4, align: 2 (1 << 1) }
+Some(3) BoxedArrayIntoIter([1, 2])
+(340282366920938463463374607431768211455, 340282366920938463463374607431768211455)
+== derived hashes take the discriminant in its type
+use std::hash::{Hash, Hasher};
+
+struct Log;
+macro_rules! log {
+    ($($name:ident $t:ty;)*) => {
+        impl Hasher for Log {
+            fn finish(&self) -> u64 {
+                0
+            }
+            fn write(&mut self, bytes: &[u8]) {
+                print!(" {bytes:?}");
+            }
+            $(fn $name(&mut self, n: $t) {
+                print!(" {n}{}", stringify!($t));
+            })*
+        }
+    };
+}
+log! {
+    write_u8 u8; write_u16 u16; write_u32 u32; write_u64 u64; write_usize usize;
+    write_i8 i8; write_i16 i16; write_i32 i32; write_i64 i64; write_isize isize;
+}
+#[derive(Hash)]
+enum Plain { A, B(u8), C { x: u16, y: () } }
+#[derive(Hash)]
+enum Numbered { A = 5, B = -3 }
+#[derive(Hash)]
+#[repr(u8)]
+enum Small { A(u32) = 200, B }
+#[derive(Hash)]
+#[repr(i64)]
+enum Wide { A = 1 << 40, B = -1 }
+#[derive(Hash)]
+enum One { A(u32) }
+#[derive(Hash)]
+struct Pair<'a>(&'a str, Option<bool>);
+
+fn show(value: impl Hash) {
+    value.hash(&mut Log);
+    println!();
+}
+fn main() {
+    show((Plain::A, Plain::B(1), Plain::C { x: 2, y: () }));
+    show((Numbered::A, Numbered::B));
+    show((Small::A(7), Small::B));
+    show((Wide::A, Wide::B));
+    show((One::A(4), Pair("a", Some(true)), Pair("", None)));
+    show((std::cmp::Ordering::Less, std::alloc::Layout::new::<(u64, u8)>()));
+    show((vec![1u8, 2], [3u16, 4], "x".to_string(), 'c', ()));
+}
+-- prints
+ 0isize 1isize 1u8 2isize 2u16
+ 5isize -3isize
+ 200u8 7u32 201u8
+ 1099511627776i64 -1i64
+ 4u32 [97] 255u8 1isize 1u8 [] 255u8 0isize
+ -1i8 16usize 8usize
+ 2usize [1, 2] 2usize [3, 0, 4, 0] [120] 255u8 99u32
+== the deprecated cause of an error, and strings from boxed strings
+use std::error::Error;
+use std::fmt;
+#[derive(Debug)] struct Outer(Inner);
+#[derive(Debug)] struct Inner;
+impl fmt::Display for Outer { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("outer") } }
+impl fmt::Display for Inner { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("inner") } }
+impl Error for Inner {}
+impl Error for Outer { fn source(&self) -> Option<&(dyn Error + 'static)> { Some(&self.0) } }
+#[allow(deprecated)]
+fn cause<E: Error>(e: E) -> String { e.cause().map_or("none".into(), |c| c.to_string()) }
+fn main() {
+    println!("{} {} {} {}", cause(Outer(Inner)), cause(&Outer(Inner)), cause(Box::new(Outer(Inner))), cause(Inner));
+    let mut s: String = ["a", "b"].iter().copied().collect();
+    s.extend(vec![Box::<str>::from("c"), "d".into()]);
+    s.extend([std::borrow::Cow::Borrowed("e")]);
+    s.extend(['f', 'g']);
+    s.extend(&['h']);
+    s.extend([String::from("i")]);
+    let t: String = vec![Box::<str>::from("x"), "y".into()].into_iter().collect();
+    println!("{s} {t}");
+}
+-- prints
+inner inner inner none
+abcdefghi xy
+== the traits of async functions, and the old one of ASCII methods
+#[allow(deprecated)]
+use std::ascii::AsciiExt;
+use std::ops::{AsyncFn, AsyncFnMut, AsyncFnOnce};
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+fn block<F: Future>(f: F) -> F::Output {
+    let mut f = pin!(f);
+    loop { if let Poll::Ready(v) = f.as_mut().poll(&mut Context::from_waker(Waker::noop())) { return v; } }
+}
+async fn twice(f: impl AsyncFn(u8) -> u8) -> u8 { f(1).await + f(2).await }
+async fn count(mut f: impl AsyncFnMut() -> usize) -> usize { f().await; f().await }
+async fn once<F>(f: F) -> String where F: AsyncFnOnce(&str) -> String { f("a").await }
+fn upper<T: AsciiExt + ?Sized>(t: &T) -> T::Owned { t.to_ascii_uppercase() }
+fn main() {
+    let mut n = 0;
+    println!("{} {} {}", block(twice(async |x| x * 10)), block(count(async || { n += 1; n })), block(once(async |s: &str| s.to_owned() + "b")));
+    println!("{} {} {:?} {}", upper("aé"), upper(&'c'), upper(&b"d1"[..]), upper(&b'e'));
+}
+-- prints
+30 2 ab
+Aé C [68, 49] 69
+== an error provides values and references on request
+#![feature(error_generic_member_access, error_iter)]
+use std::error::{Error, Request, request_ref, request_value};
+use std::fmt;
+#[derive(Debug)]
+struct Inner(u8);
+impl fmt::Display for Inner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "inner {}", self.0) }
+}
+impl Error for Inner {}
+#[derive(Debug)]
+struct Outer { name: String, inner: Inner }
+impl fmt::Display for Outer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "outer") }
+}
+impl Error for Outer {
+    fn source(&self) -> Option<&(dyn Error + 'static)> { Some(&self.inner) }
+    fn provide<'a>(&'a self, request: &mut Request<'a>) {
+        println!("{} {}", request.would_be_satisfied_by_value_of::<u32>(), request.would_be_satisfied_by_ref_of::<str>());
+        request.provide_value(7u32).provide_value(8u32).provide_ref::<str>(&self.name);
+        request.provide_ref_with(|| &self.inner).provide_value_with(|| self.name.len());
+    }
+}
+fn main() {
+    let e = Outer { name: String::from("abc"), inner: Inner(3) };
+    let object: &(dyn Error + 'static) = &e;
+    println!("{:?} {:?}", request_value::<u32>(&e), request_ref::<str>(object));
+    println!("{:?} {:?}", request_ref::<Inner>(&e), request_value::<usize>(object));
+    println!("{:?} {:?}", request_value::<i8>(&e), request_ref::<u32>(&e));
+    println!("{:?}", object.sources().map(|e| e.to_string()).collect::<Vec<_>>());
+    println!("{} {:?}", object.is::<Outer>(), object.source().and_then(|e| e.downcast_ref::<Inner>()));
+    let boxed: Box<dyn Error + Send + Sync> = Box::new(Inner(4));
+    println!("{:?}", boxed.downcast::<Inner>().map(|b| b.0));
+}
+-- prints
+true false
+false true
+Some(7) Some("abc")
+false false
+false false
+Some(Inner(3)) Some(3)
+false false
+false false
+None None
+["outer", "inner 3"]
+true Some(Inner(3))
+Ok(4)
+== the metadata of pointers
+#![feature(ptr_metadata, extern_types)]
+use std::fmt::Debug;
+use std::ptr::{self, DynMetadata, NonNull, Pointee, Thin};
+struct Tail<T: ?Sized> { len: u32, tail: T }
+unsafe extern "C" { type Opaque; }
+fn thin<T: ?Sized + Thin>(p: *const T) -> usize { size_of_val(&p) }
+fn of<T: ?Sized>(x: &T) -> <T as Pointee>::Metadata { ptr::metadata(x) }
+fn again<T: ?Sized>(x: &T) -> &T { let p = x as *const T; unsafe { &*ptr::from_raw_parts(p as *const (), ptr::metadata(p)) } }
+const LEN: usize = ptr::metadata("four");
+fn main() {
+    println!("{:?} {} {} {}", of(&1), of("abc"), of(&[1, 2][..]), LEN);
+    let t: &Tail<[u8]> = &Tail { len: 1, tail: [1, 2, 3] };
+    println!("{} {}", of(t), again(t).tail[2]);
+    let d: &dyn Debug = &7u64;
+    let m: DynMetadata<dyn Debug> = of(d);
+    println!("{} {} {:?} {:?}", m.size_of(), m.align_of(), m.layout(), again(d));
+    println!("{} {}", m == of(&8u64 as &dyn Debug), m == ptr::metadata(d));
+    let p: *const Opaque = ptr::null();
+    println!("{} {}", p.is_null(), thin(ptr::null::<Tail<u8>>()));
+    let s: *const [u16] = ptr::from_raw_parts([1u16, 2].as_ptr(), 2);
+    println!("{} {:?}", s.len(), NonNull::from("xyz").to_raw_parts().1);
+}
+-- prints
+() 3 2 4
+3 3
+8 8 Layout { size: 8, align: 8 (1 << 3) } 7
+true true
+true 8
+2 3
+-- wasm prints
+() 3 2 4
+3 3
+8 8 Layout { size: 8, align: 8 (1 << 3) } 7
+true true
+true 4
+2 3
+== a null pointer has no metadata
+fn main() { let p: *const str = std::ptr::null(); }
+-- error
+1:33 type mismatch resolving `<str as Pointee>::Metadata == ()`
+== the metadata of a type that can be without a size
+#![feature(ptr_metadata)]
+fn f<T: ?Sized>(x: &T) -> usize { std::ptr::metadata(x) }
+fn main() {}
+-- error
+2:35 mismatched types
+== vectors collect in the memory of the vector that they come from
+struct Loud(u32);
+impl Drop for Loud {
+    fn drop(&mut self) {
+        print!("d{} ", self.0);
+    }
+}
+fn same<T, U>(name: &str, v: Vec<T>, f: impl FnOnce(std::vec::IntoIter<T>) -> Vec<U>) where U: std::fmt::Debug {
+    let (at, bytes) = (v.as_ptr() as usize, v.capacity() * size_of::<T>());
+    let u = f(v.into_iter());
+    let size = size_of::<U>().max(1);
+    println!("{name}: {} {} {:?}", at == u.as_ptr() as usize, u.capacity() * size == bytes / size * size, u);
+}
+fn main() {
+    let v = || (0..10u32).collect::<Vec<_>>();
+    same("as it is", v(), |i| i.collect());
+    same("map", v(), |i| i.map(|x| x * 2).collect());
+    same("filter", v(), |i| i.filter(|x| x % 3 == 0).collect());
+    same("filter_map", v(), |i| i.filter_map(|x| (x > 4).then_some(x as i32 - 5)).collect());
+    same("enumerate", (0..4u64).collect(), |i| i.enumerate().map(|(n, x)| n as u64 * x).collect());
+    same("smaller", vec![(1u32, 2u32), (3, 4), (5, 6)], |i| i.map(|(a, _)| a).collect());
+    println!("{:?}", vec![[1u32; 4]; 2].into_iter().map(|[a, b, c, _]| [a, b, c]).collect::<Vec<_>>());
+    same("larger", v(), |i| i.map(|x| (x, x)).collect());
+    same("other alignment", v(), |i| i.map(|x| x as u8).collect());
+    same("skip and take", v(), |i| i.skip(2).take(5).collect());
+    same("while", v(), |i| i.skip_while(|x| *x < 3).take_while(|x| *x < 8).inspect(|_| ()).collect());
+    same("map_while", v(), |i| i.map_while(|x| (x < 4).then_some(x + 1)).collect());
+    same("scan", v(), |i| i.scan(0, |s, x| { *s += x; Some(*s) }).filter_map(Some).collect());
+    let r = v(); let at = r.as_ptr();
+    let r: Result<Vec<u32>, String> = r.into_iter().map(|x| if x < 20 { Ok(x + 1) } else { Err(x.to_string()) }).collect();
+    let r = r.unwrap(); println!("try: {} {r:?}", at == r.as_ptr());
+    let r: Result<Vec<u32>, String> = v().into_iter().map(|x| if x < 5 { Ok(x + 1) } else { Err(x.to_string()) }).collect();
+    println!("{r:?}");
+    let v: Vec<Loud> = (0..6).map(Loud).collect();
+    let mut i = v.into_iter();
+    drop(i.next()); drop(i.next_back());
+    let kept: Vec<Loud> = i.filter(|x| x.0 % 2 == 1).take(1).collect();
+    println!("| kept {}", kept.len());
+    drop(kept);
+    println!();
+    let boxed: Vec<Box<u32>> = (0..5).map(Box::new).collect();
+    let boxed: Vec<Box<u32>> = boxed.into_iter().rev().collect();
+    println!("{boxed:?}");
+    println!("{:?} {:?}", vec![(); 3].into_iter().map(|_| ()).collect::<Vec<()>>().len(), Vec::<u8>::new().into_iter().map(|x| x + 1).collect::<Vec<u8>>());
+    println!("{:?}", vec![1u8, 2, 3].into_iter().map(|_| ()).collect::<Vec<()>>().len());
+}
+-- prints
+as it is: true true [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+map: true true [0, 2, 4, 6, 8, 10, 12, 14, 16, 18]
+filter: true true [0, 3, 6, 9]
+filter_map: true true [0, 1, 2, 3, 4]
+enumerate: true true [0, 1, 4, 9]
+smaller: true true [1, 3, 5]
+[[1, 1, 1], [1, 1, 1]]
+larger: false false [(0, 0), (1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6), (7, 7), (8, 8), (9, 9)]
+other alignment: false false [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+skip and take: true true [2, 3, 4, 5, 6]
+while: true true [3, 4, 5, 6, 7]
+map_while: true true [1, 2, 3, 4]
+scan: true true [0, 1, 3, 6, 10, 15, 21, 28, 36, 45]
+try: true [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+Err("5")
+d0 d5 d2 d3 d4 | kept 1
+d1 
+[4, 3, 2, 1, 0]
+3 []
+3
+== the greatest and the least item among equal ones
+fn main() {
+    let numbers = [3u8, 7, 1, 7, 1, 3];
+    let place = |item: Option<&u8>| item.map(|item| numbers.element_offset(item).unwrap());
+    // The last of the greatest, and the first of the least.
+    println!("{:?} {:?}", place(numbers.iter().max()), place(numbers.iter().min()));
+    println!("{:?} {:?}", place(numbers.iter().rev().max()), place(numbers.iter().rev().min()));
+    println!("{:?} {:?}", place(numbers[..1].iter().max()), place(numbers[..0].iter().min()));
+    println!("{:?} {:?}", [i128::MIN, i128::MAX, -1].iter().max(), ['b', 'a', '\u{10ffff}'].iter().max());
+    println!("{:?} {:?}", ["b", "a"].iter().min(), [Some(1), None, Some(1)].iter().max());
+    // By an order that is not the one of the type, and of items that are no references.
+    println!("{:?} {:?}", place(numbers.iter().max_by(|a, b| b.cmp(a))), place(numbers.iter().min_by_key(|n| **n % 3)));
+    println!("{:?} {:?}", numbers.iter().copied().max(), "text".chars().min());
+}
+-- prints
+Some(3) Some(2)
+Some(1) Some(4)
+Some(0) None
+Some(170141183460469231731687303715884105727) Some('\u{10ffff}')
+Some("a") Some(Some(1))
+Some(4) Some(0)
+Some(7) Some('e')
+== an iterator that holds an item is not collected in place
+use std::cell::Cell;
+
+struct Loud<'a>(u32, &'a Cell<i32>);
+impl Clone for Loud<'_> {
+    fn clone(&self) -> Self {
+        self.1.set(self.1.get() + 1);
+        Loud(self.0, self.1)
+    }
+}
+impl Drop for Loud<'_> {
+    fn drop(&mut self) {
+        self.1.set(self.1.get() - 1);
+        print!("d{} ", self.0);
+    }
+}
+
+fn main() {
+    // A clone has the item that was looked at, but no element for it.
+    let mut items = vec![1u8, 2, 3].into_iter().peekable();
+    items.peek();
+    let all: Vec<u8> = items.clone().collect();
+    println!("{all:?} {}", all.len() <= all.capacity());
+    let mut items = (0..6u32).collect::<Vec<_>>().into_iter().peekable();
+    println!("{:?} {:?} {:?}", items.next(), items.next(), items.peek());
+    println!("{:?}", items.clone().map(|i| i * 2).collect::<Vec<_>>());
+    println!("{:?}", items.clone().filter(|i| i % 2 == 0).collect::<Vec<_>>());
+    println!("{:?}", items.clone().enumerate().skip(1).map(|(n, i)| n as u32 * i).collect::<Vec<_>>());
+    let mut sums = vec![0; 5].into_iter().map(|i| i + 1).peekable();
+    println!("{:?} {:?}", sums.next_if(|i| *i > 1), sums.clone().collect::<Vec<_>>());
+    println!("{:?}", sums.collect::<Vec<_>>());
+
+    let alive = Cell::new(4);
+    let mut loud = (0..4).map(|n| Loud(n, &alive)).collect::<Vec<_>>().into_iter().peekable();
+    drop(loud.next());
+    println!("| peek {}", loud.peek().unwrap().0);
+    let kept: Vec<Loud> = loud.clone().filter(|l| l.0 != 2).collect();
+    println!("| kept {:?}, alive {}", kept.iter().map(|l| l.0).collect::<Vec<_>>(), alive.get());
+    drop(kept);
+    let rest: Vec<Loud> = loud.collect();
+    println!("| rest {:?}, alive {}", rest.iter().map(|l| l.0).collect::<Vec<_>>(), alive.get());
+    drop(rest);
+    println!("| alive {}", alive.get());
+}
+-- prints
+[1, 2, 3] true
+Some(0) Some(1) Some(2)
+[4, 6, 8, 10]
+[2, 4]
+[3, 8, 15]
+None [1, 1, 1, 1, 1]
+[1, 1, 1, 1, 1]
+d0 | peek 1
+d2 | kept [1, 3], alive 5
+d1 d3 | rest [1, 2, 3], alive 3
+d1 d2 d3 | alive 0
+== hash collections: sizes, capacities, and what is left after `drain`
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, DefaultHasher};
+type Plain<K, V> = HashMap<K, V, BuildHasherDefault<DefaultHasher>>;
+struct Loud(u8);
+impl Drop for Loud {
+    fn drop(&mut self) {
+        print!("d{} ", self.0);
+    }
+}
+fn sorted<T: Ord>(items: impl IntoIterator<Item = T>) -> Vec<T> {
+    let mut all: Vec<T> = items.into_iter().collect();
+    all.sort();
+    all
+}
+fn main() {
+    println!("{} {}", size_of::<HashMap<u8, String>>(), size_of::<Option<HashMap<u8, u8>>>());
+    println!("{} {}", size_of::<Plain<u8, u8>>(), size_of::<HashSet<String>>());
+    let mut map: HashMap<u32, String> = (0..100).map(|i| (i, i.to_string())).collect();
+    let capacity = map.capacity();
+    let copy = map.clone();
+    println!("{} {}", copy == map, copy.capacity() >= 100);
+    let drained = sorted(map.drain().take(3)).len();
+    println!("{drained} {} {} {:?}", map.len(), map.capacity() == capacity, map.get(&5));
+    map.insert(7, "seven".into());
+    println!("{:?} {:?}", map, copy.get(&99));
+    map.shrink_to_fit();
+    println!("{} {}", map.capacity() < capacity, map[&7]);
+    println!("{:?}", &sorted(copy.into_iter())[..3]);
+    let mut loud: Plain<u8, Loud> = Plain::default();
+    for i in 0..3 {
+        loud.insert(i, Loud(i));
+    }
+    drop(loud.insert(2, Loud(9)));
+    println!("| replaced");
+    loud.retain(|k, _| k % 2 == 0);
+    println!("| retained");
+    println!("{:?}", loud.remove(&0).map(|l| l.0));
+    drop(loud.drain());
+    println!("| drained {}", loud.len());
+    let set: HashSet<u8> = [3, 1, 2, 3].into();
+    println!("{:?} {:?}", sorted(&set), sorted(set.clone().into_iter().map(|x| x * 2)));
+}
+-- prints
+48 48
+32 48
+true true
+3 0 true None
+{7: "seven"} Some("99")
+true seven
+[(0, "0"), (1, "1"), (2, "2")]
+d2 | replaced
+d1 | retained
+d0 Some(0)
+d9 | drained 0
+[1, 2, 3] [2, 4, 6]
+-- wasm prints
+32 32
+16 32
+true true
+3 0 true None
+{7: "seven"} Some("99")
+true seven
+[(0, "0"), (1, "1"), (2, "2")]
+d2 | replaced
+d1 | retained
+d0 Some(0)
+d9 | drained 0
+[1, 2, 3] [2, 4, 6]
+== sorting keeps every element, and the stable sorts keep the order of equal ones
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+struct Rng(u32);
+impl Rng {
+    fn below(&mut self, n: u32) -> u32 {
+        self.0 = self.0.wrapping_mul(1103515245).wrapping_add(12345);
+        (self.0 >> 8) % n
+    }
+}
+
+/// `n` keys, each with its place.
+fn keys(kind: u32, n: u32, r: &mut Rng) -> Vec<(u32, u32)> {
+    let key = |i| match kind {
+        0 => i,
+        1 => n - i,
+        2 => 7,
+        3 => i % 5,
+        4 => i.min(n - i),
+        5 => r.below(4),
+        _ => r.below(1 << 20),
+    };
+    (0..n).map(key).zip(0..).collect()
+}
+fn main() {
+    let mut r = Rng(1);
+    for n in (0..40).chain([63, 64, 65, 129, 1000, 5000]) {
+        for kind in 0..7 {
+            let v = keys(kind, n, &mut r);
+            let mut sorted = v.clone();
+            sorted.sort_unstable();
+            assert!(sorted.is_sorted());
+            let mut found = vec![false; n as usize];
+            sorted.iter().for_each(|&(k, i)| found[i as usize] = v[i as usize].0 == k);
+            assert!(found.iter().all(|f| *f));
+
+            let mut w = v.clone();
+            w.sort_by_key(|x| x.0);
+            assert_eq!(w, sorted);
+            w.sort_by(|a, b| b.0.cmp(&a.0));
+            assert!(w.is_sorted_by_key(|&(k, i)| (u32::MAX - k, i)));
+            w.sort_unstable_by_key(|x| x.0);
+            assert!(w.iter().map(|x| x.0).eq(sorted.iter().map(|x| x.0)));
+
+            let mut names: Vec<String> = v.iter().map(|x| x.0.to_string()).collect();
+            names.sort();
+            assert!(names.is_sorted());
+            if n > 0 {
+                let at = r.below(n) as usize;
+                let mut w = v.clone();
+                let (low, &mut mid, high) = w.select_nth_unstable(at);
+                assert_eq!(mid, sorted[at]);
+                assert!(low.iter().all(|x| *x < mid) && high.iter().all(|x| *x > mid));
+            }
+        }
+    }
+    std::panic::set_hook(Box::new(|_| {}));
+    for stop in [1, 2, 10, 100, 400, 900] {
+        for stable in [true, false] {
+            let mut v: Vec<Box<u32>> = keys(6, 200, &mut r).iter().map(|x| Box::new(x.0)).collect();
+            let sum: u32 = v.iter().map(|x| **x).sum();
+            let mut calls = 0;
+            let mut less = |a: &Box<u32>, b: &Box<u32>| {
+                calls += 1;
+                assert!(calls < stop);
+                a.cmp(b)
+            };
+            let end = catch_unwind(AssertUnwindSafe(|| match stable {
+                true => v.sort_by(&mut less),
+                false => v.sort_unstable_by(&mut less),
+            }));
+            assert!(end.is_err());
+            assert_eq!(v.iter().map(|x| **x).sum::<u32>(), sum);
+        }
+    }
+    let mut none = [(); 9];
+    none.sort();
+    none.sort_unstable();
+    println!("sorted");
+}
+-- wasm lacks unwinding
+-- prints
+sorted
+== the digits of floating-point numbers
+fn main() {
+    let numbers = [
+        0.0, -0.0, 1.0, 0.1, 0.3, 0.1 + 0.2, 2.5, 3.5, 0.05, 999.9995, 1e15, 1e16, 9.999999999999999e15,
+        9007199254740993.0, 1e-4, 9.99e-5, 1e21, 1e22, 1e23, 5e-324, 2.2250738585072014e-308,
+        f64::MIN_POSITIVE, f64::MAX, f64::MIN, f64::EPSILON, 123456789.125, 4.35, 0.000001, 1.0 / 3.0,
+        f64::INFINITY, f64::NEG_INFINITY, f64::NAN,
+    ];
+    for x in numbers {
+        let y = x as f32;
+        println!("{x} {x:?} {x:e} {x:.0} {x:.1} {x:.3} {x:.17} {x:.2e} {x:+} {x:>9.2}| {y} {y:?} {y:e}");
+    }
+    // The shortest digits are read as the same number.
+    let mut bits = 1u64;
+    for _ in 0..20000 {
+        bits = bits.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let x = f64::from_bits(bits);
+        if x.is_finite() {
+            assert_eq!(x.to_string().parse(), Ok(x));
+            assert_eq!(format!("{x:e}").parse(), Ok(x));
+            assert_eq!(format!("{x:.16e}").parse(), Ok(x));
+        }
+        let y = f32::from_bits((bits >> 32) as u32);
+        if y.is_finite() {
+            assert_eq!(y.to_string().parse(), Ok(y));
+            assert_eq!(format!("{y:.8e}").parse(), Ok(y));
+        }
+    }
+}
+-- prints
+0 0.0 0e0 0 0.0 0.000 0.00000000000000000 0.00e0 +0      0.00| 0 0.0 0e0
+-0 -0.0 -0e0 -0 -0.0 -0.000 -0.00000000000000000 -0.00e0 -0     -0.00| -0 -0.0 -0e0
+1 1.0 1e0 1 1.0 1.000 1.00000000000000000 1.00e0 +1      1.00| 1 1.0 1e0
+0.1 0.1 1e-1 0 0.1 0.100 0.10000000000000001 1.00e-1 +0.1      0.10| 0.1 0.1 1e-1
+0.3 0.3 3e-1 0 0.3 0.300 0.29999999999999999 3.00e-1 +0.3      0.30| 0.3 0.3 3e-1
+0.30000000000000004 0.30000000000000004 3.0000000000000004e-1 0 0.3 0.300 0.30000000000000004 3.00e-1 +0.30000000000000004      0.30| 0.3 0.3 3e-1
+2.5 2.5 2.5e0 2 2.5 2.500 2.50000000000000000 2.50e0 +2.5      2.50| 2.5 2.5 2.5e0
+3.5 3.5 3.5e0 4 3.5 3.500 3.50000000000000000 3.50e0 +3.5      3.50| 3.5 3.5 3.5e0
+0.05 0.05 5e-2 0 0.1 0.050 0.05000000000000000 5.00e-2 +0.05      0.05| 0.05 0.05 5e-2
+999.9995 999.9995 9.999995e2 1000 1000.0 1000.000 999.99950000000001182 1.00e3 +999.9995   1000.00| 999.9995 999.9995 9.999995e2
+1000000000000000 1000000000000000.0 1e15 1000000000000000 1000000000000000.0 1000000000000000.000 1000000000000000.00000000000000000 1.00e15 +1000000000000000 1000000000000000.00| 1000000000000000 1000000000000000.0 1e15
+10000000000000000 1e16 1e16 10000000000000000 10000000000000000.0 10000000000000000.000 10000000000000000.00000000000000000 1.00e16 +10000000000000000 10000000000000000.00| 10000000000000000 1e16 1e16
+10000000000000000 1e16 1e16 10000000000000000 10000000000000000.0 10000000000000000.000 10000000000000000.00000000000000000 1.00e16 +10000000000000000 10000000000000000.00| 10000000000000000 1e16 1e16
+9007199254740992 9007199254740992.0 9.007199254740992e15 9007199254740992 9007199254740992.0 9007199254740992.000 9007199254740992.00000000000000000 9.01e15 +9007199254740992 9007199254740992.00| 9007199000000000 9007199000000000.0 9.007199e15
+0.0001 0.0001 1e-4 0 0.0 0.000 0.00010000000000000 1.00e-4 +0.0001      0.00| 0.0001 0.0001 1e-4
+0.0000999 9.99e-5 9.99e-5 0 0.0 0.000 0.00009990000000000 9.99e-5 +0.0000999      0.00| 0.0000999 9.99e-5 9.99e-5
+1000000000000000000000 1e21 1e21 1000000000000000000000 1000000000000000000000.0 1000000000000000000000.000 1000000000000000000000.00000000000000000 1.00e21 +1000000000000000000000 1000000000000000000000.00| 1000000000000000000000 1e21 1e21
+10000000000000000000000 1e22 1e22 10000000000000000000000 10000000000000000000000.0 10000000000000000000000.000 10000000000000000000000.00000000000000000 1.00e22 +10000000000000000000000 10000000000000000000000.00| 10000000000000000000000 1e22 1e22
+100000000000000000000000 1e23 1e23 99999999999999991611392 99999999999999991611392.0 99999999999999991611392.000 99999999999999991611392.00000000000000000 1.00e23 +100000000000000000000000 99999999999999991611392.00| 100000000000000000000000 1e23 1e23
+0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005 5e-324 5e-324 0 0.0 0.000 0.00000000000000000 4.94e-324 +0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005      0.00| 0 0.0 0e0
+0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000022250738585072014 2.2250738585072014e-308 2.2250738585072014e-308 0 0.0 0.000 0.00000000000000000 2.23e-308 +0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000022250738585072014      0.00| 0 0.0 0e0
+0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000022250738585072014 2.2250738585072014e-308 2.2250738585072014e-308 0 0.0 0.000 0.00000000000000000 2.23e-308 +0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000022250738585072014      0.00| 0 0.0 0e0
+179769313486231570000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 1.7976931348623157e308 1.7976931348623157e308 179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368 179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368.0 179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368.000 179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368.00000000000000000 1.80e308 +179769313486231570000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368.00| inf inf inf
+-179769313486231570000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 -1.7976931348623157e308 -1.7976931348623157e308 -179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368 -179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368.0 -179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368.000 -179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368.00000000000000000 -1.80e308 -179769313486231570000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 -179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368.00| -inf -inf -inf
+0.0000000000000002220446049250313 2.220446049250313e-16 2.220446049250313e-16 0 0.0 0.000 0.00000000000000022 2.22e-16 +0.0000000000000002220446049250313      0.00| 0.0000000000000002220446 2.220446e-16 2.220446e-16
+123456789.125 123456789.125 1.23456789125e8 123456789 123456789.1 123456789.125 123456789.12500000000000000 1.23e8 +123456789.125 123456789.12| 123456790 123456790.0 1.2345679e8
+4.35 4.35 4.35e0 4 4.3 4.350 4.34999999999999964 4.35e0 +4.35      4.35| 4.35 4.35 4.35e0
+0.000001 1e-6 1e-6 0 0.0 0.000 0.00000100000000000 1.00e-6 +0.000001      0.00| 0.000001 1e-6 1e-6
+0.3333333333333333 0.3333333333333333 3.333333333333333e-1 0 0.3 0.333 0.33333333333333331 3.33e-1 +0.3333333333333333      0.33| 0.33333334 0.33333334 3.3333334e-1
+inf inf inf inf inf inf inf inf +inf       inf| inf inf inf
+-inf -inf -inf -inf -inf -inf -inf -inf -inf      -inf| -inf -inf -inf
+NaN NaN NaN NaN NaN NaN NaN NaN NaN       NaN| NaN NaN NaN
+== vectors of as many elements as there are numbers
+use std::cell::Cell;
+
+struct Counted<'a>(&'a Cell<u32>, u32);
+impl Drop for Counted<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() * 10 + self.1);
+    }
+}
+
+fn main() {
+    let nothing: &[u8] = &[];
+    println!("{} {}", nothing.repeat(usize::MAX).len(), "".repeat(usize::MAX).len());
+    println!("{}", [()].repeat(usize::MAX).len());
+    let mut all = vec![(); usize::MAX - 5];
+    all.extend([(); 5]);
+    println!("{} {:?}", all.len(), all.iter().nth(usize::MAX / 16));
+    println!("{}", all.clone().into_iter().skip(usize::MAX / 16).len());
+    all.truncate(3);
+    all.fill(());
+    println!("{}", all.len());
+
+    println!("{:?} {}", [1u16, 2, 3].repeat(3), "ab".repeat(5));
+    let mut numbers = vec![7u32; 5];
+    numbers.resize(11, 9);
+    numbers[..3].fill(1);
+    println!("{numbers:?}");
+    println!("{:?}", vec![String::from("x"); 3]);
+
+    let dropped = Cell::new(0);
+    let of = |n: u32| (1..=n).map(|i| Counted(&dropped, i)).collect::<Vec<_>>();
+    let mut rest = of(6).into_iter();
+    println!("{:?} {}", rest.nth(2).map(|c| c.1), dropped.get());
+    println!("{:?} {}", rest.nth_back(1).map(|c| c.1), dropped.get());
+    println!("{} {}", rest.nth(5).is_none(), dropped.get());
+}
+-- prints
+0 0
+18446744073709551615
+18446744073709551615 Some(())
+17293822569102704640
+3
+[1, 2, 3, 1, 2, 3, 1, 2, 3] ababababab
+[1, 1, 1, 7, 7, 9, 9, 9, 9, 9, 9]
+["x", "x", "x"]
+Some(3) 123
+Some(5) 12365
+true 123654
+-- wasm prints
+0 0
+4294967295
+4294967295 Some(())
+4026531840
+3
+[1, 2, 3, 1, 2, 3, 1, 2, 3] ababababab
+[1, 1, 1, 7, 7, 9, 9, 9, 9, 9, 9]
+["x", "x", "x"]
+Some(3) 123
+Some(5) 12365
+true 123654
+== all memory is that of the allocator of the program
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+struct Counts {
+    calls: AtomicUsize,
+    bytes: AtomicUsize,
+}
+unsafe impl GlobalAlloc for Counts {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        self.calls.fetch_add(1, Relaxed);
+        self.bytes.fetch_add(layout.size(), Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        self.bytes.fetch_sub(layout.size(), Relaxed);
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+mod inner {
+    pub fn use_it() {
+        // An allocator in a block is that of the whole program.
+        #[global_allocator]
+        static COUNTS: super::Counts = super::Counts {
+            calls: super::AtomicUsize::new(0),
+            bytes: super::AtomicUsize::new(0),
+        };
+        super::report("start", &COUNTS);
+        super::steps(|name| super::report(name, &COUNTS));
+    }
+}
+
+fn report(what: &str, counts: &Counts) {
+    let (calls, bytes) = (counts.calls.swap(0, Relaxed) > 0, counts.bytes.load(Relaxed));
+    static BEFORE: AtomicUsize = AtomicUsize::new(0);
+    let before = BEFORE.swap(bytes, Relaxed);
+    if what != "start" {
+        println!("{what}: {calls} {}", bytes as isize - before as isize);
+    }
+}
+
+fn steps(report: impl Fn(&str)) {
+    println!("warm up");
+    report("start");
+    let one = Box::new(1u64);
+    report("box");
+    let zeros = vec![0u8; 100];
+    report("zeros");
+    let mut grows = Vec::with_capacity(4);
+    grows.extend([1u32, 2, 3, 4]);
+    report("vector");
+    grows.reserve_exact(12);
+    report("grown");
+    grows.shrink_to_fit();
+    report("shrunk");
+    let shared: Rc<str> = Rc::from("12345678");
+    report("shared");
+    let nothing: (Box<[u8]>, String, Vec<u8>) = Default::default();
+    report("nothing");
+    drop((one, zeros, grows, shared, nothing));
+    report("all dropped");
+    let map = HashMap::from([(1, 2)]).len() + BTreeMap::from([(1, 2)]).len();
+    report("maps");
+    #[repr(align(4096))]
+    struct Page([u8; 4096]);
+    let page = Box::new(Page([map as u8; 4096]));
+    println!("{} {}", (&raw const *page).addr() % 4096, page.0[4095]);
+    report("page");
+    drop(page);
+    report("no page");
+}
+
+fn main() {
+    inner::use_it();
+}
+-- prints
+warm up
+box: true 8
+zeros: true 100
+vector: true 16
+grown: true 48
+shrunk: true -48
+shared: true 24
+nothing: false 0
+all dropped: false -148
+maps: true 0
+0 2
+page: true 4096
+no page: false -4096
+-- wasm prints
+warm up
+box: true 8
+zeros: true 100
+vector: true 16
+grown: true 48
+shrunk: true -48
+shared: true 16
+nothing: false 0
+all dropped: false -140
+maps: true 0
+0 2
+page: true 4096
+no page: false -4096
+== an allocator with only the required methods
+use std::alloc::{GlobalAlloc, Layout, System, alloc, alloc_zeroed, dealloc, realloc};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+struct Fills;
+static ALLOCATED: AtomicU32 = AtomicU32::new(0);
+unsafe impl GlobalAlloc for Fills {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCATED.fetch_add(1, Relaxed);
+        unsafe {
+            let ptr = System.alloc(layout);
+            ptr.write_bytes(0xAA, layout.size());
+            ptr
+        }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+#[global_allocator]
+static FILLS: Fills = Fills;
+
+fn main() {
+    for align in [1, 8, 64] {
+        let layout = Layout::from_size_align(24, align).unwrap();
+        unsafe {
+            let ptr = alloc(layout);
+            println!("{:x} {}", ptr.read(), ptr.addr() % align);
+            ptr.write(7);
+            // It is the provided method, which calls `alloc`.
+            let before = ALLOCATED.load(Relaxed);
+            let larger = realloc(ptr, layout, 48);
+            println!("{} {:x} {}", larger.read(), larger.add(24).read(), ALLOCATED.load(Relaxed) - before);
+            dealloc(larger, Layout::from_size_align(48, align).unwrap());
+            let zeroed = alloc_zeroed(layout);
+            println!("{:?}", std::slice::from_raw_parts(zeroed, 24).iter().max());
+            dealloc(zeroed, layout);
+        }
+    }
+    println!("{:?}", vec![0u16; 3]);
+}
+-- prints
+aa 0
+7 aa 1
+Some(0)
+aa 0
+7 aa 1
+Some(0)
+aa 0
+7 aa 1
+Some(0)
+[0, 0, 0]
+== the type of an allocator needs the trait
+struct Nothing;
+#[global_allocator]
+static NOTHING: Nothing = Nothing;
+fn main() {}
+-- error
+3:17 the trait bound `Nothing: GlobalAlloc` is not satisfied
+== layouts of several values, with and without padding
+use std::alloc::{Layout, LayoutError};
+type Pair = (usize, usize);
+const fn of(size: usize, align: usize) -> Layout {
+    match Layout::from_size_align(size, align) { Ok(l) => l, Err(_) => panic!() }
+}
+fn show(l: Result<Layout, LayoutError>) -> Option<Pair> { l.ok().map(|l| (l.size(), l.align())) }
+const THREE: Pair = match of(6, 4).repeat(3) { Ok((l, stride)) => (l.size(), stride), Err(_) => panic!() };
+const PACKED: Pair = match of(3, 1).extend_packed(of(8, 8)) { Ok(l) => (l.size(), l.align()), Err(_) => panic!() };
+
+fn main() {
+    // No padding follows the last value.
+    println!("{THREE:?} {PACKED:?}");
+    for (size, align) in [(12, 4), (6, 4), (1, 8), (0, 8), (5, 1)] {
+        let l = of(size, align);
+        let all = [0, 1, 2, 4].map(|n| l.repeat(n).ok().map(|(l, stride)| (l.size(), l.align(), stride)));
+        println!("{size}/{align} {all:?} {:?}", [0, 1, 3].map(|n| show(l.repeat_packed(n))));
+        // The alignment of the second value only counts if there is padding for it.
+        println!("  {:?} {:?}", l.extend(of(2, 2)).map(|(l, at)| (l.size(), l.align(), at)), show(l.extend_packed(of(2, 2))));
+    }
+    let max = isize::MAX as usize;
+    let left = |l: Result<Layout, LayoutError>| l.ok().map(|l| (max - l.size(), l.align()));
+    let repeat = |l: Layout, n| left(l.repeat(n).map(|(l, _)| l));
+    println!("{:?} {:?}", repeat(of(max - 7, 8), 1), repeat(of(max - 7, 8), 2));
+    println!("{:?} {:?}", repeat(of(max - 10, 8), 1), repeat(of(max - 10, 8), 2));
+    println!("{:?} {:?}", repeat(of(5, 4), max / 8), repeat(of(5, 4), usize::MAX));
+    println!("{:?} {:?}", left(of(8, 4).repeat_packed(max / 8)), left(of(8, 4).repeat_packed(max)));
+    println!("{:?} {:?}", left(of(max, 1).extend_packed(of(1, 1))), left(of(max - 4, 1).extend_packed(of(4, 4))));
+}
+-- prints
+(22, 8) (11, 1)
+12/4 [Some((0, 4, 12)), Some((12, 4, 12)), Some((24, 4, 12)), Some((48, 4, 12))] [Some((0, 4)), Some((12, 4)), Some((36, 4))]
+  Ok((14, 4, 12)) Some((14, 4))
+6/4 [Some((0, 4, 8)), Some((6, 4, 8)), Some((14, 4, 8)), Some((30, 4, 8))] [Some((0, 4)), Some((6, 4)), Some((18, 4))]
+  Ok((8, 4, 6)) Some((8, 4))
+1/8 [Some((0, 8, 8)), Some((1, 8, 8)), Some((9, 8, 8)), Some((25, 8, 8))] [Some((0, 8)), Some((1, 8)), Some((3, 8))]
+  Ok((4, 8, 2)) Some((3, 8))
+0/8 [Some((0, 8, 0)), Some((0, 8, 0)), Some((0, 8, 0)), Some((0, 8, 0))] [Some((0, 8)), Some((0, 8)), Some((0, 8))]
+  Ok((2, 8, 0)) Some((2, 8))
+5/1 [Some((0, 1, 5)), Some((5, 1, 5)), Some((10, 1, 5)), Some((20, 1, 5))] [Some((0, 1)), Some((5, 1)), Some((15, 1))]
+  Ok((8, 2, 6)) Some((7, 1))
+Some((7, 8)) None
+Some((10, 8)) None
+Some((10, 4)) None
+Some((7, 4)) None
+None Some((0, 1))
+== names of types
+use std::any::{type_name, type_name_of_val};
+use std::collections::{BTreeMap, HashMap, hash_map};
+use std::{borrow::Cow, cell::RefCell, fmt::Debug, future::Future, rc::Rc, sync::Arc};
+
+mod inner {
+    pub struct Of<T>(pub T);
+    pub enum Kind {
+        One(u8),
+    }
+    pub trait Tr<'a, T> {
+        type Out;
+        fn call(&self) -> &'static str;
+    }
+    impl<'a, T> Tr<'a, T> for Of<T> {
+        type Out = T;
+        fn call(&self) -> &'static str {
+            struct Local;
+            std::any::type_name::<Local>()
+        }
+    }
+    impl<T> Of<T> {
+        pub fn new<U>(_: U) -> &'static str {
+            std::any::type_name_of_val(&|| ())
+        }
+    }
+}
+use inner::{Kind, Of, Tr};
+
+struct Lt<'a, T, const N: usize>(&'a [T; N]);
+
+fn show<T: ?Sized>() {
+    println!("{}", type_name::<T>());
+}
+
+fn in_generic<T: Debug>(value: T) {
+    println!("{}", type_name_of_val(&value));
+    let outer = || println!("{}", type_name_of_val(&|| ()));
+    println!("{}", type_name_of_val(&outer));
+    outer();
+}
+
+fn main() {
+    show::<(String, Vec<Option<i32>>, (u8,), ())>();
+    show::<Result<Box<dyn Debug + Send>, Rc<RefCell<Arc<str>>>>>();
+    show::<&mut [*const Cow<'static, [u8; 4]>]>();
+    show::<HashMap<u8, hash_map::Entry<'static, u8, i8>>>();
+    show::<BTreeMap<char, std::vec::IntoIter<f32>>>();
+    show::<std::pin::Pin<Box<dyn Future<Output = !>>>>();
+    show::<dyn Fn(u8, &'static str) -> bool>();
+    show::<dyn FnOnce()>();
+    show::<unsafe extern "C" fn(i32, ...)>();
+    show::<Of<Kind>>();
+    show::<dyn Tr<'static, u8, Out = i8>>();
+    show::<Lt<'static, u8, 3>>();
+    show::<std::iter::Map<std::ops::Range<u8>, fn(u8) -> u8>>();
+    println!("{} {}", Of(1u8).call(), Of::<u8>::new(1i8));
+    println!("{}", type_name_of_val(&in_generic::<u8>));
+    println!("{}", type_name_of_val(&<Of<u8> as Tr<u8>>::call));
+    println!("{}", type_name_of_val(&Kind::One));
+    println!("{}", type_name_of_val(&async { 1 }));
+    in_generic(1u64);
+}
+-- prints
+(alloc::string::String, alloc::vec::Vec<core::option::Option<i32>>, (u8,), ())
+core::result::Result<alloc::boxed::Box<dyn core::fmt::Debug + core::marker::Send>, alloc::rc::Rc<core::cell::RefCell<alloc::sync::Arc<str>>>>
+&mut [*const alloc::borrow::Cow<'_, [u8; 4]>]
+std::collections::hash::map::HashMap<u8, std::collections::hash::map::Entry<'_, u8, i8>>
+alloc::collections::btree::map::BTreeMap<char, alloc::vec::into_iter::IntoIter<f32>>
+core::pin::Pin<alloc::boxed::Box<dyn core::future::future::Future<Output = !>>>
+dyn core::ops::function::Fn(u8, &str) -> bool
+dyn core::ops::function::FnOnce()
+unsafe extern "C" fn(i32, ...)
+program::inner::Of<program::inner::Kind>
+dyn program::inner::Tr<'_, u8, Out = i8>
+program::Lt<'_, u8, 3>
+core::iter::adapters::map::Map<core::ops::range::Range<u8>, fn(u8) -> u8>
+<program::inner::Of<_> as program::inner::Tr<'_, _>>::call::Local program::inner::Of<u8>::new<i8>::{{closure}}
+program::in_generic<u8>
+<program::inner::Of<u8> as program::inner::Tr<'_, u8>>::call
+program::inner::Kind::One::{{constructor}}
+program::main::{{closure}}
+u64
+program::in_generic<u64>::{{closure}}
+program::in_generic<u64>::{{closure}}::{{closure}}
+== the elements of vec! are made in the memory of the vector
+use std::cell::Cell;
+use std::fmt::Debug;
+use std::panic::catch_unwind;
+
+struct Loud(u8);
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+fn loud(n: u8) -> Loud {
+    if n == 3 {
+        panic!("three");
+    }
+    println!("make {n}");
+    Loud(n)
+}
+#[repr(align(64))]
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Wide(u8);
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    // What was made is dropped if another element panics.
+    let caught = catch_unwind(|| vec![loud(1), loud(2), loud(3), loud(4)]);
+    println!("{}", caught.is_err());
+    let all = vec![loud(5), loud(6)];
+    println!("{} {}", all.len(), all.capacity());
+    drop(all);
+    // The type of the vector decides the coercions of the elements.
+    let objects: Vec<Box<dyn Debug>> = vec![Box::new(1u8), Box::new("two"), Box::new([3.5])];
+    println!("{objects:?}");
+    let functions: Vec<fn(u8) -> u8> = vec![|n| n + 1, |n| n * 2];
+    println!("{:?}", functions.iter().map(|f| f(10)).collect::<Vec<_>>());
+    let wide = vec![Wide(1), Wide(2)];
+    println!("{} {wide:?}", wide.as_ptr().addr() % 64);
+    println!("{:?} {:?}", vec![(); 3], vec![(), ()]);
+    let list = Cell::new(vec![1]);
+    let nested = vec![list.take(), vec![], vec![2, 3], { list.set(vec![9]); list.take() }];
+    println!("{nested:?}");
+    let early = |n: Option<u8>| Some(vec![1, n?, 3]);
+    println!("{:?} {:?}", early(Some(2)), early(None));
+}
+-- wasm lacks unwinding
+-- prints
+make 1
+make 2
+drop 2
+drop 1
+true
+make 5
+make 6
+2 2
+drop 5
+drop 6
+[1, "two", [3.5]]
+[11, 20]
+0 [Wide(1), Wide(2)]
+[(), (), ()] [(), ()]
+[[1], [], [2, 3], [9]]
+Some([1, 2, 3]) None
+== floating-point numbers from text
+fn bits(text: &str) {
+    match (text.parse::<f64>(), text.parse::<f32>()) {
+        (Ok(a), Ok(b)) => println!("{:x} {:x}", a.to_bits(), b.to_bits()),
+        (a, _) => println!("{:?} {}", &text[..text.len().min(20)], a.unwrap_err()),
+    }
+}
+fn main() {
+    // The middle between two numbers goes to the even one, and what is past it goes up.
+    bits("9007199254740993");
+    bits("9007199254740993.00000000000000000000000000000000000001");
+    bits("9007199254740995");
+    bits("16777217");
+    bits("16777217.0000000000000000000000000000000001");
+    bits(&format!("16777216.{}", "9".repeat(900)));
+    // The smallest numbers, and those that round to zero.
+    bits("4.9e-324");
+    bits("2.4703282292062327e-324");
+    bits("2.4703282292062328e-324");
+    bits("2.2250738585072011e-308");
+    bits("7.006492321624085e-46");
+    // The largest ones, and those that round to infinity.
+    bits("1.7976931348623158e308");
+    bits("1.7976931348623159e308");
+    bits("3.4028235677973366e38");
+    // Long numbers and exponents that balance them.
+    bits(&format!("0.{}25e2001", "0".repeat(2000)));
+    bits(&format!("25{}e-2000", "0".repeat(2000)));
+    bits("123456789012345678901234567890e-10");
+    bits("1e99999999999999999999");
+    bits("0e99999999999999999999");
+    bits("1e-99999999999999999999");
+    for text in ["1.", ".5", "-0", "+1E+2", "inf", "-Infinity", "NaN"] {
+        bits(text);
+    }
+    for text in ["", ".", "e5", "1e", "1e+", "-", "--1", "1.2.3", "1_0", " 1", "1 ", "0x1"] {
+        bits(text);
+    }
+}
+-- prints
+4340000000000000 5a000000
+4340000000000001 5a000000
+4340000000000002 5a000000
+4170000010000000 4b800000
+4170000010000000 4b800001
+4170000010000000 4b800000
+1 0
+0 0
+1 0
+fffffffffffff 0
+3690000000000000 0
+7fefffffffffffff 7f800000
+7ff0000000000000 7f800000
+47effffff0000000 7f7fffff
+4004000000000000 40200000
+4039000000000000 41c80000
+43e56a95319d63e1 5f2b54aa
+7ff0000000000000 7f800000
+0 0
+0 0
+3ff0000000000000 3f800000
+3fe0000000000000 3f000000
+8000000000000000 80000000
+4059000000000000 42c80000
+7ff0000000000000 7f800000
+fff0000000000000 ff800000
+7ff8000000000000 7fc00000
+"" cannot parse float from empty string
+"." invalid float literal
+"e5" invalid float literal
+"1e" invalid float literal
+"1e+" invalid float literal
+"-" invalid float literal
+"--1" invalid float literal
+"1.2.3" invalid float literal
+"1_0" invalid float literal
+" 1" invalid float literal
+"1 " invalid float literal
+"0x1" invalid float literal
+== boxed and shared values are made in their allocation
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+thread_local!(static LEFT: Cell<u32> = const { Cell::new(0) });
+struct Fails([u64; 200]);
+impl Default for Fails {
+    fn default() -> Self {
+        LEFT.set(LEFT.get() - 1);
+        if LEFT.get() == 0 { panic!("no default") }
+        Fails([LEFT.get().into(); 200])
+    }
+}
+#[derive(Default, Clone, PartialEq, Debug)]
+struct Plain { a: u8, b: String, c: Option<Box<Plain>> }
+fn main() {
+    LEFT.set(4);
+    let values = (Box::<Fails>::default(), Rc::<Fails>::default(), Arc::<Fails>::default());
+    println!("{} {} {}", values.0.0[199], values.1.0[0], values.2.0[7]);
+    println!("{} {}", Rc::strong_count(&values.1), Arc::weak_count(&values.2));
+    for make in [|| drop(Box::<Fails>::default()), || drop(Rc::<Fails>::default()), || drop(Arc::<Fails>::default())] {
+        LEFT.set(1);
+        if cfg!(panic = "unwind") { println!("{}", std::panic::catch_unwind(make).is_err()) }
+    }
+    let one = Box::new(Plain { a: 1, b: "x".into(), c: Some(Box::default()) });
+    let two = one.clone();
+    println!("{} {:?}", one == two, two);
+    println!("{:?} {:?}", Rc::new(two.b.clone()), Arc::new([two.a; 3]));
+    println!("{:?} {:?}", Rc::<Plain>::default(), Arc::<()>::default());
+}
+-- prints
+3 2 1
+1 0
+true
+true
+true
+true Plain { a: 1, b: "x", c: Some(Plain { a: 0, b: "", c: None }) }
+"x" [1, 1, 1]
+Plain { a: 0, b: "", c: None } ()
+-- wasm prints
+3 2 1
+1 0
+true Plain { a: 1, b: "x", c: Some(Plain { a: 0, b: "", c: None }) }
+"x" [1, 1, 1]
+Plain { a: 0, b: "", c: None } ()
+== random numbers of the processor
+// Each function gives a number at some time, and they differ. A processor that has none for the
+// moment says so, with zero.
+#[cfg(target_arch = "x86_64")]
+mod random {
+    use std::arch::x86_64::*;
+
+    macro_rules! numbers {
+        ($($name:ident $feature:literal $step:ident $ty:ty;)*) => { $(
+            #[target_feature(enable = $feature)]
+            pub fn $name() -> usize {
+                let mut found: Vec<$ty> = Vec::new();
+                for _ in 0..100_000 {
+                    let mut number: $ty = 7;
+                    match $step(&mut number) {
+                        1 => found.push(number),
+                        flag => assert_eq!((flag, number), (0, 0)),
+                    }
+                    if found.len() == 16 {
+                        break;
+                    }
+                }
+                found.sort();
+                found.dedup();
+                found.len()
+            }
+        )* };
+    }
+
+    numbers! {
+        r16 "rdrand" _rdrand16_step u16;
+        r32 "rdrand" _rdrand32_step u32;
+        r64 "rdrand" _rdrand64_step u64;
+        s16 "rdseed" _rdseed16_step u16;
+        s32 "rdseed" _rdseed32_step u32;
+        s64 "rdseed" _rdseed64_step u64;
+    }
+
+    pub fn check() {
+        if __cpuid(1).ecx >> 30 & 1 != 0 {
+            assert!(unsafe { r16() > 8 && r32() > 14 && r64() > 14 });
+        }
+        if __cpuid(0).eax >= 7 && __cpuid_count(7, 0).ebx >> 18 & 1 != 0 {
+            assert!(unsafe { s16() > 8 && s32() > 14 && s64() > 14 });
+        }
+    }
+}
+
+fn main() {
+    #[cfg(target_arch = "x86_64")]
+    random::check();
+    println!("random numbers");
+}
+-- prints
+random numbers
+== replacing and removing files that are open or must not be written
+use std::fs::{self, File};
+use std::io::{Read, Write};
+fn main() {
+    let dir = std::env::temp_dir().join(format!("replace-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let (a, b) = (dir.join("a"), dir.join("b"));
+    fs::write(&a, "new").unwrap();
+    fs::write(&b, "old").unwrap();
+    // The handle keeps the file that had the name.
+    let mut held = File::open(&b).unwrap();
+    fs::rename(&a, &b).unwrap();
+    let mut text = String::new();
+    held.read_to_string(&mut text).unwrap();
+    println!("{text} {} {}", fs::read_to_string(&b).unwrap(), a.exists());
+    drop(held);
+    // The attribute of a file does not keep its directory from changing.
+    let mut read_only = fs::metadata(&b).unwrap().permissions();
+    read_only.set_readonly(true);
+    fs::set_permissions(&b, read_only).unwrap();
+    let writes = fs::OpenOptions::new().write(true).open(&b).map(|mut f| f.write_all(b"x"));
+    println!("{:?}", writes.map_err(|e| e.kind()));
+    fs::rename(&b, &a).unwrap();
+    fs::remove_file(&a).unwrap();
+    println!("{:?} {:?}", fs::rename(&a, &b).unwrap_err().kind(), fs::remove_file(&a).unwrap_err().kind());
+    // A directory with something in it is not replaced.
+    let (c, d) = (dir.join("c"), dir.join("d"));
+    fs::create_dir_all(c.join("x")).unwrap();
+    fs::create_dir_all(d.join("x")).unwrap();
+    println!("{} {}", fs::rename(&c, &d).is_err(), c.join("x").exists());
+    fs::remove_dir_all(&dir).unwrap();
+}
+-- wasm lacks processes
+-- prints
+old new false
+Err(PermissionDenied)
+NotFound NotFound
+true true
+
+== a fused product without other functions of the math library
+// On some systems these are in a library of their own, which the program has to name.
+fn main() {
+    let x = std::env::args().count() as f32;
+    println!("{} {}", x.mul_add(2.0, 0.5), f64::from(x).mul_add(2.0, 0.5));
+}
+-- prints
+2.5 2.5
+
+== conversions and fused products of vectors
+#[cfg(target_arch = "x86_64")]
+mod vectors {
+    use std::arch::x86_64::*;
+    use std::mem::transmute;
+
+    fn vector(a: [f32; 4]) -> __m128 {
+        unsafe { transmute(a) }
+    }
+
+    fn integers(a: [f32; 4]) -> [i32; 4] {
+        unsafe { transmute(_mm_cvttps_epi32(vector(a))) }
+    }
+
+    #[target_feature(enable = "fma")]
+    fn fused(a: f32, b: f32, c: f32) -> [f32; 4] {
+        let [x, y, z] = [a, b, c].map(|x| vector([x; 4]));
+        let [plus, minus]: [[f32; 4]; 2] =
+            unsafe { transmute([_mm_fmadd_ps(x, y, z), _mm_fnmadd_ps(x, y, z)]) };
+        let [x, y, z] = [a, b, c].map(|x| unsafe { transmute::<[f32; 8], __m256>([x; 8]) });
+        let [wide_plus, wide_minus]: [[f32; 8]; 2] =
+            unsafe { transmute([_mm256_fmadd_ps(x, y, z), _mm256_fnmadd_ps(x, y, z)]) };
+        [plus[0], minus[3], wide_plus[7], wide_minus[4]]
+    }
+
+    #[target_feature(enable = "f16c")]
+    fn halves<const ROUNDING: i32>(a: [f32; 4]) -> [u16; 4] {
+        let halves = _mm_cvtps_ph::<ROUNDING>(vector(a));
+        let wide = _mm256_cvtps_ph::<ROUNDING>(unsafe { transmute([a, a]) });
+        let ([halves, _], [_, same]): ([[u16; 4]; 2], [[u16; 4]; 2]) =
+            unsafe { (transmute(halves), transmute(wide)) };
+        assert_eq!(halves, same);
+        halves
+    }
+
+    pub fn check() {
+        // What is no `i32` gives the least one.
+        let least = i32::MIN;
+        assert_eq!(integers([1.9, -1.9, f32::NAN, 3e9]), [1, -1, least, least]);
+        let limits = [2147483520.0, 2147483648.0, -2147483648.0, f32::NEG_INFINITY];
+        assert_eq!(integers(limits), [2147483520, least, least, least]);
+        if is_x86_feature_detected!("fma") {
+            // The square of 1 + 2^-23 has 47 bits.
+            let (x, square) = (1.0 + f32::EPSILON, 1.0 + 2.0 * f32::EPSILON);
+            let rest = f32::EPSILON * f32::EPSILON;
+            let results = unsafe { fused(x, x, -square) };
+            assert_eq!(results, [rest, -2.0 * square, rest, -2.0 * square]);
+            assert_eq!(unsafe { fused(x, x, square) }, [2.0 * square, -rest, 2.0 * square, -rest]);
+        }
+        if is_x86_feature_detected!("f16c") {
+            // Between numbers of half precision, above all of them, and below them.
+            let a = [1.0004, -1.0004, 65520.0, -1e-8];
+            let [nearest, down, up, zero, current] =
+                unsafe { [halves::<0>(a), halves::<1>(a), halves::<2>(a), halves::<3>(a), halves::<4>(a)] };
+            assert_eq!(nearest, [0x3c00, 0xbc00, 0x7c00, 0x8000]);
+            assert_eq!(down, [0x3c00, 0xbc01, 0x7bff, 0x8001]);
+            assert_eq!(up, [0x3c01, 0xbc00, 0x7c00, 0x8000]);
+            assert_eq!(zero, [0x3c00, 0xbc00, 0x7bff, 0x8000]);
+            assert_eq!(current, nearest);
+            // Just above half of the least number, and exactly that.
+            let halfway = 2f32.powi(-25);
+            let a = [halfway * 1.01, halfway, 3.0 * halfway, f32::from_bits(1)];
+            assert_eq!(unsafe { halves::<0>(a) }, [1, 0, 2, 0]);
+            assert_eq!(unsafe { halves::<2>(a) }, [1, 1, 2, 1]);
+        }
+    }
+}
+
+fn main() {
+    #[cfg(target_arch = "x86_64")]
+    vectors::check();
+    println!("as the instructions");
+}
+-- prints
+as the instructions
+
+== the answers about the processor are those of the system
+// A feature that all code for the target can use needs no question.
+#[cfg(target_arch = "aarch64")]
+use std::arch::is_aarch64_feature_detected as has;
+#[cfg(target_arch = "x86_64")]
+use std::arch::is_x86_feature_detected as has;
+
+/// Pairs of a feature and the name that the system has for it.
+macro_rules! answers {
+    ($($feature:tt $name:tt)*) => { &[$(($name, has!($feature))),*] };
+}
+
+#[cfg(target_os = "linux")]
+fn is_told(name: &str) -> bool {
+    let text = std::fs::read_to_string("/proc/cpuinfo").unwrap();
+    let mut lines = text.lines().filter_map(|line| line.split_once(':'));
+    let is_list = |key: &str| key.trim() == "flags" || key.trim() == "Features";
+    let (_, names) = lines.find(|(key, _)| is_list(key)).unwrap();
+    names.split_whitespace().any(|n| n == name)
+}
+
+#[cfg(target_os = "macos")]
+fn is_told(name: &str) -> bool {
+    let name = format!("hw.optional.arm.FEAT_{name}");
+    let mut command = std::process::Command::new("/usr/sbin/sysctl");
+    command.args(["-n", &name]).output().unwrap().stdout == b"1\n"
+}
+
+#[cfg(windows)]
+fn is_told(name: &str) -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn IsProcessorFeaturePresent(feature: u32) -> i32;
+    }
+    unsafe { IsProcessorFeaturePresent(name.parse().unwrap()) != 0 }
+}
+
+/// No other system tells a program.
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn is_told(_: &str) -> bool {
+    false
+}
+
+fn main() {
+    // Other processors have no such features.
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    let answers: &[(&str, bool)] = &[];
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    let answers: &[(&str, bool)] = answers![
+        "sse2" "sse2" "sse4.2" "sse4_2" "popcnt" "popcnt" "avx" "avx" "avx2" "avx2" "fma" "fma"
+        "f16c" "f16c" "bmi1" "bmi1" "bmi2" "bmi2" "lzcnt" "abm" "aes" "aes" "pclmulqdq" "pclmulqdq"
+        "sha" "sha_ni" "adx" "adx" "movbe" "movbe" "avx512f" "avx512f" "avx512bw" "avx512bw"
+    ];
+    #[cfg(all(target_arch = "x86_64", windows))]
+    let answers: &[(&str, bool)] =
+        answers!["ssse3" "36" "sse4.1" "37" "sse4.2" "38" "avx" "39" "avx2" "40" "avx512f" "41"];
+    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+    let answers: &[(&str, bool)] = answers![
+        "neon" "asimd" "aes" "aes" "pmull" "pmull" "sha2" "sha2" "crc" "crc32" "lse" "atomics"
+        "fp16" "fphp" "rdm" "asimdrdm" "jsconv" "jscvt" "fcma" "fcma" "rcpc" "lrcpc" "dpb" "dcpop"
+        "sha3" "sha3" "dotprod" "asimddp" "sve" "sve" "dit" "dit" "lse2" "uscat" "flagm" "flagm"
+        "paca" "paca" "frintts" "frint" "i8mm" "i8mm" "bf16" "bf16" "bti" "bti" "rand" "rng"
+    ];
+    #[cfg(target_os = "macos")]
+    let answers: &[(&str, bool)] = answers![
+        "aes" "AES" "crc" "CRC32" "lse" "LSE" "dotprod" "DotProd" "sha3" "SHA3" "lse2" "LSE2"
+        "i8mm" "I8MM" "bf16" "BF16" "bti" "BTI" "mte" "MTE2" "sve" "SVE"
+    ];
+    #[cfg(all(target_arch = "aarch64", windows))]
+    let answers: &[(&str, bool)] = answers![
+        "neon" "19" "aes" "30" "crc" "31" "lse" "34" "dotprod" "43" "jsconv" "44" "rcpc" "45"
+        "sve" "46" "lse2" "62" "i8mm" "66" "fp16" "67" "bf16" "68"
+    ];
+    for &(name, has) in answers {
+        assert_eq!(has, is_told(name), "{name}");
+    }
+    println!("the answers agree");
+}
+-- prints
+the answers agree
+== vector functions of x86-64
+const EXPECTED: &str = "\
+__m128i(8589934593, -12884901891) __m128(1.5, -2.0, inf, 0.0) __m256d(0.0, 1.0, 2.0, 3.0)
+4 of 70 bytes, the last at 69
+[0, 255, 255, 128, 127, 1, 254, 0]
+2.5 3 true (1, 254) 0x8001
+";
+
+#[cfg(target_arch = "x86_64")]
+mod vectors {
+    use std::arch::x86_64::*;
+    use std::fmt::Write;
+
+    /// How often `wanted` is in `text`, and where the last one is.
+    #[target_feature(enable = "avx2")]
+    fn count(text: &[u8], wanted: u8) -> (u32, Option<usize>) {
+        let wanted = _mm256_set1_epi8(wanted as i8);
+        let (mut n, mut last) = (0, None);
+        for at in (0..text.len()).step_by(32) {
+            let mut part = [0; 32];
+            let rest = &text[at..text.len().min(at + 32)];
+            part[..rest.len()].copy_from_slice(rest);
+            let part = unsafe { _mm256_loadu_si256(part.as_ptr().cast()) };
+            let mask = _mm256_movemask_epi8(_mm256_cmpeq_epi8(part, wanted)) as u32;
+            n += mask.count_ones();
+            last = mask.checked_ilog2().map(|bit| at + bit as usize).or(last);
+        }
+        (n, last)
+    }
+
+    /// The functions are safe where their features are on, also as values and with constants as
+    /// arguments.
+    #[target_feature(enable = "sse2")]
+    fn sums(a: [u8; 8], b: [u8; 8]) -> [u8; 8] {
+        let load = |v: [u8; 8]| _mm_cvtsi64_si128(i64::from_le_bytes(v));
+        let add: fn(__m128i, __m128i) -> __m128i = _mm_adds_epu8;
+        let sums = add(load(a), load(b));
+        let same = _mm_cvtsi128_si64(_mm_shuffle_epi32(sums, 0b11_10_01_00));
+        assert_eq!(same, _mm_cvtsi128_si64(_mm_shuffle_epi32::<0xe4>(sums)));
+        same.to_le_bytes()
+    }
+
+    #[target_feature(enable = "avx")]
+    pub fn text() -> String {
+        let mut out = String::new();
+        let v = _mm_setr_epi32(1, 2, -3, -4);
+        let f = _mm_div_ps(_mm_setr_ps(3.0, 4.0, 1.0, 0.0), _mm_setr_ps(2.0, -2.0, 0.0, 5.0));
+        let d = _mm256_setr_pd(0.0, 1.0, 2.0, 3.0);
+        writeln!(out, "{v:?} {f:?} {d:?}").unwrap();
+        let mut text = [b'-'; 70];
+        [3, 31, 32, 69].map(|i| text[i] = b'x');
+        let (n, last) = unsafe { count(&text, b'x') };
+        writeln!(out, "{n} of 70 bytes, the last at {}", last.unwrap()).unwrap();
+        let all = sums([0, 200, 255, 127, 126, 1, 253, 0], [0, 100, 255, 1, 1, 0, 1, 0]);
+        writeln!(out, "{all:?}").unwrap();
+        let half = _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(6.25)));
+        let less = _mm_comilt_sd(_mm_set_sd(1.0), _mm_set_sd(f64::NAN));
+        let (mut sum, carry) = (0, unsafe { _addcarry_u32(1, u32::MAX, 0xff, &mut 0) });
+        unsafe { _addcarry_u32(0, u32::MAX, 0xff, &mut sum) };
+        let signs = _mm_movemask_epi8(_mm_setr_epi8(-1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -9));
+        let rounded = _mm_cvtsd_si32(_mm_set_sd(2.5 + 0.25));
+        writeln!(out, "{half} {rounded} {} ({carry}, {sum}) {signs:#x}", less == 0).unwrap();
+        out
+    }
+}
+
+fn main() {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") {
+        assert_eq!(unsafe { vectors::text() }, EXPECTED);
+    }
+    print!("{EXPECTED}");
+}
+-- prints
+__m128i(8589934593, -12884901891) __m128(1.5, -2.0, inf, 0.0) __m256d(0.0, 1.0, 2.0, 3.0)
+4 of 70 bytes, the last at 69
+[0, 255, 255, 128, 127, 1, 254, 0]
+2.5 3 true (1, 254) 0x8001
+== a directory is no file that `remove_file` removes
+use std::fs;
+fn main() {
+    let dir = std::env::temp_dir().join(format!("remove-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    println!("{} {}", fs::remove_file(&dir).is_err(), dir.is_dir());
+    fs::remove_dir(&dir).unwrap();
+    println!("{:?} {}", fs::remove_dir(&dir).unwrap_err().kind(), dir.exists());
+}
+-- prints
+true true
+NotFound false
+-- wasm lacks processes
+== the constants of the modules of numbers are those of the types
+#![allow(deprecated)]
+fn main() {
+    use std::{f32, f64, i8, u16};
+    println!("{} {} {}", f32::RADIX, f32::MANTISSA_DIGITS, f32::DIGITS);
+    println!("{} {} {} {}", core::f32::MIN_EXP, core::f32::MAX_EXP, core::f32::MIN_10_EXP, core::f32::MAX_10_EXP);
+    println!("{} {} {} {}", core::f64::MIN_EXP, core::f64::MAX_EXP, core::f64::MIN_10_EXP, core::f64::MAX_10_EXP);
+    println!("{:e} {:e} {:e} {:e}", core::f32::EPSILON, core::f32::MIN, core::f32::MIN_POSITIVE, core::f32::MAX);
+    println!("{:e} {:e} {:e} {:e}", core::f64::EPSILON, core::f64::MIN, core::f64::MIN_POSITIVE, core::f64::MAX);
+    println!("{} {} {}", core::f32::NAN, core::f64::INFINITY, core::f32::NEG_INFINITY);
+    println!("{} {}", i8::MIN, u16::MAX);
+}
+-- prints
+2 24 6
+-125 128 -37 38
+-1021 1024 -307 308
+1.1920929e-7 -3.4028235e38 1.1754944e-38 3.4028235e38
+2.220446049250313e-16 -1.7976931348623157e308 2.2250738585072014e-308 1.7976931348623157e308
+NaN inf -inf
+-128 65535
+== the times of a file, a link, and what it leads to
+use std::fs::{self, FileTimes};
+use std::time::{Duration, SystemTime};
+fn at(seconds: u64) -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)
+}
+fn modified(m: std::io::Result<fs::Metadata>) -> u64 {
+    m.unwrap().modified().unwrap().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs()
+}
+fn main() {
+    let file = std::env::temp_dir().join(format!("times-{}", std::process::id()));
+    fs::write(&file, "x").unwrap();
+    fs::set_times(&file, FileTimes::new().set_modified(at(1_000_000_000))).unwrap();
+    print!("{} ", modified(fs::metadata(&file)));
+    let later = FileTimes::new().set_modified(at(1_100_000_000)).set_accessed(at(900_000_000));
+    fs::set_times_nofollow(&file, later).unwrap();
+    println!("{}", modified(fs::metadata(&file)));
+    #[cfg(unix)]
+    {
+        use std::os::unix::prelude::FileTypeExt;
+        let link = file.with_extension("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        fs::set_times_nofollow(&link, FileTimes::new().set_modified(at(5))).unwrap();
+        fs::set_times(&link, FileTimes::new().set_modified(at(7))).unwrap();
+        assert_eq!((modified(fs::symlink_metadata(&link)), modified(fs::metadata(&link))), (5, 7));
+        fs::remove_file(link).unwrap();
+        assert!(fs::metadata("/dev/null").unwrap().file_type().is_char_device());
+    }
+    fs::remove_file(&file).unwrap();
+    let changed = fs::set_times(&file, FileTimes::new().set_modified(at(1)));
+    println!("{:?}", changed.unwrap_err().kind());
+}
+-- wasm lacks file times
+-- prints
+1000000000 1100000000
+NotFound
+== a shared pointer to the result of a function
+use std::rc::Rc;
+use std::sync::Arc;
+struct Named(&'static str);
+impl Drop for Named {
+    fn drop(&mut self) {
+        print!("-{} ", self.0);
+    }
+}
+fn main() {
+    let first = Arc::new(Named("first"));
+    let place = Arc::as_ptr(&first);
+    let second = Arc::map(first, |old| Named(if old.0 == "first" { "second" } else { "?" }));
+    println!("{} {}", second.0, Arc::as_ptr(&second) == place);
+    let shared = second.clone();
+    let third = Arc::map(second, |old| Named(if old.0 == "second" { "third" } else { "?" }));
+    println!("{} {} {}", third.0, shared.0, Arc::strong_count(&shared));
+    println!("{}", Rc::map(Rc::new((Named("pair"), 5u8)), |pair| u64::from(pair.1) + 1));
+    let (start, len, capacity) = Vec::from_fn(3, |i| i * 2).into_parts();
+    println!("{:?}", unsafe { Vec::from_parts(start, len, capacity) });
+}
+-- prints
+-first second true
+third second 1
+-pair 6
+[0, 2, 4]
+-third -second 
+== a shared pointer is equal to itself if its value has `Eq`
+use std::cell::Cell;
+use std::fmt::Debug;
+use std::rc::Rc;
+use std::sync::Arc;
+
+thread_local!(static ASKED: Cell<u32> = const { Cell::new(0) });
+fn asked() -> u32 { ASKED.replace(0) }
+
+// It has `Eq`, so a value is equal to itself.
+#[derive(Debug, Eq)]
+struct Whole<T: ?Sized>(u8, T);
+impl<T: ?Sized> PartialEq for Whole<T> {
+    fn eq(&self, other: &Self) -> bool { ASKED.set(ASKED.get() + 1); self.0 == other.0 }
+}
+#[derive(Debug)]
+struct Part(f64);
+impl PartialEq for Part {
+    fn eq(&self, other: &Self) -> bool { ASKED.set(ASKED.get() + 1); self.0 == other.0 }
+    fn ne(&self, other: &Self) -> bool { ASKED.set(ASKED.get() + 10); self.0 != other.0 }
+}
+
+fn main() {
+    let (a, b) = (Rc::new(Whole(1, ())), Rc::new(Whole(1, ())));
+    println!("{} {} {}", a == a.clone(), a != a, asked());
+    println!("{} {} {}", a == b, a != b, asked());
+    let c: Arc<Whole<[u8]>> = Arc::new(Whole(2, [1, 2, 3]));
+    println!("{} {} {}", c == c.clone(), c != c, asked());
+    let n = Rc::new(Part(f64::NAN));
+    println!("{} {} {}", n == n, n != n, asked());
+    let s: Rc<str> = "same".into();
+    let t: Rc<[Rc<str>]> = Rc::new([s.clone(), s]);
+    println!("{} {}", t == t, t[0] == t[1]);
+    // The same address, but not the same value.
+    let units: Rc<[()]> = Rc::new([(); 3]);
+    let more: Rc<[()]> = unsafe { Rc::from_raw(std::ptr::slice_from_raw_parts(Rc::into_raw(units.clone()).cast(), 5)) };
+    println!("{} {} {}", units == units, units == more, Rc::ptr_eq(&units, &more));
+    fn both<T: PartialEq + Debug>(x: &Rc<T>) -> (bool, bool) { (x == x, x != x) }
+    println!("{:?} {:?} {}", both(&Rc::new(Whole(3, 4))), both(&Rc::new(Part(1.0))), asked());
+}
+-- prints
+true false 0
+true false 2
+true false 0
+false true 11
+true true
+true false true
+(true, false) (true, false) 11
+== impls for unsized values, and what a box forwards
+#![allow(drop_bounds)]
+use std::cell::Cell;
+use std::ffi::{CString, OsString};
+use std::num::NonZero;
+use std::panic::UnwindSafe;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::{Arc, LazyLock, OnceLock};
+struct Steps<'a> {
+    at: u32,
+    skipped: &'a Cell<usize>,
+}
+impl Iterator for Steps<'_> {
+    type Item = u32;
+    fn next(&mut self) -> Option<u32> {
+        self.at += 1;
+        (self.at < 9).then_some(self.at)
+    }
+    fn nth(&mut self, n: usize) -> Option<u32> {
+        self.skipped.set(self.skipped.get() + n);
+        self.at += n as u32;
+        self.next()
+    }
+}
+impl DoubleEndedIterator for Steps<'_> {
+    fn next_back(&mut self) -> Option<u32> {
+        None
+    }
+    fn nth_back(&mut self, n: usize) -> Option<u32> {
+        self.skipped.set(n * 100);
+        Some(7)
+    }
+}
+struct Loud(u8);
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+fn has_drop<T: Drop>(_: &T) {}
+fn is_unwind_safe<T: UnwindSafe>(_: T) {}
+#[cfg(unix)]
+mod descriptors {
+    use std::os::fd::{AsFd, AsRawFd};
+    fn number(file: &dyn AsFd) -> i32 {
+        let of = |file: &dyn AsFd| file.as_fd().as_raw_fd();
+        of(&file) + of(&&file)
+    }
+    pub fn numbers() -> [i32; 3] {
+        let shared: std::rc::Rc<dyn AsFd> = std::rc::Rc::new(std::io::stderr());
+        let boxed = Box::new(std::io::stdout());
+        [number(&std::io::stdout()), number(&shared), boxed.as_raw_fd()]
+    }
+}
+#[cfg(not(unix))]
+mod descriptors {
+    pub fn numbers() -> [i32; 3] {
+        [2, 4, 1]
+    }
+}
+fn main() {
+    let skipped = Cell::new(0);
+    let mut steps: Box<dyn DoubleEndedIterator<Item = u32> + '_> =
+        Box::new(Steps { at: 0, skipped: &skipped });
+    print!("{:?} {} ", steps.nth(3), skipped.get());
+    println!("{:?} {}", steps.nth_back(2), skipped.get());
+    let letters: Box<str> = ['a', 'b'].iter().collect();
+    let words: Box<str> = ["x", "yz"].into_iter().collect();
+    let bytes = [104, 105].map(|b| NonZero::new(b).unwrap());
+    println!("{letters} {words} {:?}", CString::from(Vec::from(bytes)));
+    let text: Pin<Box<str>> = Default::default();
+    let list: Pin<Rc<[u8]>> = Default::default();
+    let shared: Pin<Arc<str>> = Default::default();
+    println!("{text:?} {list:?} {shared:?}");
+    let mut name = OsString::from("ab");
+    name[..].make_ascii_uppercase();
+    println!("{name:?}");
+    let once = OnceLock::new();
+    has_drop(&once);
+    let _ = once.set(Loud(1));
+    drop(once.into_inner());
+    let mut again = OnceLock::from(Loud(2));
+    drop(again.take());
+    println!("{}", again.get().is_none());
+    let _ = again.set(Loud(3));
+    let lazy = LazyLock::new(|| Loud(4));
+    has_drop(&lazy);
+    println!("{}", lazy.0);
+    is_unwind_safe(std::collections::HashMap::<u8, Vec<u8>>::new());
+    println!("{:?}", descriptors::numbers());
+}
+-- prints
+Some(4) 3 Some(7) 200
+ab xyz "hi"
+"" [] ""
+"AB"
+drop 1
+drop 2
+true
+4
+[2, 4, 1]
+drop 4
+drop 3
+== reads and writes at an offset wait on handles for overlapped operation
+use std::fs::{self, OpenOptions};
+use std::thread;
+#[cfg(windows)]
+fn open(options: &mut OpenOptions) -> &mut OpenOptions {
+    use std::os::windows::fs::OpenOptionsExt;
+    const OVERLAPPED: u32 = 0x4000_0000;
+    options.custom_flags(OVERLAPPED)
+}
+#[cfg(windows)]
+use std::os::windows::fs::FileExt;
+#[cfg(not(windows))]
+fn open(options: &mut OpenOptions) -> &mut OpenOptions {
+    options
+}
+#[cfg(not(windows))]
+trait FileExt: std::os::unix::fs::FileExt {
+    fn seek_read(&self, buf: &mut [u8], at: u64) -> std::io::Result<usize> { self.read_at(buf, at) }
+    fn seek_write(&self, buf: &[u8], at: u64) -> std::io::Result<usize> { self.write_at(buf, at) }
+}
+#[cfg(not(windows))]
+impl FileExt for fs::File {}
+const PART: usize = 1 << 20;
+fn main() {
+    let path = std::env::temp_dir().join(format!("overlapped-{}", std::process::id()));
+    let file = open(OpenOptions::new().read(true).write(true).create_new(true)).open(&path).unwrap();
+    let part = |i: usize| vec![i as u8 + 1; PART];
+    // Several operations are under way on the handle at the same time. On Windows, the reference
+    // ends the program if it finds that.
+    thread::scope(|s| {
+        for i in 0..8 {
+            let (file, part) = (&file, &part);
+            s.spawn(move || assert_eq!(file.seek_write(&part(i), (i * PART) as u64).unwrap(), PART));
+        }
+    });
+    let right = thread::scope(|s| {
+        let read = |i: usize| {
+            let mut found = vec![0; PART];
+            let count = file.seek_read(&mut found, (i * PART) as u64).unwrap();
+            count == PART && found == part(i)
+        };
+        let all: Vec<_> = (0..8).map(|i| s.spawn(move || read(i))).collect();
+        all.into_iter().map(|t| t.join().unwrap()).filter(|ok| *ok).count()
+    });
+    let mut end = [0; 4];
+    println!("{right} {:?}", file.seek_read(&mut end, (8 * PART) as u64));
+    println!("{:?} {end:?}", file.seek_read(&mut end, (8 * PART - 2) as u64));
+    file.lock().unwrap();
+    file.unlock().unwrap();
+    drop(file);
+    fs::remove_file(&path).unwrap();
+}
+-- wasm lacks threads
+-- prints
+8 Ok(0)
+Ok(2) [8, 8, 0, 0]
+== files that Windows does not open have attributes, and links show ordinary paths
+#[cfg(windows)]
+fn main() {
+    use std::fs::{self, OpenOptions};
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = std::env::temp_dir().join(format!("badc-attributes-{}", std::process::id()));
+    fs::create_dir_all(dir.join("target")).unwrap();
+    // Nobody else can open the file.
+    let locked = dir.join("locked");
+    let mut options = OpenOptions::new();
+    let file = options.write(true).create(true).share_mode(0).open(&locked).unwrap();
+    file.set_len(5).unwrap();
+    println!("{:?}", fs::read(&locked).map_err(|e| e.raw_os_error()));
+    println!("{} {:?} {}", locked.exists(), locked.try_exists().ok(), locked.is_file());
+    for found in [fs::metadata(&locked), fs::symlink_metadata(&locked)] {
+        let found = found.unwrap();
+        println!("{} {} {}", found.is_file(), found.is_dir(), found.file_type().is_symlink());
+    }
+    drop(file);
+    println!("{}", fs::metadata(&locked).unwrap().len());
+    // A junction has the path of the kernel.
+    let link = dir.join("link");
+    let made = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .args([&link, &dir.join("target")])
+        .output();
+    assert!(made.unwrap().status.success());
+    println!("{}", fs::read_link(&link).unwrap() == dir.join("target"));
+    println!("{}", std::path::Path::new(r"\\.\nul").try_exists().is_ok());
+    fs::remove_dir_all(&dir).unwrap();
+}
+#[cfg(not(windows))]
+fn main() {
+    println!("Err(Some(32))\ntrue Some(true) true\ntrue false false\ntrue false false\n5\ntrue\ntrue");
+}
+-- prints
+Err(Some(32))
+true Some(true) true
+true false false
+true false false
+5
+true
+true
+== strings of Windows keep surrogates without their other half
+#[cfg(windows)]
+fn main() {
+    use std::ffi::{OsStr, OsString};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let wide = |units: &[u16]| OsString::from_wide(units);
+    for units in [&[0x61, 0xd800, 0x62][..], &[0xde00, 0xd83d], &[0xd83d, 0xde00], &[]] {
+        let text = wide(units);
+        let back: Vec<u16> = text.encode_wide().collect();
+        println!("{} {} {text:?} {:?}", back == units, text.len(), text.to_str());
+        println!("{:?} {}", text.to_string_lossy(), text.clone().into_string().is_ok());
+    }
+    // The halves make a character where they meet.
+    let mut text = wide(&[0x61, 0xd83d]);
+    text.push(wide(&[0xde00, 0x62]));
+    println!("{text:?} {} {}", text.len(), text.to_str().is_some());
+    let mut units = OsStr::new("\u{1f600}'\n").encode_wide();
+    println!("{units:?} {:?}", units.size_hint());
+    println!("{:?} {:?}", units.next(), units.size_hint());
+    let dir = std::env::temp_dir().join(format!("badc-surrogates-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let name = wide(&[0x61, 0xd800, 0x62]);
+    std::fs::write(dir.join(&name), "x").unwrap();
+    let found = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().file_name();
+    println!("{}", found == name);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+#[cfg(not(windows))]
+fn main() {
+    print!(
+        "true 5 \"a\\u{{d800}}b\" None\n\"a\u{fffd}b\" false\n\
+         true 6 \"\\u{{de00}}\\u{{d83d}}\" None\n\"\u{fffd}\u{fffd}\" false\n\
+         true 4 \"\u{1f600}\" Some(\"\u{1f600}\")\n\"\u{1f600}\" true\n\
+         true 0 \"\" Some(\"\")\n\"\" true\n\
+         \"a\u{1f600}b\" 6 true\n\
+         EncodeWide([0xD83D, 0xDE00, '\\'', '\\n']) (2, Some(12))\n\
+         Some(55357) (2, Some(5))\ntrue\n"
+    );
+}
+-- prints
+true 5 "a\u{d800}b" None
+"a�b" false
+true 6 "\u{de00}\u{d83d}" None
+"��" false
+true 4 "😀" Some("😀")
+"😀" true
+true 0 "" Some("")
+"" true
+"a😀b" 6 true
+EncodeWide([0xD83D, 0xDE00, '\'', '\n']) (2, Some(12))
+Some(55357) (2, Some(5))
+true
+== handles of Windows own what a function returns
+#[cfg(windows)]
+fn main() {
+    use std::ffi::c_void;
+    use std::os::windows::io::{
+        AsHandle, AsRawHandle, FromRawHandle, HandleOrInvalid, HandleOrNull, OwnedHandle,
+    };
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateEventW(a: *const c_void, manual: i32, set: i32, name: *const u16) -> HandleOrNull;
+        fn GetHandleInformation(handle: *mut c_void, flags: *mut u32) -> i32;
+        fn GetExitCodeThread(thread: *mut c_void, code: *mut u32) -> i32;
+        fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+    }
+    let is_open = |handle| unsafe { GetHandleInformation(handle, &mut 0) != 0 };
+    let event = || unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+    let owned = OwnedHandle::try_from(event()).unwrap();
+    let raw = owned.as_raw_handle();
+    print!("{} ", is_open(raw));
+    drop(owned);
+    println!("{}", is_open(raw));
+    // A result that nothing takes closes its handle, too.
+    let raw = std::mem::ManuallyDrop::new(OwnedHandle::try_from(event()).unwrap()).as_raw_handle();
+    let result = unsafe { HandleOrInvalid::from_raw_handle(raw) };
+    print!("{} ", is_open(raw));
+    drop(result);
+    println!("{}", is_open(raw));
+
+    let none = unsafe { HandleOrNull::from_raw_handle(std::ptr::null_mut()) };
+    println!("{}", OwnedHandle::try_from(none).unwrap_err());
+    let none = unsafe { HandleOrInvalid::from_raw_handle(-1_isize as *mut c_void) };
+    println!("{:?}", OwnedHandle::try_from(none).unwrap_err());
+
+    let thread = std::thread::spawn(|| 5);
+    println!("{}", thread.as_handle().as_raw_handle() == thread.as_raw_handle());
+    let thread = OwnedHandle::from(thread);
+    let mut code = 7;
+    let ended = unsafe { WaitForSingleObject(thread.as_raw_handle(), 60_000) };
+    let known = unsafe { GetExitCodeThread(thread.as_raw_handle(), &mut code) };
+    println!("{ended} {known} {code}");
+}
+#[cfg(not(windows))]
+fn main() {
+    println!("true false\ntrue false");
+    println!("A HandleOrNull could not be converted to a handle because it was null");
+    println!("InvalidHandleError(())\ntrue\n0 1 0");
+}
+-- prints
+true false
+true false
+A HandleOrNull could not be converted to a handle because it was null
+InvalidHandleError(())
+true
+0 1 0
+== the fields of the library's types that are not documented are private
+use std::future::{Pending, Ready};
+use std::pin::Pin;
+
+fn push(s: &mut String) {
+    s.vec.push(0xff);
+}
+fn unpin<T>(p: Pin<&mut T>) -> &mut T {
+    p.pointer
+}
+fn futures(ready: Ready<u8>, pending: Pending<u8>) {
+    ready.0;
+    pending.0;
+}
+enum Void {}
+fn is_empty(p: Pin<Void>) {
+    match p {}
+}
+
+fn main() {}
+-- errors
+5:7 field `vec` of struct `String` is private
+8:7 field `pointer` of struct `Pin` is private
+11:11 field `0` of struct `
+12:13 no field `0` on type `
+16:11 non-exhaustive patterns: type `Pin<Void>` is non-empty
+== a literal cannot name a private field of the library
+use std::pin::Pin;
+
+fn text() -> String {
+    String { vec: vec![0xff] }
+}
+fn pin<T>(pointer: &mut T) -> Pin<&mut T> {
+    Pin { pointer }
+}
+
+fn main() {}
+-- errors
+4:14 field `vec` of struct `String` is private
+7:11 field `pointer` of struct `Pin` is private
+== an import of an unstable item of the library needs its feature
+use std::marker::Unsize;
+use std::ops::{Deref, CoerceUnsized};
+use std::str::pattern;
+use std::task::*;
+fn main() {
+    let _: Option<Poll<u8>> = None;
+}
+-- errors
+1:5 use of unstable library feature `unsize`
+2:23 use of unstable library feature `coerce_unsized`
+3:5 use of unstable library feature `pattern`
+== a path to an unstable item of the library needs its feature
+fn searched<P: std::str::pattern::Pattern>(_: P) {}
+struct S;
+impl std::marker::StructuralPartialEq for S {}
+fn main() {
+    let _ = std::mem::variant_count::<Option<u8>>();
+    let _: std::fmt::Sign;
+    let _ = std::hint::likely(true);
+    let _ = std::fmt::Sign::Plus;
+}
+-- errors
+1:16 use of unstable library feature `pattern`
+3:6 use of unstable library feature `structural_match`
+5:13 use of unstable library feature `variant_count`
+6:12 use of unstable library feature `formatting_options`
+7:13 use of unstable library feature `likely_unlikely`
+8:13 use of unstable library feature `formatting_options`
+== an item of the library whose feature is on
+#![feature(pattern, variant_count)]
+use std::str::pattern::Pattern;
+fn starts<P: Pattern>(s: &str, p: P) -> bool { p.is_prefix_of(s) }
+fn main() {
+    println!("{} {}", starts("abc", "ab"), starts("abc", 'b'));
+    println!("{}", std::mem::variant_count::<Option<u8>>());
+}
+-- prints
+true false
+2
+== rounding, words, drained collections, and `Any` behind pointers
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::any::Any;
+use std::sync::Arc;
+const R: [f64; 12] = [0.5f64.round(), 1.5f64.round(), 2.5f64.round(), (-0.5f64).round(), (-2.5f64).round(), 0.49999999999999994f64.round(), 4503599627370495.5f64.round(), f64::INFINITY.round(), 0.5f64.round_ties_even(), 1.5f64.round_ties_even(), 2.5f64.round_ties_even(), (-0.4f64).round_ties_even()];
+const F: [f32; 6] = [8388607.5f32.round(), 0.5f32.round_ties_even(), 8388607.5f32.round_ties_even(), (-1.5f32).round_ties_even(), 0.49999997f32.round(), f32::NAN.round()];
+fn bits(x: f64) -> u64 { std::hint::black_box(x).to_bits() }
+fn main() {
+    println!("{R:?} {F:?} {}", R[3].is_sign_negative());
+    let mut h = 0u64; let mut x = 0x9e3779b97f4a7c15u64;
+    for i in 0..200000u64 { x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+        let v = match i % 4 { 0 => f64::from_bits(x), 1 => (x as i32 as f64) / 2.0, 2 => (x % 1000) as f64 / 4.0 - 100.0, _ => (x >> 11) as f64 / 2.0 };
+        h = h.rotate_left(5) ^ bits(v.round()) ^ bits(v.round_ties_even()).rotate_left(1);
+        let w = match i % 3 { 0 => f32::from_bits(x as u32), 1 => (x as i16 as f32) / 2.0, _ => ((x >> 40) as f32) / 2.0 };
+        h ^= (w.round().to_bits() as u64) << 7 ^ (w.round_ties_even().to_bits() as u64) << 20; }
+    println!("{h:x}");
+    for s in ["", " ", "a", " a b  c ", "\t\u{a0}x\u{2003}y ", "one\u{85}two\u{b}three", "  é ü  "] {
+        println!("{:?} {:?} {:?} {:?}", s.split_whitespace().collect::<Vec<_>>(), s.split_whitespace().rev().collect::<Vec<_>>(), s.split_ascii_whitespace().collect::<Vec<_>>(), s.split_ascii_whitespace().next_back());
+        let mut it = s.split_whitespace(); println!("{:?} {:?} {:?} {:?} {:?}", it.next(), it.next_back(), it.next(), it.next_back(), it.next());
+    }
+    println!("{}", b"a\n\xff\"".escape_ascii());
+    let mut m: HashMap<String, u32> = (0..5).map(|i| (i.to_string(), i)).collect();
+    for (k, v) in m.iter_mut() { if k == "3" { *v = 30; } }
+    for v in m.values_mut() { *v += 1; }
+    let mut all: Vec<_> = m.iter().map(|(k, v)| (k.clone(), *v)).collect(); all.sort(); println!("{all:?} {}", m.iter_mut().len());
+    let mut some = m.iter_mut(); some.next(); println!("{} {}", some.len(), format!("{some:?}").len() > 10); drop(some);
+    let mut d: Vec<_> = m.drain().collect(); d.sort(); println!("{d:?} {}", m.len());
+    let mut s: HashSet<u8> = [1, 2, 3].into(); let mut v: Vec<_> = s.drain().collect(); v.sort(); println!("{v:?} {}", s.is_empty());
+    let mut q: VecDeque<String> = (0..6).map(|i| i.to_string()).collect(); q.rotate_left(2);
+    println!("{:?} {q:?}", q.drain(1..4).collect::<Vec<_>>());
+    { let mut r = q.drain(..2); r.next(); } println!("{q:?}");
+    let b: Box<str> = "text".into(); println!("{}", <str>::into_string(b.clone())); println!("{:?}", b.into_boxed_bytes());
+    let a: Arc<dyn Any + Send + Sync> = Arc::new(5u8); println!("{:?} {}", a.clone().downcast::<u8>(), a.downcast::<u16>().is_err());
+    println!("{}", unsafe { std::mem::transmute_copy::<[u8], u16>(&[1, 2, 3][..]) });
+    println!("{:?}", { const { let mut a = [std::mem::MaybeUninit::<u8>::uninit(); 3]; a.write_copy_of_slice(&[7, 8, 9]); unsafe { std::mem::transmute::<_, [u8; 3]>(a) } } });
+}
+-- prints
+[1.0, 2.0, 3.0, -1.0, -3.0, 0.0, 4503599627370496.0, inf, 0.0, 2.0, 2.0, -0.0] [8388608.0, 0.0, 8388608.0, -2.0, 0.0, NaN] true
+d6c57bc29c755253
+[] [] [] None
+None None None None None
+[] [] [] None
+None None None None None
+["a"] ["a"] ["a"] Some("a")
+Some("a") None None None None
+["a", "b", "c"] ["c", "b", "a"] ["a", "b", "c"] Some("c")
+Some("a") Some("c") Some("b") None None
+["x", "y"] ["y", "x"] ["\u{a0}x\u{2003}y"] Some("\u{a0}x\u{2003}y")
+Some("x") Some("y") None None None
+["one", "two", "three"] ["three", "two", "one"] ["one\u{85}two\u{b}three"] Some("one\u{85}two\u{b}three")
+Some("one") Some("three") Some("two") None None
+["é", "ü"] ["ü", "é"] ["é", "ü"] Some("ü")
+Some("é") Some("ü") None None None
+a\n\xff\"
+[("0", 1), ("1", 2), ("2", 3), ("3", 31), ("4", 5)] 5
+4 true
+[("0", 1), ("1", 2), ("2", 3), ("3", 31), ("4", 5)] 0
+[1, 2, 3] true
+["3", "4", "5"] ["2", "0", "1"]
+["1"]
+text
+[116, 101, 120, 116]
+Ok(5) true
+513
+[7, 8, 9]
+== lifetimes in iterators of the library can get shorter
+fn shorter<'a>(x: std::collections::hash_map::IterMut<'a, &'static str, u8>) -> std::collections::hash_map::IterMut<'a, &'a str, u8> { x }
+fn drained<'a>(x: std::collections::hash_map::Drain<'a, &'static str, &'static str>) -> std::collections::hash_map::Drain<'a, &'a str, &'a str> { x }
+fn deque<'a>(x: std::collections::vec_deque::Drain<'a, &'static str>) -> std::collections::vec_deque::Drain<'a, &'a str> { x }
+fn words<'a>(x: std::str::SplitAsciiWhitespace<'static>, y: std::slice::EscapeAscii<'static>) -> (std::str::SplitAsciiWhitespace<'a>, std::slice::EscapeAscii<'a>) { (x, y) }
+fn main() {}
+-- prints
+
+== a wrapper can promise only what the function of the library does
+use std::any::Any;
+use std::sync::Arc;
+fn not_shared<T: Any>(a: Arc<dyn Any + Send + Sync>) -> bool { a.downcast::<T>().is_ok() }
+fn unsized_writer<W: std::io::Write + ?Sized>(w: &mut std::io::LineWriter<W>) -> &mut W { w.get_mut() }
+fn main() {}
+-- errors
+3:77 `T` cannot be sent between threads safely
+3:77 `T` cannot be shared between threads safely
+4:93 no method named `get_mut` found for mutable reference `&mut LineWriter<W>` in the current scope
+== impls that need what those of std need
+use std::collections::{HashMap, hash_map};
+use std::future::Future;
+use std::iter::{FlatMap, IntoIterator};
+use std::panic::AssertUnwindSafe;
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
+use std::thread::ScopedJoinHandle;
+
+/// A future that is suspended once, with a reference to a value of its own.
+async fn paused() {
+    let text = String::from("own");
+    let part = &text[..2];
+    let mut is_first = true;
+    std::future::poll_fn(move |_| match std::mem::take(&mut is_first) {
+        true => Poll::Pending,
+        false => Poll::Ready(()),
+    })
+    .await;
+    println!("{part}");
+}
+
+fn a_box_that_is_not_pinned(cx: &mut Context) {
+    let mut future = Box::new(paused());
+    let _ = Pin::new(&mut future).poll(cx);
+    let moved = *future;
+    let _ = Box::pin(moved).as_mut().poll(cx);
+}
+
+fn a_reference_that_is_not_pinned(cx: &mut Context) {
+    let mut future = paused();
+    let _ = Pin::new(&mut &mut future).poll(cx);
+    let _ = Box::pin(future).as_mut().poll(cx);
+}
+
+fn is_future<F: Future>(_: F) {}
+fn is_send<T: Send>() {}
+fn is_sync<T: Sync>() {}
+fn is_clone<T: Clone>() {}
+
+fn handle_of_a_thread<T>() {
+    is_send::<ScopedJoinHandle<T>>();
+    is_sync::<ScopedJoinHandle<T>>();
+}
+
+fn flat_map<I: Clone, U: IntoIterator<IntoIter: Clone>, F: Clone>() {
+    is_clone::<FlatMap<I, U, F>>();
+}
+
+fn assertion<T>(value: T) -> AssertUnwindSafe<T> {
+    AssertUnwindSafe::from(value)
+}
+
+struct Taken<'a, K, V>(hash_map::Drain<'a, K, V>);
+fn outlives<'a, T: 'a>() {}
+fn implied<'a, K, V>(_: &Taken<'a, K, V>) {
+    outlives::<'a, K>();
+    outlives::<'a, V>();
+}
+
+fn main() {
+    let cx = &mut Context::from_waker(Waker::noop());
+    a_box_that_is_not_pinned(cx);
+    a_reference_that_is_not_pinned(cx);
+    is_future(Box::new(std::future::ready(1)));
+    is_future(&mut std::future::ready(1));
+    is_future(Box::pin(paused()));
+    is_future(std::pin::pin!(paused()));
+    is_future(Box::new(paused()));
+    is_future(&mut paused());
+    is_send::<ScopedJoinHandle<u8>>();
+    is_send::<std::thread::JoinHandle<*const u8>>();
+    implied(&Taken(HashMap::<u8, u8>::new().drain()));
+}
+-- errors
+24:35 *
+31:40 *
+41:15 `T` cannot be sent between threads safely
+42:15 `T` cannot be sent between threads safely
+46:16 the trait bound `U: Clone` is not satisfied
+50:5 the type `T` may not be safely transferred across an unwind boundary
+68:15 `{async fn body of paused()}` cannot be unpinned
+69:15 `{async fn body of paused()}` cannot be unpinned
+== an argument for an unstable parameter needs its feature
+#![allow(unused)]
+use std::alloc::{Allocator, Global};
+fn a(x: std::rc::Rc<u8, Global>) {}
+fn b(x: std::collections::VecDeque<u8, Global>) {}
+fn c<A: Allocator>(x: std::rc::Rc<u8, A>) {}
+fn d(x: std::vec::Drain<'static, u8, Global>) {}
+fn e(x: std::collections::BTreeMap<u8, u8, Global>) {}
+struct S<A: Allocator>(std::rc::Rc<u8, A>);
+impl<A: Allocator> S<A> { fn f(self) -> std::rc::Rc<u8, A> { self.0 } }
+fn g() { let x: std::rc::Rc<u8, _> = std::rc::Rc::new(1); let y = std::rc::Rc::<u8, Global>::new(1); let z = <std::rc::Rc<u8, Global>>::new(1); }
+type T = std::rc::Rc<u8, Global>;
+fn h(x: std::vec::Splice<'static, std::vec::IntoIter<u8>, Global>) {}
+fn main() {}
+-- errors
+3:25 use of unstable library feature `allocator_ext`
+4:40 use of unstable library feature `allocator_ext`
+5:39 use of unstable library feature `allocator_ext`
+6:38 use of unstable library feature `allocator_ext`
+7:44 use of unstable library feature `allocator_ext`
+8:40 use of unstable library feature `allocator_ext`
+9:57 use of unstable library feature `allocator_ext`
+10:33 use of unstable library feature `allocator_ext`
+11:26 use of unstable library feature `allocator_ext`
+12:59 use of unstable library feature `allocator_ext`
+== unstable parameters with their feature
+#![feature(allocator_api)]
+use std::alloc::{Allocator, AllocatorClone, Global};
+use std::rc::Rc;
+
+fn length<A: Allocator>(x: std::vec::Drain<'_, u8, A>) -> usize {
+    x.len()
+}
+
+fn shared<A: AllocatorClone>(x: Rc<u8, A>) -> u8 {
+    *x
+}
+
+fn main() {
+    let mut v = vec![1, 2, 3];
+    println!("{}", length(v.drain(..)));
+    println!("{}", shared(Rc::new(4)));
+    println!("{:?}", Box::try_new_in(5, Global));
+}
+-- prints
+3
+4
+Ok(5)
+== what a vector asks of its allocator
+use std::alloc::{AllocError, Allocator, Global, Layout};
+use std::cell::Cell;
+use std::ptr::NonNull;
+
+thread_local! {
+    static LEFT: Cell<isize> = const { Cell::new(0) };
+    static ROOM: Cell<usize> = const { Cell::new(usize::MAX) };
+}
+
+/// Logs what it does, and its own end. It has no memory for more than `ROOM` bytes. A name with
+/// `*` is that of one for pointers, whose sizes are left out.
+struct Logging(&'static str);
+
+impl Logging {
+    fn note(&self, what: &str, layout: Layout) {
+        match self.0.contains('*') {
+            true => println!("    {}: {what}", self.0),
+            false => println!("    {}: {what} {}/{}", self.0, layout.size(), layout.align()),
+        }
+    }
+}
+
+impl Clone for Logging {
+    fn clone(&self) -> Self {
+        println!("    {}: cloned", self.0);
+        Logging("clone")
+    }
+}
+
+impl Default for Logging {
+    fn default() -> Self {
+        Logging("default")
+    }
+}
+
+impl Drop for Logging {
+    fn drop(&mut self) {
+        println!("    {}: dropped", self.0);
+    }
+}
+
+unsafe impl Allocator for Logging {
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        self.note("allocate", layout);
+        if layout.size() > ROOM.get() {
+            return Err(AllocError);
+        }
+        LEFT.set(LEFT.get() + 1);
+        Global.allocate(layout)
+    }
+    fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        self.note("allocate zeroed", layout);
+        LEFT.set(LEFT.get() + 1);
+        Global.allocate_zeroed(layout)
+    }
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+        self.note("deallocate", layout);
+        LEFT.set(LEFT.get() - 1);
+        unsafe { Global.deallocate(ptr, layout) }
+    }
+    unsafe fn grow(
+        &self,
+        ptr: NonNull<u8>,
+        old: Layout,
+        new: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        self.note("grow from", old);
+        self.note("grow to", new);
+        if new.size() > ROOM.get() {
+            return Err(AllocError);
+        }
+        unsafe { Global.grow(ptr, old, new) }
+    }
+    unsafe fn shrink(
+        &self,
+        ptr: NonNull<u8>,
+        old: Layout,
+        new: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        self.note("shrink from", old);
+        self.note("shrink to", new);
+        unsafe { Global.shrink(ptr, old, new) }
+    }
+}
+
+/// Logs its end.
+#[derive(Debug)]
+struct Loud(u32);
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("    drop {}", self.0);
+    }
+}
+
+impl Clone for Loud {
+    fn clone(&self) -> Self {
+        println!("    clone {}", self.0);
+        Loud(self.0 + 100)
+    }
+}
+
+fn show(name: &str, f: impl FnOnce()) {
+    println!("{name}");
+    f();
+    println!("  left: {}", LEFT.replace(0));
+}
+
+fn main() {
+    show("growth", || {
+        let mut v = Vec::new_in(Logging("a"));
+        for i in 0..9u32 {
+            v.push(i);
+        }
+        println!("  {v:?} {}", v.capacity());
+        v.reserve(1);
+        v.reserve(100);
+        println!("  {}", v.capacity());
+        v.reserve_exact(200);
+        println!("  {}", v.capacity());
+        v.shrink_to(50);
+        v.shrink_to(5);
+        println!("  {}", v.capacity());
+        v.clear();
+        v.shrink_to_fit();
+        println!("  {}", v.capacity());
+        v.push(1);
+    });
+    show("bytes and large elements", || {
+        let mut v: Vec<u8, _> = Vec::with_capacity_in(0, Logging("a"));
+        v.push(1);
+        v.extend([2; 20]);
+        let mut w: Vec<[u64; 200], _> = Vec::new_in(Logging("b"));
+        w.push([1; 200]);
+        println!("  {} {}", v.capacity(), w.capacity());
+    });
+    show("no size", || {
+        let mut v = Vec::with_capacity_in(10, Logging("a"));
+        v.push(());
+        v.extend([(); 5]);
+        println!("  {} {}", v.len(), v.capacity() == usize::MAX);
+        let b = v.into_boxed_slice();
+        println!("  {b:?}");
+    });
+    show("elements", || {
+        let mut v = Vec::with_capacity_in(3, Logging("a"));
+        v.extend([Loud(1), Loud(2)]);
+        v.insert(1, Loud(3));
+        v.insert(0, Loud(4));
+        println!("  {v:?}");
+        drop(v.remove(1));
+        v.swap_remove(0);
+        v.truncate(1);
+        v.resize(3, Loud(5));
+        v.resize_with(4, || Loud(6));
+        println!("  {:?}", v.pop());
+        v.retain(|x| x.0 != 105);
+        println!("  {v:?}");
+    });
+    show("clones", || {
+        let mut v = Vec::with_capacity_in(4, Logging("a"));
+        v.extend([Loud(1), Loud(2)]);
+        let mut w = v.clone();
+        println!("  {w:?} {}", w.capacity());
+        v.push(Loud(3));
+        w.clone_from(&v);
+        println!("  {w:?} {}", w.capacity());
+        v.extend_from_within(1..);
+        v.extend_from_slice(&w);
+        println!("  {v:?} {}", v.capacity());
+    });
+    show("halves", || {
+        let mut v = Vec::new_in(Logging("a"));
+        v.extend_from_slice(&[1, 2, 3, 4, 5]);
+        let mut w = v.split_off(2);
+        println!("  {v:?} {w:?}");
+        v.append(&mut w);
+        println!("  {v:?} {w:?}");
+        let all = v.split_off(0);
+        println!("  {v:?} {} {all:?}", v.capacity());
+    });
+    show("boxed slices", || {
+        let mut v = Vec::with_capacity_in(4, Logging("a"));
+        v.extend([Loud(1), Loud(2)]);
+        let b = v.into_boxed_slice();
+        println!("  {b:?} {}", Box::allocator(&b).0);
+        let c = b.clone();
+        let mut v = b.into_vec();
+        v.push(Loud(3));
+        println!("  {v:?}");
+        let v: Vec<_, _> = Vec::from(c);
+        let b: Box<[_], _> = v.into();
+        let b: Box<[Loud; 2], _> = b.try_into().unwrap();
+        let b: Box<[Loud], _> = b;
+        let wrong: Result<Box<[Loud; 3], _>, _> = b.try_into();
+        println!("  {:?}", wrong.unwrap_err());
+    });
+    show("iterators", || {
+        let mut v = Vec::with_capacity_in(8, Logging("a"));
+        v.extend((0..6).map(Loud));
+        let mut i = v.into_iter();
+        println!("  {:?} {:?} {i:?}", i.next(), i.next_back());
+        println!("  {:?}", i.nth(1));
+        let j = i.clone();
+        println!("  {}", j.len());
+        drop(i);
+        println!("  the clone");
+        for x in j {
+            println!("  {x:?}");
+        }
+        let mut b: Box<[Loud], _> = {
+            let mut v = Vec::new_in(Logging("b"));
+            v.push(Loud(7));
+            v.into()
+        };
+        for x in &mut b {
+            x.0 += 1;
+        }
+        for x in &b {
+            println!("  {x:?}");
+        }
+        println!("  {}", b.into_iter().count());
+    });
+    show("parts", || {
+        let mut v = Vec::with_capacity_in(4, Logging("a"));
+        v.extend([Loud(1), Loud(2)]);
+        let (ptr, len, capacity, alloc) = v.into_raw_parts_with_allocator();
+        println!("  {len} {capacity} {}", alloc.0);
+        let v = unsafe { Vec::from_raw_parts_in(ptr, len, capacity, alloc) };
+        println!("  {v:?} {}", v.allocator().0);
+        let (ptr, len, capacity, alloc) = v.into_parts_with_allocator();
+        println!("  {len} {capacity}");
+        let v = unsafe { Vec::from_parts_in(ptr, 1, capacity, alloc) };
+        println!("  {v:?}");
+    });
+    show("arrays", || {
+        let mut v = Vec::new_in(Logging("a"));
+        v.push([1u8, 2, 3]);
+        v.push([4, 5, 6]);
+        let v = v.into_flattened();
+        println!("  {v:?} {}", v.capacity());
+        let a: [u8; 6] = v.try_into().unwrap();
+        println!("  {a:?}");
+        let v = Vec::from_iter([1, 2]);
+        let mut w = Vec::new_in(Logging("b"));
+        w.extend(&v);
+        println!("  {} {}", v == w, w == [1, 2]);
+        println!("  {:?}", w.partial_cmp(&w));
+        println!("  {:?}", <[i32; 3]>::try_from(w).unwrap_err());
+    });
+    show("a reference to an allocator", || {
+        let alloc = Logging("shared");
+        let mut v = Vec::new_in(&alloc);
+        v.push(1);
+        let mut w = v.clone();
+        w.push(2);
+        let mut own: Vec<i32, &dyn Allocator> = Vec::new_in(&alloc);
+        own.extend(v.iter().chain(&w));
+        println!("  {v:?} {w:?} {own:?} {}", size_of_val(&own) / size_of::<usize>());
+    });
+    show("no memory", || {
+        ROOM.set(64);
+        let mut v: Vec<u32, _> = Vec::new_in(Logging("a"));
+        println!("  {:?}", v.try_reserve(100).map_err(|e| e.to_string()));
+        println!("  {:?}", v.try_reserve_exact(4).map_err(|e| e.to_string()));
+        println!("  {:?}", v.try_reserve(17).map_err(|e| e.to_string()));
+        println!("  {:?} {}", v.try_reserve(usize::MAX).map_err(|e| e.to_string()), v.capacity());
+        ROOM.set(usize::MAX);
+    });
+    show("defaults", || {
+        let i: Vec<u8, Logging> = Vec::new_in(Logging::default());
+        println!("  {} {:?}", i.is_empty(), i.first());
+        let b: Box<str> = Box::default();
+        println!("  {b:?}");
+    });
+}
+-- prints
+growth
+    a: allocate 16/4
+    a: grow from 16/4
+    a: grow to 32/4
+    a: grow from 32/4
+    a: grow to 64/4
+  [0, 1, 2, 3, 4, 5, 6, 7, 8] 16
+    a: grow from 64/4
+    a: grow to 436/4
+  109
+    a: grow from 436/4
+    a: grow to 836/4
+  209
+    a: shrink from 836/4
+    a: shrink to 200/4
+    a: shrink from 200/4
+    a: shrink to 36/4
+  9
+    a: deallocate 36/4
+  0
+    a: allocate 16/4
+    a: deallocate 16/4
+    a: dropped
+  left: 0
+bytes and large elements
+    a: allocate 8/1
+    a: grow from 8/1
+    a: grow to 21/1
+    b: allocate 1600/8
+  21 1
+    b: deallocate 1600/8
+    b: dropped
+    a: deallocate 21/1
+    a: dropped
+  left: 0
+no size
+  6 true
+  [(), (), (), (), (), ()]
+    a: dropped
+  left: 0
+elements
+    a: allocate 12/4
+    a: grow from 12/4
+    a: grow to 24/4
+  [Loud(4), Loud(1), Loud(3), Loud(2)]
+    drop 1
+    drop 4
+    drop 3
+    clone 5
+  Some(Loud(6))
+    drop 6
+    drop 105
+  [Loud(2), Loud(5)]
+    drop 2
+    drop 5
+    a: deallocate 24/4
+    a: dropped
+  left: 0
+clones
+    a: allocate 16/4
+    a: cloned
+    clone: allocate 8/4
+    clone 1
+    clone 2
+  [Loud(101), Loud(102)] 2
+    clone 1
+    drop 101
+    clone 2
+    drop 102
+    clone: grow from 8/4
+    clone: grow to 16/4
+    clone 3
+  [Loud(101), Loud(102), Loud(103)] 4
+    a: grow from 16/4
+    a: grow to 32/4
+    clone 2
+    clone 3
+    clone 101
+    clone 102
+    clone 103
+  [Loud(1), Loud(2), Loud(3), Loud(102), Loud(103), Loud(201), Loud(202), Loud(203)] 8
+    drop 101
+    drop 102
+    drop 103
+    clone: deallocate 16/4
+    clone: dropped
+    drop 1
+    drop 2
+    drop 3
+    drop 102
+    drop 103
+    drop 201
+    drop 202
+    drop 203
+    a: deallocate 32/4
+    a: dropped
+  left: 0
+halves
+    a: allocate 20/4
+    a: cloned
+    clone: allocate 12/4
+  [1, 2] [3, 4, 5]
+  [1, 2, 3, 4, 5] []
+    a: cloned
+    clone: allocate 20/4
+  [] 5 [1, 2, 3, 4, 5]
+    clone: deallocate 20/4
+    clone: dropped
+    clone: deallocate 12/4
+    clone: dropped
+    a: deallocate 20/4
+    a: dropped
+  left: 0
+boxed slices
+    a: allocate 16/4
+    a: shrink from 16/4
+    a: shrink to 8/4
+  [Loud(1), Loud(2)] a
+    a: cloned
+    clone: allocate 8/4
+    clone 1
+    clone 2
+    a: grow from 8/4
+    a: grow to 16/4
+  [Loud(1), Loud(2), Loud(3)]
+  [Loud(101), Loud(102)]
+    drop 101
+    drop 102
+    clone: deallocate 8/4
+    clone: dropped
+    drop 1
+    drop 2
+    drop 3
+    a: deallocate 16/4
+    a: dropped
+  left: 0
+iterators
+    a: allocate 32/4
+  Some(Loud(0)) Some(Loud(5)) IntoIter([Loud(1), Loud(2), Loud(3), Loud(4)])
+    drop 5
+    drop 0
+    drop 1
+  Some(Loud(2))
+    drop 2
+    a: cloned
+    clone: allocate 8/4
+    clone 3
+    clone 4
+  2
+    drop 3
+    drop 4
+    a: deallocate 32/4
+    a: dropped
+  the clone
+  Loud(103)
+    drop 103
+  Loud(104)
+    drop 104
+    clone: deallocate 8/4
+    clone: dropped
+    b: allocate 16/4
+    b: shrink from 16/4
+    b: shrink to 4/4
+  Loud(8)
+    drop 8
+    b: deallocate 4/4
+    b: dropped
+  1
+  left: 0
+parts
+    a: allocate 16/4
+  2 4 a
+  [Loud(1), Loud(2)] a
+  2 4
+  [Loud(1)]
+    drop 1
+    a: deallocate 16/4
+    a: dropped
+  left: 0
+arrays
+    a: allocate 12/1
+  [1, 2, 3, 4, 5, 6] 12
+    a: deallocate 12/1
+    a: dropped
+  [1, 2, 3, 4, 5, 6]
+    b: allocate 16/4
+  true true
+  Some(Equal)
+  [1, 2]
+    b: deallocate 16/4
+    b: dropped
+  left: 0
+a reference to an allocator
+    shared: allocate 16/4
+    shared: allocate 4/4
+    shared: grow from 4/4
+    shared: grow to 16/4
+    shared: allocate 16/4
+  [1] [1, 2] [1, 1, 2] 5
+    shared: deallocate 16/4
+    shared: deallocate 16/4
+    shared: deallocate 16/4
+    shared: dropped
+  left: 0
+no memory
+    a: allocate 400/4
+  Err("memory allocation failed because the memory allocator returned an error")
+    a: allocate 16/4
+  Ok(())
+    a: grow from 16/4
+    a: grow to 68/4
+  Err("memory allocation failed because the memory allocator returned an error")
+  Err("memory allocation failed because the computed capacity exceeded the collection's maximum") 4
+    a: deallocate 16/4
+    a: dropped
+  left: 0
+defaults
+  true None
+  ""
+    default: dropped
+  left: 0
+== vectors and boxes with an allocator of their own
+use std::alloc::{AllocError, Allocator, Global, Layout, System};
+use std::any::Any;
+use std::borrow::Cow;
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+use std::io::{Cursor, Write};
+use std::mem::MaybeUninit;
+use std::pin::Pin;
+use std::ptr::NonNull;
+use std::rc::Rc;
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Own;
+
+unsafe impl Allocator for Own {
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        Global.allocate(layout)
+    }
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+        unsafe { Global.deallocate(ptr, layout) }
+    }
+}
+
+struct Local(u8);
+
+impl From<Local> for Box<u8, Own> {
+    fn from(x: Local) -> Self {
+        Box::new_in(x.0 + 1, Own)
+    }
+}
+
+impl From<u8> for Box<Local, Own> {
+    fn from(x: u8) -> Self {
+        Box::new_in(Local(x), Own)
+    }
+}
+
+impl PartialEq<u8> for Box<Local, Own> {
+    fn eq(&self, other: &u8) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Local {
+    fn taken(self: Box<Self, Own>) -> u8 {
+        self.0
+    }
+}
+
+#[repr(transparent)]
+struct Wrapped(Box<u8, Own>);
+
+extern "C" fn passed(first: Box<u8, Own>, second: Wrapped) -> Box<u8, Own> {
+    println!("{first}");
+    second.0
+}
+
+fn boxes() {
+    println!("{}", passed(Local(4).into(), Wrapped(Box::new_in(6, Own))));
+    let b: Box<Local, Own> = 7.into();
+    println!("{} {}", b == 7, b.taken());
+    let (x, y) = (Box::new_in(1, Own), Box::new_in(2, Own));
+    println!("{} {:?} {:?} {}", x == y, x.partial_cmp(&y), x.cmp(&y), Pin::new(x));
+    let any: Box<dyn Any + Send, Own> = Box::new_in(1u8, Own);
+    println!("{:?}", any.downcast::<u8>());
+    let text = Box::into_raw(Box::<str>::from("text"));
+    let text = unsafe { Box::from_raw_in(text, Own) };
+    println!("{text} {:?}", text.clone());
+    let places: Box<[MaybeUninit<u8>], _> = Box::new_in([MaybeUninit::new(8)], Own);
+    println!("{:?}", unsafe { places.assume_init() });
+    for x in Box::new_in([1, 2], Own) {
+        print!("{x} ");
+    }
+    let slice: Box<[_], _> = Box::new_in([3, 4], Own);
+    for x in slice {
+        print!("{x} ");
+    }
+    let back: Box<dyn DoubleEndedIterator<Item = u8>, _> = Box::new_in(5..8, Own);
+    println!("{:?}", back.rev().collect::<Vec<_>>());
+    let mut count = 0;
+    let next: Box<dyn FnMut() -> u8, _> = Box::new_in(
+        move || {
+            count += 1;
+            count
+        },
+        Own,
+    );
+    println!("{:?}", std::iter::repeat_with(next).take(3).collect::<Vec<_>>());
+}
+
+fn vectors() {
+    let mut v = Vec::new_in(Own);
+    v.write_all(b"bytes").unwrap();
+    let mut cursor = Cursor::new(v);
+    cursor.set_position(1);
+    cursor.write_all(b"Y").unwrap();
+    let mut v = cursor.into_inner();
+    println!("{v:?} {}", Cow::Borrowed(&b"bYtes"[..]) == v);
+    let hashes = BuildHasherDefault::<DefaultHasher>::default();
+    println!("{}", hashes.hash_one(&v) == hashes.hash_one(&v[..]));
+    v.dedup();
+    v.sort();
+    v.extend(&[1, 2]);
+    println!("{:?} {:?}", [&v[..2], &v[5..]].concat(), v.as_ref() as &[u8]);
+    let mut nested = Vec::new_in(Own);
+    nested.resize(2, v.clone());
+    println!("{}", nested.concat().len());
+    let v: Vec<_, Own> = Vec::from(Box::new_in([1u8, 2, 3], Own) as Box<[u8], Own>);
+    let [first, .., last] = v[..] else { return };
+    let b: Box<[u8], Own> = v.into();
+    println!("{first} {last} {b:?} {}", b == Box::new_in([1u8, 2, 3], Own) as Box<[u8], Own>);
+    const NONE: Vec<u8> = Vec::new();
+    println!("{:?} {}", NONE.allocator(), NONE.leak().len());
+}
+
+fn allocates<A: Allocator>(alloc: A) {
+    let mut v = Vec::new_in(alloc);
+    v.extend(0..5);
+    v.shrink_to_fit();
+    print!("{} ", v.into_boxed_slice().len());
+}
+
+fn main() {
+    boxes();
+    vectors();
+    allocates(Global);
+    allocates(System);
+    allocates(&Own);
+    allocates(&mut Own);
+    allocates(Rc::new(Own));
+    allocates(Arc::new(Own));
+    allocates(Box::new_in(Own, Own));
+    allocates(&Own as &dyn Allocator);
+    allocates(Box::new(Own) as Box<dyn Allocator>);
+    println!();
+}
+-- prints
+5
+6
+true 7
+false Some(Less) Less 1
+Ok(1)
+text "text"
+[8]
+1 2 3 4 [7, 6, 5]
+[1, 2, 3]
+[98, 89, 116, 101, 115] true
+true
+[89, 98, 1, 2] [89, 98, 101, 115, 116, 1, 2]
+14
+1 3 [1, 2, 3] true
+Global 0
+5 5 5 5 5 5 5 5 5 
+== uses of allocators that are not allowed
+use std::alloc::{AllocError, Allocator, Global, Layout};
+use std::cell::Cell;
+use std::ptr::NonNull;
+
+macro_rules! forwards {
+    ($($name:ty),*) => {$(
+        unsafe impl Allocator for $name {
+            fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+                Global.allocate(layout)
+            }
+            unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+                unsafe { Global.deallocate(ptr, layout) }
+            }
+        }
+    )*};
+}
+
+struct Plain;
+struct Local(#[allow(dead_code)] Cell<u8>);
+struct Held<'a>(&'a Cell<u8>);
+forwards!(Plain, Local, Held<'_>);
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.set(1);
+    }
+}
+
+fn is_send<T: Send>(_: T) {}
+
+fn other_types() {
+    let _: Vec<u8, Plain> = Vec::new();
+    let _: Vec<u8> = Vec::new_in(Plain);
+    let _: Box<u8, Local> = Box::new_in(1, Plain);
+    let mut v = Vec::new_in(Plain);
+    v.push(1u8);
+    v.append(&mut vec![2]);
+    let _: Box<[u8]> = v.into_boxed_slice();
+}
+
+fn no_allocator(_: Vec<u8, u8>) {}
+
+fn too_many(_: Box<u8, Plain, u8>) {}
+
+fn without_traits() {
+    let v: Vec<u8, Plain> = Vec::new_in(Plain);
+    let _ = v.clone();
+    let _: Vec<u8, Plain> = v.iter().copied().collect();
+    let _: Vec<u8, Plain> = Vec::default();
+    let _ = Box::into_pin(Box::new_in(1, Plain));
+    is_send(Vec::<u8, _>::new_in(Local(Cell::new(1))));
+    is_send(&Box::new_in(1, Local(Cell::new(1))));
+    is_send(Box::new_in(1, Local(Cell::new(1))));
+}
+
+trait Consumed {
+    fn consume(self: Box<Self, Plain>);
+}
+
+fn object(_: &dyn Consumed) {}
+
+fn dangling_value() {
+    let (_a, _b, x);
+    x = 5;
+    _a = Box::new_in(&x, Plain);
+    _b = Vec::<&u8, Plain>::new_in(Plain);
+}
+
+fn dangling_allocator() {
+    let (_a, x);
+    x = Plain;
+    _a = Box::new_in(1, &x);
+}
+
+fn dangling_owner() {
+    let (_a, x);
+    x = Cell::new(1);
+    _a = Vec::<u8, _>::new_in(Held(&x));
+}
+
+fn covariant<'a>(b: Box<&'static u8, &'static Plain>, _: &'a u8) -> Box<&'a u8, &'a Plain> {
+    b
+}
+
+fn too_short(b: Vec<u8, &Plain>) -> Vec<u8, &'static Plain> {
+    b
+}
+
+fn used_later() {
+    let b = Box::new_in(String::new(), Plain);
+    let c = b;
+    println!("{b}{c}");
+    let d = *c;
+    println!("{c}{d}");
+}
+
+fn moved_field(b: Box<(String, String), Plain>) -> (String, Box<(String, String), Plain>) {
+    (b.0, b)
+}
+
+fn main() {
+    other_types();
+    without_traits();
+    dangling_value();
+    dangling_allocator();
+    dangling_owner();
+    used_later();
+}
+-- errors
+32:29 mismatched types
+33:34 mismatched types
+34:44 mismatched types
+37:14 mismatched types
+38:24 mismatched types
+41:20 the trait bound `u8: Allocator` is not satisfied
+43:16 struct takes at most 2 generic arguments but 3 generic arguments were supplied
+47:15 *
+48:47 *
+49:29 mismatched types
+50:* the trait bound `Plain: StaticAllocator` is not satisfied
+52:13 `Cell<u8>` cannot be shared between threads safely
+60:15 the trait `Consumed` is not dyn compatible
+72:25 `x` does not live long enough
+78:36 `x` does not live long enough
+86:5 lifetime may not live long enough
+92:16 borrow of moved value: `b`
+94:16 borrow of moved value: `c`
+98:11 use of partially moved value: `b`
+== a swap of memory swaps all bytes
+// All bytes go to the other place, those between the fields, too.
+use std::mem::MaybeUninit;
+use std::ptr;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Padded(u64, u8);
+#[repr(C, align(16))]
+struct Aligned(u8, u16);
+
+// What is in the memory of `a` and `b` after a swap of the values of type `T` in them.
+const fn swapped<T, const N: usize>(mut a: [u64; N], mut b: [u64; N], count: usize) -> ([u64; N], [u64; N]) {
+    assert!(size_of::<T>() * count <= size_of::<[u64; N]>());
+    #[repr(align(16))]
+    struct Place<const N: usize>([u64; N]);
+    let (mut x, mut y) = (Place(a), Place(b));
+    unsafe { ptr::swap_nonoverlapping((&raw mut x.0).cast::<T>(), (&raw mut y.0).cast::<T>(), count) };
+    (a, b) = (x.0, y.0);
+    (a, b)
+}
+
+const PADDED: ([u64; 4], [u64; 4]) = swapped::<Padded, 4>([1, 0x1122334455667788, 3, 0x99aabbccddeeff00], [5, 6, 7, 8], 2);
+
+#[inline(never)]
+fn words(a: &mut [u64], b: &mut [u64]) {
+    a.swap_with_slice(b);
+}
+
+fn main() {
+    println!("{:x?}", PADDED);
+    println!("{:x?}", swapped::<Padded, 4>([1, 0x1122334455667788, 3, 0x99aabbccddeeff00], [5, 6, 7, 8], 2));
+    println!("{:x?}", swapped::<Padded, 4>([1, 0x1122334455667788, 3, 0x99aabbccddeeff00], [5, 6, 7, 8], 1));
+    println!("{:x?}", swapped::<Aligned, 4>([1, 0x1122334455667788, 3, 0x99aabbccddeeff00], [5, 6, 7, 8], 2));
+    println!("{:x?}", swapped::<MaybeUninit<Padded>, 2>([!0, !1], [2, 3], 1));
+    println!("{:x?}", swapped::<(), 2>([!0, !1], [2, 3], usize::MAX));
+    let (mut a, mut b) = ([1, 2, 3], [4, 5, 6]);
+    words(&mut a, &mut b);
+    println!("{a:?} {b:?}");
+}
+-- prints
+([5, 6, 7, 8], [1, 1122334455667788, 3, 99aabbccddeeff00])
+([5, 6, 7, 8], [1, 1122334455667788, 3, 99aabbccddeeff00])
+([5, 6, 3, 99aabbccddeeff00], [1, 1122334455667788, 7, 8])
+([5, 6, 7, 8], [1, 1122334455667788, 3, 99aabbccddeeff00])
+([2, 3], [ffffffffffffffff, fffffffffffffffe])
+([ffffffffffffffff, fffffffffffffffe], [2, 3])
+[4, 5, 6] [1, 2, 3]
+== the text of a pointer has its metadata
+use std::fmt::Debug;
+
+// The text of a pointer has its metadata: a length, or the address of a table.
+fn main() {
+    let at = std::ptr::without_provenance::<u8>(0x10);
+    let slice = std::ptr::slice_from_raw_parts(at, 3);
+    println!("{at:?} {slice:?} {:?}", slice as *const str);
+    println!("{}", format!("{slice:#?}") == format!("Pointer {{\n    addr: {at:#?},\n    metadata: 3,\n}}"));
+    let object: *const dyn Debug = &1u8;
+    let texts = [format!("{object:?}"), format!("{:p}", unsafe { &*object }), format!("{object:#?}")];
+    for text in texts {
+        let of_table = text.split_once("metadata: ").unwrap().1;
+        println!("{:?}", of_table.split("0x").next().unwrap());
+        println!("{}", of_table.trim_end().ends_with("}") && text.starts_with("Pointer {"));
+    }
+}
+-- prints
+0x10 Pointer { addr: 0x10, metadata: 3 } Pointer { addr: 0x10, metadata: 3 }
+true
+"DynMetadata("
+true
+"DynMetadata("
+true
+"DynMetadata(\n        "
+true
+== the intrinsics need a feature, but for those with a stable name of their own
+fn main() {
+    let (from, mut to) = ([1u8, 2], [0u8; 2]);
+    unsafe { std::intrinsics::copy_nonoverlapping(from.as_ptr(), to.as_mut_ptr(), 2) };
+    println!("{to:?} {}", std::intrinsics::likely(true));
+}
+-- error
+4:27 use of unstable library feature `core_intrinsics`
+== reads from any address, and volatile ones
+use std::ptr;
+#[inline(never)] fn v(p: *const f32, q: *const f64) -> (f32, f64) { unsafe { (ptr::read_volatile(p) + 1.25, q.read_volatile() * 2.0) } }
+#[inline(never)] fn w(p: *mut f32) -> f32 { unsafe { p.write_volatile(p.read_volatile() * 3.0); let x = p.read_volatile(); if x > 4.0 { x } else { -x } } }
+#[inline(never)] fn u(p: *const u8) -> (f32, f64, u16, i128, [u32; 5], Option<u64>, char, bool, &'static str) {
+    unsafe { (p.add(1).cast::<f32>().read_unaligned() + 0.5, p.add(5).cast::<f64>().read_unaligned() * 0.5, p.add(13).cast::<u16>().read_unaligned(),
+        p.add(15).cast::<i128>().read_unaligned(), p.add(31).cast::<[u32; 5]>().read_unaligned(), ptr::read_unaligned(p.add(51).cast::<Option<u64>>()),
+        p.add(67).cast::<char>().read_unaligned(), p.add(71).cast::<bool>().read_unaligned(), p.add(72).cast::<&'static str>().read_unaligned()) }
+}
+const C: (u32, [u16; 2]) = unsafe {
+    let a = [1u8, 2, 3, 4, 5, 6, 7, 8, 9];
+    let p = a.as_ptr();
+    (p.add(1).cast::<u32>().read_unaligned(), ptr::read_unaligned(p.add(5).cast()))
+};
+fn main() {
+    println!("{:?} {}", v(&1.5, &2.5), { let mut x = 1.5; w(&mut x) });
+    let mut b = [0u8; 100]; let p = b.as_mut_ptr();
+    unsafe {
+        p.add(1).cast::<f32>().write_unaligned(1.25); p.add(5).cast::<f64>().write_unaligned(-3.0); p.add(13).cast::<u16>().write_unaligned(65535);
+        p.add(15).cast::<i128>().write_unaligned(-5); p.add(31).cast::<[u32; 5]>().write_unaligned([1, 2, 3, 4, u32::MAX]);
+        ptr::write_unaligned(p.add(51).cast(), Some(7u64)); p.add(67).cast::<char>().write_unaligned('\u{e4}'); p.add(71).cast::<bool>().write_unaligned(true);
+        p.add(72).cast::<&'static str>().write_unaligned("text");
+    }
+    println!("{:?}", u(b.as_ptr()));
+    println!("{C:x?}");
+}
+-- prints
+(2.75, 5.0) 4.5
+(1.75, -1.5, 65535, -5, [1, 2, 3, 4, 4294967295], Some(7), 'ä', true, "text")
+(5040302, [706, 908])
+== the texts of the errors of the library
+use std::cell::RefCell;
+use std::error::Error;
+use std::ffi::{CStr, CString};
+use std::io::ErrorKind;
+use std::time::{Duration, SystemTime};
+
+fn show<T>(result: Result<T, impl Error>) {
+    match result {
+        Ok(_) => println!("ok"),
+        Err(e) => println!("{e} | {e:?} | {}", e.source().map_or("-".into(), |s| s.to_string())),
+    }
+}
+
+fn main() {
+    show("".parse::<i32>());
+    show("a".parse::<u8>());
+    show("300".parse::<u8>());
+    show("-300".parse::<i8>());
+    show("0".parse::<std::num::NonZeroI32>());
+    show("".parse::<f64>());
+    show("1.x".parse::<f32>());
+    show("yes".parse::<bool>());
+    show("".parse::<char>());
+    show("ab".parse::<char>());
+    show(char::try_from(0xD800u32));
+    show(u8::try_from('€'));
+    show(u8::try_from(-1i32));
+    show(<[u8; 3]>::try_from(&[1u8, 2][..]));
+    show(std::str::from_utf8(&[65, 0xe2, 0x82]));
+    show(String::from_utf8(vec![65, 0xe2, 0x28]));
+    show(String::from_utf16(&[0xd800]));
+    show(char::decode_utf16([0xdc00u16]).next().unwrap());
+    show(CString::new("a\0b"));
+    show(CStr::from_bytes_with_nul(b"abc"));
+    show(CStr::from_bytes_with_nul(b"a\0bc\0"));
+    show(CStr::from_bytes_until_nul(b"abc"));
+    show(CString::new(vec![0xff]).unwrap().into_string());
+    show("1.2.3".parse::<std::net::IpAddr>());
+    show("1.2.3.4".parse::<std::net::SocketAddr>());
+    show(std::env::var("THERE_IS_NO_SUCH_VARIABLE"));
+    println!("{:?}", std::env::join_paths(["a:\"b"]).unwrap_err());
+    show(std::path::Path::new("/a").strip_prefix("/b"));
+    show(SystemTime::UNIX_EPOCH.duration_since(SystemTime::UNIX_EPOCH + Duration::from_millis(1500)));
+    show(Duration::try_from_secs_f64(-1.0));
+    show(Duration::try_from_secs_f32(f32::MAX));
+    let cell = RefCell::new(5);
+    let borrowed = cell.borrow_mut();
+    show(cell.try_borrow());
+    show(cell.try_borrow_mut());
+    drop(borrowed);
+    show(Vec::<u64>::new().try_reserve(usize::MAX));
+    show(std::alloc::Layout::from_size_align(8, 3));
+    show(Err::<(), _>(std::fmt::Error));
+    show(Err::<(), _>(std::io::Error::from(ErrorKind::NotFound)));
+    show(Err::<(), _>(std::io::Error::new(ErrorKind::InvalidData, String::from_utf8(vec![0xc0]).unwrap_err())));
+}
+-- prints
+cannot parse integer from empty string | ParseIntError { kind: Empty } | -
+invalid digit found in string | ParseIntError { kind: InvalidDigit } | -
+number too large to fit in target type | ParseIntError { kind: PosOverflow } | -
+number too small to fit in target type | ParseIntError { kind: NegOverflow } | -
+number would be zero for non-zero type | ParseIntError { kind: Zero } | -
+cannot parse float from empty string | ParseFloatError { kind: Empty } | -
+invalid float literal | ParseFloatError { kind: Invalid } | -
+provided string was not `true` or `false` | ParseBoolError | -
+cannot parse char from empty string | ParseCharError { kind: EmptyString } | -
+too many characters in string | ParseCharError { kind: TooManyChars } | -
+converted integer out of range for `char` | CharTryFromError(()) | -
+unicode code point out of range | TryFromCharError(()) | -
+number too small to fit in target type | TryFromIntError(NegOverflow) | -
+could not convert slice to array | TryFromSliceError(()) | -
+incomplete utf-8 byte sequence from index 1 | Utf8Error { valid_up_to: 1, error_len: None } | -
+invalid utf-8 sequence of 1 bytes from index 1 | FromUtf8Error { bytes: [65, 226, 40], error: Utf8Error { valid_up_to: 1, error_len: Some(1) } } | -
+invalid utf-16: lone surrogate found | FromUtf16Error { kind: LoneSurrogate } | -
+unpaired surrogate found: dc00 | DecodeUtf16Error { code: 56320 } | -
+nul byte found in provided data at position: 1 | NulError(1, [97, 0, 98]) | -
+data provided is not nul terminated | NotNulTerminated | -
+data provided contains an interior nul byte at byte position 1 | InteriorNul { position: 1 } | -
+data provided does not contain a nul | FromBytesUntilNulError(()) | -
+C string contained non-utf8 bytes | IntoStringError { inner: "\xff", error: Utf8Error { valid_up_to: 0, error_len: Some(1) } } | invalid utf-8 sequence of 1 bytes from index 0
+invalid IP address syntax | AddrParseError(Ip) | -
+invalid socket address syntax | AddrParseError(Socket) | -
+environment variable not found | NotPresent | -
+JoinPathsError { inner: JoinPathsError }
+prefix not found | StripPrefixError(()) | -
+second time provided was later than self | SystemTimeError(1.5s) | -
+cannot convert float seconds to Duration: value is negative | TryFromFloatSecsError { kind: Negative } | -
+cannot convert float seconds to Duration: value is either too big or NaN | TryFromFloatSecsError { kind: OverflowOrNan } | -
+RefCell already mutably borrowed | BorrowError | -
+RefCell already borrowed | BorrowMutError | -
+memory allocation failed because the computed capacity exceeded the collection's maximum | TryReserveError { kind: CapacityOverflow } | -
+invalid parameters to Layout::from_size_align | LayoutError | -
+an error occurred when formatting an argument | Error | -
+entity not found | Kind(NotFound) | -
+invalid utf-8 sequence of 1 bytes from index 0 | Custom { kind: InvalidData, error: FromUtf8Error { bytes: [192], error: Utf8Error { valid_up_to: 0, error_len: Some(1) } } } | -
+== letters of a text change their case by words and by bytes
+const NOT_ASCII: bool = b"abcdefghijklmnop\x80".is_ascii();
+const EQUAL: bool = b"Hello, World 12".eq_ignore_ascii_case(b"hELLO, wORLD 12");
+const UPPER: [u8; 11] = {
+    let mut letters = *b"Az[`{@zZ019";
+    letters.make_ascii_uppercase();
+    letters
+};
+
+fn main() {
+    println!("{NOT_ASCII} {EQUAL} {}", str::from_utf8(&UPPER).unwrap());
+    // Each byte at each place of a word and behind the last one.
+    let all: Vec<u8> = (0..=255).cycle().take(1030).collect();
+    for (start, len) in (0..11).flat_map(|start| (0..40).map(move |len| (start, len))) {
+        for bytes in all[start..].chunks(len + 1) {
+            let one_by_one = |change: fn(&u8) -> u8| bytes.iter().map(change).collect::<Vec<u8>>();
+            let (upper, lower) = (bytes.to_ascii_uppercase(), bytes.to_ascii_lowercase());
+            assert_eq!(upper, one_by_one(u8::to_ascii_uppercase));
+            assert_eq!(lower, one_by_one(u8::to_ascii_lowercase));
+            assert_eq!(bytes.is_ascii(), bytes.iter().all(|byte| *byte < 128));
+            assert!(upper.eq_ignore_ascii_case(&lower) && bytes.eq_ignore_ascii_case(&upper));
+            for (i, bit) in [(0, 32), (len / 2, 1), (bytes.len() - 1, 128)] {
+                let mut other = bytes.to_vec();
+                let i = i.min(other.len() - 1);
+                other[i] ^= bit;
+                let is_letter = bit == 32 && bytes[i].is_ascii_alphabetic();
+                assert_eq!(other.eq_ignore_ascii_case(bytes), is_letter);
+            }
+            assert!(!bytes.eq_ignore_ascii_case(&bytes[1..]));
+        }
+    }
+    let texts = ["plain text", "", "stra\u{df}e and more", "\u{391}\u{3a3} words \u{39f}\u{394}\u{3a5}\u{3a3}", "ab \u{149} cd"];
+    for text in texts {
+        println!("{:?} {:?}", text.to_uppercase(), text.to_lowercase());
+    }
+    println!("{}", "A long start in ASCII, then \u{391}\u{3a3}".to_lowercase());
+}
+-- prints
+false true AZ[`{@ZZ019
+"PLAIN TEXT" "plain text"
+"" ""
+"STRASSE AND MORE" "straße and more"
+"ΑΣ WORDS ΟΔΥΣ" "ας words οδυς"
+"AB ʼN CD" "ab ŉ cd"
+a long start in ascii, then ας
+== integers as text, alone and in a field
+use std::fmt::Write;
+
+macro_rules! shown {
+    ($($t:ident)*) => { $({
+        let numbers = [$t::MIN, $t::MAX, 0, 9, 10, 99, 100, $t::MAX / 10, $t::MAX / 100 + 1];
+        for n in numbers {
+            let alone = n.to_string();
+            let mut text = String::new();
+            write!(text, "{n} {n:?} {n:+} {n:<9}| {n:^9} {n:>+12} {n:09} {n:+08} {n:*^25}").unwrap();
+            assert!(text.starts_with(&alone) && alone.parse() == Ok(n));
+            println!("{} {text}", stringify!($t));
+        }
+    })* };
+}
+
+fn main() {
+    shown! { u8 i8 u16 i16 u32 i32 u64 i64 u128 i128 }
+    // Each count of digits, from both sides.
+    let mut all = Vec::new();
+    for power in 0..39 {
+        let first = 10u128.pow(power);
+        all.extend([first - 1, first, first + 1].map(|n| n.to_string()));
+        assert_eq!(first.to_string().len(), power as usize + 1);
+        assert!(all[all.len() - 3].bytes().all(|digit| digit == b"09"[(power > 0) as usize]));
+    }
+    println!("{} {}", all.concat().len(), all[116]);
+    println!("{:#x} {:#010b} {:x?} {:#?}", 255, 5, 200, -3);
+    let texts = ["text".to_string(), (&"&str").to_string(), String::from("String").to_string()];
+    println!("{texts:?} {} {} {}", 'c'.to_string(), '\u{e9}'.to_string(), true.to_string() + &false.to_string());
+}
+-- prints
+u8 0 0 +0 0        |     0               +0 000000000 +0000000 ************0************
+u8 255 255 +255 255      |    255            +255 000000255 +0000255 ***********255***********
+u8 0 0 +0 0        |     0               +0 000000000 +0000000 ************0************
+u8 9 9 +9 9        |     9               +9 000000009 +0000009 ************9************
+u8 10 10 +10 10       |    10              +10 000000010 +0000010 ***********10************
+u8 99 99 +99 99       |    99              +99 000000099 +0000099 ***********99************
+u8 100 100 +100 100      |    100            +100 000000100 +0000100 ***********100***********
+u8 25 25 +25 25       |    25              +25 000000025 +0000025 ***********25************
+u8 3 3 +3 3        |     3               +3 000000003 +0000003 ************3************
+i8 -128 -128 -128 -128     |   -128            -128 -00000128 -0000128 **********-128***********
+i8 127 127 +127 127      |    127            +127 000000127 +0000127 ***********127***********
+i8 0 0 +0 0        |     0               +0 000000000 +0000000 ************0************
+i8 9 9 +9 9        |     9               +9 000000009 +0000009 ************9************
+i8 10 10 +10 10       |    10              +10 000000010 +0000010 ***********10************
+i8 99 99 +99 99       |    99              +99 000000099 +0000099 ***********99************
+i8 100 100 +100 100      |    100            +100 000000100 +0000100 ***********100***********
+i8 12 12 +12 12       |    12              +12 000000012 +0000012 ***********12************
+i8 2 2 +2 2        |     2               +2 000000002 +0000002 ************2************
+u16 0 0 +0 0        |     0               +0 000000000 +0000000 ************0************
+u16 65535 65535 +65535 65535    |   65535         +65535 000065535 +0065535 **********65535**********
+u16 0 0 +0 0        |     0               +0 000000000 +0000000 ************0************
+u16 9 9 +9 9        |     9               +9 000000009 +0000009 ************9************
+u16 10 10 +10 10       |    10              +10 000000010 +0000010 ***********10************
+u16 99 99 +99 99       |    99              +99 000000099 +0000099 ***********99************
+u16 100 100 +100 100      |    100            +100 000000100 +0000100 ***********100***********
+u16 6553 6553 +6553 6553     |   6553           +6553 000006553 +0006553 **********6553***********
+u16 656 656 +656 656      |    656            +656 000000656 +0000656 ***********656***********
+i16 -32768 -32768 -32768 -32768   |  -32768         -32768 -00032768 -0032768 *********-32768**********
+i16 32767 32767 +32767 32767    |   32767         +32767 000032767 +0032767 **********32767**********
+i16 0 0 +0 0        |     0               +0 000000000 +0000000 ************0************
+i16 9 9 +9 9        |     9               +9 000000009 +0000009 ************9************
+i16 10 10 +10 10       |    10              +10 000000010 +0000010 ***********10************
+i16 99 99 +99 99       |    99              +99 000000099 +0000099 ***********99************
+i16 100 100 +100 100      |    100            +100 000000100 +0000100 ***********100***********
+i16 3276 3276 +3276 3276     |   3276           +3276 000003276 +0003276 **********3276***********
+i16 328 328 +328 328      |    328            +328 000000328 +0000328 ***********328***********
+u32 0 0 +0 0        |     0               +0 000000000 +0000000 ************0************
+u32 4294967295 4294967295 +4294967295 4294967295| 4294967295  +4294967295 4294967295 +4294967295 *******4294967295********
+u32 0 0 +0 0        |     0               +0 000000000 +0000000 ************0************
+u32 9 9 +9 9        |     9               +9 000000009 +0000009 ************9************
+u32 10 10 +10 10       |    10              +10 000000010 +0000010 ***********10************
+u32 99 99 +99 99       |    99              +99 000000099 +0000099 ***********99************
+u32 100 100 +100 100      |    100            +100 000000100 +0000100 ***********100***********
+u32 429496729 429496729 +429496729 429496729| 429496729   +429496729 429496729 +429496729 ********429496729********
+u32 42949673 42949673 +42949673 42949673 | 42949673     +42949673 042949673 +42949673 ********42949673*********
+i32 -2147483648 -2147483648 -2147483648 -2147483648| -2147483648  -2147483648 -2147483648 -2147483648 *******-2147483648*******
+i32 2147483647 2147483647 +2147483647 2147483647| 2147483647  +2147483647 2147483647 +2147483647 *******2147483647********
+i32 0 0 +0 0        |     0               +0 000000000 +0000000 ************0************
+i32 9 9 +9 9        |     9               +9 000000009 +0000009 ************9************
+i32 10 10 +10 10       |    10              +10 000000010 +0000010 ***********10************
+i32 99 99 +99 99       |    99              +99 000000099 +0000099 ***********99************
+i32 100 100 +100 100      |    100            +100 000000100 +0000100 ***********100***********
+i32 214748364 214748364 +214748364 214748364| 214748364   +214748364 214748364 +214748364 ********214748364********
+i32 21474837 21474837 +21474837 21474837 | 21474837     +21474837 021474837 +21474837 ********21474837*********
+u64 0 0 +0 0        |     0               +0 000000000 +0000000 ************0************
+u64 18446744073709551615 18446744073709551615 +18446744073709551615 18446744073709551615| 18446744073709551615 +18446744073709551615 18446744073709551615 +18446744073709551615 **18446744073709551615***
+u64 0 0 +0 0        |     0               +0 000000000 +0000000 ************0************
+u64 9 9 +9 9        |     9               +9 000000009 +0000009 ************9************
+u64 10 10 +10 10       |    10              +10 000000010 +0000010 ***********10************
+u64 99 99 +99 99       |    99              +99 000000099 +0000099 ***********99************
+u64 100 100 +100 100      |    100            +100 000000100 +0000100 ***********100***********
+u64 1844674407370955161 1844674407370955161 +1844674407370955161 1844674407370955161| 1844674407370955161 +1844674407370955161 1844674407370955161 +1844674407370955161 ***1844674407370955161***
+u64 184467440737095517 184467440737095517 +184467440737095517 184467440737095517| 184467440737095517 +184467440737095517 184467440737095517 +184467440737095517 ***184467440737095517****
+i64 -9223372036854775808 -9223372036854775808 -9223372036854775808 -9223372036854775808| -9223372036854775808 -9223372036854775808 -9223372036854775808 -9223372036854775808 **-9223372036854775808***
+i64 9223372036854775807 9223372036854775807 +9223372036854775807 9223372036854775807| 9223372036854775807 +9223372036854775807 9223372036854775807 +9223372036854775807 ***9223372036854775807***
+i64 0 0 +0 0        |     0               +0 000000000 +0000000 ************0************
+i64 9 9 +9 9        |     9               +9 000000009 +0000009 ************9************
+i64 10 10 +10 10       |    10              +10 000000010 +0000010 ***********10************
+i64 99 99 +99 99       |    99              +99 000000099 +0000099 ***********99************
+i64 100 100 +100 100      |    100            +100 000000100 +0000100 ***********100***********
+i64 922337203685477580 922337203685477580 +922337203685477580 922337203685477580| 922337203685477580 +922337203685477580 922337203685477580 +922337203685477580 ***922337203685477580****
+i64 92233720368547759 92233720368547759 +92233720368547759 92233720368547759| 92233720368547759 +92233720368547759 92233720368547759 +92233720368547759 ****92233720368547759****
+u128 0 0 +0 0        |     0               +0 000000000 +0000000 ************0************
+u128 340282366920938463463374607431768211455 340282366920938463463374607431768211455 +340282366920938463463374607431768211455 340282366920938463463374607431768211455| 340282366920938463463374607431768211455 +340282366920938463463374607431768211455 340282366920938463463374607431768211455 +340282366920938463463374607431768211455 340282366920938463463374607431768211455
+u128 0 0 +0 0        |     0               +0 000000000 +0000000 ************0************
+u128 9 9 +9 9        |     9               +9 000000009 +0000009 ************9************
+u128 10 10 +10 10       |    10              +10 000000010 +0000010 ***********10************
+u128 99 99 +99 99       |    99              +99 000000099 +0000099 ***********99************
+u128 100 100 +100 100      |    100            +100 000000100 +0000100 ***********100***********
+u128 34028236692093846346337460743176821145 34028236692093846346337460743176821145 +34028236692093846346337460743176821145 34028236692093846346337460743176821145| 34028236692093846346337460743176821145 +34028236692093846346337460743176821145 34028236692093846346337460743176821145 +34028236692093846346337460743176821145 34028236692093846346337460743176821145
+u128 3402823669209384634633746074317682115 3402823669209384634633746074317682115 +3402823669209384634633746074317682115 3402823669209384634633746074317682115| 3402823669209384634633746074317682115 +3402823669209384634633746074317682115 3402823669209384634633746074317682115 +3402823669209384634633746074317682115 3402823669209384634633746074317682115
+i128 -170141183460469231731687303715884105728 -170141183460469231731687303715884105728 -170141183460469231731687303715884105728 -170141183460469231731687303715884105728| -170141183460469231731687303715884105728 -170141183460469231731687303715884105728 -170141183460469231731687303715884105728 -170141183460469231731687303715884105728 -170141183460469231731687303715884105728
+i128 170141183460469231731687303715884105727 170141183460469231731687303715884105727 +170141183460469231731687303715884105727 170141183460469231731687303715884105727| 170141183460469231731687303715884105727 +170141183460469231731687303715884105727 170141183460469231731687303715884105727 +170141183460469231731687303715884105727 170141183460469231731687303715884105727
+i128 0 0 +0 0        |     0               +0 000000000 +0000000 ************0************
+i128 9 9 +9 9        |     9               +9 000000009 +0000009 ************9************
+i128 10 10 +10 10       |    10              +10 000000010 +0000010 ***********10************
+i128 99 99 +99 99       |    99              +99 000000099 +0000099 ***********99************
+i128 100 100 +100 100      |    100            +100 000000100 +0000100 ***********100***********
+i128 17014118346046923173168730371588410572 17014118346046923173168730371588410572 +17014118346046923173168730371588410572 17014118346046923173168730371588410572| 17014118346046923173168730371588410572 +17014118346046923173168730371588410572 17014118346046923173168730371588410572 +17014118346046923173168730371588410572 17014118346046923173168730371588410572
+i128 1701411834604692317316873037158841058 1701411834604692317316873037158841058 +1701411834604692317316873037158841058 1701411834604692317316873037158841058| 1701411834604692317316873037158841058 +1701411834604692317316873037158841058 1701411834604692317316873037158841058 +1701411834604692317316873037158841058 1701411834604692317316873037158841058
+2302 100000000000000000000000000000000000001
+0xff 0b00000101 c8 -3
+["text", "&str", "String"] c é truefalse
+== a pinned box becomes one of an object if the memory of its allocator stays
+use std::alloc::{AllocError, Allocator, Layout};
+use std::pin::Pin;
+use std::ptr::NonNull;
+
+struct Mine;
+unsafe impl Allocator for Mine {
+    fn allocate(&self, _: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        Err(AllocError)
+    }
+    unsafe fn deallocate(&self, _: NonNull<u8>, _: Layout) {}
+}
+
+pub fn object(x: Pin<Box<u8, Mine>>) -> Pin<Box<dyn std::any::Any, Mine>> {
+    x
+}
+
+fn main() {}
+-- error
+14:5 the trait bound `Mine: StaticAllocator` is not satisfied

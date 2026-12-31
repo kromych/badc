@@ -63,10 +63,9 @@ Disassembly of section .text:
                	ja	<addr>
                	movl	$0x4, %eax
                	retq
-               	movss	<rip>, %xmm0 # <addr>
-               	cvtss2sd	%xmm0, %xmm0
-               	vsubsd	<rip>, %xmm0, %xmm1
-               	movsd	<rip>, %xmm0
+               	movss	<rip>, %xmm1 # <addr>
+               	cvtss2sd	%xmm1, %xmm1
+               	vsubsd	<rip>, %xmm1, %xmm1
                	comisd	%xmm1, %xmm0
                	jbe	<addr>
                	comisd	<rip>, %xmm1

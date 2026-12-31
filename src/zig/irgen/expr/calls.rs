@@ -78,15 +78,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         aggs: &mut Vec<Option<u32>>,
     ) {
         if self.types().is_aggregate(ty) {
-            let addr = self.as_addr(v, ty);
             // Copy into fresh temporary so callee mutation or aliasing cannot corrupt caller's buffer.
             let tmp = self.alloc_temp_addr(ty);
-            let sz = self.types().size_of(ty) as i64;
-            let al = self.types().align_of(ty).max(1) as u32;
-            if sz > 0 {
-                self.b.mcpy(tmp, addr, sz, al);
-            }
-            call_args.push(tmp);
+            let v = IrVal::Addr(self.as_addr(v, ty));
+            self.copy_val_to_addr(v, tmp, ty);
+            call_args.push(tmp.ptr);
             let desc_idx = (abi.param_agg_descs.get(aidx))
                 .and_then(|d| d.as_ref())
                 .map(|d| self.b.intern_agg_desc(d.clone()));
@@ -137,13 +133,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
         if let Some(os) = out_slot {
             self.b.set_call_out_slot(call_v, os);
-            return IrVal::Addr(self.b.local_addr(os));
+            return IrVal::Addr(self.slot_addr(os, ret_ty));
         }
         if let Some(desc) = abi.ret_abi.agg_desc() {
             let rslot = self.alloc_temp_slot(ret_ty);
             let idx = self.b.intern_agg_desc(desc.clone());
             self.b.set_call_ret_agg(call_v, idx, rslot);
-            return IrVal::Addr(self.b.local_addr(rslot));
+            return IrVal::Addr(self.slot_addr(rslot, ret_ty));
         }
         if self.types().is_zero_sized(ret_ty) {
             IrVal::Void

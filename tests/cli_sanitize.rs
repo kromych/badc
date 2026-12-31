@@ -2194,8 +2194,10 @@ fn implicit_truncations_report_as_clang_does() {
     }
 }
 
+/// The read is volatile and stays where it is: with another one, `-O` passes the value
+/// to the static function, and the fault is in the caller.
 const CRASH: &str = "#include <stdio.h>
-static __attribute__((noinline)) int deep(int *p) { return *p + 1; }
+static __attribute__((noinline)) int deep(const volatile int *p) { return *p + 1; }
 __attribute__((noinline)) int middle(int *p) { return deep(p) * 2; }
 int main(int argc, char **argv) {
     (void)argv;

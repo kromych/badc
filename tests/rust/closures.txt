@@ -1,0 +1,1790 @@
+== a closure that passes a reference on can outlive the variable with it
+struct App {
+    on: Vec<bool>,
+}
+
+struct Handle(usize);
+
+impl Handle {
+    fn read<'a>(&self, app: &'a App) -> &'a bool {
+        &app.on[self.0]
+    }
+}
+
+struct Store {
+    all: Vec<Handle>,
+}
+
+impl Store {
+    fn visible<'a>(&'a self, app: &'a App) -> impl DoubleEndedIterator<Item = &'a Handle> + 'a {
+        self.all.iter().filter(|h| *h.read(app))
+    }
+}
+
+struct Holder<'a> {
+    app: &'a App,
+}
+
+type Get<'a> = Box<dyn Fn() -> usize + 'a>;
+
+fn count(app: &App) -> usize {
+    app.on.len()
+}
+
+fn address(app: *const App) -> bool {
+    app.is_null()
+}
+
+/// The coercion sites: each closure captures `*app`, not the parameter.
+fn closures<'a>(app: &'a App, pair: &'a (App, u8), other: &'a App) -> Vec<Get<'a>> {
+    let one = std::hint::black_box(1);
+    vec![
+        Box::new(|| count(app)),
+        Box::new(|| count(&pair.0)),
+        Box::new(|| app.on.len()),
+        Box::new(|| {
+            let typed: &App = app;
+            typed.on.len()
+        }),
+        Box::new(|| Holder { app }.app.on.len()),
+        Box::new(|| {
+            let some: Option<&App> = Some(app);
+            some.map_or(0, count)
+        }),
+        Box::new(|| {
+            let list: [&App; 2] = [app, other];
+            list[0].on.len() + list[1].on.len()
+        }),
+        Box::new(|| {
+            let (a, b): (&App, u8) = (app, 1);
+            a.on.len() + b as usize
+        }),
+        Box::new(move || count(if one == 1 { app } else { other })),
+        Box::new(|| {
+            count(match app.on[0] {
+                true => app,
+                false => other,
+            })
+        }),
+        Box::new(|| {
+            count(loop {
+                break app;
+            })
+        }),
+        Box::new(|| {
+            count('found: {
+                if other.on.is_empty() {
+                    break 'found other;
+                }
+                app
+            })
+        }),
+        Box::new(|| {
+            let mut to: &App = other;
+            if to.on.is_empty() {
+                to = app;
+            }
+            to.on.len()
+        }),
+        Box::new(|| usize::from(address(app)) + usize::from((app as *const App).is_null())),
+        Box::new(|| {
+            let inner = || count(app);
+            inner()
+        }),
+    ]
+}
+
+fn compare<'a>(a: &'a str, b: &'a str) -> impl Fn() -> bool + 'a {
+    move || a < b && b >= a
+}
+
+fn overwrite(n: usize) -> usize {
+    std::hint::black_box([n; 128]).iter().sum()
+}
+
+fn main() {
+    let app = App { on: vec![true, false, true] };
+    let empty = App { on: Vec::new() };
+    let pair = (App { on: vec![true; 7] }, 1);
+    let store = Store { all: vec![Handle(0), Handle(1), Handle(2)] };
+    let visible = store.visible(&app);
+    let all = closures(&app, &pair, &empty);
+    let less = compare("a", "b");
+    println!("{}", overwrite(3));
+    println!("{} {:?} {}", visible.count(), all.iter().map(|f| f()).collect::<Vec<_>>(), less());
+}
+-- prints
+384
+2 [3, 7, 3, 3, 3, 3, 3, 4, 3, 3, 3, 0, 3, 0, 3] true
+== what closures capture, and how
+use std::hint::black_box;
+use std::rc::Rc;
+
+/// Prints the number of words of a closure. If all captures are shared references or copies,
+/// the closure is `Copy`.
+macro_rules! captures {
+    ($name:literal, $closure:expr) => {{
+        let closure = $closure;
+        println!("{}: {}", $name, size_of_val(&closure) / size_of::<usize>());
+    }};
+    ($name:literal, Copy, $closure:expr) => {{
+        fn copy<T: Copy>(value: T) -> [T; 2] {
+            [value; 2]
+        }
+        captures!($name, copy($closure)[0])
+    }};
+}
+
+struct S(String);
+struct Int(#[allow(dead_code)] i32);
+struct Point {
+    x: i64,
+    y: i64,
+    z: i64,
+}
+#[repr(packed)]
+struct Packed(i32, i32, i64, i64);
+#[derive(Clone, Copy)]
+union Either {
+    a: (i64, i64, i64),
+    b: bool,
+}
+enum One<T> {
+    V(T, T, T),
+}
+#[non_exhaustive]
+enum Open<T> {
+    V(T),
+}
+fn take<T>(_: T) {}
+
+fn main() {
+    let array = [0usize; 1024];
+    captures!("a copied value", Copy, || {
+        let y = array;
+        y[0]
+    });
+    let mut p = Point { x: 1, y: 2, z: 3 };
+    captures!("two fields", Copy, || p.x + p.y);
+    captures!("a field and the whole", Copy, || {
+        let q = &p;
+        p.x + q.z
+    });
+    captures!("a changed field", || p.y += 1);
+    captures!("moved fields", Copy, move || p.x + p.z);
+
+    let s = String::from("S");
+    let mut u = ((s, String::from("T")), String::from("U"));
+    captures!("the ancestor of a moved field", || {
+        black_box(&u);
+        u.1.truncate(0);
+        take(u.0.0);
+    });
+
+    let int = Int(7);
+    let nested = (&int, 5usize);
+    let by_ref = &nested;
+    captures!("the rightmost shared reference", Copy, || take(&by_ref.0.0));
+    captures!("the reference itself", Copy, move || take(&by_ref.0.0));
+
+    let x = (S(String::new()), S(String::new()));
+    captures!("a wildcard", Copy, || {
+        let _ = x;
+    });
+    captures!("the fields of a pattern", Copy, || {
+        let (a, ..) = &x;
+        a.0.len()
+    });
+    captures!("one moved field", || {
+        let (a, ..) = x;
+        a.0
+    });
+    let one = One::V(1usize, 2, 3);
+    captures!("the only variant", Copy, || {
+        let One::V(..) = one;
+    });
+    captures!("fields of the only variant", Copy, || {
+        let One::V(a, _, c) = one;
+        a + c
+    });
+    let open = Open::V(1u8);
+    captures!("a variant that may get others", Copy, || match open {
+        Open::V(_) => (),
+        #[allow(unreachable_patterns)]
+        _ => (),
+    });
+    let some = (Some(S(String::new())), S(String::new()));
+    captures!("a discriminant", Copy, || match some {
+        (None, _) => (),
+        _ => (),
+    });
+    let byte = 0u8;
+    captures!("a range", Copy, || {
+        let 0..=u8::MAX = byte;
+    });
+    let slice: &mut [u8] = &mut [];
+    captures!("the length of a slice", Copy, || match slice {
+        &mut [] => (),
+        _ => (),
+    });
+    captures!("no length", Copy, || match slice {
+        [..] => (),
+    });
+    let list = [1usize, 2, 3];
+    captures!("a part of an array", Copy, || {
+        let [a, _, _] = list;
+        a
+    });
+
+    let mut pair = (String::from("foo"), String::from("bar"));
+    let through = &mut pair;
+    captures!("a field behind a mutable reference", || through.0.push('1'));
+    captures!("a moved mutable reference", move || through.0.push('2'));
+    let raw = &raw const pair;
+    captures!("a raw pointer", Copy, || unsafe { (&raw const (*raw).0).is_null() });
+    let mut either = Either { a: (1, 2, 3) };
+    captures!("a union", Copy, move || unsafe { either.a.0 });
+    captures!("a write to a union", || either.b = true);
+    let packed = Packed(1, 2, 3, 4);
+    captures!("a packed struct", Copy, || {
+        let a = packed.0;
+        a + { packed.1 }
+    });
+
+    let b = Box::new((S(String::new()), 1usize, 2usize));
+    captures!("parts of a box", Copy, || b.0.0.len() + b.2);
+    captures!("a moved part of a box", || take(b.0));
+    let numbers = Box::new((1usize, 2usize));
+    captures!("a box in a move closure", move || numbers.0 + numbers.1);
+    let rc = Rc::new((1usize, 2usize));
+    captures!("parts of an `Rc`", Copy, || rc.0 + rc.1);
+}
+-- prints
+a copied value: 1
+two fields: 2
+a field and the whole: 1
+a changed field: 1
+moved fields: 2
+the ancestor of a moved field: 9
+the rightmost shared reference: 1
+the reference itself: 1
+a wildcard: 0
+the fields of a pattern: 1
+one moved field: 3
+the only variant: 0
+fields of the only variant: 2
+a variant that may get others: 1
+a discriminant: 1
+a range: 1
+the length of a slice: 2
+no length: 0
+a part of an array: 1
+a field behind a mutable reference: 1
+a moved mutable reference: 1
+a raw pointer: 1
+a union: 3
+a write to a union: 1
+a packed struct: 1
+parts of a box: 2
+a moved part of a box: 1
+a box in a move closure: 1
+parts of an `Rc`: 1
+-- wasm prints
+a copied value: 1
+two fields: 2
+a field and the whole: 1
+a changed field: 1
+moved fields: 4
+the ancestor of a moved field: 9
+the rightmost shared reference: 1
+the reference itself: 1
+a wildcard: 0
+the fields of a pattern: 1
+one moved field: 3
+the only variant: 0
+fields of the only variant: 2
+a variant that may get others: 1
+a discriminant: 1
+a range: 1
+the length of a slice: 2
+no length: 0
+a part of an array: 1
+a field behind a mutable reference: 1
+a moved mutable reference: 1
+a raw pointer: 1
+a union: 6
+a write to a union: 1
+a packed struct: 1
+parts of a box: 2
+a moved part of a box: 1
+a box in a move closure: 1
+parts of an `Rc`: 1
+== parts of variables that closures own are dropped with them
+struct Loud(&'static str);
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+enum One {
+    V(Loud, Loud),
+}
+
+struct Pair {
+    a: Loud,
+    b: Loud,
+}
+
+fn field() {
+    let pair = Pair { a: Loud("field a"), b: Loud("field b") };
+    {
+        let closure = || drop(pair.a);
+        println!("{}", size_of_val(&closure) / size_of::<Loud>());
+    }
+    println!("after the closure");
+}
+
+fn variant() {
+    let one = One::V(Loud("variant 0"), Loud("variant 1"));
+    {
+        let closure = || {
+            let One::V(first, _) = one;
+            println!("in the closure {}", first.0);
+        };
+        closure();
+    }
+    println!("after the closure");
+}
+
+fn boxed() {
+    let pair = Box::new((Loud("box 0"), Loud("box 1")));
+    {
+        let _closure = || drop(pair.1);
+    }
+    println!("after the closure");
+}
+
+fn unused() {
+    let pair = (Loud("unused 0"), Loud("unused 1"));
+    {
+        let _closure = move || {
+            let (_, _) = pair;
+        };
+    }
+    println!("after the closure");
+}
+
+fn main() {
+    field();
+    variant();
+    boxed();
+    unused();
+}
+-- prints
+1
+drop field a
+after the closure
+drop field b
+in the closure variant 0
+drop variant 0
+after the closure
+drop variant 1
+drop box 0
+drop box 1
+after the closure
+after the closure
+drop unused 0
+drop unused 1
+== before edition 2021 closures own whole variables, edition 2018
+struct Loud(&'static str);
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+fn main() {
+    let pair = (Loud("a"), Loud("b"));
+    {
+        let closure = || drop(pair.0);
+        println!("{}", std::mem::size_of_val(&closure) / std::mem::size_of::<Loud>());
+    }
+    println!("after the first closure");
+    let pair = (Loud("c"), Loud("d"));
+    {
+        let closure = move || {
+            let _ = pair;
+        };
+        println!("{}", std::mem::size_of_val(&closure) / std::mem::size_of::<Loud>());
+    }
+    println!("after the second closure");
+    let numbers = (1usize, 2usize, 3usize);
+    let closure = || numbers.0 + numbers.2;
+    println!("{} {}", closure(), std::mem::size_of_val(&closure) / std::mem::size_of::<usize>());
+    let closure = move || numbers.0 + numbers.2;
+    println!("{} {}", closure(), std::mem::size_of_val(&closure) / std::mem::size_of::<usize>());
+}
+-- prints
+2
+drop a
+drop b
+after the first closure
+2
+drop c
+drop d
+after the second closure
+4 1
+4 3
+== async closures lend what they own to their futures, or give it to them
+use std::cell::{Cell, RefCell};
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+fn block<T>(f: impl Future<Output = T>) -> T {
+    let mut f = pin!(f);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(value) = f.as_mut().poll(&mut cx) {
+            return value;
+        }
+    }
+}
+
+/// Is ready the second time.
+struct Twice(bool);
+impl Future for Twice {
+    type Output = ();
+    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        cx.waker().wake_by_ref();
+        match std::mem::replace(&mut self.0, true) {
+            true => Poll::Ready(()),
+            false => Poll::Pending,
+        }
+    }
+}
+
+struct Loud(&'static str);
+impl Loud {
+    fn touch(&self) -> usize {
+        self.0.len()
+    }
+}
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("  drop {}", self.0);
+    }
+}
+
+async fn by_ref(f: impl AsyncFn(usize) -> usize) -> usize {
+    let a = f(1).await;
+    println!("  between");
+    a + f(2).await
+}
+
+async fn by_mut(mut f: impl AsyncFnMut(usize) -> usize) -> usize {
+    let a = f(1).await;
+    println!("  between");
+    a + f(2).await
+}
+
+async fn by_value(f: impl AsyncFnOnce(usize) -> usize) -> usize {
+    let future = f(1);
+    println!("  called");
+    let a = future.await;
+    println!("  ready");
+    a
+}
+
+async fn plain<F: Future<Output = usize>>(f: impl Fn(usize) -> F) -> usize {
+    let (a, b) = (f(1), f(2));
+    a.await + b.await
+}
+
+async fn plain_once<F: Future<Output = usize>>(f: impl FnOnce(usize) -> F) -> usize {
+    let future = f(1);
+    println!("  called");
+    future.await
+}
+
+async fn double(x: usize) -> usize {
+    x * 2
+}
+
+fn main() {
+    println!("moved, called by reference");
+    let v = Loud("a");
+    println!("{}", block(by_ref(async move |x| v.touch() + x)));
+    println!("moved, called by mutable reference");
+    let (v, mut n) = (Loud("b"), 0);
+    println!("{}", block(by_mut(async move |x| {
+        n += x;
+        Twice(false).await;
+        v.touch() + n
+    })));
+    println!("moved, called by value");
+    let v = Loud("c");
+    println!("{}", block(by_value(async move |x| {
+        Twice(false).await;
+        v.touch() + x
+    })));
+    println!("consumed");
+    let v = Loud("d");
+    println!("{}", block(by_value(async |x| {
+        let w = v;
+        w.touch() + x
+    })));
+    println!("consumed and borrowed");
+    let (v, w) = (Loud("e"), Loud("f"));
+    println!("{}", block(by_value(async move |x| {
+        drop(v);
+        Twice(false).await;
+        w.touch() + x
+    })));
+    println!("lent by the caller");
+    let (v, count) = (Loud("g"), Cell::new(0));
+    println!("{}", block(by_ref(async |x| {
+        count.set(count.get() + x);
+        v.touch() + count.get()
+    })));
+    println!("changes a variable of the caller");
+    let mut log = Vec::new();
+    println!("{}", block(by_mut(async |x| {
+        log.push(x);
+        Twice(false).await;
+        log.len()
+    })));
+    println!("{log:?}");
+    println!("as `Fn`");
+    let (text, numbers) = ("text", RefCell::new(vec![1, 2, 3]));
+    println!("{}", block(plain(async |x| text.len() + numbers.borrow()[x])));
+    println!("as `FnOnce`");
+    let v = Loud("h");
+    println!("{}", block(plain_once(async move |x| v.touch() + x)));
+    println!("functions and closures whose result is a future");
+    println!("{}", block(by_ref(double)));
+    println!("{}", block(by_ref(|x| double(x + 1))));
+    println!("{}", block(by_mut(|x| async move { x + 10 })));
+    println!("{}", block(by_value(double as fn(usize) -> _)));
+    println!("through references and boxes");
+    let v = Loud("i");
+    let f = async move |x: usize| v.touch() + x;
+    println!("{}", block(by_ref(&f)));
+    println!("{}", block(by_value(&f)));
+    println!("{}", block(async { (&f)(5).await + f(6).await }));
+    println!("{}", block(by_ref(Box::new(f))));
+    println!("not started");
+    let v = Loud("j");
+    let f = async move |w: Loud| v.touch() + w.touch();
+    drop(f(Loud("k")));
+    println!("  dropped");
+    drop(block(async { f(Loud("l")).await }));
+    println!("arguments that are not used");
+    println!("{}", block((async |_: Loud, _x: Loud| 1)(Loud("m"), Loud("n"))));
+    println!("end");
+}
+-- prints
+moved, called by reference
+  between
+  drop a
+5
+moved, called by mutable reference
+  between
+  drop b
+6
+moved, called by value
+  called
+  drop c
+  ready
+2
+consumed
+  called
+  drop d
+  ready
+2
+consumed and borrowed
+  called
+  drop e
+  drop f
+  ready
+2
+lent by the caller
+  between
+6
+changes a variable of the caller
+  between
+3
+[1, 2]
+as `Fn`
+13
+as `FnOnce`
+  called
+  drop h
+2
+functions and closures whose result is a future
+  between
+6
+  between
+10
+  between
+23
+  called
+  ready
+2
+through references and boxes
+  between
+5
+  called
+  ready
+2
+13
+  between
+  drop i
+5
+not started
+  drop k
+  dropped
+  drop l
+arguments that are not used
+  drop n
+  drop m
+1
+end
+  drop j
+  drop g
+== a closure in a variable does not implement a more general trait than its body allows
+fn call(f: impl Fn()) {
+    f()
+}
+
+fn main() {
+    let s = String::from("x");
+    let f = move || drop(s);
+    call(f);
+}
+-- error
+7:13 expected a closure that implements the `Fn` trait, but this closure only implements `FnOnce`
+== a future inside of a closure takes a value that the closure has to keep
+use std::future::Future;
+
+fn call<F: Future>(f: impl Fn() -> F) {
+    f();
+}
+
+fn main() {
+    let s = String::from("x");
+    call(move || async move { println!("{s}") });
+}
+-- error
+9:18 cannot move out of `s`, a captured variable in an `Fn` closure
+== a closure inside of a closure changes a variable that is only lent
+fn call(f: impl Fn()) {
+    f()
+}
+
+fn main() {
+    let mut n = 0;
+    call(|| {
+        let mut inner = || n += 1;
+        inner()
+    });
+    println!("{n}");
+}
+-- error
+8:25 cannot borrow `n` as mutable, as it is a captured variable in a `Fn` closure
+== an async closure that lends does not implement the traits of other closures
+use std::future::Future;
+
+fn call<F: Future>(f: impl Fn() -> F) {
+    f();
+}
+
+fn main() {
+    let b = Box::new(5);
+    call(async move || println!("{}", *b));
+}
+-- error
+9:10 async closure does not implement `Fn` because it captures state from its environment
+== an async closure is no function pointer
+fn main() {
+    let f: fn() -> _ = async || ();
+    let _ = f();
+}
+-- error
+2:24 mismatched types
+== a closure that reads a variable is no function pointer
+fn main() {
+    let x = 5;
+    let f: fn() -> i32 = || x;
+    println!("{}", f());
+}
+-- error
+3:26 mismatched types
+== the traits of a closure follow from its body, whatever the context asks for
+/// The bound says nothing about the other traits of `F`.
+fn pass<F: FnOnce() -> usize>(f: F) -> F {
+    f
+}
+
+fn main() {
+    let s = String::from("abc");
+    let c = pass(move || s.len());
+    println!("{} {}", c(), c());
+    let mut n = 0;
+    let mut add = pass(|| {
+        n += 1;
+        n
+    });
+    println!("{} {}", add(), add());
+}
+-- prints
+3 3
+1 2
+== an async closure that reads through a shared reference does not lend its captures
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+fn call<F: Future<Output = i32>>(f: impl Fn() -> F) -> i32 {
+    let (first, second) = (f(), f());
+    let mut sum = 0;
+    for mut future in [Box::pin(first), Box::pin(second)] {
+        let mut cx = Context::from_waker(Waker::noop());
+        let Poll::Ready(value) = pin!(&mut future).poll(&mut cx) else {
+            panic!("not ready");
+        };
+        sum += value;
+    }
+    sum
+}
+
+struct Loud<'a>(&'a i32);
+
+impl Drop for Loud<'_> {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+fn main() {
+    let x = 5;
+    let b = Box::new(&x);
+    println!("{}", call(async move || **b + 1));
+    let b = Box::new(Loud(&x));
+    println!("{}", call(async move || *b.0 + 2));
+}
+-- prints
+12
+drop 5
+14
+== a closure that names a variable and does not read it is a function pointer
+fn main() {
+    let text = String::from("not read");
+    let f: fn() -> usize = || {
+        let _ = text;
+        7
+    };
+    println!("{}", f());
+}
+-- prints
+7
+== a call takes a closure that its context wants to call once
+use std::sync::mpsc::channel;
+
+struct Loud(&'static str);
+
+impl Loud {
+    fn touch(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("  drop {}", self.0);
+    }
+}
+
+fn once<R, F: FnOnce() -> R>(f: F) -> F {
+    f
+}
+
+fn main() {
+    let v = Loud("read");
+    let c = once(move || v.touch());
+    println!("{}", c());
+    println!("after read");
+    let (v, mut n) = (Loud("changed"), 0);
+    let c = once(move || {
+        n += v.touch();
+        n
+    });
+    println!("{}", c());
+    println!("after changed");
+    let (tx, rx) = channel();
+    let send = once(move || (0..3).for_each(|i| tx.send(i).unwrap()));
+    send();
+    println!("{:?}", rx.iter().collect::<Vec<i32>>());
+    let v = Loud("behind");
+    let pair = (once(move || v.touch()), 1);
+    println!("{}", (pair.0)());
+    println!("after behind");
+    let v = Loud("not called");
+    let c = once(move || v.touch());
+    if std::hint::black_box(false) {
+        c();
+    }
+    println!("after not called");
+    let v = Loud("inner");
+    let c = once(move || v.touch());
+    let outer = || c() + 1;
+    println!("{}", outer());
+    println!("after inner");
+}
+-- prints
+  drop read
+4
+after read
+  drop changed
+7
+after changed
+[0, 1, 2]
+  drop behind
+6
+after behind
+after not called
+  drop inner
+6
+after inner
+  drop not called
+== functions that take and return async closures
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::{Pin, pin};
+use std::rc::Rc;
+use std::task::{Context, Poll, Waker};
+
+fn block<T>(f: impl Future<Output = T>) -> T {
+    let mut f = pin!(f);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(value) = f.as_mut().poll(&mut cx) {
+            return value;
+        }
+    }
+}
+struct Later(u32);
+impl Future for Later {
+    type Output = u32;
+    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<u32> {
+        match self.0 {
+            0 => Poll::Ready(7),
+            _ => {
+                self.0 -= 1;
+                Poll::Pending
+            }
+        }
+    }
+}
+struct Loud(String);
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("  drop {}", self.0);
+    }
+}
+fn loud(s: &str) -> Loud {
+    Loud(s.to_string())
+}
+
+async fn each<T, F>(items: &mut Vec<T>, mut f: F)
+where
+    F: AsyncFnMut(&mut T) -> bool,
+{
+    let mut i = 0;
+    while i < items.len() {
+        match f(&mut items[i]).await {
+            true => i += 1,
+            false => drop(items.remove(i)),
+        }
+    }
+}
+
+struct Handler<F> {
+    f: F,
+    calls: u32,
+}
+impl<F: AsyncFn(&str) -> Result<usize, String>> Handler<F> {
+    async fn call(&mut self, s: &str) -> Result<usize, String> {
+        self.calls += 1;
+        let n = (self.f)(s).await?;
+        Ok(n + self.calls as usize)
+    }
+}
+
+fn adder(n: usize) -> impl AsyncFn(usize) -> usize + Clone {
+    async move |x| {
+        Later(1).await;
+        x + n
+    }
+}
+
+trait Service {
+    async fn serve(&self, f: impl AsyncFnOnce(&Self) -> String) -> String {
+        format!("<{}>", f(self).await)
+    }
+}
+struct Named(String);
+impl Service for Named {}
+impl Named {
+    async fn twice(&mut self) -> usize {
+        let mut push = async |s: &str| {
+            self.0.push_str(s);
+            Later(2).await;
+            self.0.len()
+        };
+        push("a").await + push("bc").await
+    }
+}
+
+fn needs_send<T: Send>(t: T) -> T {
+    t
+}
+
+async fn retry<T, E>(mut f: impl AsyncFnMut(u32) -> Result<T, E>, n: u32) -> Result<T, E> {
+    let mut last = f(0).await;
+    for i in 1..n {
+        if last.is_ok() {
+            break;
+        }
+        last = f(i).await;
+    }
+    last
+}
+
+fn main() {
+    let mut items = vec![1, 2, 3, 4, 5, 6];
+    let mut seen = Vec::new();
+    block(each(&mut items, async |x: &mut i32| {
+        seen.push(*x);
+        *x *= 10;
+        Later(1).await;
+        *x % 20 == 0
+    }));
+    println!("{items:?} {seen:?}");
+
+    let limit = String::from("abc");
+    let mut h = Handler {
+        f: async |s: &str| {
+            if s.len() > limit.len() {
+                return Err(format!("{s} is longer than {limit}"));
+            }
+            let n: usize = s.parse().map_err(|e| format!("{e}"))?;
+            Ok(n)
+        },
+        calls: 0,
+    };
+    println!("{:?}", block(h.call("12")));
+    println!("{:?}", block(h.call("1234")));
+    println!("{:?}", block(h.call("x")));
+
+    let add = adder(5);
+    let copy = add.clone();
+    println!("{} {}", block(add(1)), block(async { copy(2).await + add(3).await }));
+
+    let mut named = Named(String::from("n"));
+    println!("{}", block(named.twice()));
+    println!("{}", block(named.serve(async |n| n.0.repeat(2))));
+
+    println!("futures in parts");
+    let v = loud("v");
+    let f = async move |w: Loud| {
+        println!("  first {}", v.0);
+        Later(1).await;
+        let u = loud("u");
+        Later(1).await;
+        println!("  second {} {}", w.0, u.0);
+    };
+    let mut cx = Context::from_waker(Waker::noop());
+    {
+        let mut future = Box::pin(f(loud("w1")));
+        println!("{:?}", future.as_mut().poll(&mut cx));
+    }
+    {
+        let mut future = Box::pin(f(loud("w2")));
+        let _ = future.as_mut().poll(&mut cx);
+        println!("{:?}", future.as_mut().poll(&mut cx));
+    }
+    drop(f);
+
+    println!("nested");
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let outer = async |n: u32| {
+        let log = Rc::clone(&log);
+        let inner = async move |k: u32| {
+            log.borrow_mut().push((n, k));
+            Later(0).await
+        };
+        inner(1).await + inner(2).await
+    };
+    println!("{} {:?}", block(async { outer(1).await + outer(2).await }), log.borrow());
+
+    println!("patterns");
+    let sum = async |(a, b): (u32, u32), [c, .., d]: [u32; 4]| a + b + c + d;
+    println!("{}", block(sum((1, 2), [3, 4, 5, 6])));
+
+    let words = vec!["a", "b"];
+    let future = needs_send(async move || words.len());
+    println!("{}", block(needs_send(future())));
+
+    let mut tries = 0;
+    let r = block(retry(
+        async |i| {
+            tries += 1;
+            if i < 2 { Err(i) } else { Ok(i * 10) }
+        },
+        5,
+    ));
+    println!("{r:?} {tries}");
+    let r: Result<u32, u32> = block(retry(async |i| Err(i + 1), 3));
+    println!("{r:?}");
+
+    let mut table: HashMap<&str, Box<dyn Fn(u32) -> Pin<Box<dyn Future<Output = u32>>>>> = HashMap::new();
+    table.insert("later", Box::new(|n| Box::pin(async move { Later(n).await + n })));
+    println!("{}", block(async { table["later"](3).await }));
+    println!("sizes {}", size_of_val(&async || 1));
+    let x = [0u64; 8];
+    let by_ref = async || x[0];
+    let by_move = async move || x[0];
+    println!("{} {}", size_of_val(&by_ref), size_of_val(&by_move));
+    println!("end");
+}
+-- prints
+[20, 40, 60] [1, 2, 3, 4, 5, 6]
+Ok(13)
+Err("1234 is longer than abc")
+Err("invalid digit found in string")
+6 15
+6
+<nabcnabc>
+futures in parts
+  first v
+Pending
+  drop w1
+  first v
+Pending
+  drop u
+  drop w2
+  drop v
+nested
+28 [(1, 1), (1, 2), (2, 1), (2, 2)]
+patterns
+12
+2
+Ok(20) 3
+Err(3)
+10
+sizes 0
+8 64
+end
+-- wasm prints
+[20, 40, 60] [1, 2, 3, 4, 5, 6]
+Ok(13)
+Err("1234 is longer than abc")
+Err("invalid digit found in string")
+6 15
+6
+<nabcnabc>
+futures in parts
+  first v
+Pending
+  drop w1
+  first v
+Pending
+  drop u
+  drop w2
+  drop v
+nested
+28 [(1, 1), (1, 2), (2, 1), (2, 2)]
+patterns
+12
+2
+Ok(20) 3
+Err(3)
+10
+sizes 0
+4 64
+end
+== elements of arrays that a closure discards
+struct Loud(u8);
+impl Drop for Loud { fn drop(&mut self) { print!("d{} ", self.0); } }
+fn at(n: usize) -> usize { print!("at{n} "); n }
+fn main() {
+    let k = [Loud(1), Loud(2)];
+    let f = || { let _ = k[0]; };
+    f();
+    println!("{}", size_of_val(&f));
+    let g = || { let _ = k[at(1)]; };
+    g();
+    println!("{}", size_of_val(&g));
+    let v = (Box::new((Loud(3), 4u8)), 5u8);
+    let h = || { let _ = (*v.0).0; let _ = v.0.1; };
+    h();
+    println!("{}", size_of_val(&h));
+    let r = &v;
+    let i = || { let _ = r.0.0; let _ = (*r).1; };
+    i();
+    println!("{}", size_of_val(&i));
+    let i = 7usize;
+    let z = || { let _ = k[i % 2]; };
+    z();
+    println!("{}", size_of_val(&z));
+    let w = vec![Loud(8)];
+    let y = || { let _ = w[0]; };
+    y();
+    println!("{}", size_of_val(&y));
+    println!("end {}", k.len());
+}
+-- prints
+8
+at1 8
+0
+0
+16
+8
+end 2
+d8 d3 d1 d2
+-- wasm prints
+4
+at1 4
+0
+0
+8
+4
+end 2
+d8 d3 d1 d2 
+== variables that a closure names without using them, edition 2018
+struct Loud(u8);
+impl Drop for Loud {
+    fn drop(&mut self) {
+        print!("d{} ", self.0);
+    }
+}
+fn main() {
+    let (a, b, c) = ((Loud(1), 0), (Loud(2), 0), (Loud(3), 0));
+    let f = move || {
+        let _ = a.0;
+        print!("{} ", c.1);
+        let _ = b;
+        print!("{} ", b.1);
+    };
+    f();
+    drop(f);
+    println!("end");
+}
+-- prints
+0 0 d3 d2 d1 end
+== function traits as supertraits
+use std::ops::FnMut as Step;
+trait Make<T>: FnOnce() -> T {
+    fn twice(self) -> (Self::Output, usize)
+    where
+        Self: Sized,
+        T: AsRef<str>,
+    {
+        let made = self();
+        let len = made.as_ref().len();
+        (made, len)
+    }
+}
+impl<T, F: FnOnce() -> T> Make<T> for F {}
+trait Apply<T>: Fn(T) -> T {
+    fn apply(&self, t: T) -> Self::Output {
+        self(self(t))
+    }
+}
+impl<T, F: Fn(T) -> T> Apply<T> for F {}
+trait Pick: Fn(&str) -> &str {}
+impl<F: Fn(&str) -> &str> Pick for F {}
+fn pick<P: Pick>(p: P, s: &str) -> usize {
+    let found: P::Output = p(s);
+    found.len()
+}
+struct Kept<F: Fn() -> R, R: Copy>(F, F::Output);
+impl<F: Fn() -> R, R: Copy> Kept<F, R> {
+    fn new(f: F) -> Self {
+        let r = f();
+        Kept(f, r)
+    }
+    fn both(&self) -> (F::Output, R) {
+        ((self.0)(), self.1)
+    }
+}
+fn count(mut step: impl Step(u32) -> Option<u32>) -> u32 {
+    let (mut at, mut n) = (0, 0);
+    while let Some(next) = step(at) {
+        at = next;
+        n += 1;
+    }
+    n
+}
+fn dynamic(f: &dyn Step(u8) -> u8) -> usize {
+    std::mem::size_of_val(f)
+}
+fn by_object(p: &dyn Pick) -> String {
+    p("one two").to_string()
+}
+fn main() {
+    println!("{:?}", (|| String::from("four")).twice());
+    println!("{} {}", (|x: u8| x * 3).apply(2), (|s: String| s + "!").apply("a".into()));
+    println!("{}", pick(|s| s.split(' ').next().unwrap(), "first rest"));
+    let cell = std::cell::Cell::new(1);
+    let kept = Kept::new(|| {
+        cell.set(cell.get() * 2);
+        cell.get()
+    });
+    println!("{:?} {:?}", kept.both(), kept.both());
+    println!("{}", count(|x| (x < 10).then_some(x + 3)));
+    let add = 7u8;
+    println!("{}", dynamic(&move |x| x + add));
+    println!("{}", by_object(&|s: &str| s.rsplit(' ').next().unwrap()));
+}
+-- prints
+("four", 4)
+18 a!!
+5
+(4, 2) (8, 2)
+4
+1
+two
+== closures and functions that are not safe become one pointer type
+unsafe fn add(a: i32, b: i32) -> i32 { a + b }
+fn mul(a: i32, b: i32) -> i32 { a * b }
+fn pick(n: u8) -> unsafe fn(i32, i32) -> i32 {
+    let f = match n { 0 => add, 1 => |a, b| a - b, 2 => mul, _ => unimplemented!() };
+    f
+}
+fn first(n: u8) -> i32 {
+    let f = match n { 0 => |a: i32, b: i32| a - b, 1 => add, _ => mul };
+    // SAFETY: none of the functions has a requirement.
+    unsafe { f(9, 4) }
+}
+fn main() {
+    for n in 0..3 { println!("{} {}", unsafe { pick(n)(5, 3) }, first(n)); }
+}
+-- prints
+8 5
+2 13
+15 36
+== a bound in terms of the closure's own type tells nothing of its signature
+trait Input<'a> { type Of; }
+impl<F: Fn(u32) -> u32> Input<'_> for F { type Of = u32; }
+trait Unary: for<'a> Input<'a> + for<'a> Fn(<Self as Input<'a>>::Of) -> u32 {}
+impl<T> Unary for T where T: for<'a> Fn(<Self as Input<'a>>::Of) -> u32 + for<'a> Input<'a> {}
+fn size<F: Unary>(_: F) -> usize { size_of::<F>() }
+fn main() { let k = 7u16; println!("{} {}", size(|n: u32| n + 1), size(move |n: u32| n + u32::from(k))); }
+-- prints
+0 2
+== a closure that captures a value whose type has the closure in it
+struct D<T>(T);
+fn a() { let mut x = None; x = Some(D(|| { let y = &x; })); }
+fn b() { let mut x = None; let f = || { let y = &x; }; x = Some(f); }
+fn main() {}
+-- errors
+2:39 mismatched types
+3:36 mismatched types
+== a closure with scoped threads can be called in another closure
+use std::thread;
+fn main() {
+    let pages = vec![1u8, 2, 3];
+    let run = |k: u8| {
+        let own = [k; 2];
+        thread::scope(|scope| {
+            let sum = scope.spawn(|| pages.iter().sum::<u8>());
+            let first = scope.spawn(|| own[0] * 10);
+            sum.join().unwrap() + first.join().unwrap()
+        })
+    };
+    let twice = |k| {
+        let mut all = Vec::new();
+        let mut add = || all.push(run(k));
+        add();
+        add();
+        all
+    };
+    println!("{:?} {:?}", twice(4), (1..3).map(|k| run(k)).collect::<Vec<_>>());
+}
+-- wasm lacks threads
+-- prints
+[46, 46] [16, 26]
+-- wasm lacks threads
+== an associated type that a closure in a closure gives outlives what its bound says
+use std::fmt::Debug;
+trait Source<'a> {
+    type Item: 'a + Debug;
+    fn get(&self) -> Self::Item;
+}
+struct Text<'a>(&'a str);
+impl<'a> Source<'a> for Text<'a> {
+    type Item = &'a str;
+    fn get(&self) -> &'a str { self.0 }
+}
+fn needs<'x, T: 'x>(_: &'x u8, _: &T) {}
+fn getter<'a, T: Source<'a>>(source: &'a T, n: &'a u8) -> impl Fn(&u8) -> T::Item + 'a {
+    let first = move |k: &u8| {
+        let item = source.get();
+        needs(n, &item);
+        needs(k, &item);
+        item
+    };
+    let second = move |k: &u8| {
+        let inner = || first(k);
+        inner()
+    };
+    move |k| {
+        let third = |m: &u8| {
+            let inner = || second(m);
+            println!("{:?}", first(m));
+            inner()
+        };
+        third(k)
+    }
+}
+fn main() {
+    let (text, n) = (String::from("abc"), 3);
+    println!("{:?}", getter(&Text(&text), &n)(&4));
+}
+-- prints
+"abc"
+"abc"
+== a closure that names a place behind a reference and does not capture it
+fn main() {
+    let mut pair = (1u8, String::from("x"));
+    let (one, text) = (5u8, String::from("y"));
+    let r = &mut pair;
+    let named = || {
+        print!("{one} {} ", text.len());
+        let _ = r.0;
+        let (_, _) = *r;
+    };
+    println!("{}", size_of_val(&named) == 2 * size_of::<usize>());
+    named();
+    r.0 += 1;
+    println!("{}", pair.0);
+}
+-- prints
+true
+5 1 2
+== a call by value drops a boxed object
+struct Loud(&'static str);
+
+impl Loud {
+    fn name(&self) -> &'static str {
+        self.0
+    }
+}
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("  drop {}", self.0);
+    }
+}
+
+fn call<F: FnOnce(u32) -> [u32; 5]>(f: F) -> u32 {
+    let result = f(1);
+    println!("  returned");
+    result[4]
+}
+
+macro_rules! each {
+    ($($object:ty),+) => {$({
+        println!("{}", stringify!($object));
+        let boxed = |name| -> Box<$object> {
+            let captured = Loud(name);
+            Box::new(move |n| {
+                println!("  called with {n}, {}", captured.name());
+                [n + 1; 5]
+            })
+        };
+        call(boxed("by a function"));
+        Some(2).map(boxed("by a method"));
+        let nested: Box<dyn FnOnce(u32) -> [u32; 5]> = Box::new(boxed("in another box"));
+        call(nested);
+        #[allow(unused_mut)]
+        let mut direct = boxed("directly");
+        direct(3);
+        println!("  end");
+    })+};
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn elsewhere(f: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(f).join().unwrap();
+}
+
+/// A program for WebAssembly has one thread.
+#[cfg(target_family = "wasm")]
+fn elsewhere(f: impl FnOnce()) {
+    f();
+}
+
+macro_rules! thread {
+    ($($object:ty),+) => {$({
+        println!("{}", stringify!($object));
+        let captured = Loud("by a thread");
+        let boxed: Box<$object> = Box::new(move || println!("  called, {}", captured.name()));
+        elsewhere(boxed);
+        println!("  end");
+    })+};
+}
+
+fn main() {
+    each!(
+        dyn Fn(u32) -> [u32; 5],
+        dyn Fn(u32) -> [u32; 5] + Send,
+        dyn FnMut(u32) -> [u32; 5],
+        dyn FnMut(u32) -> [u32; 5] + Send,
+        dyn FnOnce(u32) -> [u32; 5],
+        dyn FnOnce(u32) -> [u32; 5] + Send
+    );
+    thread!(dyn Fn() + Send, dyn FnMut() + Send, dyn FnOnce() + Send);
+}
+-- prints
+dyn Fn(u32) -> [u32; 5]
+  called with 1, by a function
+  drop by a function
+  returned
+  called with 2, by a method
+  drop by a method
+  called with 1, in another box
+  drop in another box
+  returned
+  called with 3, directly
+  end
+  drop directly
+dyn Fn(u32) -> [u32; 5] + Send
+  called with 1, by a function
+  drop by a function
+  returned
+  called with 2, by a method
+  drop by a method
+  called with 1, in another box
+  drop in another box
+  returned
+  called with 3, directly
+  end
+  drop directly
+dyn FnMut(u32) -> [u32; 5]
+  called with 1, by a function
+  drop by a function
+  returned
+  called with 2, by a method
+  drop by a method
+  called with 1, in another box
+  drop in another box
+  returned
+  called with 3, directly
+  end
+  drop directly
+dyn FnMut(u32) -> [u32; 5] + Send
+  called with 1, by a function
+  drop by a function
+  returned
+  called with 2, by a method
+  drop by a method
+  called with 1, in another box
+  drop in another box
+  returned
+  called with 3, directly
+  end
+  drop directly
+dyn FnOnce(u32) -> [u32; 5]
+  called with 1, by a function
+  drop by a function
+  returned
+  called with 2, by a method
+  drop by a method
+  called with 1, in another box
+  drop in another box
+  returned
+  called with 3, directly
+  drop directly
+  end
+dyn FnOnce(u32) -> [u32; 5] + Send
+  called with 1, by a function
+  drop by a function
+  returned
+  called with 2, by a method
+  drop by a method
+  called with 1, in another box
+  drop in another box
+  returned
+  called with 3, directly
+  drop directly
+  end
+dyn Fn() + Send
+  called, by a thread
+  drop by a thread
+  end
+dyn FnMut() + Send
+  called, by a thread
+  drop by a thread
+  end
+dyn FnOnce() + Send
+  called, by a thread
+  drop by a thread
+  end
+== what a closure returns of its captures when a call takes it
+fn once<R>(f: impl FnOnce() -> R) -> R {
+    f()
+}
+
+fn main() {
+    let mut words = vec![String::from("one")];
+    let all: &[String] = once(|| {
+        words.push(String::from("two"));
+        &words
+    });
+    println!("{all:?}");
+    let last = once(|| words.last_mut().unwrap());
+    last.push('!');
+    println!("{}", (|| words[1].as_str())());
+}
+-- prints
+["one", "two"]
+two!
+== a closure that a call takes demands what its body does
+use std::any::Any;
+use std::fmt::Display;
+
+fn forever<T: 'static>(_: T) {}
+fn once<R>(f: impl FnOnce() -> R) -> R {
+    f()
+}
+fn shown<'t>(text: &'t str) -> impl Display + Copy + 't {
+    text
+}
+trait Names {
+    type Name: Copy;
+}
+
+pub fn called_at_once(text: &str) { let shown = shown(text); (|| forever(shown))(); }
+pub fn given_away(text: &str) { let shown = shown(text); once(move || forever(shown)); }
+pub fn by_a_variable(text: &str) { let shown = shown(text); let f = move || forever(shown); once(f); }
+pub fn associated<T: Names>(name: T::Name) { (|| forever(name))(); }
+pub fn as_any(text: &str) -> Box<dyn Any> { let shown = shown(text); (move || Box::new(shown) as Box<dyn Any>)() }
+
+fn main() {}
+-- errors
+15:* *
+16:71 *
+17:* *
+18:* *
+19:* *
+== what is called by an impl gives what its closure does
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+fn shared(text: &str) -> &str {
+    catch_unwind(AssertUnwindSafe(|| text)).unwrap()
+}
+
+fn main() {
+    let mut text = String::from("some text");
+    let length = catch_unwind(AssertUnwindSafe(|| text.len())).unwrap();
+    text.push('!');
+    let called = AssertUnwindSafe(|| shared(&text));
+    println!("{length} {}", called());
+    let added = catch_unwind(AssertUnwindSafe(|| {
+        text.push('?');
+        text.len()
+    }));
+    println!("{} {text}", added.unwrap());
+}
+-- prints
+9 some text!
+11 some text!?
+== a borrow leaves a type that is called by an impl
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+fn longer(text: &str) -> &'static str {
+    catch_unwind(AssertUnwindSafe(|| text)).unwrap()
+}
+
+fn called(text: &str) -> &'static str {
+    let give = AssertUnwindSafe(|| text);
+    give()
+}
+
+fn main() {
+    let mut text = String::from("some text");
+    let kept = catch_unwind(AssertUnwindSafe(|| text.as_str())).unwrap();
+    text.clear();
+    println!("{kept}");
+    let outer;
+    {
+        let inner = String::from("inner");
+        outer = catch_unwind(AssertUnwindSafe(|| inner.as_str())).unwrap();
+    }
+    println!("{outer}");
+}
+-- errors
+4:5 lifetime may not live long enough
+9:5 lifetime may not live long enough
+15:5 cannot borrow `text` as mutable because it is also borrowed as immutable
+20:50 `inner` does not live long enough
+== the named method of a function trait is the one that is called
+#![feature(unboxed_closures, fn_traits)]
+struct S(i32);
+impl Fn<(i32,)> for S { extern "rust-call" fn call(&self, (x,): (i32,)) -> i32 { println!("call"); x * self.0 } }
+impl FnMut<(i32,)> for S { extern "rust-call" fn call_mut(&mut self, args: (i32,)) -> i32 { println!("call_mut"); if self.0 > 3 { return 0; } self.0 += 1; self.call(args) } }
+impl FnOnce<(i32,)> for S { type Output = i32; extern "rust-call" fn call_once(self, args: (i32,)) -> i32 { println!("call_once"); if self.0 > 3 { return 0; } self.call(args) } }
+fn mt<F: FnMut(i32) -> i32>(f: &mut F) -> i32 { f(10) }
+fn once<F: FnOnce(i32) -> i32>(f: F) -> i32 { f(10) }
+fn main() {
+    let mut s = S(1);
+    println!("{}", s.call((5,)));
+    println!("{}", Fn::call(&s, (5,)));
+    println!("{}", FnMut::call_mut(&mut s, (5,)));
+    println!("{}", mt(&mut s));
+    println!("{}", once(S(1)));
+}
+-- prints
+call
+5
+call
+5
+call_mut
+call
+10
+call_mut
+call
+30
+call_once
+call
+10
+== a mutable reference to what can be called is no `Fn`
+fn shared(_: impl Fn()) {}
+fn mutable(mut f: impl FnMut()) {
+    f();
+}
+fn shared_async(_: impl AsyncFn()) {}
+fn mutable_async(_: impl AsyncFnMut()) {}
+
+fn generic<F: Fn(), A: AsyncFn()>(mut f: F, mut a: A) {
+    mutable(&mut f);
+    shared(&f);
+    shared(&mut f);
+    mutable_async(&mut a);
+    shared_async(&a);
+    shared_async(&mut a);
+}
+
+fn main() {
+    let mut closure = || ();
+    shared(&mut closure);
+    let mut pointer: fn() = main;
+    shared(&mut pointer);
+}
+-- errors
+11:12 expected an `Fn()` closure, found `&mut F`
+14:18 *
+19:12 expected an `Fn()` closure, found `&mut {closure@
+21:12 expected an `Fn()` closure, found `&mut fn()`
+== a call looks through references to what it calls
+use std::panic::{RefUnwindSafe, catch_unwind};
+
+struct Options<'a> {
+    resolve: Option<&'a (dyn Fn(u32) -> u32 + 'a)>,
+}
+
+fn resolved(options: &mut Options<'_>) -> u32 {
+    match &mut options.resolve {
+        Some(resolve) => resolve(1),
+        None => 0,
+    }
+}
+
+fn caught(test: &mut (dyn Fn(u32) -> u32 + RefUnwindSafe)) -> u32 {
+    catch_unwind(|| test(2)).unwrap()
+}
+
+fn shared(f: &&&impl Fn(u32) -> u32) -> u32 {
+    f(3)
+}
+
+fn twice(f: &mut impl Fn(u32) -> u32) -> u32 {
+    let first = || f(4);
+    let second = || f(5);
+    first() * second()
+}
+
+fn changed(f: &mut impl FnMut(u32) -> u32) -> u32 {
+    f(6);
+    let g = &mut *f;
+    g(7)
+}
+
+fn through_box(f: &mut Box<dyn Fn(u32) -> u32>) -> u32 {
+    let first = || f(8);
+    first() + f(9)
+}
+
+fn copied<F: Fn(u32) -> u32 + Copy>(f: &F) -> u32 {
+    fn once(f: impl FnOnce(u32) -> u32) -> u32 {
+        f(10)
+    }
+    once(*f) + f(11)
+}
+
+fn main() {
+    let ten = 10;
+    let mut add = move |n| n + ten;
+    println!("{} {}", resolved(&mut Options { resolve: Some(&add) }), caught(&mut add));
+    println!("{} {}", shared(&&&add), twice(&mut add));
+    let mut sum = 0;
+    let mut count = |n| {
+        sum += n;
+        sum
+    };
+    println!("{}", changed(&mut count));
+    println!("{} {}", through_box(&mut (Box::new(add) as Box<dyn Fn(u32) -> u32>)), copied(&add));
+}
+-- prints
+11 12
+13 210
+13
+37 41
+== a closure in a closure names a variable of which the outer one has only a part
+struct Parts {
+    first: String,
+    count: u8,
+    last: (String, String),
+}
+
+fn main() {
+    let p = Parts { first: "a".into(), count: 1, last: ("b".into(), "c".into()) };
+    let outer = || {
+        let last = p.last.0;
+        let inner = || {
+            let Parts { .. } = p;
+            let _ = p;
+            let (_, _) = p.last;
+            let innermost = || {
+                let _ = p;
+                last.len()
+            };
+            innermost()
+        };
+        println!("{} {last}", inner());
+    };
+    println!("{}", size_of_val(&outer) == size_of::<String>());
+    outer();
+    println!("{} {} {}", p.first, p.count, p.last.1);
+}
+-- prints
+true
+1 b
+a 1 c

@@ -165,8 +165,19 @@ impl<'a> ElfImageWriter<'a> {
             return;
         }
         let export_names: Vec<&str> = self.exports.iter().map(|e| e.name.as_str()).collect();
-        let (dynstr, name_offsets, lib_strtab_offsets, export_name_offsets, copy_name_offsets) =
-            build_dynstr(&build.imports, &export_names, &build.copy_relocs);
+        let (
+            dynstr,
+            name_offsets,
+            lib_strtab_offsets,
+            export_name_offsets,
+            copy_name_offsets,
+            rpath_offset,
+        ) = build_dynstr(
+            &build.imports,
+            &export_names,
+            &build.copy_relocs,
+            &build.rpath.join(":"),
+        );
         let import_kinds: Vec<ImportKind> = build.imports.imports.iter().map(|i| i.kind).collect();
         let copy_sizes: Vec<u64> = build.copy_relocs.iter().map(|cr| cr.size).collect();
         let copy_is_bss: Vec<bool> = build.copy_relocs.iter().map(|cr| cr.is_bss).collect();
@@ -210,6 +221,7 @@ impl<'a> ElfImageWriter<'a> {
             lib_strtab_offsets,
             export_name_offsets,
             copy_name_offsets,
+            rpath_offset,
             import_kinds,
             copy_sizes,
             copy_is_bss,
@@ -592,6 +604,7 @@ impl<'a> ElfImageWriter<'a> {
                 rela_vmaddr: va(seg.rela_off),
                 rela_size: seg.rela_size,
                 strtab_size: self.dynamic.dynstr.len() as u64,
+                runpath: self.dynamic.rpath_offset.map(u64::from),
                 versions: self.dynamic.has_versions.then(|| VersionInfo {
                     versym_vmaddr: va(seg.gnu_version_off),
                     verneed_vmaddr: va(seg.gnu_version_r_off),

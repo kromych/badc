@@ -18,7 +18,7 @@ use alloc::format;
 
 use super::super::token::Token;
 use super::Compiler;
-use super::initializer::{DataStore, DesignatorRule, InitTarget};
+use super::initializer::{DataStore, InitTarget};
 use crate::badc_codegen::error::C5Error;
 use crate::badc_codegen::types::Ty;
 use crate::badc_codegen::types::{
@@ -387,11 +387,15 @@ impl Compiler {
         if facts.has_array && !self.array_temps.contains(&slot) {
             self.array_temps.push(slot);
         }
-        if crate::badc_codegen::types::is_vector_ty(&self.structs, ty)
-            && !self.vector_temps.contains(&slot)
-        {
+        if self.is_register_vector(ty) && !self.vector_temps.contains(&slot) {
             self.vector_temps.push(slot);
         }
+    }
+
+    /// Whether `ty` is a vector that a register of the target holds.
+    pub(super) fn is_register_vector(&self, ty: i64) -> bool {
+        crate::badc_codegen::types::is_vector_ty(&self.structs, ty)
+            && self.size_of_type(ty) <= self.target.vector_register_bytes() as usize
     }
 
     /// Parse one declaration inside a function body: the declaration

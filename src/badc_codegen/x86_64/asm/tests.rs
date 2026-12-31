@@ -48,7 +48,9 @@ pub(super) fn mode_asm_bytes(
             );
         let reg_of = |b: AsmMemBase| match b {
             AsmMemBase::Reg { num, .. } => num,
-            AsmMemBase::Ref(_) => panic!("explicit-register template expected"),
+            AsmMemBase::Ref { .. } | AsmMemBase::VectorRef { .. } => {
+                panic!("explicit-register template expected")
+            }
         };
         let ops: Vec<Concrete> = insn
             .operands
@@ -165,6 +167,16 @@ fn mode_dependent_nullary_forms_assemble() {
         (Bits32, b"pushl %%fs",  &[0x0F, 0xA0]),
         (Bits32, b"pushw %%ds",  &[0x66, 0x1E]),
         (Bits32, b"pushl %%ds",  &[0x1E]),
+        (Bits16, b"retf",        &[0xCB]),
+        (Bits16, b"retfl",       &[0x66, 0xCB]),
+        (Bits64, b"retf",        &[0xCB]),
+        (Bits64, b"retfq",       &[0x48, 0xCB]),
+        (Bits16, b"data32",      &[0x66]),
+        (Bits16, b"addr32",      &[0x67]),
+        (Bits32, b"data16",      &[0x66]),
+        (Bits32, b"addr16",      &[0x67]),
+        (Bits64, b"data16",      &[0x66]),
+        (Bits64, b"addr32",      &[0x67]),
     ];
     for (mode, tmpl, want) in cases {
         let got = nullary_bytes(*mode, tmpl);
@@ -727,7 +739,10 @@ fn no_base_scaled_index() {
     assert_eq!(
         insns[0].operands[0],
         AsmOpnd::IndexMem {
-            index: AsmMemBase::Ref(1),
+            index: AsmMemBase::Ref {
+                operand: 1,
+                is_long: false,
+            },
             scale: 8,
             disp: 8,
             sym: None
@@ -766,8 +781,8 @@ fn no_base_scaled_index() {
     );
 }
 
-/// An SSE compare spelled with its predicate is the compare with that
-/// immediate first; `cmpsd` and `cmpss` themselves name none.
+/// A compare spelled with its predicate is the compare with that immediate
+/// first; `cmpsd` and `cmpss` themselves name none.
 #[test]
 fn a_compare_spelled_with_its_predicate_takes_that_immediate() {
     for (text, compare, predicate) in [
@@ -788,9 +803,31 @@ fn a_compare_spelled_with_its_predicate_takes_that_immediate() {
         assert_eq!(spelled[0].operands, plain[0].operands, "{text}");
         assert_eq!(spelled[0].operands[0], AsmOpnd::Imm(predicate), "{text}");
     }
-    assert_eq!(sse_cmp_predicate("cmpsd"), None);
-    assert_eq!(sse_cmp_predicate("cmpxchg"), None);
-    assert_eq!(sse_cmp_predicate("cmpneqsd"), Some(("cmpsd", 4)));
+    let spelled = |name| compare_predicate(name).map(|(compare, p)| format!("{compare} {p}"));
+    for name in [
+        "cmpsd",
+        "cmpxchg",
+        "cmpeq_oqps",
+        "cmpgeps",
+        "vcmpps",
+        "vpcmpud",
+        "vpcmpeqd",
+    ] {
+        assert_eq!(spelled(name), None, "{name}");
+    }
+    for (name, compare) in [
+        ("vcmpeqph", "vcmpph 0"),
+        ("vcmpneq_uqss", "vcmpss 4"),
+        ("vcmpeq_uqpd", "vcmppd 8"),
+        ("vcmpgesd", "vcmpsd 13"),
+        ("vcmpeq_osss", "vcmpss 16"),
+        ("vcmptrue_uspd", "vcmppd 31"),
+        ("vpcmpequb", "vpcmpub 0"),
+        ("vpcmpltd", "vpcmpd 1"),
+        ("vpcmpnleuq", "vpcmpuq 6"),
+    ] {
+        assert_eq!(spelled(name).as_deref(), Some(compare), "{name}");
+    }
 }
 
 /// A register is written with `%`, so a direct branch target that
@@ -1296,18 +1333,26 @@ fn assign_fp_operands_to_xmm() {
         value: false,
         volatile_object: false,
         early_clobber: false,
-        fp_regs: 0,
+        regs: 0,
     };
     // `x` operands take xmm0, xmm1, ... from a file independent of the GPRs,
     // so a mixed GP + xmm operand list assigns each from its own pool.
     let ops = [op(C::Reg), op(C::Fp), op(C::Reg), op(C::Fp)];
     let t = crate::badc_codegen::target::Target::LinuxX64;
-    let a = assign_operand_regs(&ops, 0, 0, &|_| None, &|_| false, t).unwrap();
+    let a = assign_operand_regs(&ops, 0, 0, (0, 0), &|_| None, &|_| false, t).unwrap();
     assert_eq!(a, [Some(0), Some(0), Some(1), Some(1)]); // rax, xmm0, rcx, xmm1
     // An xmm named in the clobber list is skipped: xmm0 clobbered pushes the
     // first `x` operand onto xmm1.
-    let a =
-        assign_operand_regs(&[op(C::Fp), op(C::Fp)], 0, 1 << 0, &|_| None, &|_| false, t).unwrap();
+    let a = assign_operand_regs(
+        &[op(C::Fp), op(C::Fp)],
+        0,
+        1 << 0,
+        (0, 0),
+        &|_| None,
+        &|_| false,
+        t,
+    )
+    .unwrap();
     assert_eq!(a, [Some(1), Some(2)]);
 }
 
@@ -1324,7 +1369,7 @@ fn clobbered_gp_registers_are_excluded_from_the_operand_pool() {
         value: false,
         volatile_object: false,
         early_clobber: false,
-        fp_regs: 0,
+        regs: 0,
     };
     // SysV pool order is rax(0) rcx(1) rdx(2) rsi(6) rdi(7) r8(8) r9(9)
     // r10(10) r11(11) rbx(3) r12(12) r13(13) r14(14) r15(15). With
@@ -1333,7 +1378,7 @@ fn clobbered_gp_registers_are_excluded_from_the_operand_pool() {
     let clob = (1 << 0) | (1 << 3) | (1 << 1) | (1 << 2);
     let gp = [op(C::Reg), op(C::Reg), op(C::Reg)];
     let t = crate::badc_codegen::target::Target::LinuxX64;
-    let a = assign_operand_regs(&gp, clob, 0, &|_| None, &|_| false, t).unwrap();
+    let a = assign_operand_regs(&gp, clob, 0, (0, 0), &|_| None, &|_| false, t).unwrap();
     assert_eq!(a, [Some(6), Some(7), Some(8)]);
     // An asm that calls out clobbers the caller-saved bank
     // (rax rcx rdx rsi rdi r8 r9); its `r` operands then take r10 / r11,
@@ -1343,24 +1388,24 @@ fn clobbered_gp_registers_are_excluded_from_the_operand_pool() {
         .iter()
         .fold(0u32, |m, &r| m | (1 << r));
     let five = [op(C::Reg), op(C::Reg), op(C::Reg), op(C::Reg), op(C::Reg)];
-    let a = assign_operand_regs(&five, caller_saved, 0, &|_| None, &|_| false, t).unwrap();
+    let a = assign_operand_regs(&five, caller_saved, 0, (0, 0), &|_| None, &|_| false, t).unwrap();
     assert_eq!(a, [Some(10), Some(11), Some(3), Some(12), Some(13)]);
     // A clobber list covering every pool register leaves nothing to assign;
     // reject rather than reuse a clobbered register.
     let all = [0u8, 1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
         .iter()
         .fold(0u32, |m, &r| m | (1 << r));
-    assert!(assign_operand_regs(&[op(C::Reg)], all, 0, &|_| None, &|_| false, t).is_err());
+    assert!(assign_operand_regs(&[op(C::Reg)], all, 0, (0, 0), &|_| None, &|_| false, t).is_err());
     // Win64: rsi and rdi are callee-saved, so the caller-saved set
     // rax rcx rdx r8 r9 r10 r11 comes first and rsi / rdi join the
     // callee-saved bank behind rbx.
     let t = crate::badc_codegen::target::Target::WindowsX64;
-    let a = assign_operand_regs(&gp, 0, 0, &|_| None, &|_| false, t).unwrap();
+    let a = assign_operand_regs(&gp, 0, 0, (0, 0), &|_| None, &|_| false, t).unwrap();
     assert_eq!(a, [Some(0), Some(1), Some(2)]);
     let all = [0u8, 1, 2, 8, 9, 10, 11]
         .iter()
         .fold(0u32, |m, &r| m | (1 << r));
-    let a = assign_operand_regs(&gp, all, 0, &|_| None, &|_| false, t).unwrap();
+    let a = assign_operand_regs(&gp, all, 0, (0, 0), &|_| None, &|_| false, t).unwrap();
     assert_eq!(a, [Some(3), Some(6), Some(7)]);
 }
 
@@ -1377,7 +1422,7 @@ fn register_or_immediate_operands_take_a_register_only_without_a_constant() {
         value: false,
         volatile_object: false,
         early_clobber: false,
-        fp_regs: 0,
+        regs: 0,
     };
     let any = C::RegOrImm {
         reg: None,
@@ -1396,10 +1441,10 @@ fn register_or_immediate_operands_take_a_register_only_without_a_constant() {
     // the `I` range and is loaded, 4 is a register operand.
     let consts = [Some(5), Some(7), Some(3), Some(40), Some(0)];
     let t = crate::badc_codegen::target::Target::LinuxX64;
-    let a = assign_operand_regs(&ops, 0, 0, &|i| consts[i], &|_| false, t).unwrap();
+    let a = assign_operand_regs(&ops, 0, 0, (0, 0), &|i| consts[i], &|_| false, t).unwrap();
     assert_eq!(a, [None, None, None, Some(0), Some(1)]);
     // No constants: the named register and the pool.
-    let a = assign_operand_regs(&ops, 0, 0, &|_| None, &|_| false, t).unwrap();
+    let a = assign_operand_regs(&ops, 0, 0, (0, 0), &|_| None, &|_| false, t).unwrap();
     assert_eq!(a, [Some(0), Some(1), Some(2), Some(6), Some(7)]);
 }
 
@@ -1417,11 +1462,11 @@ fn direct_memory_operands_take_no_register() {
         value: false,
         volatile_object: false,
         early_clobber: false,
-        fp_regs: 0,
+        regs: 0,
     };
     let ops = [op(C::Mem), op(C::Mem), op(C::Reg)];
     let t = crate::badc_codegen::target::Target::LinuxX64;
-    let a = assign_operand_regs(&ops, 0, 0, &|_| None, &|i| i == 0, t).unwrap();
+    let a = assign_operand_regs(&ops, 0, 0, (0, 0), &|_| None, &|i| i == 0, t).unwrap();
     assert_eq!(a, [None, Some(0), Some(1)]);
 }
 
@@ -2034,4 +2079,92 @@ fn address_size_prefix_follows_the_base_register_width() {
             core::str::from_utf8(text).unwrap()
         );
     }
+}
+
+/// The registers of an ABI are overwritten when the inputs were read.
+#[test]
+fn an_input_can_have_a_register_that_is_overwritten_late() {
+    use crate::badc_codegen::ir::{AsmConstraint as C, AsmOperand};
+    let op = |constraint, is_output| AsmOperand {
+        constraint,
+        is_output,
+        is_rw: false,
+        width: 8,
+        seg: crate::badc_codegen::ir::AsmSeg::None,
+        static_arg: false,
+        value: false,
+        volatile_object: false,
+        early_clobber: false,
+        regs: 0,
+    };
+    let t = crate::badc_codegen::target::Target::LinuxX64;
+    let assign = |ops: &[AsmOperand], late| {
+        assign_operand_regs(ops, 0x0fc7, 0xffff, late, &|_| None, &|_| false, t)
+    };
+    let all = (0x0fc7, 0xffff);
+    assert_eq!(
+        assign(&[op(C::Fp, false); 2], all).unwrap(),
+        [Some(15), Some(14)]
+    );
+    assert!(assign(&[op(C::Fp, false)], (0, 0)).is_err());
+    assert!(assign(&[op(C::Fp, true)], all).is_err());
+    // rbx and r12 to r15 keep their values, and an operand has a named one for itself.
+    let mut seven = [op(C::Reg, false); 7];
+    seven[6] = op(C::Fixed(11), false);
+    let got = assign(&seven, all).unwrap();
+    assert_eq!(got, [3, 12, 13, 14, 15, 10, 11].map(Some));
+}
+
+/// `Q` is one of the registers whose second byte has a name.
+#[test]
+fn an_operand_can_need_a_register_with_a_named_second_byte() {
+    use crate::badc_codegen::asm::{X86_ABCD, asm_register_mask, parse_asm_constraint};
+    use crate::badc_codegen::ir::{AsmConstraint as C, AsmOperand};
+    use crate::badc_codegen::target::Target;
+    let t = Target::LinuxX64;
+    let of = |cstr: &str| {
+        let (constraint, _) = parse_asm_constraint(cstr, cstr.starts_with('='), 0, true).unwrap();
+        (constraint, asm_register_mask(t, constraint, cstr))
+    };
+    assert_eq!(of("Q"), (C::Reg, X86_ABCD));
+    assert_eq!(of("=&Q"), (C::Reg, X86_ABCD));
+    assert_eq!(of("Qm"), (C::Reg, X86_ABCD));
+    assert_eq!(
+        of("Qi"),
+        (
+            C::RegOrImm {
+                reg: None,
+                imm: 'i'
+            },
+            X86_ABCD
+        )
+    );
+    assert_eq!(of("Qr"), (C::Reg, 0));
+    assert_eq!(of("q"), (C::Reg, 0));
+    let op = |constraint, regs| AsmOperand {
+        constraint,
+        is_output: false,
+        is_rw: false,
+        width: 4,
+        seg: crate::badc_codegen::ir::AsmSeg::None,
+        static_arg: false,
+        value: false,
+        volatile_object: false,
+        early_clobber: false,
+        regs,
+    };
+    let assign = |ops: &[AsmOperand], clobbered| {
+        assign_operand_regs(ops, clobbered, 0, (0, 0), &|_| None, &|_| false, t)
+    };
+    // It chooses first, and any other operand takes what is left.
+    let ops = [
+        op(C::Reg, 0),
+        op(C::Fixed(0), 0),
+        op(C::Reg, X86_ABCD),
+        op(C::Reg, 0),
+    ];
+    let got = assign(&ops, 0).unwrap();
+    assert_eq!(got, [2, 0, 1, 6].map(Some));
+    assert_eq!(assign(&ops[2..3], 0b0111).unwrap(), [Some(3)]);
+    assert!(assign(&ops[2..3], 0b1111).is_err());
 }

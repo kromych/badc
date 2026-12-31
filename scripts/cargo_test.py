@@ -53,6 +53,7 @@ import threading
 import time
 from typing import BinaryIO, Mapping
 
+import capped
 import host_load
 
 BINARY = re.compile(r"^\s+(Running|Doc-tests) (.+)$")
@@ -75,10 +76,18 @@ HUNG_SECONDS = 1800
 # resident and swapped, against 6.9 GiB with one (aarch64 Linux).
 TWO_COMPILES_GIB = 12.0
 
+# Windows counts the memory that a process reserves. 8 jobs that link the test
+# programs with symbols took 12.4 GiB, and 12 jobs did not fit into 20 GiB.
+WINDOWS_JOB_GIB = 2.5
 
-def memory_jobs(total_gib: float, cpus: int) -> int:
-    """The build jobs `total_gib` of memory holds."""
-    return cpus if total_gib >= TWO_COMPILES_GIB else 1
+
+def memory_jobs(total_gib: float, cpus: int, is_windows: bool = os.name == "nt") -> int:
+    """The build jobs that a run with the limits of capped.py holds, on a
+    machine with `total_gib` of memory."""
+    if total_gib < TWO_COMPILES_GIB:
+        return 1
+    limit = min(total_gib, capped.MAX_GIB)
+    return min(cpus, int(limit / WINDOWS_JOB_GIB)) if is_windows else cpus
 
 
 def omit_test_symbols(total_gib: float | None, args: list[str], env: Mapping[str, str]) -> bool:
@@ -94,28 +103,6 @@ def omit_test_symbols(total_gib: float | None, args: list[str], env: Mapping[str
     )
 
 
-def total_memory_gib() -> float | None:
-    if os.name == "nt":
-        import ctypes
-
-        class Status(ctypes.Structure):
-            _fields_ = [
-                ("length", ctypes.c_ulong),
-                ("load", ctypes.c_ulong),
-                ("total", ctypes.c_ulonglong),
-                ("rest", ctypes.c_ulonglong * 6),
-            ]
-
-        status = Status(length=ctypes.sizeof(Status))
-        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-            return None
-        return status.total / 2**30
-    try:
-        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
-    except (ValueError, OSError):
-        return None
-
-
 def tests(n: int) -> str:
     return f"{n} test" if n == 1 else f"{n} tests"
 
@@ -125,7 +112,9 @@ class Tally:
 
     def __init__(self) -> None:
         self.binary = "a test binary"
-        self.open: tuple[str, int] | None = None
+        # The runs without a result line yet. A test can run a test program,
+        # whose transcript is inside that of its own.
+        self.open: list[tuple[str, int]] = []
         self.problems: list[str] = []
         # Tests libtest named as slow, with when it did, until they finish.
         self.slow: dict[str, float] = {}
@@ -137,28 +126,27 @@ class Tally:
         elif self.slow and (m := DONE.search(text)):
             self.slow.pop(m.group(1), None)
         if m := BINARY.match(text):
+            self.finish()
             self.binary = f"{m.group(1)} {m.group(2)}"
         elif m := RUNNING.match(text):
-            self.close()
-            self.open = (self.binary, int(m.group(1)))
-        elif m := RESULT.match(text):
-            self.close(sum(int(m.group(k)) for k in range(1, 5)))
-
-    def close(self, reported: int | None = None) -> None:
-        # A lost completion line must never time out a later test binary.
-        self.slow.clear()
-        if self.open:
-            name, announced = self.open
-            if reported is None:
-                self.problems.append(
-                    f"{name}: announced {tests(announced)} and ended without a result line"
-                )
-            elif reported != announced:
+            self.open.append((self.binary, int(m.group(1))))
+        elif (m := RESULT.match(text)) and self.open:
+            name, announced = self.open.pop()
+            reported = sum(int(m.group(k)) for k in range(1, 5))
+            if reported != announced:
                 self.problems.append(f"{name}: announced {tests(announced)} and reported {reported}")
-            self.open = None
+            if not self.open:
+                self.slow.clear()
 
     def finish(self) -> list[str]:
-        self.close()
+        """The binary has ended, and with it every run."""
+        # A lost completion line must never time out a later test binary.
+        self.slow.clear()
+        for name, announced in self.open:
+            self.problems.append(
+                f"{name}: announced {tests(announced)} and ended without a result line"
+            )
+        self.open.clear()
         return self.problems
 
     def hung(self, now: float, limit: float) -> list[str]:
@@ -255,6 +243,13 @@ def self_test() -> int:
         "Running unittests src/lib.rs (target/release/deps/badc-0): announced 5 tests "
         "and reported 3"
     ]
+    # A test runs a test program of its own, which ends with a result line or
+    # without one.
+    inner = "\nrunning 1 test\ntest x ... ok\n\n" + done.replace("2 passed", "0 passed")
+    outer = lib + "\nrunning 3 tests\n"
+    assert problems(outer + inner + "test a ... ok\n" + done) == []
+    assert len(problems(outer + inner)) == 1
+    assert len(problems(outer + "\nrunning 1 test\ntest a ... ok\n" + done)) == 2
     # End to end: cargo's status wins, and a clean status with a cut binary
     # fails and says which.
     py = [sys.executable, "-c"]
@@ -284,10 +279,18 @@ def self_test() -> int:
         if summary:
             tally.line(summary)
             assert not tally.slow
+        tally.line("     Running tests/x.rs (t)")
         tally.line("running 3 tests")
         assert not tally.hung(50.0, 30.0)
         tally.line(done)
         assert len(tally.finish()) == (0 if summary else 1)
+    # The result line of an inner run leaves the timers of the outer one.
+    tally = Tally()
+    tally.line("running 3 tests")
+    tally.line("test a::slow has been running for over 60 seconds", 10.0)
+    for text in inner.splitlines():
+        tally.line(text)
+    assert tally.hung(50.0, 30.0) == ["a::slow"]
     sink = io.BytesIO()
     spin = "import time; print('running 1 test'); print('test x::spin has been running for over 60 seconds', flush=True); time.sleep(600)"
     t0 = time.monotonic()
@@ -301,13 +304,10 @@ def self_test() -> int:
     assert phases(["--lib", "--", "--nocapture", "table"]) == [
         (["cargo", "test", "--lib", "--", "--nocapture", "table"], False)
     ]
-    assert [memory_jobs(g, c) for g, c in ((7.39, 8), (15.99, 8), (31.17, 12), (4.0, 4))] == [
-        1,
-        8,
-        12,
-        1,
-    ]
-    assert (total_memory_gib() or 1.0) > 0
+    hosts = ((7.39, 8), (15.99, 8), (31.17, 12), (4.0, 4))
+    assert [memory_jobs(gib, cpus, False) for gib, cpus in hosts] == [1, 8, 12, 1]
+    assert memory_jobs(15.99, 4, True) == 4 and memory_jobs(15.99, 16, True) < 16
+    assert (capped.total_memory_gib() or 1.0) > 0
     assert omit_test_symbols(7.4, ["--lib", "--", "zig::"], {})
     assert not omit_test_symbols(None, [], {})
     assert not omit_test_symbols(16, [], {})
@@ -386,7 +386,7 @@ def main() -> int:
 
 
 def run_phases() -> int:
-    total, cpus = total_memory_gib(), os.cpu_count() or 1
+    total, cpus = capped.total_memory_gib(), os.cpu_count() or 1
     if omit_test_symbols(total, sys.argv[1:], os.environ):
         os.environ["CARGO_PROFILE_TEST_DEBUG"] = "0"
         print(f"cargo_test.py: omitting Rust test symbols for {total:.1f} GiB of memory", flush=True)

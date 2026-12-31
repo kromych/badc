@@ -32,10 +32,6 @@ Disassembly of section .text:
                	cmpl	$0x2b, 0x4(%rax)
                	je	<addr>
                	movl	$0x1, %eax
-               	testq	%rax, %rax
-               	je	<addr>
-               	retq
-               	xorl	%eax, %eax
                	retq
                	cmpl	$0x7, <rip> # <addr>
                	jne	<addr>
@@ -52,6 +48,6 @@ Disassembly of section .text:
                	movl	$0x4, %eax
                	jmp	<addr>
                	xorl	%eax, %eax
-               	jmp	<addr>
+               	retq
                	movl	$0x2, %eax
                	jmp	<addr>

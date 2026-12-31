@@ -1645,11 +1645,7 @@ impl Analyzer {
         let params: Vec<TypeId> = sig.params.iter().map(|p| p.ty).collect();
         let fty = self.types.make_fn_ptr(sig.ret, params, sig.is_variadic);
         TypedExpr {
-            kind: if sig.is_extern {
-                TypedExprKind::ExternFnRef(fid)
-            } else {
-                TypedExprKind::FnRef(fid)
-            },
+            kind: TypedExprKind::FnRef(fid),
             ty: fty,
             span,
         }

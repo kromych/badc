@@ -32,20 +32,9 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	movl	$0x3, <rip> # <addr>
-               	movl	$0x2, <rip> # <addr>
-               	cmpl	$0x2, <rip> # <addr>
-               	je	<addr>
-               	movl	$0x4, %eax
-               	retq
                	xorl	%eax, %eax
                	movl	$0x3, <rip> # <addr>
-               	movl	$0x1, <rip> # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	incl	%ecx
-               	movl	%ecx, <rip> # <addr>
-               	cmpl	$0x2, %ecx
-               	je	<addr>
-               	movl	$0x6, %eax
-               	retq
+               	movl	$0x2, <rip> # <addr>
+               	movl	$0x3, <rip> # <addr>
+               	movl	$0x2, <rip> # <addr>
                	retq

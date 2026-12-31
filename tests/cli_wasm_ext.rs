@@ -35,7 +35,7 @@ fn run_badc(dir: &Path, args: &[&str]) -> std::process::Output {
 fn must_badc(dir: &Path, args: &[&str]) -> std::process::Output {
     let out = run_badc(dir, args);
     assert!(
-        out.status.success(),
+        out.status.success() && common::signatures_match(&out),
         "badc {:?} failed:\nstdout: {}\nstderr: {}",
         args,
         String::from_utf8_lossy(&out.stdout),

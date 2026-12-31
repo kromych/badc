@@ -159,6 +159,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             ));
         }
         for comp in comps {
+            self.shared_lids.extend(comp.iter().map(|m| m.0));
             // Check if any member already lives in a COMMON block.
             let mut common_anchor: Option<(CommonId, i64)> = None;
             let mut equiv_bad = false;

@@ -112,10 +112,20 @@ fn mem_base(code: &mut CodeBuf, op: MemOp, base: Reg, disp: i64, t: Reg) -> (Reg
     (t, op.scaled(0))
 }
 
-/// `op` between `rt` and `[base + disp]`; a store's `t` also differs from `rt`.
-pub(crate) fn emit_mem(code: &mut CodeBuf, op: MemOp, rt: u8, base: Reg, disp: i64, t: Reg) {
+/// `op` between `rt` and `[base + disp]`, and the offset of that instruction;
+/// a store's `t` also differs from `rt`.
+pub(crate) fn emit_mem(
+    code: &mut CodeBuf,
+    op: MemOp,
+    rt: u8,
+    base: Reg,
+    disp: i64,
+    t: Reg,
+) -> usize {
     let (base, off) = mem_base(code, op, base, disp, t);
+    let at = code.len();
     emit(code, enc_mem(op, rt, base, off));
+    at
 }
 
 /// Base and offset of a strict-alignment transfer at `[base + disp]`: a
@@ -293,7 +303,7 @@ pub(super) fn emit_tls_addr(
         }
     };
     let emitted = match target {
-        Target::LinuxAarch64 if dynamic => {
+        Target::ElfAarch64(_) if dynamic => {
             // The TLS descriptor form (AAELF64): x0 comes back as the offset
             // from the thread pointer of the named variable or of the
             // module's block, which `:dtprel:` then advances to the variable.
@@ -318,7 +328,7 @@ pub(super) fn emit_tls_addr(
             });
             Ok(())
         }
-        Target::LinuxAarch64 => {
+        Target::ElfAarch64(_) => {
             // Variant 1: the static TLS block sits above the thread pointer past
             // the 16-byte TCB rounded up to the block's alignment, so the
             // local-exec form is `tp + tprel_hi12 + tprel_lo12` (24-bit TPOFF,
@@ -362,7 +372,7 @@ pub(super) fn emit_tls_addr(
             });
             Ok(())
         }
-        Target::WindowsAarch64 => {
+        Target::PeAarch64(_) => {
             // x18 is the TEB pointer; TEB+0x58 holds the per-thread TLS array,
             // indexed by `_tls_index` (loaded into x17) to the module's block base
             // in x16. A unit-local access bakes the variable's offset within its
@@ -991,11 +1001,13 @@ pub(super) enum PairKind {
     Int32Signed,
     Fp64,
     Fp32,
+    Vector,
 }
 
 impl PairKind {
     fn width(self) -> i64 {
         match self {
+            Self::Vector => 16,
             Self::Int64 | Self::Fp64 => 8,
             Self::Uint32 | Self::Int32Signed | Self::Fp32 => 4,
         }
@@ -1107,6 +1119,7 @@ fn pair_access(
             (LoadKind::I32, Place::IntReg(r)) => Some((PairKind::Int32Signed, r)),
             (LoadKind::F64, Place::FpReg(r)) => Some((PairKind::Fp64, r)),
             (LoadKind::F32, Place::FpReg(r)) if func.is_f32(v) => Some((PairKind::Fp32, r)),
+            (LoadKind::V128, Place::FpReg(r)) => Some((PairKind::Vector, r)),
             _ => None,
         }
     };
@@ -1135,6 +1148,10 @@ fn pair_access(
                 Place::FpReg(r) => Some((PairKind::Fp32, r, vp)),
                 _ => None,
             },
+            StoreKind::V128 => match vp {
+                Place::FpReg(r) => Some((PairKind::Vector, r, vp)),
+                _ => None,
+            },
             _ => None,
         }
     };
@@ -1144,9 +1161,9 @@ fn pair_access(
             disp,
             kind,
             volatile: false,
-            align: 0,
+            align,
             pc_rel: false,
-        } if !abi.strict_align => {
+        } if !abi.strict_align && (align == 0 || kind.bytes() == 16) => {
             let Place::IntReg(br) = place_of(alloc, addr) else {
                 return None;
             };
@@ -1183,9 +1200,9 @@ fn pair_access(
             value,
             kind,
             volatile: false,
-            align: 0,
+            align,
             pc_rel: false,
-        } if !abi.strict_align => {
+        } if !abi.strict_align && (align == 0 || kind.bytes() == 16) => {
             let Place::IntReg(br) = place_of(alloc, addr) else {
                 return None;
             };
@@ -1304,7 +1321,7 @@ pub(super) fn memory_pairs(
                 if !a2.is_load || a2.kind != a1.kind || a2.base != a1.base || a1.reg == a2.reg {
                     continue;
                 }
-                let is_int = !matches!(a1.kind, PairKind::Fp64 | PairKind::Fp32);
+                let is_int = !matches!(a1.kind, PairKind::Fp64 | PairKind::Fp32 | PairKind::Vector);
                 if is_int && a1.reg == a1.base.0 {
                     continue;
                 }
@@ -1407,6 +1424,7 @@ pub(super) fn emit_memory_pair(
             r2,
         } => {
             let insn = match (is_load, kind) {
+                (_, PairKind::Vector) => super::encode::enc_q_pair_off(is_load, r1, r2, base, off),
                 (true, PairKind::Int64) => super::encode::enc_ldp_off(Reg(r1), Reg(r2), base, off),
                 (true, PairKind::Uint32) => {
                     super::encode::enc_ldp_unit_off(4, Reg(r1), Reg(r2), base, off)
@@ -1581,8 +1599,6 @@ pub(super) fn store_spilled_fp(code: &mut CodeBuf, frame: Frame, dst: Place, src
     }
 }
 
-/// An `IntReg` source is the zero a fill stores; `fmov d, x` clears the upper
-/// half with it.
 pub(super) fn materialize_v128(
     code: &mut CodeBuf,
     place: Place,
@@ -1590,10 +1606,24 @@ pub(super) fn materialize_v128(
     frame: Frame,
     addr_scratch: Reg,
 ) -> Option<u8> {
+    materialize_v128_shifted(code, place, scratch_q, frame, 0, addr_scratch)
+}
+
+/// An `IntReg` source is the zero a fill stores; `fmov d, x` clears the upper
+/// half with it. `sp_shift` is as for [`materialize_fp_shifted`].
+pub(super) fn materialize_v128_shifted(
+    code: &mut CodeBuf,
+    place: Place,
+    scratch_q: u8,
+    frame: Frame,
+    sp_shift: u32,
+    addr_scratch: Reg,
+) -> Option<u8> {
     match place {
         Place::FpReg(r) => Some(r),
         Place::Spill(slot) => {
-            let off = v128_spill_off(frame, slot);
+            let shift = if frame.dynamic_sp { 0 } else { sp_shift };
+            let off = v128_spill_off(frame, slot) + shift;
             emit_spill_ldr_q(code, frame, scratch_q, off, addr_scratch);
             Some(scratch_q)
         }
@@ -1731,20 +1761,22 @@ fn emit_int_store(
     bound: Option<u32>,
     scratch: &ScratchPool,
     fixed: super::FixedRegs,
-) -> Emit {
+) -> Emit<AccessAt> {
     let t = scratch_other(scratch, rn);
     match bound {
         Some(a) => {
             let (base, off) = bound_base(code, rn, disp, op.size(), op.size(), a, t);
-            emit_narrow_store(code, rs, base, off, op.size(), a, fixed)
+            emit_narrow_store(code, rs, base, off, op.size(), a, fixed)?;
+            Ok(None)
         }
-        None => {
-            let (base, off) = mem_base(code, op, rn, disp, t);
-            emit(code, enc_mem(op, rs.0, base, off));
-            Ok(())
-        }
+        None => Ok(Some(emit_mem(code, op, rs.0, rn, disp, t))),
     }
 }
+
+/// The offset of the instruction that makes the access of a load or store,
+/// apart from those that reload and spill its operands. `None` for an access
+/// in pieces.
+pub(super) type AccessAt = Option<usize>;
 
 /// `Inst::Load`; `bound` is the address alignment proven under `-mstrict-align`.
 #[allow(clippy::too_many_arguments)]
@@ -1760,7 +1792,7 @@ pub(super) fn emit_load(
     scratch: &ScratchPool,
     bound: Option<u32>,
     calls: &mut super::binary128::HelperCalls,
-) -> Emit {
+) -> Emit<AccessAt> {
     let disp = i64::from(disp);
     let Some(rn) = materialize_int(code, place_of(alloc, addr), scratch.primary, frame) else {
         return fail("Load: addr not int reg / spill");
@@ -1778,21 +1810,22 @@ pub(super) fn emit_load(
         let Some(dd) = fp_or_spill_dst(dst, frame) else {
             return fail(what);
         };
-        match bound {
+        let at = match bound {
             Some(a) => {
                 let (base, off) = bound_base(code, rn, disp, op.size(), op.size(), a, t);
                 let tmp = scratch_other(scratch, base);
                 emit_agg_load_fp(code, dd, base, off, op.size(), a, true, tmp);
+                None
             }
-            None => emit_mem(code, op, dd, rn, disp, t),
-        }
+            None => Some(emit_mem(code, op, dd, rn, disp, t)),
+        };
         if let LoadKind::F32 = kind
             && !keep_f32
         {
             emit(code, enc_fcvt_d_s(dd, dd));
         }
         store_spilled_fp(code, frame, dst, dd);
-        return Ok(());
+        return Ok(at);
     }
     if let LoadKind::F128 = kind {
         let Some(dd) = fp_or_spill_dst(dst, frame) else {
@@ -1800,22 +1833,23 @@ pub(super) fn emit_load(
         };
         super::binary128::emit_narrow_load(code, dd, rn, disp, bound, frame, calls)?;
         store_spilled_fp(code, frame, dst, dd);
-        return Ok(());
+        return Ok(None);
     }
     if let LoadKind::V128 = kind {
         let Some(qd) = fp_or_spill_dst(dst, frame) else {
             return fail("Load V128: dst not fp reg / spill");
         };
-        match bound {
+        let at = match bound {
             Some(a) => {
                 let (base, off) = bound_base(code, rn, disp, 16, 16, a, t);
                 let tmp = scratch_other(scratch, base);
                 emit_agg_load_fp(code, qd, base, off, 16, a, true, tmp);
+                None
             }
-            None => emit_mem(code, LDR_Q, qd, rn, disp, t),
-        }
+            None => Some(emit_mem(code, LDR_Q, qd, rn, disp, t)),
+        };
         propagate_v128(code, frame, dst, qd, scratch.primary);
-        return Ok(());
+        return Ok(at);
     }
     let rd = match dst {
         Place::IntReg(r) => Reg(r),
@@ -1825,15 +1859,16 @@ pub(super) fn emit_load(
     let Some(op) = int_load_op(kind) else {
         return fail("Load: no aarch64 access for the kind");
     };
-    match bound {
+    let at = match bound {
         Some(a) => {
             let (base, off) = bound_base(code, rn, disp, op.size(), op.size(), a, t);
             emit_narrow_load(code, rd, base, off, kind, a, frame.fixed_regs)?;
+            None
         }
-        None => emit_mem(code, op, rd.0, rn, disp, t),
-    }
+        None => Some(emit_mem(code, op, rd.0, rn, disp, t)),
+    };
     store_spilled_int(code, frame, dst, rd);
-    Ok(())
+    Ok(at)
 }
 
 /// Per value: an `ImmData` every emitted reader of which is a naturally
@@ -2391,7 +2426,7 @@ pub(super) fn emit_store(
     scratch: &ScratchPool,
     bound: Option<u32>,
     calls: &mut super::binary128::HelperCalls,
-) -> Emit {
+) -> Emit<AccessAt> {
     let disp = i64::from(disp);
     // The c5 store ops leave the stored value in the accumulator, which
     // `dst` may want in a register or spill slot.
@@ -2400,8 +2435,9 @@ pub(super) fn emit_store(
         return fail("Store: addr not int reg / spill");
     };
     if let Some((op, rs)) = int_store_source(v, kind, value, dst, func, alloc) {
-        emit_int_store(code, op, rs, rn, disp, bound, scratch, frame.fixed_regs)?;
-        return propagate_int(code, frame, dst, rs);
+        let at = emit_int_store(code, op, rs, rn, disp, bound, scratch, frame.fixed_regs)?;
+        propagate_int(code, frame, dst, rs)?;
+        return Ok(at);
     }
     let fp_value = |code: &mut CodeBuf, single: bool| {
         reload_fp(
@@ -2422,7 +2458,7 @@ pub(super) fn emit_store(
             let Some(sn) = fp_value(code, true) else {
                 return fail("Store F32: value not fp reg / spill");
             };
-            emit_fp_store(code, STR_S, sn, rn, disp, bound, scratch, frame.fixed_regs)?;
+            let at = emit_fp_store(code, STR_S, sn, rn, disp, bound, scratch, frame.fixed_regs)?;
             // Propagate the f32 accumulator to `dst` if parked elsewhere.
             if let Some(rd) = fp_reg(dst) {
                 if rd != sn {
@@ -2431,7 +2467,7 @@ pub(super) fn emit_store(
             } else {
                 store_spilled_fp(code, frame, dst, sn);
             }
-            return Ok(());
+            return Ok(at);
         }
         // An IntReg / Spill source holds the f64 bit pattern (c5's `Imm`);
         // `fmov d, x` reinterprets it.
@@ -2450,7 +2486,7 @@ pub(super) fn emit_store(
         // register, so it targets the second FP scratch, not an allocator-held
         // `dn`.
         emit(code, enc_fcvt_s_d(frame.fp_scratch[1], dn));
-        emit_fp_store(
+        let at = emit_fp_store(
             code,
             STR_S,
             frame.fp_scratch[1],
@@ -2468,7 +2504,7 @@ pub(super) fn emit_store(
         } else {
             store_spilled_fp(code, frame, dst, dn);
         }
-        return Ok(());
+        return Ok(at);
     }
     if let StoreKind::V128 = kind {
         let Some(qn) = materialize_v128(
@@ -2481,16 +2517,17 @@ pub(super) fn emit_store(
             return fail("Store V128: value not fp reg / spill / int reg");
         };
         let t = scratch_other(scratch, rn);
-        match bound {
+        let at = match bound {
             Some(a) => {
                 let (base, off) = bound_base(code, rn, disp, 16, 16, a, t);
                 let tmp = scratch_other(scratch, base);
                 emit_agg_store_fp(code, qn, base, off, 16, a, true, tmp);
+                None
             }
-            None => emit_mem(code, STR_Q, qn, rn, disp, t),
-        }
+            None => Some(emit_mem(code, STR_Q, qn, rn, disp, t)),
+        };
         propagate_v128(code, frame, dst, qn, scratch.secondary);
-        return Ok(());
+        return Ok(at);
     }
     if let StoreKind::F64 | StoreKind::F128 = kind {
         let Some(dn) = fp_value(code, false) else {
@@ -2500,11 +2537,12 @@ pub(super) fn emit_store(
                 "Store F128: value not fp reg / spill / int reg"
             });
         };
-        if let StoreKind::F64 = kind {
-            emit_fp_store(code, STR_D, dn, rn, disp, bound, scratch, frame.fixed_regs)?;
+        let at = if let StoreKind::F64 = kind {
+            emit_fp_store(code, STR_D, dn, rn, disp, bound, scratch, frame.fixed_regs)?
         } else {
             super::binary128::emit_widen_store(code, dn, rn, disp, bound, frame, calls)?;
-        }
+            None
+        };
         if let Some(rd) = fp_reg(dst) {
             if rd != dn {
                 emit(code, super::encode::enc_fmov_d_d(rd, dn));
@@ -2512,14 +2550,14 @@ pub(super) fn emit_store(
         } else {
             store_spilled_fp(code, frame, dst, dn);
         }
-        return Ok(());
+        return Ok(at);
     }
     let Some(op) = int_store_op(kind) else {
         return fail("Store: no aarch64 access for the kind");
     };
     // The address settles before the value reloads.
     let t = scratch_other(scratch, rn);
-    let rs = match bound {
+    let (rs, at) = match bound {
         Some(a) => {
             let (base, off) = bound_base(code, rn, disp, op.size(), op.size(), a, t);
             let vs = scratch_other(scratch, base);
@@ -2527,7 +2565,7 @@ pub(super) fn emit_store(
                 return fail("Store: value not int reg / spill");
             };
             emit_narrow_store(code, rs, base, off, op.size(), a, frame.fixed_regs)?;
-            rs
+            (rs, None)
         }
         None => {
             let (base, off) = mem_base(code, op, rn, disp, t);
@@ -2535,8 +2573,9 @@ pub(super) fn emit_store(
             let Some(rs) = int_store_value(code, kind, value_place, vs, frame) else {
                 return fail("Store: value not int reg / spill");
             };
+            let at = code.len();
             emit(code, enc_mem(op, rs.0, base, off));
-            rs
+            (rs, Some(at))
         }
     };
     if let Some(rd) = int_reg(dst) {
@@ -2546,7 +2585,7 @@ pub(super) fn emit_store(
     } else {
         store_spilled_int(code, frame, dst, rs);
     }
-    Ok(())
+    Ok(at)
 }
 
 /// An integer store's value register. c5's f64 store path writes 8 raw bytes
@@ -2576,16 +2615,16 @@ fn emit_fp_store(
     bound: Option<u32>,
     scratch: &ScratchPool,
     fixed: super::FixedRegs,
-) -> Emit {
+) -> Emit<AccessAt> {
     let t = scratch_other(scratch, rn);
     let Some(a) = bound else {
-        emit_mem(code, op, vt, rn, disp, t);
-        return Ok(());
+        return Ok(Some(emit_mem(code, op, vt, rn, disp, t)));
     };
     let (base, off) = bound_base(code, rn, disp, op.size(), op.size(), a, t);
     let vs = scratch_other(scratch, base);
     emit(code, enc_fmov_d_to_x(vs, vt));
-    emit_narrow_store(code, vs, base, off, op.size(), a, fixed)
+    emit_narrow_store(code, vs, base, off, op.size(), a, fixed)?;
+    Ok(None)
 }
 
 /// A value's `Place` as a register operand: a spill reloads into

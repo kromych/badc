@@ -155,8 +155,8 @@ Disassembly of section .text:
                	movq	%rbx, %rcx
                	orq	$0x80, %rcx
                	cmpl	$0x3, %eax
-               	cmoveq	%rbx, %rcx
-               	movq	%rcx, %rax
+               	movq	%rbx, %rax
+               	cmovneq	%rcx, %rax
                	popq	%rbx
                	addq	$0x20, %rsp
                	retq

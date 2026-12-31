@@ -2,7 +2,7 @@
 
 use super::super::Sema;
 use super::super::comptime_val::*;
-use super::{EvalFlow, SliceEnd, in_bounds};
+use super::{EvalFlow, SliceEnd};
 use crate::zig::ast::*;
 use crate::zig::span::Span;
 use crate::zig::types::*;
@@ -55,7 +55,7 @@ impl Sema {
                 ComptimeVal::Undef => vec![ComptimeVal::Undef; st.fields.len()],
                 other => s.extract_val_list(other)?,
             };
-            (st.is_tuple && vals.len() == st.fields.len()).then_some((st.fields, vals))
+            (st.is_tuple && vals.len() == st.fields.len()).then_some((st.fields.clone(), vals))
         };
         let (lf, lvals) = fields_of(self, lv)?;
         let (fields, vals) = if op == BinaryOp::ArrayCat {
@@ -75,7 +75,7 @@ impl Sema {
         let ty = self.intern_tuple(fields);
         Some(EvalFlow::Value(TypedComptime::new(
             ty,
-            ComptimeVal::Struct(vals),
+            ComptimeVal::Struct(vals.into()),
         )))
     }
 
@@ -166,7 +166,6 @@ impl Sema {
         span: Span,
         mut base: TypedComptime,
         idx: usize,
-        mode: super::EvalMode,
     ) -> EvalFlow {
         if base.val.targets_global() {
             base.val = ComptimeVal::RuntimeValue;
@@ -187,7 +186,7 @@ impl Sema {
                     },
                 };
                 let pointee = TypedComptime::new(p.child, val);
-                return self.eval_comptime_index(file, span, pointee, idx, mode);
+                return self.eval_comptime_index(file, span, pointee, idx);
             }
         }
         let elem_ty = match self.types.get(base.ty) {
@@ -221,9 +220,9 @@ impl Sema {
         if matches!(base.val, ComptimeVal::RuntimeValue) {
             return EvalFlow::Value(TypedComptime::new(elem_ty, ComptimeVal::RuntimeValue));
         }
-        if let Some(elems) = self.extract_val_list(&base.val) {
+        if let Some(elems) = self.elems(&base.val) {
             if let Some(v) = elems.get(idx) {
-                return EvalFlow::Value(TypedComptime::new(elem_ty, v.clone()));
+                return EvalFlow::Value(TypedComptime::new(elem_ty, v));
             }
             // Sentinel access at index == len.
             if idx == elems.len() {
@@ -246,44 +245,6 @@ impl Sema {
                 format!("comptime index {idx} out of bounds (len {})", elems.len()),
             );
             return EvalFlow::Err;
-        }
-        // Under @TypeOf an element's type and alignment need no read of
-        // the underlying storage. Still check any bounds the type gives.
-        if mode.type_only {
-            let bounds = match self.types.get(base.ty) {
-                TypeKind::Array(a) => Some((a.len, a.sentinel)),
-                TypeKind::Pointer(p) => match p.size {
-                    PtrSize::One => match self.types.get(p.child) {
-                        TypeKind::Array(a) => Some((a.len, a.sentinel)),
-                        _ => return EvalFlow::Err,
-                    },
-                    PtrSize::Slice => match base.val {
-                        ComptimeVal::Slice { len, .. } => Some((len as u64, p.sentinel)),
-                        _ => None,
-                    },
-                    PtrSize::Many | PtrSize::C if matches!(base.val, ComptimeVal::Undef) => {
-                        self.err(
-                            file,
-                            span,
-                            "use of undefined value here causes illegal behavior",
-                        );
-                        return EvalFlow::Err;
-                    }
-                    _ => None,
-                },
-                _ => return EvalFlow::Err,
-            };
-            if let Some((len, sentinel)) = bounds
-                && !in_bounds(idx, len, sentinel)
-            {
-                self.err(
-                    file,
-                    span,
-                    format!("index {idx} outside array of length {len}"),
-                );
-                return EvalFlow::Err;
-            }
-            return EvalFlow::Value(TypedComptime::new(elem_ty, ComptimeVal::RuntimeValue));
         }
         EvalFlow::Err
     }
@@ -314,7 +275,7 @@ impl Sema {
         let sent_at = sentinel.as_ref().map(|(f, s, _)| (*f, *s));
         let sentinel = sentinel.map(|(file, span, v)| {
             let v = self.coerce_comptime(file, span, v, elem_ty);
-            self.types.intern_sentinel(v.val)
+            self.intern_sentinel(v.val, elem_ty)
         });
         // A comptime-known slice has a comptime-known length, as in Zig.
         let base_len = type_len.or(match &base.val {
@@ -405,7 +366,7 @@ impl Sema {
             _ => None,
         };
         if elem_ty == TypeId::U8
-            && let Some(mut bytes) = base.val.as_bytes(&self.heap, &self.types)
+            && let Some(mut bytes) = base.as_bytes(&self.heap, &self.types)
         {
             // A slice may explicitly include the sentinel as its final
             // element. The backing sequence omits it from its normal length.
@@ -447,7 +408,7 @@ impl Sema {
                 _ => None,
             };
             let ptr = ComptimePtr::Bytes {
-                bytes: bytes.get(lo..stop).unwrap_or(&[]).to_vec(),
+                bytes: bytes.get(lo..stop).unwrap_or(&[]).to_vec().into(),
                 offset: 0,
                 nul_terminated: sub_sentinel == Some(Sentinel::ZERO),
                 within,
@@ -466,7 +427,7 @@ impl Sema {
                 .types
                 .intern_array(sub.len() as u64, elem_ty, sub_sentinel);
             let ptr = ComptimePtr::Const {
-                val: Box::new(ComptimeVal::Array(sub)),
+                val: Box::new(ComptimeVal::Array(sub.into())),
                 ty: arr_ty,
             };
             return EvalFlow::Value(TypedComptime::new(result_ty, value(ptr)));

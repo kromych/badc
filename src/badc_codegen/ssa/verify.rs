@@ -13,9 +13,12 @@
 //! reachable block with more than one successor feeds a phi. An SVE value
 //! is read only by a reader of its register file, and the 32-bit marks stand
 //! only on the forms that read them (`narrow::check_marks`). A call's
-//! `parts` are the operands of its `AggParts` arguments. An operand reads
+//! `parts` are the operands of its `AggParts` arguments. The returns of a
+//! function all have a value or none has, except where the value is an
+//! aggregate's address. A block with a cleanup ends in a call, whose value
+//! the cleanup does not read. An operand reads
 //! a value of the register file its position takes. A required tail call
-//! is what its block returns.
+//! is what its block returns. A slot in use has storage.
 
 use crate::badc_codegen::ir::CallOperands;
 use alloc::format;
@@ -62,6 +65,9 @@ pub(crate) fn check(f: &FunctionSsa) -> Result<(), String> {
                 fall_through,
                 ..
             } => [target, fall_through].into_iter().find(|t| outside(t)),
+            Terminator::Invoke { normal, cleanup } => {
+                [normal, cleanup].into_iter().find(|t| outside(t))
+            }
             Terminator::JumpTable { table, .. } | Terminator::AsmGoto { table } => {
                 let Some(targets) = f.jump_tables.get(table as usize) else {
                     return Err(format!(
@@ -89,6 +95,15 @@ pub(crate) fn check(f: &FunctionSsa) -> Result<(), String> {
         if let Some(v) = bad {
             return Err(format!("block {b} reads v{v} of a {n}-instruction tape"));
         }
+    }
+    let returns = |has_value: bool| {
+        let is_it = |t: &Terminator| matches!(t, Terminator::Return(v) if v.is_some() == has_value);
+        f.blocks.iter().position(|b| is_it(&b.terminator))
+    };
+    if let (None, Some(some), Some(none)) = (f.ret_agg, returns(true), returns(false)) {
+        return Err(format!(
+            "block {some} returns a value and block {none} returns none"
+        ));
     }
     let graph = SuccGraph::new(f);
     let idom = dominators_of(&graph);
@@ -187,11 +202,92 @@ pub(crate) fn check(f: &FunctionSsa) -> Result<(), String> {
             "block {p} branches more than one way and feeds a phi of block {s}"
         ));
     }
+    invokes(f, &graph)?;
     call_parts(f)?;
     must_tail_calls(f)?;
     sve_files(f)?;
     scalar_files(f)?;
+    slots(f)?;
     crate::badc_codegen::passes::narrow::check_marks(f)
+}
+
+/// A slot in use is one of the frame's cells or a member of the over-aligned
+/// region.
+fn slots(f: &FunctionSsa) -> Result<(), String> {
+    let placed = |s: i64| -s <= f.locals || f.over_aligned.iter().any(|m| m.slot == s);
+    let used = f.slots_in_use(&super::operands::compute_use_counts(f));
+    match used.into_iter().find(|&s| !placed(s)) {
+        Some(s) if f.synthetic_base >= 0 => Err(format!(
+            "slot {s} is in use and outside of a frame of {} cells",
+            f.locals
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// A block with a cleanup ends in the call that has it, which no other call does, and nothing
+/// reads the value of the call where it has not returned.
+fn invokes(f: &FunctionSsa, graph: &SuccGraph) -> Result<(), String> {
+    use super::super::passes::invokes::{cleans_up, last_call};
+    for (b, blk) in f.blocks.iter().enumerate() {
+        let has_cleanup = matches!(blk.terminator, Terminator::Invoke { .. });
+        let last = last_call(f, blk).filter(|_| has_cleanup);
+        let mut marked = blk
+            .inst_range
+            .clone()
+            .filter(|&v| cleans_up(&f.insts[v as usize]));
+        if let Some(v) = marked.find(|&v| Some(v) != last) {
+            return Err(format!("block {b} does not end in v{v} with its cleanup"));
+        }
+        let Terminator::Invoke { cleanup, .. } = blk.terminator else {
+            continue;
+        };
+        let Some(call) = last else {
+            return Err(format!(
+                "block {b} has a cleanup and does not end in a call"
+            ));
+        };
+        let results = call..blk.inst_range.end;
+        // The blocks that the cleanup leads to without another run of the call.
+        let mut reached = alloc::vec![cleanup];
+        let mut seen = alloc::vec![false; f.blocks.len()];
+        (seen[b], seen[cleanup as usize]) = (true, true);
+        let mut next = 0;
+        while let Some(&c) = reached.get(next) {
+            next += 1;
+            for &s in graph.of(c) {
+                if !core::mem::replace(&mut seen[s as usize], true) {
+                    reached.push(s);
+                }
+            }
+        }
+        for c in reached {
+            let blk = &f.blocks[c as usize];
+            let mut reads = false;
+            for pc in blk.inst_range.clone() {
+                match &f.insts[pc as usize] {
+                    Inst::Phi { incoming, .. } => {
+                        let without = |p: BlockId| match p as usize == b {
+                            true => c == cleanup,
+                            false => seen[p as usize],
+                        };
+                        reads |= incoming
+                            .iter()
+                            .any(|&(p, v)| results.contains(&v) && without(p));
+                    }
+                    inst => inst.for_each_operand(|v| reads |= results.contains(&v)),
+                }
+            }
+            blk.terminator
+                .for_each_operand(|v| reads |= results.contains(&v));
+            if reads {
+                return Err(format!(
+                    "block {c} reads v{call}, the value of a call that a panic has left"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A call names in `parts` the operands of the `AggParts` among its
@@ -576,6 +672,32 @@ mod tests {
         fails(&f, "v0 reads v1, defined later in block 0");
     }
 
+    /// The call writes its result to slot -3, and nothing reads the address
+    /// of slot -4.
+    #[test]
+    fn a_slot_in_use_outside_of_the_frame_fails() {
+        let call = Inst::Call {
+            target_pc: 0,
+            call: CallOperands {
+                ret_slot_local: -3,
+                ..Default::default()
+            }
+            .into(),
+        };
+        let insts = alloc::vec![Inst::LocalAddr(-4), call];
+        let mut f = func(insts, alloc::vec![block(0..2, Terminator::Return(None))]);
+        f.locals = 2;
+        fails(&f, "slot -3 is in use and outside of a frame of 2 cells");
+        f.over_aligned = alloc::vec![crate::badc_codegen::ir::RegionMember {
+            slot: -3,
+            off: 0,
+            align: 32,
+            size: 64,
+        }]
+        .into();
+        assert_eq!(check(&f), Ok(()));
+    }
+
     /// `v0, v1; AggParts(v0, v1); call(parts: v1, v0)`.
     #[test]
     fn a_call_naming_other_parts_than_its_aggregate_fails() {
@@ -651,6 +773,16 @@ mod tests {
             alloc::vec![block(0..1, Terminator::Return(None))],
         );
         assert_eq!(check(&f), Ok(()));
+    }
+
+    #[test]
+    fn a_function_that_returns_a_value_from_one_block_only_fails() {
+        let blocks = alloc::vec![
+            block(0..1, Terminator::Return(Some(0))),
+            block(1..1, Terminator::Return(None)),
+        ];
+        let f = func(alloc::vec![Inst::Imm(4)], blocks);
+        fails(&f, "block 0 returns a value and block 1 returns none");
     }
 
     #[test]
@@ -745,7 +877,10 @@ mod tests {
     /// aggregate one is returned.
     #[test]
     fn a_required_tail_call_is_what_its_block_returns() {
-        let one = |insts, ret| func(insts, alloc::vec![block(0..3, Terminator::Return(ret))]);
+        let one = |insts, ret| FunctionSsa {
+            locals: 2,
+            ..func(insts, alloc::vec![block(0..3, Terminator::Return(ret))])
+        };
         let lifetime = Inst::LifetimeEnd(-1);
         let ok = one(
             alloc::vec![Inst::Imm(1), tail_call(false), lifetime.clone()],

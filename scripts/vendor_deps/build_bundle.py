@@ -490,6 +490,31 @@ SOURCES = [
             ("zig", "ziglang/zig", "e4cbd752c8c05f131051f8c873cff7823177d7d3", "0.15.2"),
         )
     ],
+    # demos/ghostty: the release's tagged commit, the source of the Zig it is
+    # built with, whose standard library the demo takes, and the packages of
+    # the terminal core that Ghostty's build.zig.zon files name.
+    *[
+        Source(
+            name=name,
+            version=version,
+            url=url,
+            ext=".tar.gz",
+            upstream_sha=sha,
+            sha_kind=kind,
+        )
+        for name, version, sha, kind, url in (
+            ("ghostty", "1.4.0", "83fb95624b0439ee660c2679b43b38c8b63769cd", "git",
+             "https://github.com/ghostty-org/ghostty/archive/83fb95624b0439ee660c2679b43b38c8b63769cd.tar.gz"),
+            ("zig-0.17.1", "", "be248cc1fdc3cc654f9ec8ba68514bcb93b204fe", "git",
+             "https://github.com/ziglang/zig/archive/be248cc1fdc3cc654f9ec8ba68514bcb93b204fe.tar.gz"),
+            ("ghostty-uucode", "0.2.0", "ea62149739404a73c202b48a33bf6dd2af4bd9b0", "git",
+             "https://github.com/jacobsandlund/uucode/archive/ea62149739404a73c202b48a33bf6dd2af4bd9b0.tar.gz"),
+            ("ghostty-wuffs", "", "7411f488fe2e2c205c3d3b3d28638b7356522930", "git",
+             "https://github.com/google/wuffs-mirror-release-c/archive/7411f488fe2e2c205c3d3b3d28638b7356522930.tar.gz"),
+            ("ghostty-pixels", "", "d843c2714d32e15b48b8d7eeb480295af537f877", "git",
+             "https://github.com/make-github-pseudonymous-again/pixels/archive/d843c2714d32e15b48b8d7eeb480295af537f877.tar.gz"),
+        )
+    ],
 ]
 
 

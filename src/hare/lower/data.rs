@@ -6,6 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::Target;
+use crate::badc_codegen::library_fns::LibraryFn;
 use crate::badc_codegen::program::{CodeReloc, DataReloc, ExternDataReloc, InitFunc, Program};
 use crate::badc_codegen::symbol::SymbolClass;
 use crate::badc_codegen::symbol::{Linkage, Symbol as C5Symbol};
@@ -943,9 +944,9 @@ fn object_symbol(target: Target, link_name: &str) -> String {
 fn table_section(target: Target, table: &str) -> String {
     match target {
         Target::MacOSAarch64 => format!("__DATA,__hare_{table}"),
-        Target::WindowsX64 | Target::WindowsAarch64 => format!("hare_{table}"),
-        Target::LinuxX64
-        | Target::LinuxAarch64
+        Target::PeX64(_) | Target::PeAarch64(_) => format!("hare_{table}"),
+        Target::ElfX64(_)
+        | Target::ElfAarch64(_)
         | Target::Wasm32
         | Target::Wasm32Wasi
         | Target::Wasm64
@@ -956,6 +957,7 @@ fn table_section(target: Target, table: &str) -> String {
 fn empty_program(target: Target) -> Program {
     Program {
         target,
+        strict_align: false,
         data: Vec::new(),
         file_asm: Vec::new(),
         asm_weak_names: Vec::new(),
@@ -976,6 +978,7 @@ fn empty_program(target: Target) -> Program {
         data_pad_ranges: Vec::new(),
         data_align_marks: Vec::new(),
         entry_pc: 0,
+        frames: Default::default(),
         warnings: Vec::new(),
         diag_control: Default::default(),
         notes: Vec::new(),
@@ -1016,10 +1019,10 @@ fn empty_program(target: Target) -> Program {
         linker_directives: Vec::new(),
         auto_includes: Vec::new(),
         freestanding: false,
+        library_fns: LibraryFn::ALL.to_vec(),
         x86_features: crate::badc_codegen::X86Features::NONE,
         no_fp_regs: false,
         wasm_simd128: false,
-        strlen_folds: false,
         subsystem: None,
         bodies: Default::default(),
         symbols: Vec::new(),

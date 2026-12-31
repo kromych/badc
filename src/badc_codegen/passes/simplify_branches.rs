@@ -28,6 +28,7 @@
 use super::value_range::Range;
 use crate::badc_codegen::ir::FunctionSsa;
 use crate::badc_codegen::program::Program;
+use crate::badc_codegen::ssa::settled::Step;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
@@ -84,6 +85,30 @@ pub(crate) fn run_implied(func: &mut FunctionSsa) {
         func,
         &Opts {
             implied_ranges: true,
+            ..CLEANUP
+        },
+    );
+}
+
+/// The cleanup that merges the blocks of a straight line as well.
+pub(crate) fn run_in_line(func: &mut FunctionSsa) {
+    run_one(
+        func,
+        &Opts {
+            merge_blocks: true,
+            ..CLEANUP
+        },
+    );
+}
+
+/// [`run_implied`] that merges the blocks of a straight line as well: all
+/// that can be done for a body with nothing else in view.
+pub(crate) fn run_merging(func: &mut FunctionSsa) {
+    run_one(
+        func,
+        &Opts {
+            implied_ranges: true,
+            merge_blocks: true,
             ..CLEANUP
         },
     );
@@ -176,10 +201,10 @@ fn thread_and_prune(func: &mut FunctionSsa) -> (bool, bool) {
 /// a state it already left unchanged.
 fn settled<R: Default + PartialEq + core::fmt::Debug>(
     func: &mut FunctionSsa,
-    name: &'static str,
-    step: impl Fn(&mut FunctionSsa) -> R,
+    step: Step<'_>,
+    run: impl Fn(&mut FunctionSsa) -> R,
 ) -> R {
-    crate::badc_codegen::ssa::settled::unless_settled(func, name, &[], step)
+    crate::badc_codegen::ssa::settled::unless_settled(func, step, run)
 }
 
 fn run_one(func: &mut FunctionSsa, opts: &Opts<'_>) {
@@ -197,28 +222,28 @@ fn run_one(func: &mut FunctionSsa, opts: &Opts<'_>) {
         // prune and thread left. It enables folds and is not a reason
         // for another round by itself.
         if opts.merge_blocks {
-            settled(func, "merge_blocks", super::merge_blocks::run_one);
+            settled(func, Step::MergeBlocks, super::merge_blocks::run_one);
         }
-        settled(func, "constfold", super::constfold::run_one);
+        settled(func, Step::Constfold, super::constfold::run_one);
         let selected =
-            opts.fold_selects && settled(func, "fold_selects", super::constfold::fold_selects);
+            opts.fold_selects && settled(func, Step::FoldSelects, super::constfold::fold_selects);
         let nulled = opts.addr_facts.is_some_and(|facts| {
-            settled(func, "fold_addr_compares", |f| {
+            settled(func, Step::FoldAddrCompares, |f| {
                 super::constfold::fold_addr_compares(f, facts)
             })
         });
         let loaded = opts.const_data.is_some_and(|cd| {
-            settled(func, "fold_loads", |f| {
+            settled(func, Step::FoldLoads, |f| {
                 super::const_global_fold::fold_loads(f, cd)
             })
         });
         let forwarded = opts.const_data.is_some_and(|cd| {
-            settled(func, "fold_template_loads", |f| {
+            settled(func, Step::FoldTemplateLoads, |f| {
                 super::const_global_fold::fold_template_loads(f, cd)
             })
         });
         let sized = opts.const_data.is_some_and(|cd| {
-            settled(func, "fold_data_queries", |f| {
+            settled(func, Step::FoldDataQueries, |f| {
                 super::const_global_fold::fold_data_queries(f, cd)
             })
         });
@@ -226,17 +251,20 @@ fn run_one(func: &mut FunctionSsa, opts: &Opts<'_>) {
         let stored = opts.const_stores
             && settled(
                 func,
-                "fold_const_loads",
+                Step::FoldConstLoads,
                 super::store_forward::fold_const_loads,
             );
-        let folded = settled(func, "constfold_branch", super::constfold_branch::run_one)
-            | (opts.converge_arms
-                && settled(
-                    func,
-                    "fold_converging_arms",
-                    super::constfold_branch::fold_converging_arms,
-                ));
-        let (threaded, pruned) = settled(func, "thread_and_prune", thread_and_prune);
+        let folded = settled(
+            func,
+            Step::ConstfoldBranch,
+            super::constfold_branch::run_one,
+        ) | (opts.converge_arms
+            && settled(
+                func,
+                Step::FoldConvergingArms,
+                super::constfold_branch::fold_converging_arms,
+            ));
+        let (threaded, pruned) = settled(func, Step::ThreadAndPrune, thread_and_prune);
         bound -= 1;
         if (!folded
             && !threaded

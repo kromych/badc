@@ -26,7 +26,7 @@
 //! parts drop out through the allocator's dead-pure scan.
 
 use crate::badc_codegen::ir::{BinOp, FunctionSsa, Inst, LoadKind, StoreKind, ValueId};
-use crate::badc_codegen::ssa::operands::compute_use_counts;
+use crate::badc_codegen::ssa::operands::{MAX_REACH, compute_use_counts};
 use alloc::vec::Vec;
 
 /// Widest merge, in bytes.
@@ -146,7 +146,7 @@ pub(super) fn eval_const(func: &FunctionSsa, v: ValueId, depth: u32) -> Option<i
 /// access's own `disp`: the constant additions the builder emits for a
 /// member or an element at a fixed offset are followed to their base, as
 /// `super::index_fold` folds them into `disp` later. A chain of more than
-/// 16, or one whose sum leaves 64 bits, stops where it stands.
+/// 16, or one whose sum no object reaches, stops where it stands.
 pub(super) fn resolve_base_offset(func: &FunctionSsa, addr: ValueId, disp: i32) -> (ValueId, i64) {
     let mut base = addr;
     let mut off = disp as i64;
@@ -168,7 +168,8 @@ pub(super) fn resolve_base_offset(func: &FunctionSsa, addr: ValueId, disp: i32) 
             },
             _ => break,
         };
-        let Some(sum) = off.checked_add(k) else {
+        let sum = off.checked_add(k);
+        let Some(sum) = sum.filter(|sum| (-MAX_REACH..=MAX_REACH).contains(sum)) else {
             break;
         };
         (base, off) = (next, sum);
@@ -838,10 +839,10 @@ mod tests {
             use_counts: Default::default(),
             settled: Default::default(),
             cfg: Default::default(),
-            seh_scopes: Vec::new(),
-            block_seh: Vec::new(),
-            predicted: Vec::new(),
-            funclet_slots: Vec::new(),
+            seh_scopes: Default::default(),
+            block_seh: Default::default(),
+            predicted: Default::default(),
+            funclet_slots: Default::default(),
             name: alloc::string::String::new(),
             ent_pc: 0,
             end_pc: 0,
@@ -853,6 +854,7 @@ mod tests {
             is_always_inline: false,
             is_noinline: false,
             is_naked: false,
+            on_frames: Default::default(),
             is_noreturn: false,
             conv: crate::badc_codegen::target::CallConv::Target,
             general_regs_only: false,
@@ -866,11 +868,12 @@ mod tests {
             is_internal: false,
             const_params: 0,
             restrict_params: 0,
+            param_objects: Default::default(),
             inst_src: alloc::vec![crate::badc_codegen::ir::InstSrc::default(); n],
             f32_values: alloc::vec![false; n].into(),
             cmp32: Vec::new().into(),
             div32: Vec::new().into(),
-            low_word_tests: Vec::new(),
+            low_word_tests: Default::default(),
             param_fp_mask: crate::badc_codegen::ir::FpMask::EMPTY,
             param_widths: crate::badc_codegen::ir::ArgWidths::default(),
             agg_descs: Vec::new(),
@@ -882,23 +885,25 @@ mod tests {
             ret_type_tag: None,
             indirect_result_slot: 0,
             computed_goto_targets: Default::default(),
-            label_data_relocs: Vec::new(),
+            label_data_relocs: Default::default(),
             jump_tables: Default::default(),
-            synthetic_base: 0,
             multi_cell_slots: Vec::new(),
-            array_slots: Vec::new(),
-            vector_objects: Vec::new(),
-            owned_params: Vec::new(),
+            array_slots: Default::default(),
+            vector_objects: Default::default(),
+            owned_params: Default::default(),
+            synthetic_base: 0,
+            unshared: Default::default(),
+            result_param: false,
             over_aligned: Default::default(),
             frame_align: 0,
             realign_region_bytes: 0,
             has_returns_twice_call: false,
-            did_unroll: false,
             did_inline: false,
             frees_rbp: false,
             edges_split: false,
             fenv_access: false,
             ret_low_word: false,
+            short_addresses: false,
             insts: insts.into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
@@ -907,11 +912,11 @@ mod tests {
                 terminator: term,
             }]
             .into(),
-            extern_call_refs: Vec::new(),
-            extern_imm_code_refs: Vec::new(),
-            extern_imm_data_refs: Vec::new(),
-            extern_tls_refs: Vec::new(),
-            extra_param_widths: alloc::vec::Vec::new(),
+            extern_call_refs: Default::default(),
+            extern_imm_code_refs: Default::default(),
+            extern_imm_data_refs: Default::default(),
+            extern_tls_refs: Default::default(),
+            extra_param_widths: Default::default(),
         }
     }
 
@@ -963,15 +968,17 @@ mod tests {
                 fp_arg_mask: crate::badc_codegen::ir::FpMask::EMPTY,
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
-                extra_arg_widths: Vec::new(),
+                extra_arg_widths: Default::default(),
                 ret_type_tag: None,
                 callee_conv: crate::badc_codegen::target::CallConv::Target,
-                arg_aggs: Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack: false,
                 must_tail: false,
+                on_panic: Default::default(),
+                cells_around: 0,
             }
             .into(),
         }
@@ -1397,7 +1404,7 @@ mod tests {
     }
 
     /// An address is its base and the sum of the constants added to it,
-    /// either side of an addition; a sum that leaves 64 bits is not taken,
+    /// either side of an addition; a sum that no object reaches is not taken,
     /// and the address stays where the chain stood.
     #[test]
     fn an_address_resolves_to_its_base_and_offset() {
@@ -1411,12 +1418,21 @@ mod tests {
             lhs: 2,
             rhs: 1,
         };
-        let insts = alloc::vec![param(0), add(0, 8), Inst::Imm(4), sum, add(3, i64::MAX)];
+        const FAR: i64 = super::MAX_REACH;
+        let insts = alloc::vec![
+            param(0),
+            add(0, 8),
+            Inst::Imm(4),
+            sum,
+            add(3, FAR),
+            add(3, i64::MIN),
+        ];
         let f = fresh(insts, Terminator::Return(None));
         assert_eq!(super::resolve_base_offset(&f, 3, 2), (0, 14));
-        assert_eq!(super::resolve_base_offset(&f, 4, -12), (0, i64::MAX));
-        assert_eq!(super::resolve_base_offset(&f, 4, 0), (3, i64::MAX));
+        assert_eq!(super::resolve_base_offset(&f, 4, -12), (0, FAR));
+        assert_eq!(super::resolve_base_offset(&f, 4, 0), (3, FAR));
         assert_eq!(super::resolve_base_offset(&f, 4, 1), (4, 1));
+        assert_eq!(super::resolve_base_offset(&f, 5, -1), (5, -1));
     }
 
     /// `p[0]=v; p[1]=v>>8; p[2]=v>>16; p[3]=v>>24` is the target's

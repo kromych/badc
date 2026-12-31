@@ -224,6 +224,7 @@ fn wasm_import_export_attributes_and_asm_guards() {
         __attribute__((export_name("entry_run")))
         int run(int x) {
             asm volatile("" ::: "memory");
+            asm volatile("" :: "r"(&x) : "memory");
             return x + 1;
         }
 

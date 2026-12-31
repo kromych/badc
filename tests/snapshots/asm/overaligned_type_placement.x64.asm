@@ -67,13 +67,14 @@ Disassembly of section .text:
                	movl	$0x2c, <rip> # <addr>
                	cmpl	$0xb, <rip> # <addr>
                	jne	<addr>
-               	cmpl	$0x16, <rip> # <addr>
+               	movl	<rip>, %eax # <addr>
+               	cmpl	$0x16, %eax
                	jne	<addr>
                	cmpl	$0x21, <rip> # <addr>
                	jne	<addr>
                	cmpl	$0x1, <rip> # <addr>
                	jne	<addr>
-               	cmpl	$0x16, <rip> # <addr>
+               	cmpl	$0x16, %eax
                	je	<addr>
                	movl	$0x9, %eax
                	retq

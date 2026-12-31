@@ -21,7 +21,7 @@ use crate::badc_codegen::error::C5Error;
 
 use super::got_relax::{self, is_x86_64_got_pcrel, is_x86_64_got_slot_ref};
 use super::object::{
-    EH_FRAME, ElfTpoffTarget, InitTable, InitTarget, NativeMachine, NativeObject, NativeReloc,
+    EH_FRAME, ElfTpoffTarget, InitTarget, NativeMachine, NativeObject, NativeReloc,
     NativeSymSection, NativeSymbol, RelocOrigin, RelocSite, SectionFamily, SharedLibrary, SymRef,
     reloc_desc,
 };
@@ -264,11 +264,17 @@ pub struct MergedNative {
     /// [`NativeObject::dylibs`] (the `#pragma dylib` paths the
     /// .o writer recorded) and from each `-l` shared library's
     /// SONAME, deduped on full path with insertion order preserved
-    /// across units. Holds only the libraries an import binds through.
+    /// across units. Holds only the libraries an import binds through and,
+    /// for a Mach-O image, those that a command names.
     pub dylibs: Vec<String>,
+    /// See [`LinkOptions::rpath`].
+    pub rpath: Vec<String>,
     /// The entry of [`Self::dylibs`] that is the executable a bundle
     /// loads into, always the last.
     pub main_executable: Option<u32>,
+    /// The entries of [`Self::dylibs`] without which a Mach-O image starts:
+    /// those that the link names so, and those whose imports are all weak.
+    pub weak_dylibs: BTreeSet<u32>,
     /// Per-import dylib routing: maps an import name (as it
     /// appears in [`Self::imports`]) to its index in [`Self::dylibs`].
     /// Populated from each unit's `NT_BADC_BINDING_MAP` note with
@@ -981,7 +987,7 @@ fn named_group_aligns<'o>(
     let mut widest: BTreeMap<&'o str, u64> = BTreeMap::new();
     for (_, s) in order {
         let w = widest.entry(groups.output(&s.name)).or_insert(1);
-        *w = (*w).max(s.align.max(1));
+        *w = (*w).max(s.align.max(super::objc_info::least_align(s)));
     }
     widest
 }
@@ -1057,6 +1063,17 @@ fn group_named_bytes(
             false => open_align,
         };
         prev = Some(out);
+        let src = blob(&objs[i], s.family);
+        let content = &src[s.offset as usize..(s.offset + s.size) as usize];
+        if super::objc_info::is_image_info(s)
+            && let Some(e) = extents.iter().find(|e| e.name == out)
+        {
+            super::objc_info::merge(&mut data[e.start as usize..e.end as usize], content);
+            maps.of(s.family)[i]
+                .moved
+                .push(moved_section(&objs[i], s, e.start));
+            continue;
+        }
         let unpadded = data.len();
         let align = if opens {
             widest[out].max(open_align)
@@ -1071,8 +1088,7 @@ fn group_named_bytes(
             crate::badc_backend::object::eh_frame::absorb_padding(data, start, end, pad);
         }
         let at = data.len() as u64;
-        let src = blob(&objs[i], s.family);
-        data.extend_from_slice(&src[s.offset as usize..(s.offset + s.size) as usize]);
+        data.extend_from_slice(content);
         if s.name == EH_FRAME {
             last_eh = Some((at as usize, data.len()));
             let gone: Vec<usize> = (displaced_fdes(&objs[i], i, s, comdats).iter())
@@ -1095,7 +1111,7 @@ fn group_named_bytes(
                 sec,
                 start: at,
                 end: at + s.size,
-                align: s.align.max(1),
+                align: s.align.max(super::objc_info::least_align(s)),
                 bss: false,
                 write,
                 literals: s.literals,
@@ -1288,6 +1304,7 @@ pub fn link_native_objects_with_options(
 struct MergedDylibs {
     dylibs: Vec<String>,
     main_executable: Option<u32>,
+    weak_dylibs: BTreeSet<u32>,
     import_dylib_map: BTreeMap<String, u32>,
     import_symbols: BTreeMap<String, String>,
     import_ordinals: BTreeMap<String, u16>,
@@ -1375,6 +1392,12 @@ pub struct LinkOptions {
     pub delay_load: Vec<String>,
     /// `--guard-cf`: collect a PE image's valid indirect-call targets.
     pub guard_cf: bool,
+    /// `-dead_strip_dylibs`: a Mach-O image loads none of the libraries that a
+    /// command names if no import binds to it, as an ELF or a PE image does.
+    pub dead_strip_dylibs: bool,
+    /// `-rpath`: where the loader looks for the libraries of an image, in
+    /// order: `LC_RPATH` commands or `DT_RUNPATH`.
+    pub rpath: Vec<String>,
 }
 
 /// [`link_native_objects_with_shared_libs`] under `opts`.
@@ -1384,6 +1407,7 @@ pub fn link_native_objects_with<'a>(
     opts: &LinkOptions,
 ) -> Result<MergedNative, C5Error> {
     check_mismatch_keys(objs)?;
+    super::objc_info::check_swift_abi(objs)?;
     let delayed = match opts.delay_load.is_empty() {
         true => None,
         false if opts.format != BinaryFormat::Pe => {
@@ -1598,12 +1622,15 @@ struct Link<'a> {
     groups: SectionGroups,
     /// A Mach-O image: a binding's host symbol carries the C underscore.
     mach_o: bool,
+    /// The image loads each library that a command names.
+    loads_named: bool,
     /// The image runs `.init` / `.fini` code: an ELF one.
     init_fini: bool,
     /// COFF COMDAT groups' sections, and those selection displaced.
     comdats: super::comdat::CoffSelection,
     preemptible: crate::hash::HashSet<&'a str>,
     shared_libs: &'a [SharedLibrary],
+    rpath: Vec<String>,
     /// Union of every shared library's exports: an undefined global
     /// reference whose name appears here is a load-time import, not a
     /// link error.
@@ -1794,10 +1821,12 @@ impl<'a> Link<'a> {
             pe_image: opts.format == BinaryFormat::Pe,
             groups: SectionGroups::new(objs, opts.format == BinaryFormat::Pe)?,
             mach_o: opts.format == BinaryFormat::MachO,
+            loads_named: opts.format == BinaryFormat::MachO && !opts.dead_strip_dylibs,
             init_fini: opts.format == BinaryFormat::Elf,
             comdats: super::comdat::select_coff(objs)?,
             preemptible: crate::hash::HashSet::default(),
             shared_libs,
+            rpath: opts.rpath.clone(),
             shlib_exports: shared_libs
                 .iter()
                 .flat_map(|l| l.exports.iter().map(String::as_str))
@@ -2148,10 +2177,21 @@ impl<'a> Link<'a> {
                 _ => false,
             };
         }
-        let weak_imports = (self.imports.iter())
-            .filter(|n| weak_refs.contains(n.as_str()) && !strong_refs.contains(n.as_str()))
-            .cloned()
-            .collect();
+        let mut weak_dylibs = merged_dylibs.weak_dylibs;
+        let library = |name: &String| merged_dylibs.import_dylib_map.get(name).copied();
+        let is_weak = |n: &&String| {
+            weak_refs.contains(n.as_str()) && !strong_refs.contains(n.as_str())
+                || library(n).is_some_and(|i| weak_dylibs.contains(&i))
+        };
+        let weak_imports: BTreeSet<String> =
+            (self.imports.iter()).filter(is_weak).cloned().collect();
+        if self.mach_o {
+            let (weak, strong): (Vec<_>, Vec<_>) =
+                (self.imports.iter()).partition(|n| weak_imports.contains(*n));
+            let strong: BTreeSet<u32> = strong.into_iter().filter_map(library).collect();
+            let weak = weak.into_iter().filter_map(library);
+            weak_dylibs.extend(weak.filter(|i| !strong.contains(i)));
+        }
         Ok(MergedNative {
             text: self.text,
             text_align: self.text_align,
@@ -2182,7 +2222,9 @@ impl<'a> Link<'a> {
             data_import_rva_refs: self.data_import_rva_refs,
             machine: self.machine,
             dylibs: merged_dylibs.dylibs,
+            rpath: self.rpath,
             main_executable: merged_dylibs.main_executable,
+            weak_dylibs,
             import_dylib_map: merged_dylibs.import_dylib_map,
             import_symbols: merged_dylibs.import_symbols,
             import_ordinals: merged_dylibs.import_ordinals,

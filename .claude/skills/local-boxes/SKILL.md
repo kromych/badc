@@ -60,7 +60,8 @@ refs that are not checked out needs no `receive.denyCurrentBranch` change.
 ## A Windows box
 
 - OpenSSH server (default shell cmd.exe). Lane commands run under `cmd /c`.
-- Git for Windows with `core.autocrlf false`, and a clone at `R:\src\compilers\badc`.
+- Git for Windows, and a clone at `R:\src\compilers\badc`. The gate sets
+  `core.autocrlf true` in it, as CI's checkouts have it.
 - Python 3 for the box's native architecture, ahead of the Store alias in PATH.
 - Visual Studio Build Tools with the native VC tools and the Windows SDK (the MSVC
   Rust toolchain links with `link.exe`).

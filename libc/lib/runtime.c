@@ -173,12 +173,15 @@ void __c5_exit(int rc) {
 // entry (`__c5_entry`) walks `__init_array` forward before the program
 // entry. Destructors run in reverse on exit through the platform atexit
 // chain, so they fire on both a return from the entry and a direct
-// `exit()`. An object linked by a system toolchain instead carries a
-// real `.init_array` the platform C library runs, so both link paths
+// `exit()`; on Linux the loader runs them from there, as `DT_FINI_ARRAY`
+// names the array. An object linked by a system toolchain instead carries
+// a real `.init_array` the platform C library runs, so both link paths
 // execute the same functions.
 typedef void (*__c5_init_fn)(void);
 extern __c5_init_fn __init_array_start[];
 extern __c5_init_fn __init_array_end[];
+
+#if !defined(__linux__)
 extern __c5_init_fn __fini_array_start[];
 extern __c5_init_fn __fini_array_end[];
 
@@ -190,21 +193,9 @@ static void __c5_run_fini_array(void) {
         (*fn)();
     }
 }
+#endif
 
-#if defined(__linux__)
-// The Linux C library exposes the exit chain as `__cxa_atexit`, whose
-// handler takes a closure argument (see <stdlib.h>); the trampoline
-// discards it. A NULL DSO handle registers on the main program's chain.
-#pragma binding(libc::__cxa_atexit, "__cxa_atexit")
-extern int __cxa_atexit(void (*)(void *), void *, void *);
-static void __c5_fini_trampoline(void *arg) {
-    (void)arg;
-    __c5_run_fini_array();
-}
-static void __c5_register_fini(void) {
-    __cxa_atexit(__c5_fini_trampoline, 0, 0);
-}
-#elif defined(_WIN32) && defined(__BADC_WIN_UCRT__)
+#if defined(_WIN32) && defined(__BADC_WIN_UCRT__)
 // The UCRT keeps the program's table behind `_crt_atexit`; its `exit` runs
 // it. The UCRT exports no `atexit`: the VC startup library defines it over
 // `_crt_atexit` for a program, as here, unless another input does.
@@ -233,12 +224,14 @@ static void __c5_register_fini(void) {
 #endif
 
 void __c5_run_init_array(void) {
+#if !defined(__linux__)
     // Register destructors before running constructors so a handler a
     // constructor installs with atexit() runs before the static
     // destructors -- the ordering a C library gives.
     if (__fini_array_end != __fini_array_start) {
         __c5_register_fini();
     }
+#endif
     __c5_init_fn *fn;
     for (fn = __init_array_start; fn != __init_array_end; fn++) {
         (*fn)();
@@ -247,14 +240,21 @@ void __c5_run_init_array(void) {
 
 #ifdef __linux__
 // Linux process entry. The image writer's entry adapter hands control
-// here with the initial stack pointer in the first argument and the
-// entry's offset from the image base in the second; the kernel
-// process-startup layout puts argc at sp[0] and argv at sp+1. main's
-// result goes through __c5_exit so libc's atexit chain + stdio flush
-// run before the kernel reaps the process.
+// here with the initial stack pointer in the first argument, the entry's
+// offset from the image base in the second, and in the third the function
+// the loader asks the program to run at exit (System V AMD64 3.4.1). The
+// kernel process-startup layout puts argc at sp[0] and argv at sp+1.
+// `__libc_start_main` registers the loader's function, which runs the
+// destructors of the image and of its libraries, prepares the main thread
+// for `pthread_exit` and cancellation, runs the constructors, and passes
+// main's result to `exit`.
 extern int __BADC_ENTRY__(int argc, char **argv, char **envp);
+#pragma binding(libc::__libc_start_main, "__libc_start_main")
+extern int __libc_start_main(int (*entry)(int, char **, char **), int argc, char **argv,
+                             void (*init)(void), void (*fini)(void), void (*loader_exit)(void),
+                             void *stack_end);
 
-void __c5_entry(void *sp, long image_off) {
+void __c5_entry(void *sp, long image_off, void (*loader_exit)(void)) {
     (void)image_off;
     long *frame = (long *)sp;
     int argc = (int)frame[0];
@@ -265,8 +265,7 @@ void __c5_entry(void *sp, long image_off) {
     // argument (C17 J.5.1).
     char **envp = argv + argc + 1;
     environ = envp;
-    __c5_run_init_array();
-    __c5_exit(__BADC_ENTRY__(argc, argv, envp));
+    __libc_start_main(__BADC_ENTRY__, argc, argv, __c5_run_init_array, 0, loader_exit, sp);
 }
 #endif
 

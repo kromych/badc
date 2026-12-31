@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -28,7 +28,7 @@ Disassembly of section .text:
                	orr	x7, x0, x6
                	ldr	x6, [x1, #0x20]
                	cmp	x6, #0x0
-               	cset	x8, hi
+               	cset	x8, ne
                	neg	x11, x6
                	neg	x6, x8
                	ldr	x8, [x1, #0x20]
@@ -75,7 +75,7 @@ Disassembly of section .text:
                	cmp	x5, x2
                	cset	x5, eq
                	cmp	x4, #0x0
-               	cset	x9, hi
+               	cset	x9, ne
                	and	x5, x5, x9
                	orr	x5, x7, x5
                	cbnz	w5, <addr>
@@ -83,8 +83,7 @@ Disassembly of section .text:
                	ret
                	ldr	x5, [x3, #0x10]
                	ldr	x5, [x1, #0x20]
-               	cmp	x5, #0x0
-               	b.hi	<addr>
+               	cbnz	x5, <addr>
                	mov	x0, #0x6                // =6
                	ret
                	cmp	w6, #0x0
@@ -105,7 +104,7 @@ Disassembly of section .text:
                	cmp	x8, x6
                	cset	x7, eq
                	cmp	x11, #0x0
-               	cset	x9, hi
+               	cset	x9, ne
                	and	x7, x7, x9
                	orr	x5, x5, x7
                	cbz	w5, <addr>
@@ -114,7 +113,7 @@ Disassembly of section .text:
                	cmp	x8, #0x0
                	cset	x7, eq
                	cmp	x12, #0x0
-               	cset	x9, hi
+               	cset	x9, ne
                	and	x7, x7, x9
                	orr	x5, x5, x7
                	cbnz	w5, <addr>
@@ -124,10 +123,8 @@ Disassembly of section .text:
                	cset	x5, lt
                	cmp	w5, #0x1
                	b.eq	<addr>
-               	cmp	x6, #0x0
-               	b.ls	<addr>
-               	cmp	x8, #0x0
-               	b.hi	<addr>
+               	cbz	w6, <addr>
+               	cbnz	x8, <addr>
                	mov	x0, #0x9                // =9
                	ret
                	ldr	x5, [x1, #0x20]
@@ -153,7 +150,7 @@ Disassembly of section .text:
                	cbnz	x6, <addr>
                	ldr	x1, [x1, #0x20]
                	cmp	x2, #0x0
-               	cset	x2, hi
+               	cset	x2, ne
                	cmp	x1, x4
                	cset	x1, lo
                	and	x1, x5, x1

@@ -40,18 +40,5 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	subq	$0x28, %rsp
-               	movabsq	$0x70000000c, %rax      # imm = 0x70000000C
-               	movq	%rax, 0x8(%rsp)
-               	movabsq	$0x50000000f, %rax      # imm = 0x50000000F
-               	movq	%rax, 0x10(%rsp)
-               	movl	$0xa, 0x18(%rsp)
-               	xorl	%eax, %eax
-               	movq	%rax, %rcx
-               	addl	0x8(%rsp,%rcx,4), %eax
-               	incq	%rcx
-               	cmpl	$0x4, %ecx
-               	jle	<addr>
-               	addl	$0xa, %eax
-               	addq	$0x28, %rsp
+               	movl	$0x3b, %eax
                	retq

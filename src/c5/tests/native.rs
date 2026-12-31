@@ -691,6 +691,22 @@ fn strict_align_marshals_an_under_aligned_aggregate() {
     }
 }
 
+#[test]
+fn strict_align_splits_every_access_to_an_under_aligned_object() {
+    for &optimize in super::optimization_levels() {
+        let opts = NativeOptions {
+            strict_align: true,
+            optimize,
+            ..NativeOptions::default()
+        };
+        let src = super::alignment::UNDER_ALIGNED;
+        match build_and_run_outcome_with_options(src, "strict_align_places", opts) {
+            RunOutcome::Exit(42) => {}
+            other => panic!("strict-align places (optimize={optimize}): {other:?}"),
+        }
+    }
+}
+
 /// Executed companion to the under-aligned member-access encoding
 /// check: composing a member, a bitfield storage unit or a float from
 /// narrower accesses must reproduce the value the whole-width access

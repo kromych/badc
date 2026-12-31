@@ -27,6 +27,7 @@
 
 use super::super::ir::{
     BinOp, BitCountOp, BlockId, FunctionSsa, IndexExt, Inst, LoadKind, StoreKind, Terminator,
+    VecBits,
 };
 use super::encode::{
     BranchKind, Cond, Fixup, Insn, JB_D8_OFF, JB_PC_OFF, JB_SP_OFF, JB_X19_OFF, JB_X29_OFF,
@@ -52,6 +53,7 @@ use super::ssa::emit_common::{
 };
 use super::ssa::reg_alloc::{Allocation, ArgSet, Place};
 use super::{AddrPart, DataFixup};
+use crate::badc_codegen::fixups::LiteralUse;
 use crate::badc_codegen::target::Target;
 use alloc::vec::Vec;
 
@@ -84,7 +86,7 @@ use mem::*;
 use simd::*;
 
 pub(crate) use arith::{
-    binop_imm_materializes, branch_fuses, cmp_imm_value, cmp_imm12, compare_fuses,
+    binop_imm_materializes, branch_fuses, cmp_imm, cmp_imm_value, compare_fuses,
     supports_word_output,
 };
 pub(crate) use frame::{

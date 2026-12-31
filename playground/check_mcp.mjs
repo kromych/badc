@@ -331,8 +331,24 @@ try {
   assert.equal(fortranBp.status, "paused");
   assert.deepEqual(fortranBp.resolved_functions[0], { function: "FIB", file: "main.f90", line: 8 });
   await client.callTool("playground_debug_step", { op: "stop" });
+
+  // One of Rust is found by its definition, not by a call in a macro before it.
+  const rustSrc =
+    'fn main() {\n    println!("{}", fib(10));\n}\n\npub(crate) fn fib(n: u32) -> u32 {\n' +
+    "    if n < 2 { n } else { fib(n - 1) + fib(n - 2) }\n}\n";
+  const rustProj = (
+    await client.callTool("playground_create_project", { name: "Rust", files: [{ name: "main.rs", content: rustSrc }] })
+  ).structuredContent;
+  const rustBp = (
+    await client.callTool("playground_debug_start", { breakpoints: [{ function: "fib" }] })
+  ).structuredContent;
+  assert.equal(rustBp.status, "paused", JSON.stringify(rustBp));
+  assert.deepEqual(rustBp.resolved_functions[0], { function: "fib", file: "main.rs", line: 6 });
+  await client.callTool("playground_debug_step", { op: "stop" });
   await client.callTool("playground_switch_project", { project: "Default" });
-  await client.callTool("playground_delete_project", { project: fortranProj.project.id });
+  for (const { project } of [fortranProj, rustProj]) {
+    await client.callTool("playground_delete_project", { project: project.id });
+  }
   console.log("4. interactive SSA debugger via MCP (line/fn/line_text bp, condition i==9, stack, vars, pointer expand, state): ok");
 
   // 5. Infinite-loop timeout worker recovery
@@ -352,7 +368,7 @@ try {
   assert.equal(afterTimeout.stdout, "recovered\n");
   console.log("5. infinite-loop worker termination & respawn recovery: ok");
 
-  // 6. quick_run in Zig and Fortran leaves the project unchanged.
+  // 6. quick_run in Zig, Fortran, and Rust leaves the project unchanged.
   const zigRes = (
     await client.callTool("playground_quick_run", {
       filename: "calc.zig",
@@ -370,9 +386,17 @@ try {
   ).structuredContent;
   assert.equal(fortranRes.ok, true);
   assert.equal(fortranRes.stdout, "fortran=42\n");
+  const rustRes = (
+    await client.callTool("playground_quick_run", {
+      filename: "calc.rs",
+      code: 'fn main() {\n    println!("rust={}", 6 * 7);\n}\n',
+    })
+  ).structuredContent;
+  assert.equal(rustRes.ok, true);
+  assert.equal(rustRes.stdout, "rust=42\n");
   const stAfterQuick = (await client.callTool("playground_get_state")).structuredContent;
   assert.deepEqual(stAfterQuick.files.map((f) => f.name), ["main.c"]);
-  console.log("6. quick_run in Zig and Fortran: ok");
+  console.log("6. quick_run in Zig, Fortran, and Rust: ok");
 
   // 7. Share URL round-trip
   const shared = (

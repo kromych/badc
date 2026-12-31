@@ -448,6 +448,68 @@ fn c3_native_exe_o0_and_opt() {
 
 /// `$$sysclock` reads the processor's counter in a native executable: nonzero,
 /// and not decreasing across a loop.
+/// The inliner copies a result that the function does not build in place, whatever its size.
+#[test]
+fn c3_large_results_of_inlined_functions_are_copied_whole() {
+    let dir = TempDir::new("badc-c3-large-results");
+    let src = dir.join("large.c3");
+    let text = r#"module large;
+struct Big { int[30] a; long tail; }
+Big stored;
+fn Big pick(int x)
+{
+	if (x > 2) return stored;
+	Big b;
+	b.a[0] = x;
+	b.a[29] = x + 1;
+	b.tail = 7;
+	return b;
+}
+fn Big copy(Big* p) => *p;
+fn Big change(Big v, int x) { v.a[5] = x; return v; }
+fn bool is(Big* v, int first, int last, long tail)
+{
+	return v.a[0] == first && v.a[29] == last && v.tail == tail;
+}
+fn int main()
+{
+	stored.a[0] = 11;
+	stored.a[29] = 12;
+	stored.tail = 13;
+	Big made = pick(1);
+	Big read = pick(5);
+	Big copied = copy(&read);
+	Big changed = change(copied, 99);
+	if (!is(&made, 1, 2, 7)) return 1;
+	if (!is(&read, 11, 12, 13)) return 2;
+	if (!is(&copied, 11, 12, 13)) return 3;
+	if (!is(&changed, 11, 12, 13) || changed.a[5] != 99) return 4;
+	return 0;
+}
+"#;
+    std::fs::write(&src, text).unwrap();
+    for level in ["-O0", "-O"] {
+        let exe = exe_path(&dir, "large");
+        let mut build = badc();
+        build.arg(level).arg("-o").arg(&exe).arg(&src);
+        let out = build.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut runs = vec![Command::new(&exe)];
+        for mode in ["--jit", "--interp"] {
+            let mut run = badc();
+            run.args([level, mode]).arg(&src);
+            runs.push(run);
+        }
+        for mut run in runs {
+            assert_eq!(run.status().unwrap().code(), Some(0), "{level}: {run:?}");
+        }
+    }
+}
+
 #[test]
 fn c3_sysclock_reads_the_processors_counter_natively() {
     let dir = TempDir::new("badc-cli-c3-sysclock");
@@ -900,6 +962,64 @@ fn c3_cross_target_object_emit_and_error_reporting() {
     assert!(!err.status.success());
     let stderr = String::from_utf8_lossy(&err.stderr);
     assert!(stderr.contains("error:"), "expected diagnostic: {stderr}");
+}
+
+/// A static initializer can hold the addresses of functions that another
+/// object defines, on every target.
+#[test]
+fn c3_static_tables_hold_functions_of_other_objects() {
+    let dir = TempDir::new("badc-cli-c3-function-tables");
+    let (c, c3, exe) = (
+        dir.join("ops.c"),
+        dir.join("table.c3"),
+        exe_path(&dir, "table"),
+    );
+    let c_text = "int c_triple(int x) { return 3 * x; }\nint c_negate(int x) { return -x; }\n";
+    std::fs::write(&c, c_text).unwrap();
+    std::fs::write(
+        &c3,
+        r#"
+module table;
+extern fn int triple(int x) @cname("c_triple");
+extern fn int c_negate(int x);
+fn int own(int x) => x + 1;
+alias Op = fn int(int);
+struct Stage { Op[2] ops; Op last; }
+Op alone = &triple;
+Stage[2] stages = { { { &triple, &own }, &c_negate }, { .last = &own, .ops = { &c_negate, &triple } } };
+fn int main() {
+    int sum = alone(1);
+    foreach (stage : stages) sum += 10 * stage.ops[0](2) + stage.ops[1](3) + stage.last(4);
+    return sum;
+}
+"#,
+    )
+    .unwrap();
+    for level in ["-O0", "-O"] {
+        for target in [
+            "macos-aarch64",
+            "linux-x64",
+            "linux-aarch64",
+            "windows-x64",
+            "windows-arm64",
+        ] {
+            let mut compile = badc();
+            compile.args(["-c", level, "--verify-ssa", "--target", target, "-o"]);
+            let out = compile.arg(dir.join("table.o")).arg(&c3).output().unwrap();
+            assert!(out.status.success(), "{target} {level}: {out:?}");
+        }
+        let out = badc()
+            .args([level, "-o"])
+            .args([&exe, &c3, &c])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{level}: {out:?}");
+        assert_eq!(
+            Command::new(&exe).status().unwrap().code(),
+            Some(57),
+            "{level}"
+        );
+    }
 }
 
 /// A Windows image links dbghelp's functions with no `@link`, as c3c links

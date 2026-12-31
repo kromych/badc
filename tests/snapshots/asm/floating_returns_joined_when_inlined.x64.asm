@@ -122,8 +122,8 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	subq	$0xc8, %rsp
-               	leaq	0x20(%rsp), %rdi
+               	subq	$0xa8, %rsp
+               	leaq	(%rsp), %rdi
                	leaq	<rip>, %rax
                	movups	(%rax), %xmm14
                	movups	%xmm14, (%rdi)
@@ -151,9 +151,9 @@ Disassembly of section .text:
                	jp	<addr>
                	je	<addr>
                	movl	$0x1, %eax
-               	addq	$0xc8, %rsp
+               	addq	$0xa8, %rsp
                	retq
-               	leaq	0x20(%rsp), %rax
+               	leaq	(%rsp), %rax
                	leaq	0x60(%rax), %rdi
                	movl	(%rdi), %eax
                	cmpl	$0x1, %eax
@@ -164,9 +164,9 @@ Disassembly of section .text:
                	cmpq	%r11, %rax
                	je	<addr>
                	movl	$0x2, %eax
-               	addq	$0xc8, %rsp
+               	addq	$0xa8, %rsp
                	retq
-               	leaq	0x20(%rsp), %rax
+               	leaq	(%rsp), %rax
                	leaq	0x80(%rax), %rdi
                	movl	(%rdi), %eax
                	cmpl	$0x1, %eax
@@ -176,33 +176,27 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	je	<addr>
                	movl	$0x3, %eax
-               	addq	$0xc8, %rsp
+               	addq	$0xa8, %rsp
                	retq
-               	leaq	0x20(%rsp), %rdi
+               	leaq	(%rsp), %rdi
                	movl	$0x5, %esi
                	callq	<addr>
                	ucomiss	<rip>, %xmm0
                	jp	<addr>
                	je	<addr>
                	movl	$0x4, %eax
-               	addq	$0xc8, %rsp
+               	addq	$0xa8, %rsp
                	retq
-               	leaq	(%rsp), %rax
-               	leaq	<rip>, %rcx
-               	movups	(%rcx), %xmm14
-               	movups	%xmm14, (%rax)
-               	movups	0x10(%rcx), %xmm14
-               	movups	%xmm14, 0x10(%rax)
                	movl	$0x7fc00000, %r11d      # imm = 0x7FC00000
                	movq	%r11, %xmm0
                	ucomiss	%xmm0, %xmm0
                	jp	<addr>
                	jne	<addr>
                	movl	$0x5, %eax
-               	addq	$0xc8, %rsp
+               	addq	$0xa8, %rsp
                	retq
                	xorl	%eax, %eax
-               	addq	$0xc8, %rsp
+               	addq	$0xa8, %rsp
                	retq
                	cmpl	$0x2, %eax
                	jne	<addr>

@@ -434,7 +434,8 @@ fn prepare_template(
             }
         }
     };
-    let subst = |tok: &str| macro_operand_subst(stmt, &op_reg, tok);
+    let intel_noprefix = text.contains(".intel_syntax noprefix");
+    let subst = |tok: &str| macro_operand_subst(stmt, &op_reg, tok, intel_noprefix);
     let subst: Option<crate::badc_codegen::asm::OperandSubst<'_>> = (!asm.basic).then_some(&subst);
     let quoted = subst.and_then(|s| crate::badc_codegen::asm::subst_quoted_operands(text, s));
     let text = quoted.as_deref().unwrap_or(text);
@@ -521,6 +522,7 @@ fn macro_operand_subst(
     stmt: &AsmStmt,
     op_reg: &[Option<u8>],
     tok: &str,
+    intel_noprefix: bool,
 ) -> Option<alloc::string::String> {
     use super::super::ir::AsmConstraint;
     let body = tok.strip_prefix('%')?;
@@ -548,16 +550,30 @@ fn macro_operand_subst(
     }
     let r = op_reg.get(idx as usize).copied().flatten()?;
     if modifier == Some(b'h') {
-        return (r < 4).then(|| alloc::format!("%{}", super::asm::GPR_HB[r as usize]));
+        return (r < 4).then(|| {
+            let name = super::asm::GPR_HB[r as usize];
+            if intel_noprefix {
+                alloc::string::String::from(name)
+            } else {
+                alloc::format!("%{name}")
+            }
+        });
     }
     let width = match modifier {
+        None => op.width,
         Some(b'b') => 1,
         Some(b'w') => 2,
         Some(b'k') => 4,
         Some(b'q') => 8,
-        _ => op.width,
+        Some(_) => return None,
     };
-    super::asm::gpr_att_name(r, width).map(|n| alloc::format!("%{n}"))
+    super::asm::gpr_att_name(r, width).map(|n| {
+        if intel_noprefix {
+            alloc::string::String::from(n)
+        } else {
+            alloc::format!("%{n}")
+        }
+    })
 }
 
 /// The frame's asm scratch region for one statement: xmm saves, then GP
@@ -684,6 +700,7 @@ fn emit_xmm_load(code: &mut CodeBuf, xmm: Reg, base: Reg, disp: i32, width: u8) 
     match width {
         4 => super::encode::emit_movss_xmm_mem(code, xmm, base, disp),
         8 => super::encode::emit_movsd_xmm_mem(code, xmm, base, disp),
+        32 | 64 => super::emit_wide_load(code, VecWidth::of_bytes(width), xmm, base, disp),
         _ => super::encode::emit_movups_xmm_mem(code, xmm, base, disp),
     }
 }
@@ -693,8 +710,14 @@ fn emit_xmm_store(code: &mut CodeBuf, base: Reg, disp: i32, xmm: Reg, width: u8)
     match width {
         4 => super::encode::emit_movss_mem_xmm(code, base, disp, xmm),
         8 => super::encode::emit_movsd_mem_xmm(code, base, disp, xmm),
+        32 | 64 => super::emit_wide_store(code, VecWidth::of_bytes(width), base, disp, xmm),
         _ => super::encode::emit_movups_mem_xmm(code, base, disp, xmm),
     }
+}
+
+/// The address of spill slot `slot` holding a value of `width` bytes.
+fn spill_addr(frame: Frame, slot: u32, width: u8) -> (Reg, i32) {
+    super::wide_spill_addr(frame, VecWidth::of_bytes(width), slot)
 }
 
 /// Where operand `i`'s argument comes from: its place or its static form.
@@ -722,11 +745,8 @@ fn arg_source(stmt: &AsmStmt, i: usize) -> Emit<ArgSrc> {
         Some(Place::IntReg(r)) => Ok(ArgSrc::Gpr(r)),
         Some(Place::FpReg(x)) => Ok(ArgSrc::Xmm(x)),
         Some(Place::Spill(s)) => {
-            let (base, disp) = if op.value && op.width == 16 {
-                v128_spill_addr(stmt.frame, s)
-            } else {
-                spill_slot_addr(stmt.frame, s)
-            };
+            let width = if op.value { op.width } else { 8 };
+            let (base, disp) = spill_addr(stmt.frame, s, width);
             Ok(ArgSrc::Mem(base, disp))
         }
         _ => fail("inline asm: operand place missing"),
@@ -772,7 +792,7 @@ struct Transfer {
 }
 
 /// How a transfer moves its source. `Xmm` and `FpLoad` carry the `x`
-/// operand's width: a 16-byte vector moves whole, a scalar into the low lane.
+/// operand's width: a vector moves whole, a scalar into the low lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TransferKind {
     Value,
@@ -1073,8 +1093,14 @@ impl AsmScratch {
                 Step::Transfer(t) => self.emit_transfer(out, stmt, t)?,
                 Step::Park(d) => super::encode::emit_mov_rr(out.cx.code, self.stage, Reg(d)),
                 Step::Swap(d, s) => {
+                    let widest = stmt.asm.operands.iter().map(|o| o.width).max();
+                    let widest = widest.unwrap_or(0);
                     for (a, b) in [(d, s), (s, d), (d, s)] {
-                        super::encode::emit_xorpd(out.cx.code, Reg(a), Reg(b));
+                        if widest >= 32 {
+                            super::intrinsic::emit_wide_xor(out.cx.code, widest, a, b)?;
+                        } else {
+                            super::encode::emit_xorpd(out.cx.code, Reg(a), Reg(b));
+                        }
                     }
                 }
             }
@@ -1091,9 +1117,13 @@ impl AsmScratch {
             TransferKind::Xmm(width) => {
                 let (dst, code) = (Reg(t.dst - XMM_UNIFIED), &mut *out.cx.code);
                 match t.src {
+                    ArgSrc::Xmm(x) if width >= 32 => {
+                        super::emit_wide_mov(code, VecWidth::of_bytes(width), dst, Reg(x));
+                    }
                     ArgSrc::Xmm(x) => super::encode::emit_movapd_xmm_xmm(code, dst, Reg(x)),
                     ArgSrc::Mem(base, disp) => emit_xmm_load(code, dst, base, disp, width),
-                    // A fill's zero; `movq` clears the upper half.
+                    // A fill's zero; `movq` clears bits 127:64, `vmovq` all above.
+                    ArgSrc::Gpr(r) if width >= 32 => emit_vmovq_xmm_r(code, dst, Reg(r)),
                     ArgSrc::Gpr(r) => super::encode::emit_movq_xmm_r(code, dst, Reg(r)),
                     _ => return fail("inline asm: `x` value operand not a vector place"),
                 }
@@ -1153,11 +1183,7 @@ impl AsmScratch {
         // Last, as the store-backs read operand registers: the spilled
         // outputs store, the rest move as a parallel copy (`xchg` cycles).
         let mut int_moves: alloc::vec::Vec<PlaceMove> = alloc::vec::Vec::new();
-        let mut fp_moves: alloc::vec::Vec<(
-            Place,
-            Place,
-            crate::badc_codegen::ssa::reg_alloc::VecWidth,
-        )> = alloc::vec::Vec::new();
+        let mut fp_moves: alloc::vec::Vec<(Place, Place, VecWidth)> = alloc::vec::Vec::new();
         let out_vals = stmt.func.asm_output_values(stmt.site);
         for (i, place) in stmt.alloc.asm_output_places(stmt.func, stmt.site) {
             let Some(r) = op_reg[i] else { continue };
@@ -1179,11 +1205,9 @@ impl AsmScratch {
             let xmm = matches!(op.constraint, AsmConstraint::Fp).then_some(op.width);
             match place {
                 Place::Spill(slot) => self.store_spilled(out.cx.code, stmt, r, slot, xmm),
-                place @ Place::FpReg(_) => fp_moves.push((
-                    Place::FpReg(r),
-                    place,
-                    crate::badc_codegen::ssa::reg_alloc::VecWidth::V128,
-                )),
+                place @ Place::FpReg(_) => {
+                    fp_moves.push((Place::FpReg(r), place, VecWidth::of_bytes(op.width.max(16))))
+                }
                 place @ Place::IntReg(_) => {
                     int_moves.push(PlaceMove::copy(Place::IntReg(r), place))
                 }
@@ -1213,13 +1237,9 @@ impl AsmScratch {
     }
 
     /// Store output register `r` to spill slot `slot` after the template:
-    /// an `x` output of `xmm` bytes, a vector's in the 16-byte area.
+    /// an `x` output of `xmm` bytes, a vector's in the area of its width.
     fn store_spilled(&self, code: &mut CodeBuf, stmt: &AsmStmt, r: u8, slot: u32, xmm: Option<u8>) {
-        let (base, disp) = if xmm == Some(16) {
-            v128_spill_addr(stmt.frame, slot)
-        } else {
-            spill_slot_addr(stmt.frame, slot)
-        };
+        let (base, disp) = spill_addr(stmt.frame, slot, xmm.unwrap_or(8));
         let (base, disp) = self.late_base(stmt, base, disp);
         match xmm {
             Some(width) => emit_xmm_store(code, base, disp, Reg(r), width),
@@ -1375,7 +1395,7 @@ impl AsmPass<'_> {
         layout: &mut AsmLayout,
         long_sites: &mut alloc::collections::BTreeSet<usize>,
     ) -> Emit {
-        let pending_at = if matches!(insn.mnemonic, super::asm::Mnemonic::Prefix(_)) {
+        let pending_at = if insn.mnemonic.is_prefix() {
             layout.prefix_run.get_or_insert(out.cx.code.len());
             None
         } else {
@@ -1939,6 +1959,17 @@ impl AsmPass<'_> {
             }
             AsmOpnd::Reg { reg, size } => Concrete::Reg { reg, size },
             AsmOpnd::Ref { idx, size } => self.resolve_ref(idx, size, insn, r)?,
+            AsmOpnd::VectorRef { idx, bytes } => match self.vector_operand(idx, bytes) {
+                Some(reg) => Concrete::Reg {
+                    reg,
+                    size: super::super::ir::AsmRegSize::Quad,
+                },
+                None => {
+                    return fail(alloc::format!(
+                        "inline asm: operand %{idx} is in no vector register"
+                    ));
+                }
+            },
             AsmOpnd::Mem {
                 base,
                 index,
@@ -2095,12 +2126,34 @@ impl AsmPass<'_> {
         })
     }
 
+    /// The vector register of operand `idx` by the name of `bytes` bytes.
+    fn vector_operand(&self, idx: u8, bytes: u8) -> Option<u8> {
+        let is_vector =
+            self.stmt.asm.operand_class(idx as usize) == super::super::ir::AsmConstraint::Fp;
+        let reg = self.tpl.op_reg.get(idx as usize).copied().flatten();
+        reg.filter(|_| is_vector)
+            .map(|r| super::asm::vector_reg(r, bytes))
+    }
+
+    /// The vector register that a memory index names: that of a VSIB address.
+    fn vector_index(&self, i: super::asm::AsmMemBase) -> Option<u8> {
+        use super::asm::AsmMemBase;
+        match i {
+            AsmMemBase::Reg { .. } => None,
+            AsmMemBase::Ref { operand, .. } => {
+                self.vector_operand(operand, self.stmt.asm.operands[operand as usize].width)
+            }
+            AsmMemBase::VectorRef { operand, bytes } => self.vector_operand(operand, bytes),
+        }
+    }
+
     /// A memory base or index naming a register or a register operand.
     fn address_reg(&self, b: super::asm::AsmMemBase) -> Option<u8> {
         use super::super::ir::AsmConstraint;
         match b {
             super::asm::AsmMemBase::Reg { num, .. } => Some(num),
-            super::asm::AsmMemBase::Ref(idx) => self
+            super::asm::AsmMemBase::VectorRef { .. } => None,
+            super::asm::AsmMemBase::Ref { operand: idx, .. } => self
                 .tpl
                 .op_reg
                 .get(idx as usize)
@@ -2221,7 +2274,7 @@ impl AsmPass<'_> {
             }
             Some(reg) if stmt.asm.operand_class(idx as usize) == AsmConstraint::Fp => {
                 Concrete::Reg {
-                    reg: super::asm::XMM_BASE + reg,
+                    reg: super::asm::vector_reg(reg, width),
                     size: size.unwrap_or(AsmRegSize::from_width(width)),
                 }
             }
@@ -2254,7 +2307,7 @@ impl AsmPass<'_> {
         let stmt = self.stmt;
         let size = self.mem_size(None, insn);
         let sym = match base {
-            AsmMemBase::Ref(bi) if index.is_none() => stmt.riprel_target(bi),
+            AsmMemBase::Ref { operand: bi, .. } if index.is_none() => stmt.riprel_target(bi),
             _ => None,
         };
         let base = match (self.address_reg(base), sym) {
@@ -2267,7 +2320,7 @@ impl AsmPass<'_> {
                 });
             }
             (None, None) => {
-                let AsmMemBase::Ref(bi) = base else {
+                let AsmMemBase::Ref { operand: bi, .. } = base else {
                     return fail("inline asm: memory base must be a register");
                 };
                 let abs = stmt
@@ -2287,6 +2340,14 @@ impl AsmPass<'_> {
                 });
             }
         };
+        if let Some(index) = index.and_then(|i| self.vector_index(i)) {
+            return Ok(Concrete::Vsib {
+                base,
+                index,
+                scale,
+                disp,
+            });
+        }
         let index = match index {
             Some(i) => match self.address_reg(i) {
                 Some(r) => Some(r),
@@ -2346,7 +2407,10 @@ impl AsmPass<'_> {
         let reg_of = |b: AsmMemBase| -> Option<u8> {
             match b {
                 AsmMemBase::Reg { num, .. } => Some(num),
-                AsmMemBase::Ref(i) => self.tpl.op_reg.get(i as usize).copied().flatten(),
+                AsmMemBase::Ref { operand: i, .. } => {
+                    self.tpl.op_reg.get(i as usize).copied().flatten()
+                }
+                AsmMemBase::VectorRef { .. } => None,
             }
         };
         let (Some(base), index) = (reg_of(base), index.map(reg_of)) else {
@@ -2403,7 +2467,11 @@ impl AsmPass<'_> {
         let insn_at = code.len();
         let addr = super::asm::addr_size(insn, super::table::Mode::Bits64);
         let mut body = alloc::vec::Vec::new();
-        if let Err(m) = super::asm::encode(&mut body, addr, insn.mnemonic, insn.suffix, concrete) {
+        let mnemonic = match super::asm::settle_registers(insn.mnemonic, concrete) {
+            Ok(m) => m,
+            Err(m) => return fail(m),
+        };
+        if let Err(m) = super::asm::encode(&mut body, addr, mnemonic, insn.suffix, concrete) {
             return fail(m);
         }
         let sized = self.mem_size(None, insn).is_some();

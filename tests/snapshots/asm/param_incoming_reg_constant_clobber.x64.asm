@@ -26,19 +26,6 @@ Disassembly of section .text:
                	int3
 
 <func_1>:
-               	pushq	%rax
-               	movq	<rip>, %rax # <addr>
-               	movl	(%rax), %edi
-               	movl	$0x5, %esi
-               	leaq	<rip>, %rdx # <addr>
-               	movl	$0x5, %ecx
-               	movl	$0x5, %r8d
-               	callq	<addr>
-               	xorl	%eax, %eax
-               	popq	%r11
-               	retq
-
-<func_10>:
                	cmpl	$0x5, <rip> # <addr>
                	jg	<addr>
                	movslq	<rip>, %rax # <addr>
@@ -48,7 +35,7 @@ Disassembly of section .text:
                	nopl	(%rax)
                	cmpl	$0x5, <rip> # <addr>
                	jle	<addr>
-               	movzwq	<rip>, %rax # <addr>
+               	xorl	%eax, %eax
                	retq
 
 <func_17>:
@@ -56,20 +43,20 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	pushq	%rax
-               	movq	<rip>, %rax # <addr>
-               	movl	(%rax), %edi
-               	movl	$0x5, %esi
-               	leaq	<rip>, %rdx # <addr>
-               	movl	$0x5, %ecx
-               	movl	$0x5, %r8d
-               	callq	<addr>
+               	cmpl	$0x5, <rip> # <addr>
+               	jg	<addr>
+               	movslq	<rip>, %rax # <addr>
+               	testq	%rax, %rax
+               	jne	<addr>
+               	addl	$0x1, <rip> # <addr>
+               	nopl	(%rax)
+               	cmpl	$0x5, <rip> # <addr>
+               	jle	<addr>
                	cmpl	$0x0, <rip> # <addr>
                	jne	<addr>
                	cmpl	$0x6, <rip> # <addr>
                	jne	<addr>
                	xorl	%eax, %eax
-               	popq	%r11
                	retq
                	movl	$0x1, %eax
                	jmp	<addr>

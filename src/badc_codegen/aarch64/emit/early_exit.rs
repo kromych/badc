@@ -210,7 +210,7 @@ impl Shadow<'_, '_> {
             self.reg(lhs)?
         };
         if let ShadowExpr::Imm(k) = *rhs
-            && let Some(imm) = cmp_imm12(k)
+            && let Some(imm) = cmp_imm(k)
         {
             let word = if narrow {
                 super::encode::enc_subs_imm_w(Reg::XZR, rn, imm)

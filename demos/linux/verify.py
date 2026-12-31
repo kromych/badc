@@ -220,13 +220,15 @@ SMP_TOTAL_RE = re.compile(r"Total of (\d+) processors activated")
 UNPACK_BOUNDS = {"aarch64": 7.5}
 # Budgets over the linked image's functions, per architecture: the largest
 # `STT_FUNC` size and the count over 4 KiB. The boxes' badc-built 7.2.9
-# defconfig images, with a static function one call site reaches inlined,
-# measure 21104 and 139 (aarch64, of 73488 functions) and 49252 and 189
-# (x86_64, of 139955); gcc 16.2.1 builds the same configuration at 20584
-# and 135, and 20860 and 194. The counts' budgets clear badc's by about
-# 15%; the largest-function budgets stand as set for 7.1.10.
-TEXT_BUDGETS = {"aarch64": {"largest": 29696, "over_4k": 160},
-                "x86_64": {"largest": 57344, "over_4k": 218}}
+# defconfig images measure 21384 and 197 (aarch64, of 65536 functions) and
+# 49081 and 249 (x86_64, of 127267). Most of those over 4 KiB dispatch ioctls
+# to static functions with one call each, which the inliner takes: with these
+# out of line the counts are 141 and 191, and the code is 1.8% and 1.3%
+# larger. gcc 16.2.1 builds the same configuration at 20584 and 135, and
+# 20860 and 194. The counts' budgets clear badc's by about 15%; the
+# largest-function budgets stand as set for 7.1.10.
+TEXT_BUDGETS = {"aarch64": {"largest": 29696, "over_4k": 227},
+                "x86_64": {"largest": 57344, "over_4k": 287}}
 
 # objtool's own verdict on the objects the build produced, one line per
 # site. A kernel build does not fail on them unless CONFIG_OBJTOOL_WERROR

@@ -18,6 +18,7 @@ use alloc::vec::Vec;
 use crate::badc_codegen::ir::{
     AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId,
 };
+use crate::badc_codegen::library_fns::LibraryFn;
 use crate::badc_codegen::op::Intrinsic;
 use crate::badc_codegen::program::{Binding, DylibSpec};
 use crate::badc_codegen::program::{DataReloc, ExportedFunction, InitFunc, Program, VariableInfo};
@@ -395,7 +396,7 @@ impl<'a> ModuleIrGen<'a> {
         let ret_is_fp = (self.typed.types.float_bits(ret)).is_some_and(|bits| bits >= 32);
         let nargs = args.len();
         let callee = self.ensure_named_libc_binding(name, params, ret, is_variadic);
-        let call = b.call_c(callee, args, fp_mask, ret_is_fp);
+        let c = b.c_call(callee, args, fp_mask, ret_is_fp);
         let widths = widths_override.or_else(|| {
             self.target.is_wasm().then(|| {
                 let mut w = ArgWidths::default();
@@ -409,9 +410,9 @@ impl<'a> ModuleIrGen<'a> {
             })
         });
         if let Some(w) = widths {
-            b.set_call_arg_widths(call, w);
+            b.set_call_arg_widths(c.call, w);
         }
-        call
+        c.value
     }
 
     pub(crate) fn alloc_ent_pc(&mut self) -> usize {
@@ -1006,11 +1007,14 @@ impl<'a> ModuleIrGen<'a> {
             return CCallee::Binding(idx);
         }
         let Some(export) = self.target.c_library_binding(name) else {
-            let ret_tag = c5_type_tag(&self.typed.types, ret);
-            let fixed = is_variadic.then_some(params.len());
+            let tag = |ty| c5_type_tag(&self.typed.types, ty);
+            let tags: Vec<i64> = (params.iter())
+                .map(|&ty| tag(ty).expect("a scalar of C"))
+                .collect();
+            let ret_tag = tag(ret).unwrap_or_else(void_ty);
             let noreturn = matches!(name, "exit" | "abort");
             let pc = self.extern_c_fn_pc(name, params, ret, is_variadic, noreturn);
-            return CCallee::external(pc, fixed, ret_tag, self.target);
+            return CCallee::prototyped(pc, &tags, ret_tag, is_variadic, self.target);
         };
         let info = ExternFnInfo {
             id: FnId(u32::MAX),
@@ -1740,7 +1744,7 @@ impl<'a> ModuleIrGen<'a> {
                 b.jmp(cond_bb);
                 b.switch_to(done_bb);
 
-                let slice_align = if self.target == Target::WindowsX64 {
+                let slice_align = if matches!(self.target, Target::PeX64(_)) {
                     16
                 } else {
                     ptr_w_i64
@@ -2057,7 +2061,7 @@ impl<'a> ModuleIrGen<'a> {
             }
             let summary_off = self.intern_bytes(b"c3 test: %lld passed, %lld failed\n", true);
             let sfmt = b.imm_data(summary_off);
-            let sum_call = b.call_c(
+            let summary = b.c_call(
                 printf_bind,
                 alloc::vec![sfmt, passed, failed],
                 FpMask::EMPTY,
@@ -2067,7 +2071,7 @@ impl<'a> ModuleIrGen<'a> {
             sw.set(0, ptr_w);
             sw.set(1, 8);
             sw.set(2, 8);
-            b.set_call_arg_widths(sum_call, sw);
+            b.set_call_arg_widths(summary.call, sw);
             let rc = b.binop_imm(BinOp::Ne, failed, 0);
             b.return_(rc);
         } else {
@@ -2096,7 +2100,7 @@ impl<'a> ModuleIrGen<'a> {
         let fns = (self.typed.fn_links.iter())
             .filter(|(id, _)| r.fns.contains(id) || r.extern_fns.contains(id));
         let globals = (self.typed.global_links.iter()).filter(|(id, _)| r.globals.contains(id));
-        let windows = matches!(self.target, Target::WindowsX64 | Target::WindowsAarch64);
+        let windows = matches!(self.target, Target::PeX64(_) | Target::PeAarch64(_));
         let implied = WINDOWS_DEFAULT_LIBS.iter().filter(|_| windows);
         let mut out: Vec<String> = Vec::new();
         for name in fns.map(|(_, l)| l).chain(globals.map(|(_, l)| l)).flatten() {
@@ -2202,6 +2206,7 @@ impl<'a> ModuleIrGen<'a> {
 
         Program {
             target: self.target,
+            strict_align: false,
             data: self.data,
             file_asm: Vec::new(),
             asm_weak_names: Vec::new(),
@@ -2222,6 +2227,7 @@ impl<'a> ModuleIrGen<'a> {
             data_pad_ranges: self.data_pad_ranges,
             data_align_marks: self.data_align_marks,
             entry_pc: self.entry_pc,
+            frames: Default::default(),
             warnings: Vec::new(),
             diag_control: Default::default(),
             notes: Vec::new(),
@@ -2265,10 +2271,10 @@ impl<'a> ModuleIrGen<'a> {
             linker_directives: Vec::new(),
             auto_includes: Vec::new(),
             freestanding: false,
+            library_fns: LibraryFn::ALL.to_vec(),
             x86_features: crate::badc_codegen::X86Features::NONE,
             no_fp_regs: false,
             wasm_simd128: false,
-            strlen_folds: false,
             subsystem: None,
             bodies: crate::badc_codegen::ssa::bodies::Bodies::new(
                 crate::badc_codegen::ssa::bodies::SsaBodies(self.ssa_funcs),

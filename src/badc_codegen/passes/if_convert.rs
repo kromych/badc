@@ -7,15 +7,18 @@
 //! [`JOIN_PHIS`] phis, none floating on x86-64, which has no floating
 //! conditional move.
 
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
-use super::prune_unreachable;
+use super::{merge_blocks, store_forward};
 use crate::badc_codegen::ir::{
     BinOp, BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, Terminator, ValueId, is_comparison_op,
 };
 use crate::badc_codegen::ssa::mem2reg::{Preds, predecessors};
+use crate::badc_codegen::ssa::pressure::Limits;
 use crate::badc_codegen::ssa::tape::{self, At, Insertion};
 use crate::badc_codegen::target::Target;
+use crate::hash::HashSet;
 
 /// Instructions an arm runs unconditionally in place of the branch.
 const ARM_INSTS: usize = 2;
@@ -27,12 +30,67 @@ const JOIN_PHIS: usize = 2;
 /// and when it does not, and their kind.
 type Pick = (ValueId, ValueId, ValueId, LoadKind);
 
-pub(crate) fn run(funcs: &mut [FunctionSsa], target: Target) {
+pub(crate) fn run(
+    funcs: &mut [FunctionSsa],
+    target: Target,
+    objects: &[(i64, i64)],
+    limits: Limits,
+) {
     crate::badc_codegen::ssa::pool::for_each_mut(funcs, |func| {
-        if convert_all(func, target) {
-            prune_unreachable::run_one(func);
+        let plan = convert_all(func, target);
+        if plan.is_empty() {
+            return;
+        }
+        let (joins, reloads) = worth_merging(func, &plan);
+        merge_blocks::merge_some(func, &joins);
+        if reloads {
+            store_forward::run_again(func, objects, &limits);
         }
     });
+}
+
+/// The joins to merge into their heads, and whether a load meets an earlier access of the same
+/// place there. A line of heads and joins is one block if it has such a load, or if one of its
+/// conditions has a reader beside the branch, which may take its flags.
+fn worth_merging(func: &FunctionSsa, plan: &[Conversion]) -> (BTreeSet<BlockId>, bool) {
+    let place = |v: ValueId| match func.insts[v as usize] {
+        Inst::Load { addr, disp, .. } => Some((addr, NO_VALUE, disp, true)),
+        Inst::Store { addr, disp, .. } => Some((addr, NO_VALUE, disp, false)),
+        Inst::LoadIndexed { base, index, .. } => Some((base, index, 0, true)),
+        Inst::StoreIndexed { base, index, .. } => Some((base, index, 0, false)),
+        _ => None,
+    };
+    let accesses = |b: BlockId| func.blocks[b as usize].inst_range.clone().filter_map(place);
+    #[derive(Default)]
+    struct Line {
+        joins: Vec<BlockId>,
+        accessed: HashSet<(ValueId, ValueId, i32)>,
+        reloads: bool,
+        is_read: bool,
+    }
+    // The join of one conversion can be the head of the next.
+    let mut line_of: BTreeMap<BlockId, usize> = BTreeMap::new();
+    let mut lines: Vec<Line> = Vec::new();
+    for c in plan {
+        let i = *line_of.entry(c.head).or_insert_with(|| {
+            let accessed = accesses(c.head).map(|(a, i, d, _)| (a, i, d)).collect();
+            lines.push(Line {
+                accessed,
+                ..Line::default()
+            });
+            lines.len() - 1
+        });
+        line_of.insert(c.join, i);
+        let line = &mut lines[i];
+        line.joins.push(c.join);
+        line.is_read |= c.is_read;
+        for (a, i, d, is_load) in accesses(c.join) {
+            line.reloads |= !line.accessed.insert((a, i, d)) && is_load;
+        }
+    }
+    let reloads = lines.iter().any(|l| l.reloads);
+    let paying = lines.into_iter().filter(|l| l.reloads || l.is_read);
+    (paying.flat_map(|l| l.joins).collect(), reloads)
 }
 
 /// An integer value from its operands alone, which cannot trap.
@@ -53,6 +111,22 @@ pub(crate) fn flags_condition(inst: &Inst) -> bool {
         Inst::Binop { op, .. } | Inst::BinopI { op, .. } => is_comparison_op(op),
         _ => false,
     }
+}
+
+/// Whether a choice of `a` where `cond` holds and `b` where it does not tells `cond` again.
+fn repeats(func: &FunctionSsa, cond: ValueId, a: ValueId, b: ValueId) -> bool {
+    let is_truth_value = match func.insts[cond as usize] {
+        Inst::BinopI {
+            op: BinOp::And,
+            rhs_imm: 1,
+            ..
+        } => true,
+        Inst::Binop { op, .. } | Inst::BinopI { op, .. } => is_comparison_op(op),
+        _ => false,
+    };
+    let is =
+        |v: ValueId, k: i64| v == cond || matches!(func.insts[v as usize], Inst::Imm(i) if i == k);
+    is_truth_value && is(a, 1) && is(b, 0)
 }
 
 /// The values of arm block `b` that something reads.
@@ -111,12 +185,15 @@ fn arm(
     }
 }
 
-/// One conversion: the branch block, its condition, the arms' live values
-/// in order, the join, its phis that take a select and those nothing
-/// reads, and the condition's tail.
+/// One conversion: the branch block, its condition, the blocks of the arms and
+/// their live values in order, the join, its phis that take a select and those
+/// nothing reads, and the condition's tail. Whether something but the branch
+/// reads the condition, or will.
 struct Conversion {
     head: BlockId,
     cond: ValueId,
+    is_read: bool,
+    arms: Vec<BlockId>,
     arm_values: Vec<ValueId>,
     join: BlockId,
     picks: Vec<Pick>,
@@ -124,12 +201,12 @@ struct Conversion {
     tail: Vec<ValueId>,
 }
 
-/// Convert every qualifying branch in one sweep over the blocks; whether
-/// one was converted. A conversion changes nothing another one reads: the
-/// blocks, use counts and predecessors each tests are its own, the head's
-/// branch becomes a jump at once, and the copies and selects of all of
-/// them go into the tape in one insertion.
-fn convert_all(func: &mut FunctionSsa, target: Target) -> bool {
+/// Convert every qualifying branch in one sweep over the blocks. A
+/// conversion changes nothing another one reads: the blocks, use counts
+/// and predecessors each tests are its own, the head's branch becomes a
+/// jump at once, and the copies and selects of all of them go into the
+/// tape in one insertion. The arms are left without a way in or out.
+fn convert_all(func: &mut FunctionSsa, target: Target) -> Vec<Conversion> {
     let preds = predecessors(func);
     let uses = crate::badc_codegen::ssa::operands::compute_use_counts(func);
     let mut converted = alloc::vec![false; func.blocks.len()];
@@ -142,11 +219,13 @@ fn convert_all(func: &mut FunctionSsa, target: Target) -> bool {
             plan.push(c);
         }
     }
-    if plan.is_empty() {
-        return false;
+    if !plan.is_empty() {
+        apply(func, &plan);
     }
-    apply(func, &plan);
-    true
+    for &b in plan.iter().flat_map(|c| &c.arms) {
+        func.blocks[b as usize].terminator = Terminator::Unreachable;
+    }
+    plan
 }
 
 /// Whether `preds` are `a` and `b`, in either order, and no other.
@@ -231,9 +310,13 @@ fn qualify(
         .flat_map(|&b| live_values(func, uses, b))
         .collect();
     let tail = condition_tail(func, uses, head, cond);
+    let tells = |&(_, a, b, kind): &Pick| kind == LoadKind::I64 && repeats(func, cond, a, b);
+    let is_read = uses.get(cond as usize) != Some(&1) || picks.iter().any(tells);
     Some(Conversion {
         head,
         cond,
+        is_read,
+        arms,
         arm_values,
         join,
         picks,
@@ -281,12 +364,13 @@ fn condition_tail(func: &FunctionSsa, uses: &[u32], head: BlockId, cond: ValueId
 
 /// Copy each conversion's arm values to the end of its head, then the
 /// condition's tail ([`condition_tail`]), then the selects, in one tape
-/// insertion; then point the phis' readers at the selects.
+/// insertion; then point the phis' readers at the selects, or at the
+/// condition if a phi only tells that.
 fn apply(func: &mut FunctionSsa, plan: &[Conversion]) {
     let n_old = func.insts.len() as ValueId;
     let mut ins: Vec<Insertion> = Vec::new();
-    // Per phi that takes a select, the select's index in `ins`.
-    let mut selects: Vec<(ValueId, usize, LoadKind)> = Vec::new();
+    // Per phi, the value in its place: an old one, or an insertion past the tape.
+    let mut values: Vec<(ValueId, ValueId, LoadKind)> = Vec::new();
     for c in plan {
         let hrange = func.blocks[c.head as usize].inst_range.clone();
         let at = if hrange.is_empty() {
@@ -310,6 +394,11 @@ fn apply(func: &mut FunctionSsa, plan: &[Conversion]) {
                     *o = k;
                 }
             });
+            // The head computes the value where the program does not, so that
+            // it need not fit.
+            if let Inst::Extend { nsw, .. } = &mut inst {
+                *nsw = false;
+            }
             copies.push((v, n_old + ins.len() as ValueId));
             ins.push(Insertion {
                 at,
@@ -320,7 +409,11 @@ fn apply(func: &mut FunctionSsa, plan: &[Conversion]) {
         }
         let mapped = |v: ValueId| copies.iter().find(|e| e.0 == v).map_or(v, |e| e.1);
         for &(phi, a, b, kind) in &c.picks {
-            selects.push((phi, ins.len(), kind));
+            if kind == LoadKind::I64 && repeats(func, c.cond, a, b) {
+                values.push((phi, mapped(c.cond), kind));
+                continue;
+            }
+            values.push((phi, n_old + ins.len() as ValueId, kind));
             ins.push(Insertion {
                 at,
                 inst: Inst::Select {
@@ -338,16 +431,19 @@ fn apply(func: &mut FunctionSsa, plan: &[Conversion]) {
     for &phi in plan.iter().flat_map(|c| &c.dead) {
         func.blank(rewrite.remap[phi as usize] as usize);
     }
-    // The phis' readers read the selects; each phi is left an unread copy.
+    // The phis' readers read the values; each phi is left an unread copy.
     let mut to: Vec<ValueId> = alloc::vec![NO_VALUE; func.insts.len()];
-    for &(phi, k, kind) in &selects {
+    for &(phi, value, kind) in &values {
         let at = rewrite.remap[phi as usize];
-        let select = rewrite.ids[k];
+        let value = match value.checked_sub(n_old) {
+            Some(k) => rewrite.ids[k as usize],
+            None => rewrite.remap[value as usize],
+        };
         func.insts[at as usize] = Inst::Copy {
-            value: select,
+            value,
             is_fp: matches!(kind, LoadKind::F32 | LoadKind::F64),
         };
-        to[at as usize] = select;
+        to[at as usize] = value;
     }
     let redirect = |o: &mut ValueId| {
         if let Some(&s) = to.get(*o as usize).filter(|&&s| s != NO_VALUE) {
@@ -395,6 +491,86 @@ mod tests {
             volatile: false,
             align: 0,
             pc_rel: false,
+        }
+    }
+
+    fn run(funcs: &mut [FunctionSsa], target: Target) {
+        super::run(funcs, target, &[], Limits::new(target, Default::default()));
+    }
+
+    /// `c ? 1 : 0` is `c`, if `c` is 0 or 1. The other way around it is not, a mask of another
+    /// bit is neither, and a floating value with these bits is in another register.
+    #[test]
+    fn a_choice_that_tells_the_condition_is_the_condition() {
+        let param = |idx| Inst::ParamRef {
+            idx,
+            kind: LoadKind::I64,
+        };
+        let less = Inst::Binop {
+            op: BinOp::Ult,
+            lhs: 0,
+            rhs: 1,
+        };
+        let bit = |rhs_imm| Inst::BinopI {
+            op: BinOp::And,
+            lhs: 0,
+            rhs_imm,
+        };
+        // What the arms bring: a constant, or the condition itself.
+        use LoadKind::{F64, I64};
+        for (cond, on_true, on_false, kind, selects) in [
+            (less.clone(), Some(1), Some(0), I64, 0),
+            (less.clone(), Some(1), None, I64, 0),
+            (less.clone(), None, Some(0), I64, 0),
+            (bit(1), Some(1), Some(0), I64, 0),
+            (less.clone(), Some(0), Some(1), I64, 1),
+            (less.clone(), Some(2), Some(0), I64, 1),
+            (bit(2), Some(1), Some(0), I64, 1),
+            (less.clone(), Some(1), Some(0), F64, 1),
+        ] {
+            let of = |k: Option<i64>, v| k.map_or(2, |_| v);
+            let insts = alloc::vec![
+                param(0),
+                param(1),
+                cond.clone(),
+                Inst::Imm(on_true.unwrap_or(7)),
+                Inst::Imm(on_false.unwrap_or(7)),
+                Inst::Phi {
+                    incoming: alloc::vec![(1, of(on_true, 3)), (2, of(on_false, 4))],
+                    kind,
+                },
+            ];
+            let n = insts.len();
+            let test = Terminator::Bz {
+                cond: 2,
+                target: 2,
+                fall_through: 1,
+            };
+            let mut f = FunctionSsa {
+                inst_src: alloc::vec![InstSrc::default(); n],
+                f32_values: alloc::vec![false; n].into(),
+                insts: insts.into(),
+                blocks: alloc::vec![
+                    block(0..3, test),
+                    block(3..4, Terminator::Jmp(3)),
+                    block(4..5, Terminator::Jmp(3)),
+                    block(5..6, Terminator::Return(Some(5))),
+                ]
+                .into(),
+                ..Default::default()
+            };
+            run(core::slice::from_mut(&mut f), Target::LinuxAarch64);
+            assert_eq!(crate::badc_codegen::ssa::verify::check(&f), Ok(()));
+            let Some(Terminator::Return(Some(r))) = f.blocks.last().map(|b| b.terminator) else {
+                panic!("{:?}", f.blocks);
+            };
+            let is_select = matches!(f.insts[r as usize], Inst::Select { .. });
+            assert_eq!(
+                usize::from(is_select),
+                selects,
+                "{cond:?} {on_true:?} {on_false:?} {kind:?}"
+            );
+            assert!(is_select || f.insts[r as usize] == cond);
         }
     }
 
@@ -451,6 +627,60 @@ mod tests {
         assert_eq!(crate::badc_codegen::ssa::verify::check(&f), Ok(()));
         let selects = f.insts.iter().filter(|i| matches!(i, Inst::Select { .. }));
         assert_eq!(selects.count(), 1);
+    }
+
+    /// `v0 > 16 ? sext32(v0 + 1) : v0`: the sum need not fit in the head, where
+    /// `v0` can be any value, so its extension loses the mark.
+    #[test]
+    fn a_value_taken_out_of_its_arm_is_not_marked() {
+        let (op, lhs, kind) = (BinOp::Gt, 0, LoadKind::I64);
+        let insts = alloc::vec![
+            Inst::ParamRef { idx: 0, kind },
+            Inst::BinopI {
+                op,
+                lhs,
+                rhs_imm: 16,
+            },
+            Inst::BinopI {
+                op: BinOp::Add,
+                lhs,
+                rhs_imm: 1,
+            },
+            Inst::Extend {
+                value: 2,
+                kind: LoadKind::I32,
+                nsw: true,
+            },
+            Inst::Phi {
+                incoming: alloc::vec![(1, 3), (2, 0)],
+                kind,
+            },
+        ];
+        let n = insts.len();
+        let test = Terminator::Bz {
+            cond: 1,
+            target: 2,
+            fall_through: 1,
+        };
+        let mut f = FunctionSsa {
+            inst_src: alloc::vec![InstSrc::default(); n],
+            f32_values: alloc::vec![false; n].into(),
+            insts: insts.into(),
+            blocks: alloc::vec![
+                block(0..2, test),
+                block(2..4, Terminator::Jmp(3)),
+                block(4..4, Terminator::Jmp(3)),
+                block(4..5, Terminator::Return(Some(4))),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        run(core::slice::from_mut(&mut f), Target::LinuxAarch64);
+        let taken = f.insts.iter().find_map(|i| match i {
+            Inst::Select { a, .. } => Some(&f.insts[*a as usize]),
+            _ => None,
+        });
+        assert!(matches!(taken, Some(Inst::Extend { nsw: false, .. })));
     }
 
     /// An arm that jumps through a block only it reaches is one arm: the

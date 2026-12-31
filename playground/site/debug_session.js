@@ -620,6 +620,7 @@ export function createDebugSession(host) {
       target: els.targetSelect.value,
       flags: host.projectContext.effectiveFlags(),
       files: proj.files.map((f) => ({ name: f.name, content: f.content })),
+      activeFile: proj.activeFile,
     };
     if (proj.data) debugWithData(request, proj.data);
     else host.worker.postMessage(request);

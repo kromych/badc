@@ -402,8 +402,8 @@ fn resolve_single_tu_extern_refs(
         .map(|(local, _host, _dylib)| local.clone())
         .collect();
     let machine = match target {
-        Target::LinuxX64 | Target::WindowsX64 => Machine::X86_64,
-        Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => Machine::Aarch64,
+        Target::ElfX64(_) | Target::PeX64(_) => Machine::X86_64,
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_) => Machine::Aarch64,
         Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
             return Err(C5Error::hard(
                 Code::UNSUPPORTED,
@@ -499,7 +499,7 @@ fn bss_segregation_disabled() -> bool {
 
 #[cfg(feature = "native-emit")]
 pub fn emit_native_reporting(
-    program: Program,
+    mut program: Program,
     target: Target,
     options: NativeOptions,
     shared_lib_name: Option<&str>,
@@ -509,6 +509,15 @@ pub fn emit_native_reporting(
         return emit_wasm_reporting(program, target, options, runtime);
     }
     let output_kind = options.output_kind;
+    let is_elf_object = output_kind == OutputKind::Relocatable
+        && target.binary_format() == crate::badc_codegen::target::BinaryFormat::Elf;
+    if options.function_sections && is_elf_object {
+        for f in &mut program.symbols {
+            if f.is_fun_entity() && f.defined_here && f.section_name.is_none() {
+                f.section_name = Some(alloc::format!(".text.{}", f.def_link_name()));
+            }
+        }
+    }
     let freed_by_exit = options.freed_by_exit;
     let (exec_form, mach_o) = (options.exec_form, options.mach_o);
     let (compacted, bss_size, mut build) = compact_and_lower(program, target, options)?;
@@ -570,7 +579,7 @@ pub fn emit_native_reporting(
     let ((image, dsym), listing, listing_lines) = match build.listing.take() {
         Some(mut l) if output_kind == OutputKind::Relocatable => {
             let machine = match target {
-                Target::LinuxX64 | Target::WindowsX64 => Machine::X86_64,
+                Target::ElfX64(_) | Target::PeX64(_) => Machine::X86_64,
                 Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
                     return Err(C5Error::hard(
                         Code::UNSUPPORTED,
@@ -791,12 +800,19 @@ fn compact_and_lower(
         )?;
         return Ok((laid, bss_size, build));
     }
+    // The second lowering starts from what this one leaves, so nothing reads
+    // bodies that are in SSA already after it.
+    let own = program.bodies.take().map(|funcs| shadow::PrebuiltSsa {
+        funcs,
+        is_raw: true,
+        ..Default::default()
+    });
     let probe = crate::badc_codegen::lower_for_with_prebuilt(
         crate::badc_backend::vm::run_ctfe_call,
         &program,
         target,
         options.clone(),
-        None,
+        own,
         LowerMode::DataLivenessProbe,
     )?;
     let mut report = probe
@@ -950,10 +966,8 @@ fn write_image_for(
     #[cfg(feature = "std")]
     if build.output_kind == OutputKind::Relocatable {
         let machine = match target {
-            Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {
-                Machine::Aarch64
-            }
-            Target::LinuxX64 | Target::WindowsX64 => Machine::X86_64,
+            Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_) => Machine::Aarch64,
+            Target::ElfX64(_) | Target::PeX64(_) => Machine::X86_64,
             Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
                 return Err(C5Error::hard(
                     Code::UNSUPPORTED,
@@ -987,10 +1001,10 @@ fn write_image_for(
 
     match target {
         Target::MacOSAarch64 => mach_o::write(program, build),
-        Target::LinuxAarch64 => elf::write(program, build, Machine::Aarch64),
-        Target::LinuxX64 => elf::write(program, build, Machine::X86_64),
-        Target::WindowsX64 => pe(Machine::X86_64),
-        Target::WindowsAarch64 => pe(Machine::Aarch64),
+        Target::ElfAarch64(_) => elf::write(program, build, Machine::Aarch64),
+        Target::ElfX64(_) => elf::write(program, build, Machine::X86_64),
+        Target::PeX64(_) => pe(Machine::X86_64),
+        Target::PeAarch64(_) => pe(Machine::Aarch64),
         Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
             Err(C5Error::hard(
                 Code::UNSUPPORTED,
@@ -1024,6 +1038,7 @@ pub(crate) mod test_support {
     pub(crate) fn empty_program() -> Program {
         Program {
             target: Target::host(),
+            strict_align: false,
             data: Vec::new(),
             file_asm: Vec::new(),
             asm_weak_names: Vec::new(),
@@ -1042,6 +1057,7 @@ pub(crate) mod test_support {
             data_pad_ranges: Vec::new(),
             data_align_marks: Vec::new(),
             entry_pc: 0,
+            frames: Default::default(),
             warnings: Vec::new(),
             diag_control: Default::default(),
             notes: Vec::new(),
@@ -1082,10 +1098,10 @@ pub(crate) mod test_support {
             linker_directives: Vec::new(),
             auto_includes: Vec::new(),
             freestanding: false,
+            library_fns: crate::badc_codegen::library_fns::LibraryFn::ALL.to_vec(),
             x86_features: crate::badc_codegen::X86Features::NONE,
             no_fp_regs: false,
             wasm_simd128: false,
-            strlen_folds: false,
             data_align: 8,
             image_align_error: None,
             subsystem: None,
@@ -1139,6 +1155,8 @@ pub(crate) mod test_support {
             data_ro_len: 0,
             data_relro_len: 0,
             pic_link: false,
+            function_sections: false,
+            data_sections: false,
             exec_form: Default::default(),
 
             code_model: Default::default(),
@@ -1208,6 +1226,7 @@ pub(crate) mod test_support {
             image_symbols: Vec::new(),
             output_kind: OutputKind::Relocatable,
             shared_lib_name: None,
+            rpath: Vec::new(),
             dllmain_pc: None,
             macho_tlv_fixups: Vec::new(),
             macho_tlv_descriptors: Vec::new(),

@@ -43,7 +43,8 @@ impl DwarfBuilder {
             let tid = TypeId(idx as u32);
             // A type holding a container analysis left unresolved has no
             // layout to describe.
-            let (size, align) = match types.has_layout(tid) {
+            let laid_out = types.has_layout(tid);
+            let (size, align) = match laid_out {
                 false => (0, 1),
                 true => (
                     types.size_of(tid) as usize,
@@ -99,14 +100,14 @@ impl DwarfBuilder {
                     me.type_to_struct_id.insert(tid, sid);
                     me.structs.push(sd);
                 }
-                TypeKind::Optional(_) if types.is_aggregate(tid) => {
+                TypeKind::Optional(_) if laid_out && types.is_aggregate(tid) => {
                     let sid = me.structs.len();
                     let mut sd = StructDef::empty(types.type_name(tid), size.max(1), align, false);
                     sd.is_anonymous = true;
                     me.type_to_struct_id.insert(tid, sid);
                     me.structs.push(sd);
                 }
-                TypeKind::ErrorUnion { .. } if types.is_aggregate(tid) => {
+                TypeKind::ErrorUnion { .. } if laid_out && types.is_aggregate(tid) => {
                     let sid = me.structs.len();
                     let mut sd = StructDef::empty(types.type_name(tid), size.max(2), align, false);
                     sd.is_anonymous = true;
@@ -263,8 +264,8 @@ impl DwarfBuilder {
                         ));
                     }
                 }
-                if let Some(tty) = u.runtime_tag() {
-                    out.push(self.field(types, String::from("tag"), u.tag_offset as usize, tty));
+                if let Some((tty, offset)) = u.stored_tag() {
+                    out.push(self.field(types, String::from("tag"), offset as usize, tty));
                 }
                 out
             }
@@ -356,13 +357,16 @@ impl TypeShapes for Shapes<'_> {
         match types.get(tid) {
             TypeKind::Pointer(p) if p.size != PtrSize::Slice => {
                 if let TypeKind::Fn(fi) = types.get(p.child) {
+                    // No call may have resolved the types that it names.
+                    let passed = |&t: &TypeId| !types.has_layout(t) || !types.is_zero_sized(t);
                     Shape::FunctionPointer(FnShape {
-                        ret: (!types.is_zero_sized(fi.ret)).then_some(fi.ret),
+                        ret: Some(fi.ret).filter(passed),
                         params: fi
                             .params
                             .iter()
-                            .filter(|&&pt| !types.is_zero_sized(pt))
-                            .map(|&pt| (pt, false))
+                            .copied()
+                            .filter(passed)
+                            .map(|pt| (pt, false))
                             .collect(),
                         variadic: fi.is_varargs,
                     })

@@ -1,9 +1,9 @@
 [package]
 name = "badc"
-version = "0.6.1"
+version = "0.7.0"
 edition = "2024"
 license = "MIT"
-description = "Compilers for C, C3, Fortran, Hare, Modula-2, and Zig with a shared SSA optimizer, assembler, linker, JIT, and interpreter. Build native programs for x86-64 and ARM64 or WebAssembly modules with or without WASI. Also available as a Rust library."
+description = "Compilers for C, C3, Fortran, Hare, Modula-2, Rust, and Zig with a shared SSA optimizer, assembler, linker, JIT, and interpreter. Build native programs for x86-64 and ARM64 or WebAssembly modules with or without WASI. Also available as a Rust library."
 repository = "https://github.com/kromych/badc"
 readme = "README.md"
 keywords = ["compiler", "cross-compiler", "linker", "jit", "c"]
@@ -36,8 +36,11 @@ default-members = ["."]
 exclude = ["target", "tests/perf/build"]
 
 [dependencies]
-badc_backend = { path = "src/badc_backend", version = "=0.6.1", default-features = false }
-badc_codegen = { path = "src/badc_codegen", version = "=0.6.1", default-features = false }
+badc_backend = { path = "src/badc_backend", version = "=0.7.0", default-features = false }
+badc_codegen = { path = "src/badc_codegen", version = "=0.7.0", default-features = false }
+# The lexer of rustc, published by the rust-analyzer project, for the feature `rust`.
+ra-ap-rustc_lexer = { version = "0.189", optional = true }
+unicode-normalization = { version = "0.1", default-features = false, optional = true }
 
 [lib]
 name = "badc"
@@ -90,7 +93,12 @@ required-features = ["full"]
 [[test]]
 name = "cli_wasm_frontends"
 path = "tests/cli_wasm_frontends.rs"
-required-features = ["full", "hare", "modula2", "c3", "zig", "fortran"]
+required-features = ["full", "hare", "modula2", "c3", "zig", "fortran", "rust"]
+
+[[test]]
+name = "cli_hello"
+path = "tests/cli_hello.rs"
+required-features = ["full"]
 
 [[test]]
 name = "cli_diagnostics"
@@ -143,6 +151,11 @@ path = "tests/cli_zig.rs"
 required-features = ["full", "zig"]
 
 [[test]]
+name = "cli_host_calls"
+path = "tests/cli_host_calls.rs"
+required-features = ["full"]
+
+[[test]]
 name = "cli_variadic_calls"
 path = "tests/cli_variadic_calls.rs"
 required-features = ["full", "c3", "zig", "hare", "modula2"]
@@ -151,6 +164,16 @@ required-features = ["full", "c3", "zig", "hare", "modula2"]
 name = "cli_fortran"
 path = "tests/cli_fortran.rs"
 required-features = ["full", "fortran"]
+
+[[test]]
+name = "cli_rust"
+path = "tests/cli_rust.rs"
+required-features = ["full", "rust"]
+
+[[test]]
+name = "rust_programs"
+path = "tests/rust_programs.rs"
+required-features = ["full", "rust"]
 
 [features]
 # The default library is the host-arch JIT only (lexer / parser /
@@ -254,6 +277,10 @@ zig = []
 # `.f90` / `.f` inputs. Excluded from `default` and `full`; builds under
 # `--no-default-features --features fortran` (`no_std + alloc`).
 fortran = []
+# The Rust frontend (`badc::rust`: a lexer over `rustc_lexer`, macro expansion,
+# type checking, and SSA lowering onto `Program`, with a bundled `core` and
+# `std`) and the driver's `.rs` inputs. Excluded from `default` and `full`.
+rust = ["std", "dep:ra-ap-rustc_lexer", "dep:unicode-normalization"]
 
 # The shipped binary: fat LTO over one codegen unit, no symbol table, and a
 # panic that aborts, since nothing outside the tests catches one. `release`

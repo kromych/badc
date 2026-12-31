@@ -90,15 +90,11 @@ Disassembly of section .text:
 <two_widths>:
                	movq	<rip>, %rax # <addr>
                	xorl	%ecx, %ecx
-               	movabsq	$-0x100000000, %rsi     # imm = 0xFFFFFFFF00000000
                	cmpq	%rdi, %rcx
                	jge	<addr>
                	movq	%rax, %rdx
                	shrq	$0x20, %rdx
-               	leal	(%rdx,%rcx), %r8d
-               	movl	%eax, %edx
-               	andl	%esi, %edx
-               	orl	%r8d, %edx
+               	addl	%ecx, %edx
                	shlq	$0x20, %rax
                	orq	%rdx, %rax
                	incq	%rcx
@@ -110,20 +106,18 @@ Disassembly of section .text:
                	movq	<rip>, %rax # <addr>
                	xorps	%xmm0, %xmm0
                	cvtsi2sd	%rax, %xmm0
-               	movq	%xmm0, %rdx
-               	movabsq	$0x3fe0000000000000, %rcx # imm = 0x3FE0000000000000
                	xorl	%eax, %eax
+               	movabsq	$0x3fe0000000000000, %r11 # imm = 0x3FE0000000000000
+               	movq	%r11, %xmm1
                	cmpq	%rdi, %rax
                	jge	<addr>
-               	movq	%rdx, %xmm0
                	vaddsd	<rip>, %xmm0, %xmm0
-               	movq	%xmm0, %rdx
                	incq	%rax
-               	xchgq	%rdx, %rcx
+               	movapd	%xmm0, %xmm15
+               	movapd	%xmm1, %xmm0
+               	movapd	%xmm15, %xmm1
                	cmpq	%rdi, %rax
                	jl	<addr>
-               	movq	%rdx, %xmm0
-               	movq	%rcx, %xmm1
                	subsd	%xmm1, %xmm0
                	retq
 

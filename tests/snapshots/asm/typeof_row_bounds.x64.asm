@@ -27,27 +27,27 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x38, %rsp
-               	movabsq	$0x100000000, %rax      # imm = 0x100000000
-               	movq	%rax, (%rsp)
-               	movabsq	$0x300000002, %rax      # imm = 0x300000002
-               	movq	%rax, 0x8(%rsp)
-               	movabsq	$0xb0000000a, %rax      # imm = 0xB0000000A
-               	movq	%rax, 0x10(%rsp)
-               	movabsq	$0xd0000000c, %rax      # imm = 0xD0000000C
-               	movq	%rax, 0x18(%rsp)
-               	movabsq	$0x1500000014, %rax     # imm = 0x1500000014
-               	leaq	(%rsp), %rcx
-               	movq	%rax, 0x20(%rsp)
-               	movabsq	$0x1700000016, %rax     # imm = 0x1700000016
-               	movq	%rax, 0x28(%rsp)
-               	leaq	0x10(%rcx), %rax
-               	subq	%rcx, %rax
-               	sarq	$0x2, %rax
-               	cmpq	$0x4, %rax
+               	leaq	(%rsp), %rdx
+               	xorl	%eax, %eax
+               	movabsq	$0x100000000, %rcx      # imm = 0x100000000
+               	movq	%rcx, (%rsp)
+               	movabsq	$0x300000002, %rcx      # imm = 0x300000002
+               	movq	%rcx, 0x8(%rsp)
+               	movabsq	$0xb0000000a, %rcx      # imm = 0xB0000000A
+               	movq	%rcx, 0x10(%rsp)
+               	movabsq	$0xd0000000c, %rcx      # imm = 0xD0000000C
+               	movq	%rcx, 0x18(%rsp)
+               	movabsq	$0x1500000014, %rcx     # imm = 0x1500000014
+               	movq	%rcx, 0x20(%rsp)
+               	movabsq	$0x1700000016, %rcx     # imm = 0x1700000016
+               	movq	%rcx, 0x28(%rsp)
+               	leaq	0x10(%rdx), %rcx
+               	subq	%rdx, %rcx
+               	sarq	$0x2, %rcx
+               	cmpq	$0x4, %rcx
                	je	<addr>
                	movl	$0x6, %eax
                	addq	$0x38, %rsp
                	retq
-               	xorl	%eax, %eax
                	addq	$0x38, %rsp
                	retq

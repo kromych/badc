@@ -78,12 +78,12 @@ Disassembly of section .text:
                	movl	$0x4, %eax
                	addq	$0x38, %rsp
                	retq
-               	leaq	0x20(%rsp), %rdi
-               	leaq	<rip>, %rsi
-               	movl	$0x6, %edx
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	testq	%rax, %rax
+               	movl	0x20(%rsp), %eax
+               	xorl	$0x6c6c6568, %eax       # imm = 0x6C6C6568
+               	movzwq	0x24(%rsp), %rcx
+               	xorl	$0x6f, %ecx
+               	orl	%ecx, %eax
+               	testl	%eax, %eax
                	je	<addr>
                	movl	$0x5, %eax
                	addq	$0x38, %rsp

@@ -471,6 +471,10 @@ fn widened_catalog_encodings() {
         [0x66, 0x48, 0x0f, 0x38, 0xf6, 0xc3]
     );
     assert_eq!(enc("movbe", &[r(0, 4), m(6, 4)]), [0x0f, 0x38, 0xf0, 0x06]);
+    let encoded = enc("encodekey256", &[r(1, 4), r(0, 4)]);
+    assert_eq!(encoded, [0xf3, 0x0f, 0x38, 0xfb, 0xc8]);
+    let encoded = enc("aesdecwide256kl", &[md(1, 8, 0)]);
+    assert_eq!(encoded, [0xf3, 0x0f, 0x38, 0xd8, 0x59, 0x08]);
     // Immediates must fit their field; an out-of-range value falls through
     // to a wider form rather than truncating (push 0x1234 skips pushw's iw).
     assert!(

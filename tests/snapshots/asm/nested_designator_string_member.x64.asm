@@ -62,14 +62,14 @@ Disassembly of section .text:
                	movl	$0x3, %eax
                	addq	$0x18, %rsp
                	retq
+               	leaq	(%rsp), %rax
                	movl	$0x7a797877, 0x4(%rsp)  # imm = 0x7A797877
                	movl	$0x0, 0x8(%rsp)
-               	leal	0x6(%rdi), %eax
-               	leaq	(%rsp), %rcx
-               	movl	%eax, 0xc(%rsp)
-               	leal	0x4(%rdi), %eax
-               	movl	%eax, (%rsp)
-               	leaq	0x4(%rcx), %rax
+               	leal	0x6(%rdi), %ecx
+               	movl	%ecx, 0xc(%rsp)
+               	leal	0x4(%rdi), %ecx
+               	movl	%ecx, (%rsp)
+               	addq	$0x4, %rax
                	leaq	<rip>, %rcx
                	movsbq	(%rax), %rdx
                	testq	%rdx, %rdx

@@ -87,7 +87,6 @@ Disassembly of section .text:
                	addq	$0x38, %rsp
                	retq
                	movsd	<rip>, %xmm0
-               	sqrtsd	%xmm0, %xmm0
                	leaq	0x10(%rsp), %rdi
                	leaq	<rip>, %rsi
                	movb	$0x1, %al
@@ -107,25 +106,6 @@ Disassembly of section .text:
                	movl	$0x4, %eax
                	addq	$0x38, %rsp
                	retq
-               	movsd	<rip>, %xmm0
-               	vandpd	<rip>, %xmm0, %xmm0
-               	ucomisd	<rip>, %xmm0
-               	jp	<addr>
-               	jne	<addr>
-               	movsd	<rip>, %xmm0
-               	vroundsd	$0x9, %xmm0, %xmm0, %xmm1
-               	movsd	<rip>, %xmm0
-               	ucomisd	%xmm0, %xmm1
-               	jp	<addr>
-               	je	<addr>
-               	movl	$0x5, %eax
-               	addq	$0x38, %rsp
-               	retq
-               	movsd	<rip>, %xmm1
-               	callq	<addr>
-               	ucomisd	<rip>, %xmm0
-               	jp	<addr>
-               	jne	<addr>
                	movsd	<rip>, %xmm0
                	movsd	<rip>, %xmm1
                	callq	<addr>

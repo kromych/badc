@@ -263,7 +263,7 @@ impl FpEnv {
     pub(super) fn new(target: Target) -> Self {
         let aarch64 = target.is_aarch64();
         let lrint_out_of_range = match target {
-            Target::WindowsX64 | Target::WindowsAarch64 => OutOfRange::Zero,
+            Target::PeX64(_) | Target::PeAarch64(_) => OutOfRange::Zero,
             _ if aarch64 => OutOfRange::Saturate,
             _ => OutOfRange::Minimum,
         };
@@ -736,26 +736,26 @@ impl FpEnv {
     /// `FE_TONEAREST`, `FE_UPWARD`, `FE_DOWNWARD`, `FE_TOWARDZERO`.
     fn round_macros(&self) -> [i32; 4] {
         match self.target {
-            Target::LinuxX64
+            Target::ElfX64(_)
             | Target::Wasm32
             | Target::Wasm32Wasi
             | Target::Wasm64
             | Target::Wasm64Wasi => [0, 0x800, 0x400, 0xc00],
-            Target::WindowsX64 | Target::WindowsAarch64 => [0, 0x200, 0x100, 0x300],
-            Target::LinuxAarch64 | Target::MacOSAarch64 => [0, 0x40_0000, 0x80_0000, 0xc0_0000],
+            Target::PeX64(_) | Target::PeAarch64(_) => [0, 0x200, 0x100, 0x300],
+            Target::ElfAarch64(_) | Target::MacOSAarch64 => [0, 0x40_0000, 0x80_0000, 0xc0_0000],
         }
     }
 
     /// `FE_INVALID`, `FE_DIVBYZERO`, `FE_OVERFLOW`, `FE_UNDERFLOW`, `FE_INEXACT`.
     fn flag_macros(&self) -> [i32; 5] {
         match self.target {
-            Target::LinuxX64
+            Target::ElfX64(_)
             | Target::Wasm32
             | Target::Wasm32Wasi
             | Target::Wasm64
             | Target::Wasm64Wasi => [0x01, 0x04, 0x08, 0x10, 0x20],
-            Target::WindowsX64 | Target::WindowsAarch64 => [0x10, 0x08, 0x04, 0x02, 0x01],
-            Target::LinuxAarch64 | Target::MacOSAarch64 => [0x01, 0x02, 0x04, 0x08, 0x10],
+            Target::PeX64(_) | Target::PeAarch64(_) => [0x10, 0x08, 0x04, 0x02, 0x01],
+            Target::ElfAarch64(_) | Target::MacOSAarch64 => [0x01, 0x02, 0x04, 0x08, 0x10],
         }
     }
 
@@ -785,7 +785,7 @@ impl FpEnv {
     /// and underflow by an operation that also raises inexact.
     pub(super) fn raise(&mut self, excepts: i32) {
         let mut f = self.flags_of(excepts);
-        if f & (OVERFLOW | UNDERFLOW) != 0 && self.target != Target::LinuxX64 {
+        if f & (OVERFLOW | UNDERFLOW) != 0 && !matches!(self.target, Target::ElfX64(_)) {
             f |= INEXACT;
         }
         self.flags |= f;
@@ -819,7 +819,7 @@ impl FpEnv {
             return Err("MXCSR unmasks an exception or sets DAZ or FZ");
         }
         let round = [Round::Nearest, Round::Down, Round::Up, Round::Zero][(v >> 13 & 3) as usize];
-        if self.target == Target::LinuxX64 && round != self.round {
+        if matches!(self.target, Target::ElfX64(_)) && round != self.round {
             return Err("MXCSR rounds apart from the x87 control word");
         }
         const BITS: [u32; 5] = [0x01, 0x04, 0x08, 0x10, 0x20];
@@ -852,7 +852,7 @@ impl FpEnv {
         if fcw & !0xc00 != self.x87_default_control() {
             return Err("x87 control word unmasks an exception or changes the precision");
         }
-        if self.target == Target::LinuxX64 && fcw >> 10 & 3 != self.mxcsr() >> 13 & 3 {
+        if matches!(self.target, Target::ElfX64(_)) && fcw >> 10 & 3 != self.mxcsr() >> 13 & 3 {
             return Err("x87 control word rounds apart from MXCSR");
         }
         Ok(())
@@ -902,7 +902,7 @@ impl FpEnv {
 
     pub(super) fn except_size(&self) -> usize {
         match self.target {
-            Target::LinuxX64 | Target::MacOSAarch64 => 2,
+            Target::ElfX64(_) | Target::MacOSAarch64 => 2,
             _ => 4,
         }
     }
@@ -912,14 +912,14 @@ impl FpEnv {
         let (round, flags) = (self.get_round() as u32, self.test(!0) as u32);
         let mut img = alloc::vec::Vec::new();
         match self.target {
-            Target::LinuxX64 => {
+            Target::ElfX64(_) => {
                 img.resize(32, 0);
                 img[0..2].copy_from_slice(&(0x037f | round as u16).to_le_bytes());
                 img[4..6].copy_from_slice(&(flags as u16).to_le_bytes());
                 img[8..10].copy_from_slice(&0xffffu16.to_le_bytes());
                 img[28..32].copy_from_slice(&(0x1f80 | round << 3 | flags).to_le_bytes());
             }
-            Target::LinuxAarch64
+            Target::ElfAarch64(_)
             | Target::Wasm32
             | Target::Wasm32Wasi
             | Target::Wasm64
@@ -931,8 +931,8 @@ impl FpEnv {
                 img.extend(u64::from(flags).to_le_bytes());
                 img.extend(u64::from(round).to_le_bytes());
             }
-            Target::WindowsX64 | Target::WindowsAarch64 => {
-                let masks = if self.target == Target::WindowsX64 {
+            Target::PeX64(_) | Target::PeAarch64(_) => {
+                let masks = if matches!(self.target, Target::PeX64(_)) {
                     0x3f00_003f
                 } else {
                     0x3f
@@ -956,14 +956,14 @@ impl FpEnv {
             i32::from_le_bytes(b)
         };
         let (round, flags) = match self.target {
-            Target::LinuxX64 => (word(0, 2) & 0xc00, word(4, 2) | word(28, 4)),
-            Target::LinuxAarch64
+            Target::ElfX64(_) => (word(0, 2) & 0xc00, word(4, 2) | word(28, 4)),
+            Target::ElfAarch64(_)
             | Target::Wasm32
             | Target::Wasm32Wasi
             | Target::Wasm64
             | Target::Wasm64Wasi => (word(0, 4), word(4, 4)),
             Target::MacOSAarch64 => (word(8, 4), word(0, 4)),
-            Target::WindowsX64 | Target::WindowsAarch64 => (word(0, 4), word(4, 4)),
+            Target::PeX64(_) | Target::PeAarch64(_) => (word(0, 4), word(4, 4)),
         };
         let dirs = self.round_macros();
         let pick = dirs.iter().position(|&m| m == round & dirs[3]).unwrap_or(0);

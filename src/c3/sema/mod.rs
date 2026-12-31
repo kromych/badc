@@ -1063,10 +1063,10 @@ impl Analyzer {
             self.features.insert(String::from("LIBC"));
         }
         match target {
-            Target::LinuxX64 | Target::WindowsX64 => {
+            Target::ElfX64(_) | Target::PeX64(_) => {
                 self.features.insert(String::from("X86_64"));
             }
-            Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {
+            Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_) => {
                 self.features.insert(String::from("AARCH64"));
                 self.features.insert(String::from("ARM64"));
             }

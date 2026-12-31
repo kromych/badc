@@ -63,7 +63,7 @@ impl ModuleIrGen<'_> {
         }
         let types = &self.hir.types;
         let names: Vec<(i128, String)> = match types.get(ty) {
-            TypeKind::Union(u) => match u.runtime_tag() {
+            TypeKind::Union(u) => match u.tag_type() {
                 Some(t) if types.wide_int_signed(t).is_none() => (u.fields.iter())
                     .filter_map(|f| Some((tag_value(types, t, f.tag()).to_i128()?, f.name.clone())))
                     .collect(),

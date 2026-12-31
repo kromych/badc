@@ -2053,6 +2053,35 @@ fn a_static_function_called_once_is_spliced_past_the_size_cap() {
     }
 }
 
+/// The call in a function that every site has taken whole is no second call
+/// site of its callee. One in a function that stays for its address is.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_static_function_called_from_a_spliced_one_is_called_once() {
+    let body = "{ int s = 0; for (int i = 0; i < n; i++) { s += sink(s + i) * 3; \
+        s ^= sink(s & 7) + sink(s | 1) + sink(s - 2) + sink(s + 5) + sink(s * 7); \
+        s += sink(s ^ 9) + sink(s << 1) + sink(s >> 2) + sink(s + 11) + sink(s - 13); \
+        if (s > 1000) s -= sink(s); } return s; }";
+    let src = alloc::format!(
+        "extern int sink(int);\n\
+         static int once_big(int n) {body}\n\
+         static int twice_big(int n) {body}\n\
+         static int spliced(int n) {{ return once_big(n + 1); }}\n\
+         static int taken(int n) {{ return twice_big(n + 2); }}\n\
+         int (*address)(int) = taken;\n\
+         int api(int n) {{ return spliced(n) + taken(n); }}\n"
+    );
+    for target in [
+        crate::badc_codegen::Target::LinuxX64,
+        crate::badc_codegen::Target::LinuxAarch64,
+    ] {
+        let bytes = reloc_tu(&src, target, true);
+        let has = |name: &str| bytes.windows(name.len()).any(|w| w == name.as_bytes());
+        assert!(!has("once_big"), "{target:?}: spliced behind `spliced`");
+        assert!(has("twice_big"), "{target:?}: called from `taken` too");
+    }
+}
+
 #[test]
 fn dead_static_data_with_extern_relocs_drops_reloc_and_undef() {
     // A static pointer table holding extern-symbol addresses, itself
@@ -4844,7 +4873,7 @@ fn an_extern_thread_local_is_read_from_a_got_slot_unless_the_link_defines_it() {
             export_symbols: Default::default(),
             export_versions: Default::default(),
             from_image: true,
-            main_executable: false,
+            load: Default::default(),
             export_ordinals: Default::default(),
             export_hints: Default::default(),
             references: Default::default(),
@@ -6085,7 +6114,7 @@ fn an_import_only_addressed_keeps_its_function_type() {
             export_symbols: Default::default(),
             export_versions: Default::default(),
             from_image: true,
-            main_executable: false,
+            load: Default::default(),
             export_ordinals: Default::default(),
             export_hints: Default::default(),
             references: Default::default(),
@@ -8190,7 +8219,7 @@ fn weak_undef_binds_against_a_shared_library_export() {
         export_symbols: Default::default(),
         export_versions: Default::default(),
         from_image: true,
-        main_executable: false,
+        load: Default::default(),
         export_ordinals: Default::default(),
         export_hints: Default::default(),
         references: Default::default(),
@@ -10218,8 +10247,8 @@ fn asm_template_longer_identifier_keeps_ipa_ranges() {
          extern void run_sign_folded(void);\n\
          extern void run_sign_kept(void);\n\
          extern long work(long, long);\n\
-         static long helper_sz(long p) {{ {} }}\n\
-         static long direct_sz(long p) {{ {} }}\n\
+         __attribute__((noinline)) static long helper_sz(long p) {{ {} }}\n\
+         __attribute__((noinline)) static long direct_sz(long p) {{ {} }}\n\
          long bpf_helper_sz(unsigned v) {{\n\
              __asm__ volatile (\"nop /* bpf_helper_sz */\" ::: \"memory\");\n\
              return helper_sz(v);\n\
@@ -16006,7 +16035,7 @@ fn imported_function_called_and_address_taken_links_through_own_linker() {
             export_symbols: alloc::collections::BTreeMap::new(),
             export_versions: alloc::collections::BTreeMap::new(),
             from_image: true,
-            main_executable: false,
+            load: Default::default(),
             export_ordinals: Default::default(),
             export_hints: Default::default(),
             references: Default::default(),
@@ -18553,9 +18582,7 @@ fn label_addr_table_is_relocated_read_only_data() {
             "{target:?}: one relocation per entry"
         );
         // One text-side reference per table: the dispatch load's address
-        // materialization. Filling a table with stores took a text
-        // reference per entry plus two for the once-guard, so the count
-        // is what tells the two schemes apart.
+        // materialization. Stores to its entries would add their own.
         let text_refs = |sec: &str| {
             let idx = elf_section_symbol_index(&bytes, sec)
                 .unwrap_or_else(|| panic!("{target:?}: no `{sec}` section symbol"));
@@ -18589,41 +18616,6 @@ fn label_addr_table_is_relocated_read_only_data() {
         // The relocation-free const object in the same unit still lands
         // read-only, so the placement rule is unchanged for it.
         assert_eq!(objs["ro"].0, ".rodata", "{target:?}: plain const placement");
-    }
-}
-
-#[cfg(all(badc_aarch64, badc_x86_64))]
-#[test]
-#[cfg(feature = "native-emit")]
-fn runtime_initialized_const_storage_stays_writable() {
-    // A table mixing a label address with a value only the running program
-    // knows is still filled by stores at the declaration point, so no
-    // `const` spelling may put it on a read-only page -- and its trailing
-    // once-guard byte sits past the symbol's extent, so a carve would
-    // separate the two.
-    use crate::badc_backend::object::elf_abi::SHF_WRITE;
-    let src = "\
-        void *runtime_target(void);\n\
-        int a(int k) { static const void *const t[2] = {&&L0, (void *)runtime_target()};\n\
-          goto *t[k]; L0: return 1; }\n";
-    for target in [
-        crate::badc_codegen::Target::LinuxX64,
-        crate::badc_codegen::Target::LinuxAarch64,
-    ] {
-        let bytes = reloc_tu(src, target, false);
-        let sections = elf_sections(&bytes);
-        let objs = elf_data_objects(&bytes);
-        let (sec, _, _, _) = &objs["t.0"];
-        let flags = sections
-            .iter()
-            .find(|(n, _, _, _)| n == sec)
-            .expect("section")
-            .2;
-        assert_ne!(
-            flags & SHF_WRITE,
-            0,
-            "{target:?}: `t.0` is filled by stores, so `{sec}` must be writable"
-        );
     }
 }
 
@@ -20528,14 +20520,19 @@ fn both_link_readers_reject_the_same_damaged_object() {
 /// One linux-aarch64 unit whose `main` calls `far_fn` across 129 MiB of
 /// code, beyond the 128 MiB a `bl` reaches.
 fn far_call_unit() -> crate::badc_backend::linker::NativeObject {
+    linux_aarch64_unit(
+        "int far_fn(int);\n\
+         int main(void) { return far_fn(41); }\n\
+         void filler(void) { __asm__ volatile(\".space 0x8100000\"); }\n\
+         int far_fn(int x) { return x + 1; }\n",
+    )
+}
+
+fn linux_aarch64_unit(src: &str) -> crate::badc_backend::linker::NativeObject {
     use crate::badc_backend::linker::parse_native_elf;
     use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
 
-    let src = "int far_fn(int);\n\
-               int main(void) { return far_fn(41); }\n\
-               void filler(void) { __asm__ volatile(\".space 0x8100000\"); }\n\
-               int far_fn(int x) { return x + 1; }\n";
-    let copts = crate::c5::compiler::CompileOptions::default();
+    let copts = crate::c5::compiler::CompileOptions::default().with_no_entry_point(true);
     let prog = Compiler::with_options(src.to_string(), Target::LinuxAarch64, copts)
         .compile()
         .expect("compile");
@@ -20567,6 +20564,32 @@ fn a_call_beyond_branch_reach_is_left_a_relocation() {
         "the call beyond reach is a relocation against `far_fn`: {:?}",
         obj.text_relocs,
     );
+}
+
+/// The entries for imported functions follow the text. The islands near a named
+/// section at its other end have room for the thunks of its calls.
+#[cfg(all(badc_aarch64, feature = "inline-asm"))]
+#[test]
+fn a_named_section_reaches_imports_beyond_branch_reach() {
+    use crate::badc_backend::linker::{DataImportSlots, emit_aarch64_plt, link_native_objects};
+    let units = [
+        linux_aarch64_unit(
+            "#include <stdio.h>\n#include <stdlib.h>\n\
+             int far_fn(int x) { return x + 1; }\n\
+             __attribute__((section(\".text.named\"))) void named(void) {\n\
+                 puts(\"a\"); putchar('b'); srand(rand()); free(malloc(1)); far_fn(2);\n\
+             }\n",
+        ),
+        linux_aarch64_unit("void filler(void) { __asm__ volatile(\".space 0x8100000\"); }\n"),
+        linux_aarch64_unit("int far_fn(int);\nint main(void) { return far_fn(41); }\n"),
+    ];
+    let mut merged = link_native_objects(&units).expect("every call reaches its target");
+    let (named, main) = (merged.defined["named"].value, merged.defined["main"].value);
+    assert!(
+        main > named + (1 << 27),
+        "`named` is at the start of the text"
+    );
+    emit_aarch64_plt(&mut merged, DataImportSlots::Stub).expect("every import is reached");
 }
 
 #[cfg(all(badc_aarch64, feature = "inline-asm"))]

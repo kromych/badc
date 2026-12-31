@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -545,24 +545,68 @@ Disassembly of section .text:
                	str	w17, [x16, #0x18]
                	mov	x17, #-0x80             // =-128
                	str	w17, [x16, #0x1c]
-               	add	x1, sp, #0x30
-               	add	x2, sp, #0x10
+               	add	x2, sp, #0x30
+               	add	x1, sp, #0x10
                	str	x9, [sp, #-0x10]!
-               	ldr	x9, [x2]
-               	str	x9, [x1]
-               	ldr	x9, [x2, #0x8]
-               	str	x9, [x1, #0x8]
-               	ldr	x9, [x2, #0x10]
-               	str	x9, [x1, #0x10]
-               	ldr	x9, [x2, #0x18]
-               	str	x9, [x1, #0x18]
+               	ldr	x9, [x1]
+               	str	x9, [x2]
+               	ldr	x9, [x1, #0x8]
+               	str	x9, [x2, #0x8]
+               	ldr	x9, [x1, #0x10]
+               	str	x9, [x2, #0x10]
+               	ldr	x9, [x1, #0x18]
+               	str	x9, [x2, #0x18]
                	ldr	x9, [sp], #0x10
                	fmov	d1, #10.00000000
                	mov	x16, #0x4059000000000000 // =4636737291354636288
                	fmov	d2, x16
                	mov	x3, sp
-               	add	x4, sp, #0x50
+               	add	x4, sp, #0x10
+               	add	x5, sp, #0x50
                	movi	d0, #0000000000000000
+               	ldrsw	x1, [x29, #0x10]
+               	cmp	w0, w1
+               	b.ge	<addr>
+               	mov	x17, x4
+               	str	x9, [sp, #-0x10]!
+               	ldrsw	x16, [x17, #0x1c]
+               	cmp	x16, #0x0
+               	b.ge	<addr>
+               	ldr	x9, [x17, #0x10]
+               	add	x9, x9, x16
+               	add	x16, x16, #0x20
+               	str	w16, [x17, #0x1c]
+               	cmp	x16, #0x0
+               	b.gt	<addr>
+               	ldr	x17, [x9]
+               	str	x17, [x5]
+               	ldr	x17, [x9, #0x10]
+               	str	x17, [x5, #0x8]
+               	mov	x16, x5
+               	b	<addr>
+               	ldr	x16, [x17]
+               	add	x9, x16, #0x10
+               	str	x9, [x17]
+               	ldr	x9, [sp], #0x10
+               	mov	x1, x16
+               	ldp	x16, x17, [x1]
+               	stp	x16, x17, [x3]
+               	ldr	d3, [x1]
+               	fmul	d3, d3, d1
+               	fmadd	d0, d0, d2, d3
+               	ldr	d3, [x1, #0x8]
+               	fadd	d0, d0, d3
+               	add	x0, x0, #0x1
+               	ldrsw	x1, [x29, #0x10]
+               	cmp	w0, w1
+               	b.lt	<addr>
+               	mov	x0, #0x0                // =0
+               	fmov	d2, #10.00000000
+               	mov	x16, #0x4059000000000000 // =4636737291354636288
+               	fmov	d3, x16
+               	mov	x3, sp
+               	add	x4, sp, #0x60
+               	movi	d1, #0000000000000000
                	ldrsw	x1, [x29, #0x10]
                	cmp	w0, w1
                	b.ge	<addr>
@@ -590,50 +634,6 @@ Disassembly of section .text:
                	mov	x1, x16
                	ldp	x16, x17, [x1]
                	stp	x16, x17, [x3]
-               	ldr	d3, [x1]
-               	fmul	d3, d3, d1
-               	fmadd	d0, d0, d2, d3
-               	ldr	d3, [x1, #0x8]
-               	fadd	d0, d0, d3
-               	add	x0, x0, #0x1
-               	ldrsw	x1, [x29, #0x10]
-               	cmp	w0, w1
-               	b.lt	<addr>
-               	mov	x0, #0x0                // =0
-               	fmov	d2, #10.00000000
-               	mov	x16, #0x4059000000000000 // =4636737291354636288
-               	fmov	d3, x16
-               	mov	x2, sp
-               	add	x3, sp, #0x30
-               	add	x4, sp, #0x60
-               	movi	d1, #0000000000000000
-               	ldrsw	x1, [x29, #0x10]
-               	cmp	w0, w1
-               	b.ge	<addr>
-               	mov	x17, x3
-               	str	x9, [sp, #-0x10]!
-               	ldrsw	x16, [x17, #0x1c]
-               	cmp	x16, #0x0
-               	b.ge	<addr>
-               	ldr	x9, [x17, #0x10]
-               	add	x9, x9, x16
-               	add	x16, x16, #0x20
-               	str	w16, [x17, #0x1c]
-               	cmp	x16, #0x0
-               	b.gt	<addr>
-               	ldr	x17, [x9]
-               	str	x17, [x4]
-               	ldr	x17, [x9, #0x10]
-               	str	x17, [x4, #0x8]
-               	mov	x16, x4
-               	b	<addr>
-               	ldr	x16, [x17]
-               	add	x9, x16, #0x10
-               	str	x9, [x17]
-               	ldr	x9, [sp], #0x10
-               	mov	x1, x16
-               	ldp	x16, x17, [x1]
-               	stp	x16, x17, [x2]
                	ldr	d4, [x1]
                	fmul	d4, d4, d2
                	fmadd	d1, d1, d3, d4

@@ -2,15 +2,18 @@
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
+use core::ops::{Deref, DerefMut};
 
 use crate::badc_codegen::bigint::BigInt;
 use crate::badc_codegen::softfloat::{F128, Format, NanRules};
 use crate::zig::ast::{ContainerLayout, DeclId, PtrSize};
 use crate::zig::hir::{ExternFnId, FnId, GlobalId, HirReloc};
+use crate::zig::span::Span;
 use crate::zig::types::{
     ContainerId, FileId, Sentinel, TypeId, TypeKind, TypeTable, UnionFieldInfo,
 };
@@ -74,7 +77,7 @@ fn resolve_single(path: &[ComptimePathStep]) -> Option<(Vec<ComptimePathStep>, b
 /// A string and the start of a slice of it.
 #[derive(Debug, Clone)]
 pub struct BytesWithin {
-    pub bytes: Vec<u8>,
+    pub bytes: Shared<u8>,
     pub start: usize,
     pub nul_terminated: bool,
 }
@@ -93,7 +96,7 @@ pub enum ComptimePtr {
         ty: TypeId,
     },
     Bytes {
-        bytes: Vec<u8>,
+        bytes: Shared<u8>,
         offset: usize,
         nul_terminated: bool,
         /// The string `bytes` were sliced from: the object the pointer is
@@ -107,6 +110,123 @@ pub enum ComptimePtr {
     Fn(FnId),
     ExternFn(ExternFnId),
     Null,
+}
+
+/// A list whose copies share their contents until one of them is written, so
+/// that a constant of any size is copied at the same cost.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Shared<T>(Rc<Vec<T>>);
+
+impl<T> Deref for Shared<T> {
+    type Target = Vec<T>;
+
+    fn deref(&self) -> &Vec<T> {
+        &self.0
+    }
+}
+
+impl<T: Clone> DerefMut for Shared<T> {
+    fn deref_mut(&mut self) -> &mut Vec<T> {
+        Rc::make_mut(&mut self.0)
+    }
+}
+
+impl<T> From<Vec<T>> for Shared<T> {
+    fn from(list: Vec<T>) -> Self {
+        Self(Rc::new(list))
+    }
+}
+
+impl<T: Clone> From<Shared<T>> for Vec<T> {
+    fn from(list: Shared<T>) -> Self {
+        Rc::unwrap_or_clone(list.0)
+    }
+}
+
+impl<T> FromIterator<T> for Shared<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(items: I) -> Self {
+        Vec::from_iter(items).into()
+    }
+}
+
+impl<T: Clone> IntoIterator for Shared<T> {
+    type Item = T;
+    type IntoIter = vec::IntoIter<T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        Vec::from(self).into_iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a Shared<T> {
+    type Item = &'a T;
+    type IntoIter = core::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+/// Some of the elements of a comptime-known sequence.
+pub struct Elems {
+    of: ElemList,
+    start: usize,
+    len: usize,
+}
+
+enum ElemList {
+    Values(Shared<ComptimeVal>),
+    Bytes(Shared<u8>),
+}
+
+impl From<Shared<ComptimeVal>> for ElemList {
+    fn from(values: Shared<ComptimeVal>) -> Self {
+        Self::Values(values)
+    }
+}
+
+impl From<Shared<u8>> for ElemList {
+    fn from(bytes: Shared<u8>) -> Self {
+        Self::Bytes(bytes)
+    }
+}
+
+impl Elems {
+    #[allow(private_bounds)]
+    pub fn of(list: impl Into<ElemList>) -> Self {
+        let of = list.into();
+        let len = match &of {
+            ElemList::Values(v) => v.len(),
+            ElemList::Bytes(b) => b.len(),
+        };
+        Self { of, start: 0, len }
+    }
+
+    /// The elements from `start` on, `len` at most.
+    pub fn part(self, start: usize, len: usize) -> Self {
+        let skipped = start.min(self.len);
+        Self {
+            start: self.start + skipped,
+            len: len.min(self.len - skipped),
+            ..self
+        }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn get(&self, i: usize) -> Option<ComptimeVal> {
+        let at = self.start + (i < self.len).then_some(i)?;
+        Some(match &self.of {
+            ElemList::Values(v) => v[at].clone(),
+            ElemList::Bytes(b) => ComptimeVal::Int(i128::from(b[at])),
+        })
+    }
+
+    pub fn to_vec(&self) -> Vec<ComptimeVal> {
+        (0..self.len).filter_map(|i| self.get(i)).collect()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -125,10 +245,10 @@ pub enum ComptimeVal {
     EnumLiteral(String),
     Error(u16),
     /// Byte sequence (used for string literals and `[N]u8` / `[N:0]u8`).
-    Bytes(Vec<u8>),
-    Array(Vec<ComptimeVal>),
-    Vector(Vec<ComptimeVal>),
-    Struct(Vec<ComptimeVal>),
+    Bytes(Shared<u8>),
+    Array(Shared<ComptimeVal>),
+    Vector(Shared<ComptimeVal>),
+    Struct(Shared<ComptimeVal>),
     Union {
         field_idx: usize,
         payload: Box<ComptimeVal>,
@@ -149,11 +269,14 @@ pub enum ComptimeVal {
     RuntimeValue,
 }
 
-/// Canonical, `Ord`-comparable key for memoizing generic instantiations and types.
+/// The identity of a value of a known type, by which calls, types, and
+/// constants are memoized (`Sema::value_key`). Two types whose values have
+/// one key hold these values in the same form.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ComptimeKey {
     Void,
     Undef,
+    /// The `null` of an optional or a C pointer.
     Null,
     Bool(bool),
     Int(i128),
@@ -162,25 +285,44 @@ pub enum ComptimeKey {
     Type(TypeId),
     EnumLiteral(String),
     Error(u16),
-    Bytes(Vec<u8>),
-    BytePtr(Vec<u8>, usize),
+    /// An array of known bytes.
+    Bytes(Shared<u8>),
+    /// An array that is not one of known bytes. Neither it nor a vector or a
+    /// struct is undefined in each part.
     Array(Vec<ComptimeKey>),
     Vector(Vec<ComptimeKey>),
     Struct(Vec<ComptimeKey>),
     Union(usize, Box<ComptimeKey>),
-    Optional(Option<Box<ComptimeKey>>),
-    ErrorUnion(Result<Box<ComptimeKey>, u16>),
+    /// A packed union, which has no active field.
+    Bits(Vec<u8>),
+    Optional(Box<ComptimeKey>),
+    /// What an error union holds beside an error.
+    Payload(Box<ComptimeKey>),
     FnTemplate(FnTemplateKey),
     FnConcrete(FnId),
     ExternFn(ExternFnId),
     Global(GlobalId, i64),
     Slot(u32, Vec<ComptimePathStep>, usize),
+    /// A pointer to a constant with a part that is known at run time.
     ConstPtr(TypeId, Box<ComptimeKey>),
     Slice(Box<ComptimeKey>, usize),
     RuntimeValue,
 }
 
 impl ComptimePtr {
+    /// The address of the place at `path` in `slot`: for a range of an array
+    /// that of its first element.
+    pub fn of_place(slot: u32, mut path: Vec<ComptimePathStep>) -> Self {
+        let offset = match path.last() {
+            Some(&ComptimePathStep::Range { start, .. }) => {
+                path.pop();
+                start
+            }
+            _ => 0,
+        };
+        Self::Slot { slot, path, offset }
+    }
+
     pub fn into_val(self) -> ComptimeVal {
         match self {
             Self::Address(value) => ComptimeVal::Int(value),
@@ -200,32 +342,15 @@ impl ComptimePtr {
         else {
             return None;
         };
-        let (mut data, at, nul) = match within.as_deref() {
-            Some(w) => (w.bytes.clone(), w.start + offset, w.nul_terminated),
-            None => (bytes.clone(), *offset, *nul_terminated),
+        let (whole, at, nul) = match within.as_deref() {
+            Some(w) => (&w.bytes, w.start + offset, w.nul_terminated),
+            None => (bytes, *offset, *nul_terminated),
         };
+        let mut data = whole.to_vec();
         if nul {
             data.push(0);
         }
         Some((data, at))
-    }
-
-    pub fn to_key(&self) -> ComptimeKey {
-        match self {
-            ComptimePtr::Slot { slot, path, offset } => {
-                ComptimeKey::Slot(*slot, path.clone(), *offset)
-            }
-            ComptimePtr::Const { val, ty } => ComptimeKey::ConstPtr(*ty, Box::new(val.to_key())),
-            ComptimePtr::Address(i) => ComptimeKey::Int(*i),
-            ComptimePtr::Bytes { .. } => {
-                let (bytes, at) = self.byte_object().unwrap();
-                ComptimeKey::BytePtr(bytes, at)
-            }
-            ComptimePtr::Global { id, offset } => ComptimeKey::Global(*id, *offset),
-            ComptimePtr::Fn(id) => ComptimeKey::FnConcrete(*id),
-            ComptimePtr::ExternFn(id) => ComptimeKey::ExternFn(*id),
-            ComptimePtr::Null => ComptimeKey::Null,
-        }
     }
 }
 
@@ -268,64 +393,65 @@ impl ComptimeVal {
         }
     }
 
-    /// Whether the value holds a run-time value, directly or through a
-    /// constant pointer or an aggregate.
-    pub fn holds_runtime(&self) -> bool {
+    /// Whether this is a pointer to, or a slice of, a comptime variable.
+    pub fn points_to_comptime_var(&self, heap: &ComptimeHeap) -> bool {
+        matches!(self,
+            ComptimeVal::Ptr(ComptimePtr::Slot { slot, .. })
+            | ComptimeVal::Slice { ptr: ComptimePtr::Slot { slot, .. }, .. }
+                if !heap.is_const(*slot))
+    }
+
+    /// Whether it is a number or a list of numbers.
+    fn is_numeric(&self) -> bool {
         match self {
-            ComptimeVal::RuntimeValue => true,
-            ComptimeVal::Ptr(ComptimePtr::Const { val, .. })
-            | ComptimeVal::Slice {
-                ptr: ComptimePtr::Const { val, .. },
-                ..
-            } => val.holds_runtime(),
-            ComptimeVal::Array(vs) | ComptimeVal::Vector(vs) | ComptimeVal::Struct(vs) => {
-                vs.iter().any(Self::holds_runtime)
-            }
-            ComptimeVal::Optional(Some(v)) | ComptimeVal::ErrorUnion(Ok(v)) => v.holds_runtime(),
-            ComptimeVal::Union { payload, .. } => payload.holds_runtime(),
-            _ => false,
+            ComptimeVal::Bytes(_) => true,
+            ComptimeVal::Array(vs) => vs.iter().all(|v| v.as_int().is_some()),
+            v => v.as_int().is_some(),
         }
     }
 
-    pub fn to_key(&self) -> ComptimeKey {
-        match self {
-            ComptimeVal::Void => ComptimeKey::Void,
-            ComptimeVal::Undef => ComptimeKey::Undef,
-            ComptimeVal::Null => ComptimeKey::Null,
-            ComptimeVal::Bool(b) => ComptimeKey::Bool(*b),
-            ComptimeVal::Int(i) => ComptimeKey::Int(*i),
-            ComptimeVal::BigInt(b) => ComptimeKey::BigInt((**b).clone()),
-            ComptimeVal::Float(f) => ComptimeKey::FloatBits(f.to_bits()),
-            ComptimeVal::Type(t) => ComptimeKey::Type(*t),
-            ComptimeVal::EnumLiteral(s) => ComptimeKey::EnumLiteral(s.clone()),
-            ComptimeVal::Error(e) => ComptimeKey::Error(*e),
-            ComptimeVal::Bytes(b) => ComptimeKey::Bytes(b.clone()),
-            ComptimeVal::Array(vs) => {
-                ComptimeKey::Array(vs.iter().map(ComptimeVal::to_key).collect())
+    /// Whether this is made of other values.
+    pub fn is_aggregate(&self) -> bool {
+        matches!(
+            self,
+            ComptimeVal::Array(_)
+                | ComptimeVal::Vector(_)
+                | ComptimeVal::Struct(_)
+                | ComptimeVal::Bytes(_)
+                | ComptimeVal::Union { .. }
+                | ComptimeVal::Optional(Some(_))
+                | ComptimeVal::ErrorUnion(_)
+        )
+    }
+
+    /// Whether the value holds a run-time value, directly or through a
+    /// constant pointer or an aggregate.
+    pub fn holds_runtime(&self) -> bool {
+        self.holds(|v| matches!(v, ComptimeVal::RuntimeValue))
+    }
+
+    /// Whether the value or a part of it is undefined.
+    pub fn holds_undef(&self) -> bool {
+        self.holds(|v| matches!(v, ComptimeVal::Undef))
+    }
+
+    /// Whether `test` is true of the value, of a part of it, or of what a
+    /// constant pointer in it points to.
+    fn holds(&self, test: fn(&Self) -> bool) -> bool {
+        test(self)
+            || match self {
+                ComptimeVal::Ptr(ComptimePtr::Const { val, .. })
+                | ComptimeVal::Slice {
+                    ptr: ComptimePtr::Const { val, .. },
+                    ..
+                } => val.holds(test),
+                ComptimeVal::Array(vs) | ComptimeVal::Vector(vs) | ComptimeVal::Struct(vs) => {
+                    vs.iter().any(|v| v.holds(test))
+                }
+                ComptimeVal::Optional(Some(v)) | ComptimeVal::ErrorUnion(Ok(v)) => v.holds(test),
+                ComptimeVal::Union { payload, .. } => payload.holds(test),
+                _ => false,
             }
-            ComptimeVal::Vector(vs) => {
-                ComptimeKey::Vector(vs.iter().map(ComptimeVal::to_key).collect())
-            }
-            ComptimeVal::Struct(vs) => {
-                ComptimeKey::Struct(vs.iter().map(ComptimeVal::to_key).collect())
-            }
-            ComptimeVal::Union { field_idx, payload } => {
-                ComptimeKey::Union(*field_idx, Box::new(payload.to_key()))
-            }
-            ComptimeVal::Optional(opt) => {
-                ComptimeKey::Optional(opt.as_ref().map(|v| Box::new(v.to_key())))
-            }
-            ComptimeVal::ErrorUnion(res) => match res {
-                Ok(v) => ComptimeKey::ErrorUnion(Ok(Box::new(v.to_key()))),
-                Err(e) => ComptimeKey::ErrorUnion(Err(*e)),
-            },
-            ComptimeVal::Ptr(p) => p.to_key(),
-            ComptimeVal::Slice { ptr, len } => ComptimeKey::Slice(Box::new(ptr.to_key()), *len),
-            ComptimeVal::FnTemplate(k) => ComptimeKey::FnTemplate(k.clone()),
-            ComptimeVal::FnConcrete(id) => ComptimeKey::FnConcrete(*id),
-            ComptimeVal::ExternFn(id) => ComptimeKey::ExternFn(*id),
-            ComptimeVal::RuntimeValue => ComptimeKey::RuntimeValue,
-        }
     }
 
     /// The integer `v`: an `Int` when it fits i128.
@@ -368,9 +494,12 @@ impl ComptimeVal {
         }
     }
 
-    pub fn as_bytes(&self, heap: &ComptimeHeap, types: &TypeTable) -> Option<Vec<u8>> {
+    /// The bytes from the place of the value to the end of its array. A
+    /// pointer to a part of an array has the length in its type alone:
+    /// [`TypedComptime::as_bytes`].
+    fn bytes_to_end(&self, heap: &ComptimeHeap, types: &TypeTable) -> Option<Vec<u8>> {
         match self {
-            ComptimeVal::Bytes(b) => Some(b.clone()),
+            ComptimeVal::Bytes(b) => Some(b.to_vec()),
             ComptimeVal::Ptr(ComptimePtr::Bytes { bytes, offset, .. }) => {
                 Some(bytes.get(*offset..).unwrap_or(&[]).to_vec())
             }
@@ -398,7 +527,7 @@ impl ComptimeVal {
                     }
                 }
                 ComptimePtr::Const { val, .. } => {
-                    if let Some(mut b) = val.as_bytes(heap, types) {
+                    if let Some(mut b) = val.bytes_to_end(heap, types) {
                         b.truncate(*len);
                         Some(b)
                     } else if *len == 1 {
@@ -416,11 +545,11 @@ impl ComptimeVal {
                 }
                 Some(out)
             }
-            ComptimeVal::Ptr(ComptimePtr::Const { val, .. }) => val.as_bytes(heap, types),
+            ComptimeVal::Ptr(ComptimePtr::Const { val, .. }) => val.bytes_to_end(heap, types),
             ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) => {
                 let base = heap.read_path(types, *slot, path)?;
                 if *offset == 0 {
-                    base.as_bytes(heap, types)
+                    base.bytes_to_end(heap, types)
                 } else {
                     match base {
                         ComptimeVal::Bytes(b) => Some(b.get(*offset..).unwrap_or(&[]).to_vec()),
@@ -462,6 +591,18 @@ impl TypedComptime {
         }
     }
 
+    /// The bytes of an array, or of what a pointer or a slice points to.
+    pub fn as_bytes(&self, heap: &ComptimeHeap, types: &TypeTable) -> Option<Vec<u8>> {
+        let mut bytes = self.val.bytes_to_end(heap, types)?;
+        if let TypeKind::Pointer(p) = types.get(self.ty)
+            && p.size == PtrSize::One
+            && let TypeKind::Array(a) = types.get(p.child)
+        {
+            bytes.truncate(usize::try_from(a.len).ok()?);
+        }
+        Some(bytes)
+    }
+
     pub fn as_usize(&self) -> Option<usize> {
         debug_assert!(self.ty == TypeId::USIZE || self.val.holds_runtime());
         usize::try_from(self.val.as_int()?).ok()
@@ -475,6 +616,8 @@ impl TypedComptime {
 /// Mutable storage slots used by the comptime interpreter.
 #[derive(Debug, Clone, Default)]
 pub struct ComptimeHeap {
+    /// What the code that is being evaluated depends on at run time.
+    pub flow: Option<RunTimeFlow>,
     slots: Vec<(TypeId, ComptimeVal)>,
     /// The alignment a variable declares beyond its type's.
     aligns: BTreeMap<u32, u64>,
@@ -494,6 +637,24 @@ pub struct ComptimeHeap {
     const_slots: BTreeMap<(TypeId, ComptimeKey), u32>,
 }
 
+/// The run-time control flow around code, as the `runtime_index`,
+/// `runtime_cond`, and `runtime_loop` of Zig's `Block`.
+#[derive(Debug, Clone, Copy)]
+pub struct RunTimeFlow {
+    pub cause: FlowCause,
+    /// The number of conditions and loops around the code.
+    pub depth: u32,
+    /// The first slot of a variable that is declared under all of them.
+    pub first_slot: u32,
+}
+
+/// A condition of the run time, or a loop that is not `inline`.
+#[derive(Debug, Clone, Copy)]
+pub enum FlowCause {
+    Condition(FileId, Span),
+    Loop(FileId, Span),
+}
+
 /// A speculative evaluation whose writes to older slots can be undone.
 #[derive(Debug, Clone, Default)]
 struct UndoLevel {
@@ -509,6 +670,11 @@ impl ComptimeHeap {
         let id = self.slots.len() as u32;
         self.slots.push((ty, val));
         id
+    }
+
+    /// The slot that the next variable gets.
+    pub fn next_slot(&self) -> u32 {
+        self.slots.len() as u32
     }
 
     pub fn read_slot(&self, slot: u32) -> Option<&ComptimeVal> {
@@ -527,13 +693,12 @@ impl ComptimeHeap {
         self.slots.get(slot as usize).map(|(t, _)| *t)
     }
 
-    /// The constant slot holding `val` of type `ty`, one per type and value.
-    pub fn intern_const(&mut self, ty: TypeId, val: ComptimeVal) -> u32 {
-        let key = (ty, val.to_key());
+    /// The constant slot of the value `val` with this type and key.
+    pub(super) fn intern_const(&mut self, key: (TypeId, ComptimeKey), val: ComptimeVal) -> u32 {
         if let Some(&slot) = self.const_slots.get(&key) {
             return slot;
         }
-        let slot = self.alloc_const(ty, val);
+        let slot = self.alloc_const(key.0, val);
         self.const_slots.insert(key, slot);
         slot
     }
@@ -571,20 +736,6 @@ impl ComptimeHeap {
 
     pub(super) fn global_const_value(&self, gid: GlobalId) -> Option<&ComptimeVal> {
         self.read_slot(self.global_const_slot(gid)?)
-    }
-
-    /// A pointer's position in a slot, including an anonymous constant that
-    /// acquired a slot when a cast took a view of it.
-    pub(super) fn pointer_place(&self, types: &TypeTable, ptr: &ComptimePtr) -> Option<(u32, i64)> {
-        match ptr {
-            ComptimePtr::Slot { slot, path, offset } => {
-                Some((*slot, self.place_offset(types, *slot, path, *offset)?))
-            }
-            ComptimePtr::Const { val, ty } => {
-                Some((*self.const_slots.get(&(*ty, val.to_key()))?, 0))
-            }
-            _ => None,
-        }
     }
 
     /// The byte offset from the start of `slot` of the place `path` and
@@ -708,7 +859,7 @@ impl ComptimeHeap {
         let (ty, root) = self.slots.get(slot as usize)?;
         let v = self.read_in(types, root, *ty, &path)?;
         Some(if single {
-            ComptimeVal::Array(vec![v])
+            ComptimeVal::Array(vec![v].into())
         } else {
             v
         })
@@ -766,10 +917,14 @@ impl ComptimeHeap {
                     cur = payload;
                 }
                 (ComptimeVal::Array(elems), ComptimePathStep::Range { start, len }) => {
-                    return Some(ComptimeVal::Array(elems.get(*start..start + len)?.to_vec()));
+                    return Some(ComptimeVal::Array(
+                        elems.get(*start..start + len)?.to_vec().into(),
+                    ));
                 }
                 (ComptimeVal::Bytes(b), ComptimePathStep::Range { start, len }) => {
-                    return Some(ComptimeVal::Bytes(b.get(*start..start + len)?.to_vec()));
+                    return Some(ComptimeVal::Bytes(
+                        b.get(*start..start + len)?.to_vec().into(),
+                    ));
                 }
                 _ => return None,
             }
@@ -945,7 +1100,7 @@ fn shape_elements<'a>(
     for _ in 0..a.len {
         out.push(shape_elements(types, a.child, values)?);
     }
-    Some(ComptimeVal::Array(out))
+    Some(ComptimeVal::Array(out.into()))
 }
 
 /// An array of comptime-only elements has no byte image. Read and write it
@@ -1015,6 +1170,13 @@ fn write_path_rec(
     if matches!(cur, ComptimeVal::Undef) {
         *cur = default_undef_val(types, ty);
     }
+    // Only a list of values has room for one that is not a number.
+    if let ComptimeVal::Bytes(bytes) = cur
+        && !val.is_numeric()
+    {
+        let elems = bytes.iter().map(|b| ComptimeVal::Int(i128::from(*b)));
+        *cur = ComptimeVal::Array(elems.collect());
+    }
     let child = step_type(types, ty, first).unwrap_or(ty);
     match (cur, first) {
         (ComptimeVal::Struct(fields), ComptimePathStep::Field(i)) => {
@@ -1063,6 +1225,7 @@ fn write_path_rec(
                     .into_iter()
                     .map(|x| ComptimeVal::Int(i128::from(x)))
                     .collect(),
+                ComptimeVal::Undef => vec![ComptimeVal::Undef; *len].into(),
                 _ => return false,
             };
             match elems.get_mut(*start..start + len) {
@@ -1074,7 +1237,7 @@ fn write_path_rec(
             }
         }
         (ComptimeVal::Bytes(bytes), ComptimePathStep::Range { start, len }) if rest.is_empty() => {
-            let src: Option<Vec<u8>> = match val {
+            let src: Option<Shared<u8>> = match val {
                 ComptimeVal::Bytes(b) => Some(b),
                 ComptimeVal::Array(v) => v.iter().map(|e| e.as_int().map(|x| x as u8)).collect(),
                 _ => None,
@@ -1140,18 +1303,20 @@ pub fn one_possible_value(types: &TypeTable, ty: TypeId) -> Option<ComptimeVal> 
             } else {
                 one_possible_value(types, a.child)?
             };
-            Some(ComptimeVal::Array(alloc::vec![elem; a.len as usize]))
+            Some(ComptimeVal::Array(alloc::vec![elem; a.len as usize].into()))
         }
-        TypeKind::Vector(v) if v.len == 0 => Some(ComptimeVal::Vector(Vec::new())),
+        TypeKind::Vector(v) if v.len == 0 => Some(ComptimeVal::Vector(Vec::new().into())),
         TypeKind::Vector(v) => {
             let elem = one_possible_value(types, v.child)?;
-            Some(ComptimeVal::Vector(alloc::vec![elem; v.len as usize]))
+            Some(ComptimeVal::Vector(
+                alloc::vec![elem; v.len as usize].into(),
+            ))
         }
         TypeKind::Struct(s) if s.fields.iter().all(|f| !f.is_comptime) => s
             .fields
             .iter()
             .map(|f| one_possible_value(types, f.ty))
-            .collect::<Option<Vec<_>>>()
+            .collect::<Option<_>>()
             .map(ComptimeVal::Struct),
         _ => None,
     }
@@ -1613,7 +1778,7 @@ fn write_comptime_at(
                         out[off + psz..off + 2 * psz].copy_from_slice(&len_b[..psz]);
                     }
                     ComptimeVal::Bytes(b) => {
-                        let mut data = b.clone();
+                        let mut data = b.to_vec();
                         if let Some(s) = p.sentinel.and_then(|s| types.sentinel_val(s).as_int()) {
                             data.push(s as u8);
                         }
@@ -1817,16 +1982,8 @@ fn write_comptime_at(
         }
         TypeKind::Union(u) => {
             if let ComptimeVal::Union { field_idx, payload } = val {
-                if let (Some(tag_ty), Some(f)) = (u.runtime_tag(), u.fields.get(*field_idx)) {
-                    write_comptime_at(
-                        types,
-                        heap,
-                        tag_ty,
-                        f.tag(),
-                        off + u.tag_offset as usize,
-                        out,
-                        relocs,
-                    );
+                if let (Some((tag_ty, at)), Some(f)) = (u.stored_tag(), u.fields.get(*field_idx)) {
+                    write_comptime_at(types, heap, tag_ty, f.tag(), off + at as usize, out, relocs);
                 }
                 if let Some(f) = u.fields.get(*field_idx) {
                     write_comptime_at(
@@ -1993,7 +2150,7 @@ fn write_ptr_at(
             });
         }
         ComptimeVal::Bytes(b) => {
-            let mut data = b.clone();
+            let mut data = b.to_vec();
             data.push(0);
             relocs.push(HirReloc::Bytes {
                 offset: off,
@@ -2097,7 +2254,7 @@ fn unpack_field_bits(types: &TypeTable, ty: TypeId, bits: u128) -> Option<Compti
 /// [`serialize_comptime`] for a type that holds no pointer to an object.
 pub fn deserialize_comptime(types: &TypeTable, ty: TypeId, bytes: &[u8]) -> Option<ComptimeVal> {
     let b = bytes.get(..types.size_of(ty) as usize)?;
-    let elems = |child: TypeId, len: u32| -> Option<Vec<ComptimeVal>> {
+    let elems = |child: TypeId, len: u32| -> Option<Shared<ComptimeVal>> {
         let esz = types.size_of(child) as usize;
         (0..len as usize)
             .map(|i| deserialize_comptime(types, child, b.get(i * esz..)?))
@@ -2115,7 +2272,7 @@ pub fn deserialize_comptime(types: &TypeTable, ty: TypeId, bytes: &[u8]) -> Opti
                     }
                     deserialize_comptime(types, v.child, &lane)
                 })
-                .collect::<Option<Vec<_>>>()
+                .collect::<Option<_>>()
                 .map(ComptimeVal::Vector),
             None => elems(v.child, v.len).map(ComptimeVal::Vector),
         },
@@ -2144,7 +2301,7 @@ pub fn deserialize_comptime(types: &TypeTable, ty: TypeId, bytes: &[u8]) -> Opti
                 );
                 vals.push(deserialize_comptime(types, f.ty, &field)?);
             }
-            Some(ComptimeVal::Struct(vals))
+            Some(ComptimeVal::Struct(vals.into()))
         }
         TypeKind::Union(u)
             if matches!(u.layout, ContainerLayout::Packed | ContainerLayout::Extern) =>
@@ -2164,7 +2321,7 @@ pub fn deserialize_comptime(types: &TypeTable, ty: TypeId, bytes: &[u8]) -> Opti
                 true => None,
                 false => deserialize_comptime(types, f.ty, b.get(f.offset as usize..)?),
             })
-            .collect::<Option<Vec<_>>>()
+            .collect::<Option<_>>()
             .map(ComptimeVal::Struct),
         TypeKind::Int { signed, bits } if *bits > 128 => {
             let v = wrap_big(&BigInt::from_le_bytes(b), *signed, *bits);
@@ -2248,6 +2405,19 @@ fn float_from_image(image: u128, bits: u16) -> F128 {
     F128::from_image(image, Format::of_bits(bits).unwrap_or(Format::F128))
 }
 
+/// Adds element `i` of an array or vector to `path`, the path to it: an
+/// element of a range is one of the array that holds it.
+pub fn push_elem(path: &mut Vec<ComptimePathStep>, i: usize) {
+    let start = match path.last() {
+        Some(&ComptimePathStep::Range { start, .. }) => {
+            path.pop();
+            start
+        }
+        _ => 0,
+    };
+    path.push(ComptimePathStep::Index(start.saturating_add(i)));
+}
+
 /// Create a default zero/undef comptime value for any runtime type.
 pub fn default_undef_val(types: &TypeTable, ty: TypeId) -> ComptimeVal {
     match types.get(ty).clone() {
@@ -2262,13 +2432,13 @@ pub fn default_undef_val(types: &TypeTable, ty: TypeId) -> ComptimeVal {
         }
         TypeKind::Array(a) => {
             if a.child == TypeId::U8 {
-                ComptimeVal::Bytes(vec![0u8; a.len as usize])
+                ComptimeVal::Bytes(vec![0u8; a.len as usize].into())
             } else {
                 let mut v = Vec::with_capacity(a.len as usize);
                 for _ in 0..a.len {
                     v.push(default_undef_val(types, a.child));
                 }
-                ComptimeVal::Array(v)
+                ComptimeVal::Array(v.into())
             }
         }
         TypeKind::Vector(v) => {
@@ -2276,14 +2446,14 @@ pub fn default_undef_val(types: &TypeTable, ty: TypeId) -> ComptimeVal {
             for _ in 0..v.len {
                 elems.push(default_undef_val(types, v.child));
             }
-            ComptimeVal::Vector(elems)
+            ComptimeVal::Vector(elems.into())
         }
         TypeKind::Struct(s) => {
             let mut fields = Vec::with_capacity(s.fields.len());
             for f in &s.fields {
                 fields.push(default_undef_val(types, f.ty));
             }
-            ComptimeVal::Struct(fields)
+            ComptimeVal::Struct(fields.into())
         }
         TypeKind::Union(u) => {
             let payload = u

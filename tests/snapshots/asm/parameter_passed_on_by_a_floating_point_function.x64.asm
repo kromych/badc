@@ -68,7 +68,7 @@ Disassembly of section .text:
                	testq	%rcx, %rcx
                	je	<addr>
                	cvttsd2si	%xmm0, %rax
-               	cmpq	$0x1c8, %rax            # imm = 0x1C8
+               	cmpl	$0x1c8, %eax            # imm = 0x1C8
                	sete	%al
                	movzbq	%al, %rax
                	testl	%eax, %eax

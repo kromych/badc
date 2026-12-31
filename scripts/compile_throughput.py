@@ -5,8 +5,9 @@ Absolute compile seconds are not comparable between runs: the hosted
 runner class changes underneath them, and the reference compiler on the
 same corpus has moved by a factor of six across a fortnight of CI. What
 is comparable is a ratio taken *within one run on one machine*, where
-the machine cancels. This reports four over the whole corpus and five
-over generated inputs:
+the machine cancels. This reports four over the whole corpus, five over
+generated inputs, and, where the system counts instructions, sixteen over
+functions of equal parts (`SHAPES`):
 
   * `-O0 / -O` -- the cost of the unoptimised build over the optimized
     one. `-O` runs the optimization passes on top of the same front end,
@@ -60,10 +61,23 @@ over generated inputs:
     frame's objects per access made 8,000 pairs cost 2.52 to 2.68 times
     4,000, where 2,000 against 1,000 read under the ceiling.
 
+A `2N / N` is one of the instructions that the compiler runs in user mode
+where the system counts them, with `perf` on Linux and `time -l` on macOS.
+They repeat within 0.3% whatever else the machine does, and show a cost
+that grows with the square of the input before the time does: a pass that
+went over all values once for each loop read 2.14 in instructions, with
+1.79 to 2.45 in time for one and the same compiler. Virtual machines, as
+those of the hosted runners, count none. There it is one of wall times,
+which grow faster than the instructions on some of these machines, however
+often a pair is measured: struct returns read 2.43 as the fastest of fifteen
+builds, with 2.03 times the instructions. The ceilings in time therefore
+show only a cost that is far over the size of the input. A pair over its
+ceiling is measured again, up to four times more.
+
 Each scaling pair also reports its compiles' user and system CPU time
 and minor page faults, where the platform reports a child's: a `2N / N`
-over its ceiling whose user time grows no faster than the pair's input
-is spent in the system. The faults' own `2N / N` has no ceiling, as it
+in time over its ceiling whose user time grows no faster than the pair's
+input is spent in the system. The faults' own `2N / N` has no ceiling, as it
 follows the allocator rather than the compiler: glibc returns a freed
 block of 32 MiB or more to the kernel and keeps a smaller one for
 reuse, and the tables of 8,000 struct returns pass 32 MiB where those
@@ -77,7 +91,7 @@ the allocator and the compiler's fixed startup cost vary across hosts.
 
 `--check` fails when any is over its committed ceiling.
 
-The two costs of a ratio are taken back to back, so load that starts or
+The two times of a ratio are taken back to back, so load that starts or
 stops between them does not cancel: struct returns read 1.57 to 3.40 in
 one VM lane while its host's load average went from 24 to 56. The
 measurement holds the load lock exclusively (`host_load.py`).
@@ -96,10 +110,13 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
@@ -176,6 +193,11 @@ DEFINES = ("_GNU_SOURCE", 'CONFIG_VERSION="0"', "CONFIG_ALL_UNICODE")
 # A ceiling moves only deliberately: measure, read the report, and
 # change the number in the commit that spends it.
 #
+# In instructions a healthy `2N / N` of the five inputs reads 2.01 to 2.04 on
+# linux-x64 and 1.95 to 2.06 on macos-aarch64. A pass that went over all values
+# once for each loop read 2.10 for the loops on both, and 2.14 and 2.19 for the
+# saves. What follows is about wall time.
+#
 # `2N / N functions` reads 2.0 where every per-function step is constant
 # (2.04 on macos-aarch64, 2.02 for linux-x64). One step that searched a
 # per-function list for each function read 2.9, and the searches of the
@@ -185,17 +207,21 @@ DEFINES = ("_GNU_SOURCE", 'CONFIG_VERSION="0"', "CONFIG_ALL_UNICODE")
 # labels.
 #
 # `2N / N loops` reads 2.12 to 2.14 on macos-aarch64, and 2.92 to 2.94
-# with the dominator-tree search per block. 2.5 clears the first by 17%
-# and stops 14% short of the second. `2N / N saves` reads 2.20 to 2.23
+# with the dominator-tree search per block. `2N / N saves` reads 2.20 to 2.23
 # there, 2.88 to 2.90 with the search of every block with saves per
-# block, and 3.47 with the searches per save as well. 2.5 clears the first
-# by 12% and stops 13% short of the second.
+# block, and 3.47 with the searches per save as well.
 #
 # `2N / N struct returns` at 4,000 pairs reads 2.09 to 2.23 on the five
 # targets, idle, and 2.52 to 2.68 with a member read on a path no store
 # reaches live back to the entry and a walk of the frame's objects per
 # access. At 1,000 pairs the two read 1.94 to 2.16 and 2.14 to 2.40, and
-# overlap. 2.4 clears the first by 8% and stops 5% short of the second.
+# overlap.
+#
+# On the hosted runners compilers without these costs read up to 2.22 for the
+# functions in 136 runs, and in 68 up to 2.27 for the loops, 2.24 for the saves,
+# and 2.45 for the struct returns. The ceilings in time are a fifth over that:
+# 2.7, and 2.9 for the struct returns, whose cost above stays under it. The
+# hosts that count instructions have the ceiling that finds it.
 #
 # `rounds / allocation` reads 1.07 (2,295 rounds over 2,137 allocations,
 # at most 8 in one); one more round for every allocation would read 2.07.
@@ -205,19 +231,13 @@ CEILINGS = {
     "o0_over_o": 0.45,
     "slowest_over_next": 25.0,
     "slowest_over_next_o": 35.0,
-    "functions_2n_over_n": 2.6,
-    "asm_2n_over_n": 2.6,
-    "loops_2n_over_n": 2.5,
-    "saves_2n_over_n": 2.5,
-    "returns_2n_over_n": 2.4,
 }
+# The ceiling of `2N / N` in instructions.
+COUNTED = 2.08
 
-# N of each generated input.
-SCALING_FUNCTIONS = 20000
-SCALING_ASM = 8000
-SCALING_LOOPS = 2000
-SCALING_SAVES = 4000
-SCALING_RETURNS = 4000
+# How often a pair is measured, with `--reps` builds each time, before its
+# wall time counts as over the ceiling.
+ROUNDS = 5
 
 
 def scaling_source(n: int) -> str:
@@ -279,10 +299,123 @@ def returns_source(n: int) -> str:
     return "\n".join(lines) + "\n"
 
 
+class Pair(NamedTuple):
+    """An input whose cost should grow no faster than its size, `n` against `2 * n`."""
+
+    name: str
+    n: int
+    source: Callable[[int], str]
+    flags: tuple[str, ...]
+    link: bool
+    # The ceiling of `2N / N` in wall time. An input without one takes too little of it.
+    timed: float | None
+    advice: str
+    counted: float = COUNTED
+
+
+PAIRS = [
+    Pair(
+        "functions", 20000, scaling_source, ("-g",), True, 2.7,
+        "Look for a step that searches a per-unit list -- the symbols, the variables, the "
+        "unwind records -- once per function.",
+    ),
+    Pair(
+        "asm statements", 8000, asm_source, ("-g",), False, 2.7,
+        "Look for a statement or a checkpoint that copies or searches what the unit's earlier "
+        "statements declared.",
+    ),
+    Pair(
+        "loops", 2000, loops_source, ("-O",), False, 2.7,
+        "Look for a pass that walks the function, or a dominator chain, once per block, loop "
+        "or region.",
+    ),
+    Pair(
+        "loops of saves", 4000, saves_source, ("-O",), False, 2.7,
+        "Look for a search of every save, or of every definition of a saved value, per save or "
+        "per block.",
+    ),
+    Pair(
+        "struct returns", 4000, returns_source, ("-O",), False, 2.9,
+        "Look for per-block state that holds every frame slot written so far, a slot live from "
+        "its reads back to the function's entry, or a search of the frame's objects per access.",
+    ),
+]
+
+# Functions of many equal parts, in which `@` is the number of the part. With their count of
+# instructions they take a second each.
+SHAPES = {
+    "stores at an index": "p[(int)(x + y) + @] = @;",
+    "stores in branches": "if (a > @) p[(int)(x + y) + @] = s;",
+    "loops from a quotient": "for (int i = (int)x / (n + @); i < n; i++) p[i] = @;",
+    "loops that carry an index": "for (int i = 0; i < n; i++) { t = (int)(t + x); p[t] = i; }",
+    "loops that sum": "for (int i = 0; i < n; i++) s += p[i] * @;",
+    "loops with a call": "for (int i = 0; i < n; i++) s += h(s + @);",
+    "conversions": "s += (int)(long long)(d * @); w += (int)(unsigned)d;",
+    "selections": "t = a > @ ? t + @ : t - s; s ^= t;",
+    "distant addresses": "if (far == @) *(long *)((unsigned long)tab + 0x7ffffff0 + @) = w;",
+    "calls and returns": "s += h(s ^ @); if (s < 0) return s;",
+    "steps of a pointer": "q += a; *q = w + @;",
+    "copies of a structure": "{ struct S u = r; u.a += @; if (u.b > @) r = u; }",
+    "arrays": "{ int v[8]; v[a & 7] = @; g(v[n & 7]); }",
+    "masks": "w += (x + @) & 0xffffffffu; p[(unsigned)w % 64] ^= @;",
+    "jumps": "if (s == @) goto l@; s += p[@]; l@: s ^= @;",
+    "cases": "case @: p[(int)(x + y) + @] = s; break;",
+}
+
+
+def shape_source(name: str, n: int) -> str:
+    """One function with `n` of the parts `name`."""
+    parts = "\n".join("  " + SHAPES[name].replace("@", str(i)) for i in range(n))
+    if name == "cases":
+        parts = f"  switch (a) {{\n{parts}\n  }}"
+    return (
+        "void g(int); int h(int); extern long tab[64]; struct S { long a, b, c; };\n"
+        "int f(int *p, unsigned x, unsigned y, int a, int n, double d, int far, long *q, "
+        "struct S *z) {\n  int t = (int)(x + y), s = 0; long w = a; struct S r = *z;\n"
+        f"{parts}\n  return s + t + (int)w + (int)r.a + (int)r.b;\n}}\n"
+    )
+
+
+COUNTED_PAIRS = [
+    Pair(
+        name, 1500, partial(shape_source, name), ("-O",), False, None,
+        "Look for a pass that goes over the function once for each of these parts.",
+        COUNTED,
+    )
+    for name in SHAPES
+]
+
+# What prints the instructions that a command runs in user mode, and how. A
+# machine with two kinds of cores has a line for each.
+COUNTERS = {
+    "linux": (
+        ["perf", "stat", "--no-big-num", "--no-scale", "-e", "instructions:u", "--"],
+        r"^\s*(\d+)\s+\S*instructions\S*",
+    ),
+    "darwin": (["/usr/bin/time", "-l"], r"^\s*(\d+)\s+instructions retired"),
+}
+
+
+def instructions(text: str) -> int:
+    """The instructions that `text`, the output of a counter, has."""
+    _, pattern = COUNTERS.get(sys.platform, ([], "$^"))
+    return sum(map(int, re.findall(pattern, text, re.MULTILINE)))
+
+
+def counter() -> list[str]:
+    """The command that counts instructions, or nothing where the system does not."""
+    prefix, _ = COUNTERS.get(sys.platform, ([], ""))
+    if not prefix or not shutil.which(prefix[0]):
+        return []
+    run = subprocess.run([*prefix, sys.executable, "-c", ""], capture_output=True, text=True)
+    return prefix if not run.returncode and instructions(run.stderr) else []
+
+
 class Cost(NamedTuple):
     """Wall and CPU seconds and faults for a build, plus the compiler's
-    peak RSS and input size in bytes. CPU and faults default to zero on
-    hosts without resource, peak RSS to None where unavailable."""
+    peak RSS, input size in bytes, and instructions. CPU, faults, and
+    instructions are zero where the host does not count them, peak RSS is
+    None where unavailable."""
 
     wall: float
     user: float
@@ -290,6 +423,7 @@ class Cost(NamedTuple):
     faults: int
     peak_rss: int | None = None
     input_bytes: int = 0
+    instructions: int = 0
 
     def rss_per_byte(self) -> str:
         if not self.peak_rss or not self.input_bytes:
@@ -330,14 +464,12 @@ def wait_for_peak_rss(child: subprocess.Popen) -> int | None:
     return None
 
 
-def build_once(
-    badc: Path, src: Path, tmp: Path, link: bool, flags: tuple[str, ...] = ("-g",)
-) -> Cost:
-    """The cost of compiling `src` with `flags` and, with `link`, of linking it."""
+def build_once(badc: Path, src: Path, tmp: Path, pair: Pair, count: list[str]) -> Cost:
+    """The cost of compiling `src` with the flags of `pair` and, if it says so, of linking it."""
     obj, exe = tmp / "scale.o", tmp / "scale.out"
-    cmds = [[str(badc), *flags, "-c", str(src), "-o", str(obj)]]
-    if link:
-        cmds.append([str(badc), *flags, str(obj), "-o", str(exe)])
+    cmds = [[*count, str(badc), *pair.flags, "-c", str(src), "-o", str(obj)]]
+    if pair.link:
+        cmds.append([*count, str(badc), *pair.flags, str(obj), "-o", str(exe)])
     before = resource.getrusage(resource.RUSAGE_CHILDREN) if resource else None
     # wait4 waits without draining pipes. A file also handles diagnostics
     # larger than a pipe buffer without blocking the compiler.
@@ -354,9 +486,11 @@ def build_once(
                     tail = log.read().decode(errors="replace").strip().splitlines()[-3:]
                     raise SystemExit(f"[throughput] {src.name} failed:\n" + "\n".join(tail))
         wall = time.perf_counter() - start
+        log.seek(0)
+        counted = instructions(log.read().decode(errors="replace")) if count else 0
     size = src.stat().st_size
     if before is None:
-        return Cost(wall, 0.0, 0.0, 0, peak, size)
+        return Cost(wall, 0.0, 0.0, 0, peak, size, counted)
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     return Cost(
         wall,
@@ -365,42 +499,44 @@ def build_once(
         after.ru_minflt - before.ru_minflt,
         peak,
         size,
+        counted,
     )
 
 
-def scaling(
-    badc: Path, reps: int, tmp: Path, n: int, source, link: bool, flags: tuple[str, ...] = ("-g",)
-) -> tuple[Cost, Cost]:
-    """The cost of the fastest build of the unit `source` writes for `n` and
-    for `2 * n`, measured back to back as `measure` does its two levels."""
+def scaling(badc: Path, reps: int, tmp: Path, pair: Pair, count: list[str]) -> tuple[Cost, Cost]:
+    """The cost of the fastest build of `pair` at both sizes, measured back to
+    back as `measure` does its two levels. One build has all instructions."""
     srcs = []
-    for size in (n, 2 * n):
-        srcs.append(tmp / f"{source.__name__}{size}.c")
-        srcs[-1].write_text(source(size), encoding="ascii")
-    best: list[Cost | None] = [None, None]
-    for _ in range(reps):
-        for i, src in enumerate(srcs):
-            cost = build_once(badc, src, tmp, link, flags)
-            if best[i] is None or cost.wall < best[i].wall:
-                best[i] = cost
+    for size in (pair.n, 2 * pair.n):
+        srcs.append(tmp / f"scale{size}.c")
+        srcs[-1].write_text(pair.source(size), encoding="ascii")
+    best: list[Cost] = []
+    for _ in range(1 if count else ROUNDS):
+        for _ in range(1 if count else reps):
+            costs = [build_once(badc, src, tmp, pair, count) for src in srcs]
+            best = [min(a, b) for a, b in zip(best or costs, costs)]
+        if not pair.timed or growth(best[0], best[1])[0] <= pair.timed:
+            break
     return best[0], best[1]
 
 
-def growth(pair: tuple[Cost, Cost]) -> tuple[float, str]:
-    """Wall growth, CPU and faults where available, and compiler peak RSS
-    per input byte for each size."""
-    n, n2 = pair
+def growth(n: Cost, n2: Cost) -> tuple[float, str]:
+    """The growth of the instructions, or of the wall time where there are none,
+    and what else the two costs have."""
     ratio = n2.wall / n.wall if n.wall else float("inf")
-    rss = f"; peak RSS/input byte {n.rss_per_byte()}, {n2.rss_per_byte()}"
-    if resource is None:
-        return ratio, rss
-    user = n2.user / n.user if n.user else float("inf")
-    faults = n2.faults / n.faults if n.faults else float("inf")
-    return ratio, (
-        f"; user {n.user:.3f}s, {n2.user:.3f}s, 2N/N {user:.2f}; "
-        f"sys {n.sys:.3f}s, {n2.sys:.3f}s; "
-        f"minor faults {n.faults}, {n2.faults}, 2N/N {faults:.2f}{rss}"
-    )
+    text = f"; peak RSS/input byte {n.rss_per_byte()}, {n2.rss_per_byte()}"
+    if resource is not None:
+        user = n2.user / n.user if n.user else float("inf")
+        faults = n2.faults / n.faults if n.faults else float("inf")
+        text = (
+            f"; user {n.user:.3f}s, {n2.user:.3f}s, 2N/N {user:.2f}; "
+            f"sys {n.sys:.3f}s, {n2.sys:.3f}s; "
+            f"minor faults {n.faults}, {n2.faults}, 2N/N {faults:.2f}{text}"
+        )
+    if n.instructions:
+        text = f"; wall 2N/N {ratio:.2f}{text}"
+        ratio = n2.instructions / n.instructions
+    return ratio, text
 
 
 def compile_once(badc: Path, src: Path, opt: bool, out: Path) -> float:
@@ -480,11 +616,7 @@ def measure(badc: Path, corpus: list[Path], reps: int, out: Path):
 def report(
     o0: dict[str, float],
     o1: dict[str, float],
-    scale: tuple[Cost, Cost],
-    asm: tuple[Cost, Cost],
-    loops: tuple[Cost, Cost],
-    saves: tuple[Cost, Cost],
-    returns: tuple[Cost, Cost],
+    costs: list[tuple[Pair, Cost, Cost]],
     alloc: tuple[int, int, int, int, int],
     check: bool,
 ) -> int:
@@ -505,31 +637,14 @@ def report(
         f"({slowest[0]} over {runner_up[0]}), at -O {tail_o:.1f} "
         f"({slowest_o[0]} over {runner_up_o[0]})"
     )
-    grows, cpu = growth(scale)
-    print(
-        f"[throughput] {SCALING_FUNCTIONS} functions {scale[0].wall:.3f}s, "
-        f"{2 * SCALING_FUNCTIONS} functions {scale[1].wall:.3f}s, 2N/N {grows:.2f}{cpu}"
-    )
-    asm_grows, cpu = growth(asm)
-    print(
-        f"[throughput] {SCALING_ASM} asm statements {asm[0].wall:.3f}s, "
-        f"{2 * SCALING_ASM} {asm[1].wall:.3f}s, 2N/N {asm_grows:.2f}{cpu}"
-    )
-    loops_grow, cpu = growth(loops)
-    print(
-        f"[throughput] {SCALING_LOOPS} loops at -O {loops[0].wall:.3f}s, "
-        f"{2 * SCALING_LOOPS} {loops[1].wall:.3f}s, 2N/N {loops_grow:.2f}{cpu}"
-    )
-    saves_grow, cpu = growth(saves)
-    print(
-        f"[throughput] {SCALING_SAVES} loops of saves at -O {saves[0].wall:.3f}s, "
-        f"{2 * SCALING_SAVES} {saves[1].wall:.3f}s, 2N/N {saves_grow:.2f}{cpu}"
-    )
-    returns_grow, cpu = growth(returns)
-    print(
-        f"[throughput] {SCALING_RETURNS} struct-return pairs at -O {returns[0].wall:.3f}s, "
-        f"{2 * SCALING_RETURNS} {returns[1].wall:.3f}s, 2N/N {returns_grow:.2f}{cpu}"
-    )
+    for pair, n, n2 in costs:
+        ratio_2n, rest = growth(n, n2)
+        level = " at -O" if "-O" in pair.flags else ""
+        counted = [f", {c.instructions / 1e9:.2f} G instructions" * bool(c.instructions) for c in (n, n2)]
+        print(
+            f"[throughput] {pair.n} {pair.name}{level} {n.wall:.3f}s{counted[0]}, "
+            f"{2 * pair.n} {n2.wall:.3f}s{counted[1]}, 2N/N {ratio_2n:.3f}{rest}"
+        )
     per_alloc = alloc[1] / alloc[0] if alloc[0] else float("inf")
     print(
         f"[throughput] linux-x64 -O: {alloc[0]} allocations, {alloc[1]} rounds, "
@@ -552,52 +667,16 @@ def report(
             f"the reason."
         )
         rc = 1
-    if asm_grows > CEILINGS["asm_2n_over_n"]:
-        print(
-            f"[throughput] 2N/N asm statements {asm_grows:.2f} is over the "
-            f"{CEILINGS['asm_2n_over_n']:.1f} ceiling. Twice the asm statements "
-            f"cost more than twice as much; look for a statement or a "
-            f"checkpoint that copies or searches what the unit's earlier "
-            f"statements declared."
-        )
-        rc = 1
-    if loops_grow > CEILINGS["loops_2n_over_n"]:
-        print(
-            f"[throughput] 2N/N loops {loops_grow:.2f} is over the "
-            f"{CEILINGS['loops_2n_over_n']:.1f} ceiling. A function of twice "
-            f"the loops costs more than twice as much at -O; look for a pass "
-            f"that walks the function, or a dominator chain, once per block, "
-            f"loop or region."
-        )
-        rc = 1
-    if saves_grow > CEILINGS["saves_2n_over_n"]:
-        print(
-            f"[throughput] 2N/N saves {saves_grow:.2f} is over the "
-            f"{CEILINGS['saves_2n_over_n']:.1f} ceiling. A function of twice "
-            f"the loops, with values saved around each, costs more than twice "
-            f"as much at -O; look for a search of every save, or of every "
-            f"definition of a saved value, per save or per block."
-        )
-        rc = 1
-    if returns_grow > CEILINGS["returns_2n_over_n"]:
-        print(
-            f"[throughput] 2N/N struct returns {returns_grow:.2f} is over the "
-            f"{CEILINGS['returns_2n_over_n']:.1f} ceiling. A function of twice "
-            f"the inlined calls costs more than twice as much at -O; look for "
-            f"per-block state that holds every frame slot written so far, a "
-            f"slot live from its reads back to the function's entry, or a "
-            f"search of the frame's objects per access."
-        )
-        rc = 1
-    if grows > CEILINGS["functions_2n_over_n"]:
-        print(
-            f"[throughput] 2N/N functions {grows:.2f} is over the "
-            f"{CEILINGS['functions_2n_over_n']:.1f} ceiling. Twice the "
-            f"functions cost more than twice as much to compile with -g and "
-            f"link; look for a step that searches a per-unit list -- the "
-            f"symbols, the variables, the unwind records -- once per function."
-        )
-        rc = 1
+    for pair, n, n2 in costs:
+        ratio_2n, _ = growth(n, n2)
+        ceiling = pair.counted if n.instructions else pair.timed
+        if ceiling and ratio_2n > ceiling:
+            what = "instructions" if n.instructions else "time"
+            print(
+                f"[throughput] FAIL: 2N/N {pair.name} {ratio_2n:.3f} is over the {ceiling:.2f} "
+                f"ceiling: twice the input takes more than twice the {what}. {pair.advice}"
+            )
+            rc = 1
     if ratio > CEILINGS["o0_over_o"]:
         print(
             f"[throughput] -O0/-O {ratio:.2f} is over the "
@@ -630,10 +709,21 @@ def report(
 def self_test() -> int:
     n = Cost(1, 1, 0, 1, rss_bytes(8, "linux"), 1024)
     n2 = Cost(2, 2, 0, 2, rss_bytes(12288, "darwin"), 2048)
-    ratio, text = growth((n, n2))
+    ratio, text = growth(n, n2)
     expected = "peak RSS/input byte 8.00 (8192 B/1024 B), 6.00 (12288 B/2048 B)"
     if ratio != 2 or not text.endswith(expected):
         raise SystemExit(f"[throughput] wrong scaling report: {ratio} {text}")
+    ratio, text = growth(n._replace(instructions=100), n2._replace(instructions=210))
+    if ratio != 2.1 or "wall 2N/N 2.00" not in text:
+        raise SystemExit(f"[throughput] instructions should decide: {ratio} {text}")
+    for name in SHAPES:
+        source = shape_source(name, 3)
+        if "@" in source or source.count("{") != source.count("}"):
+            raise SystemExit(f"[throughput] wrong source for {name}: {source}")
+    if sys.platform == "linux":
+        kinds = "  7  apple_avalanche_pmu/instructions/u\n  <not counted>  apple_blizzard_pmu/instructions/u\n"
+        if instructions(kinds + "  5  instructions:u  # 1.2 insn per cycle\n") != 12:
+            raise SystemExit("[throughput] wrong count of instructions")
     missing = n._replace(peak_rss=rss_bytes(42, "unknown"))
     if n._replace(input_bytes=0).rss_per_byte() != "n/a" or missing.rss_per_byte() != "n/a":
         raise SystemExit("[throughput] unavailable RSS should report n/a")
@@ -661,7 +751,7 @@ def main() -> int:
         "one run",
     )
     ap.add_argument(
-        "--reps", type=int, default=3, help="runs per unit; the minimum counts"
+        "--reps", type=int, default=3, help="timed runs per unit; the minimum counts"
     )
     ap.add_argument(
         "--check",
@@ -692,15 +782,11 @@ def main() -> int:
             print(f"[throughput] waited {waited:.0f} s for the load lock", file=sys.stderr)
         out = Path(tmp) / "unit.o"
         o0, o1 = measure(badc, corpus, args.reps, out)
-        scale = scaling(badc, args.reps, Path(tmp), SCALING_FUNCTIONS, scaling_source, True)
-        asm = scaling(badc, args.reps, Path(tmp), SCALING_ASM, asm_source, False)
-        loops = scaling(badc, args.reps, Path(tmp), SCALING_LOOPS, loops_source, False, ("-O",))
-        saves = scaling(badc, args.reps, Path(tmp), SCALING_SAVES, saves_source, False, ("-O",))
-        returns = scaling(
-            badc, args.reps, Path(tmp), SCALING_RETURNS, returns_source, False, ("-O",)
-        )
+        count = counter()
+        pairs = [*PAIRS, *(COUNTED_PAIRS if count else [])]
+        costs = [(pair, *scaling(badc, args.reps, Path(tmp), pair, count)) for pair in pairs]
         alloc = allocation_rounds(badc, corpus, out)
-    return report(o0, o1, scale, asm, loops, saves, returns, alloc, args.check)
+    return report(o0, o1, costs, alloc, args.check)
 
 
 if __name__ == "__main__":

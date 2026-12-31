@@ -6,7 +6,7 @@ use crate::Target;
 use crate::badc_codegen::abi_classify::{
     AggClass, FlatField, HomogeneousAggregate, ScalarKind, classify_aggregate, is_abi_vector_width,
 };
-use crate::badc_codegen::ir::AggDesc;
+use crate::badc_codegen::ir::{AggDesc, AggKind};
 
 use crate::zig::ast::{ContainerLayout, PtrSize};
 use crate::zig::types::{TypeId, TypeKind, TypeTable};
@@ -41,43 +41,34 @@ impl ZigReturnAbi {
 }
 
 pub(crate) fn build_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -> AggDesc {
-    let size = types.size_of(ty) as u32;
+    let size = u32::try_from(types.size_of(ty)).unwrap_or(u32::MAX);
     let align = types.align_of(ty).max(1) as u32;
     let member_align = member_align_of(types, ty);
     let mut fields = Vec::new();
-    if size <= 64 {
+    if size <= AggDesc::MAX_CLASSIFIED {
         flatten_type_fields(types, target, ty, 0, true, 0, &mut fields);
         // An auto-layout struct's fields are not in memory order.
         fields.sort_by_key(|f| f.offset);
-    } else {
-        // Aggregates > 64 bytes always pass/return indirectly; populate covering
-        // 8-byte chunks so SSA inlining copies the full object byte range.
-        let mut off = 0u32;
-        while off < size {
-            let chunk = (size - off).min(8);
-            fields.push(FlatField {
-                offset: off,
-                size: chunk,
-                kind: ScalarKind::Int,
-                align: chunk.min(align).max(1),
-                no_class: false,
-            });
-            off += chunk;
-        }
     }
-    let homogeneous = if size <= 64 {
+    let homogeneous = if size <= AggDesc::MAX_CLASSIFIED {
         homogeneous_aggregate(types, target, ty)
     } else {
         None
     };
-    let vector = types.is_vector(ty);
+    let kind = match types.get(ty) {
+        TypeKind::Vector(_) => AggKind::Vector,
+        TypeKind::Int { .. } if size == 16 => AggKind::Int128,
+        // A packed structure or union is its backing integer.
+        _ if size == 16 && types.is_packed(ty) => AggKind::Int128,
+        _ => AggKind::Composite,
+    };
     AggDesc {
         size,
         align,
         member_align,
         fields,
         homogeneous,
-        vector,
+        kind,
     }
 }
 
@@ -94,11 +85,11 @@ pub(crate) fn zig_param_agg_desc(types: &TypeTable, target: Target, ty: TypeId) 
     }
     let desc = build_agg_desc(types, target, ty);
     if desc.homogeneous.is_none() {
-        if target == Target::WindowsX64 {
+        if matches!(target, Target::PeX64(_)) {
             if !matches!(desc.size, 1 | 2 | 4 | 8) {
                 return None;
             }
-        } else if desc.size > 16 && target != Target::LinuxX64 {
+        } else if desc.size > 16 && !matches!(target, Target::ElfX64(_)) {
             return None;
         }
     }
@@ -116,19 +107,11 @@ pub(crate) fn zig_return_abi(types: &TypeTable, target: Target, ty: TypeId) -> Z
             _ => ZigReturnAbi::Regs(desc),
         };
     }
-    let aarch64 = target.is_aarch64();
-    let win64 = target == Target::WindowsX64;
     let desc = build_agg_desc(types, target, ty);
     if desc.homogeneous.is_some() {
         return ZigReturnAbi::Regs(desc);
     }
-    if win64 {
-        if matches!(desc.size, 1 | 2 | 4 | 8) {
-            ZigReturnAbi::Regs(desc)
-        } else {
-            ZigReturnAbi::OutPtr
-        }
-    } else if !aarch64 {
+    if !target.is_aarch64() {
         match classify_aggregate(&desc, target.abi(), true) {
             AggClass::ReturnIndirect => ZigReturnAbi::OutPtr,
             _ => ZigReturnAbi::Regs(desc),
@@ -166,7 +149,7 @@ fn scalar_kind_of(types: &TypeTable, target: Target, ty: TypeId) -> ScalarKind {
     match types.get(ty) {
         TypeKind::Float { bits: 32 } => ScalarKind::F32,
         TypeKind::Float { bits: 64 } => ScalarKind::F64,
-        TypeKind::Float { bits: 80 } if target == Target::LinuxX64 => ScalarKind::F80,
+        TypeKind::Float { bits: 80 } if matches!(target, Target::ElfX64(_)) => ScalarKind::F80,
         TypeKind::Float { bits: 128 } => ScalarKind::F128,
         _ => ScalarKind::Int,
     }
@@ -192,8 +175,7 @@ fn flatten_type_fields(
         TypeKind::Vector(v) => {
             let sz = types.size_of(ty) as u32;
             let ek = scalar_kind_of(types, target, v.child);
-            let whole = is_abi_vector_width(sz) || (sz == 32 && target == Target::LinuxX64);
-            if whole {
+            if is_abi_vector_width(sz, target) {
                 out.push(FlatField {
                     offset: base_off,
                     size: sz,
@@ -325,12 +307,12 @@ fn flatten_type_fields(
                         out,
                     );
                 }
-                if let Some(tty) = u.runtime_tag() {
+                if let Some((tty, offset)) = u.stored_tag() {
                     flatten_type_fields(
                         types,
                         target,
                         tty,
-                        base_off.saturating_add(u.tag_offset.min(u64::from(u32::MAX)) as u32),
+                        base_off.saturating_add(offset.min(u64::from(u32::MAX)) as u32),
                         checked,
                         depth + 1,
                         out,
@@ -465,12 +447,8 @@ fn collect_hfa_leaves(
         }
         TypeKind::Vector(_) => {
             let sz = types.size_of(ty) as u32;
-            if is_abi_vector_width(sz) {
-                out.push((ScalarKind::Vector, sz));
-                true
-            } else {
-                false
-            }
+            out.push((ScalarKind::Vector, sz));
+            HomogeneousAggregate::is_base(ScalarKind::Vector, sz)
         }
         TypeKind::Array(a) => {
             let total = a.len + if a.sentinel.is_some() { 1 } else { 0 };

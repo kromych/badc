@@ -13,12 +13,13 @@
 //! address inside it -- a `LocalAddr` of its base plus constant `Add` /
 //! `Sub` -- is used exclusively as
 //!
-//!   * the address of a non-volatile `Load` / `Store` at most a machine
-//!     word wide whose byte range lies inside the object, or
+//!   * the address of a non-volatile `Load` / `Store` of a vector, or at
+//!     most a machine word wide, whose byte range lies inside the object, or
 //!   * the address of a non-volatile `Load` whose value nothing reads,
 //!     which goes with the object, or
-//!   * the destination of an `Mcpy` starting at the object's first byte
-//!     (a template initializer or a whole-object assignment), or
+//!   * the destination of an `Mcpy` or an `Mzero` whose span lies inside
+//!     the object (a template initializer, or the assignment of the object
+//!     or of a member that is an aggregate), or
 //!   * the source of an `Mcpy` whose span lies inside the object and
 //!     whose destination is no candidate that splits or one naming the
 //!     same fields in the span, or both ends of one onto the same bytes,
@@ -26,9 +27,18 @@
 //! and the accessed ranges partition the object: two accesses are the
 //! same `(offset, width)` field or disjoint, so no field's storage is
 //! observed at a second width. Every other use -- a stored pointer, a
-//! comparison, a runtime index, a terminator operand, an atomic or
-//! segment-relative access -- can reach the object through a pointer
-//! this pass does not track, and declines it.
+//! comparison, a terminator operand, an atomic or segment-relative
+//! access -- can reach the object through a pointer this pass does not
+//! track, and declines it.
+//!
+//! An access at an offset that varies reaches the bytes that the range
+//! analysis bounds it to. The object keeps its storage, and what is written
+//! that way stays there: an array member stays in memory, and the count beside
+//! it need not. A write that may leave the object declines it. A read is inside
+//! of the object (C17 6.5.6p8), so one that nothing bounds may be of any of its
+//! bytes: a field becomes a value then, and its stores go to both places. The
+//! position of an iterator beside its elements is such a field, and once it is
+//! a value, a loop over the elements has a count.
 //!
 //! A copy out of a split object stores each field in its span, bytes a block
 //! write defined included, through its destination, or into the field's slot
@@ -58,24 +68,27 @@
 //! the tape to redirect, and a slot a direct `LoadLocal` / `StoreLocal`
 //! names is read or written under a second name that the redirect would
 //! not follow. Both are excluded up front. An over-aligned object (C11
-//! 6.7.5) splits like any other: a field is at most a machine word wide,
-//! so a plain slot holds it, and a fully split object gives up its region
-//! record.
+//! 6.7.5) splits like any other: a slot holds a scalar at its alignment and
+//! a vector is read and written unaligned, so a fully split object gives up
+//! its region record.
 //!
 //! A field takes the object's own cell when every field starts on a
 //! distinct 8-byte boundary -- what a fully unrolled constant-index
 //! array produces -- and a fresh single-cell slot otherwise, since a
-//! member's byte offset need not be a multiple of the slot pitch. Either
-//! way the base address dies and the frame compaction reclaims what is
-//! left unreferenced.
+//! member's byte offset need not be a multiple of the slot pitch. A vector
+//! has as many cells as its width takes. Either way the base address dies
+//! and the frame compaction reclaims what is left unreferenced.
 
 use crate::badc_codegen::ir::CallOperands;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
-use crate::badc_codegen::ir::{BinOp, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, ValueId};
-use crate::badc_codegen::ssa::operands::for_each_operand;
+use crate::badc_codegen::ir::{
+    BinOp, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, ValueId, VecBits,
+};
+use crate::badc_codegen::ssa::operands::{accessed, for_each_operand};
 use crate::badc_codegen::ssa::tape::{self, At, Insertion};
+use crate::hash::HashMap;
 
 /// Byte ranges, relative to the object a pointer parameter points at,
 /// that a body reads and writes through it. A parameter absent from
@@ -96,189 +109,70 @@ pub(crate) type FootprintMap = BTreeMap<(usize, usize), ParamFootprint>;
 /// the split admission runs per field.
 const MAX_FOOTPRINT_RANGES: usize = 32;
 
+/// Additions between an object's address and an access that may vary.
+const MAX_VARYING_DEPTH: usize = 4;
+
 /// Rounds the forwarding fixpoint may take. The lattice only grows
 /// (ranges are added, then the footprint goes opaque), so this bounds a
 /// call chain's depth rather than the iteration; a module that has not
 /// converged by then is treated as opaque throughout.
 const FOOTPRINT_ROUNDS: usize = 32;
 
+/// A caller parameter inheriting a callee parameter's footprint,
+/// shifted by the offset the argument carries.
+type InheritEdge = ((usize, usize), (usize, usize), i64);
+
+/// A use of the address that a parameter holds.
+pub(super) enum ParamUse {
+    /// Instruction `at` reads or writes `width` bytes from `off` on.
+    Access {
+        at: ValueId,
+        write: bool,
+        off: i64,
+        width: i64,
+    },
+    /// Call `at` passes the address, moved by `off`, as its fixed argument
+    /// `arg`.
+    Argument {
+        at: ValueId,
+        callee: usize,
+        arg: usize,
+        off: i64,
+    },
+    /// Anything else: nothing is known of the parameter.
+    Other,
+}
+
 /// What every function does with the pointer value of each of its
 /// parameters, for [`run`]'s split admission: an object whose address a
 /// call takes can still give up the fields that call cannot reach.
 ///
 /// A parameter is listed only when every use of its value is an access
-/// at a constant offset -- the address expressions [`resolve_base`]
-/// tracks -- or a fixed argument of another same-unit call, whose
-/// footprint it inherits. Any other use, a variadic body, a naked body
-/// (whose asm reads the arguments where the convention left them), a
-/// body that keeps a parameter in a frame cell (where the value reaches
-/// its uses through memory this walk does not follow), and an aggregate
-/// parameter, read through its frame object or as register parts, leave
-/// the parameter out of the map.
-/// A caller parameter inheriting a callee parameter's footprint,
-/// shifted by the offset the argument carries.
-type InheritEdge = ((usize, usize), (usize, usize), i64);
-
+/// at a constant offset or a fixed argument of another same-unit call,
+/// whose footprint it inherits ([`for_each_param_use`]).
 pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
     let mut local: BTreeMap<(usize, usize), Option<ParamFootprint>> = BTreeMap::new();
     // `(caller parameter) inherits (callee parameter) shifted by the
     // offset the argument carries`.
     let mut edges: Vec<InheritEdge> = Vec::new();
     for func in funcs {
-        if func.n_params == 0 {
-            continue;
-        }
         // The va machinery reads a variadic body's arguments off the
         // stack rather than through a `ParamRef`, and a naked body's asm
         // reads them where the convention left them.
-        if func.is_variadic || func.is_naked {
+        if func.n_params == 0 || func.is_variadic || func.is_naked {
             continue;
         }
-        let n = func.insts.len();
-        let mut state: Vec<u8> = alloc::vec![0u8; n];
-        let mut resolved: Vec<Option<(i64, i64)>> = alloc::vec![None; n];
-        for v in 0..n {
-            resolve_base(&func.insts, v as ValueId, &mut state, &mut resolved, true);
-        }
-        let np = func.n_params;
-        let mut fps: Vec<Option<ParamFootprint>> = alloc::vec![Some(ParamFootprint::default()); np];
-        for (fp, agg) in fps.iter_mut().zip(&func.param_aggs) {
-            if agg.is_some() {
-                *fp = None;
-            }
-        }
-        // A parameter whose value reaches a use through its frame cell
-        // (slot 2 + index) rather than the `ParamRef` this walk follows
-        // is not tracked. The walker emits a dead cell read beside every
-        // promoted parameter, so only a live one counts.
-        let mut used: Vec<bool> = alloc::vec![false; n];
-        let mark = |v: ValueId, used: &mut Vec<bool>| {
-            if let Some(u) = used.get_mut(v as usize) {
-                *u = true;
-            }
-        };
-        for inst in &func.insts {
-            for_each_operand(inst, |v| mark(v, &mut used));
-        }
-        for block in &func.blocks {
-            let mut term = block.terminator;
-            term.for_each_operand_mut(|v| mark(*v, &mut used));
-        }
-        for (i, inst) in func.insts.iter().enumerate() {
-            let cell = match inst {
-                Inst::LocalAddr(s) => *s,
-                Inst::LoadLocal { off, volatile, .. } if used[i] || *volatile => *off,
-                _ => continue,
-            };
-            if cell >= 2
-                && let Some(slot) = fps.get_mut((cell - 2) as usize)
-            {
-                *slot = None;
-            }
-        }
-        let at = |v: ValueId| -> Option<(i64, i64)> {
-            resolved
-                .get(v as usize)
-                .copied()
-                .flatten()
-                .filter(|&(p, _)| (p as usize) < np)
-        };
-        for (i, inst) in func.insts.iter().enumerate() {
-            match inst {
-                // An address expression is validated through its own uses.
-                Inst::BinopI {
-                    op: BinOp::Add | BinOp::Sub,
-                    ..
-                }
-                | Inst::Binop {
-                    op: BinOp::Add | BinOp::Sub,
-                    ..
-                } if resolved[i].is_some() => {}
-                Inst::ParamRef { .. } => {}
-                Inst::Load {
-                    addr, disp, kind, ..
-                } => {
-                    if let Some((p, off)) = at(*addr) {
-                        add_range(
-                            &mut fps[p as usize],
-                            false,
-                            off + *disp as i64,
-                            i64::from(kind.bytes()),
-                        );
-                    }
-                }
-                Inst::Store {
-                    addr,
-                    disp,
-                    value,
-                    kind,
-                    ..
-                } => {
-                    if let Some((p, off)) = at(*addr) {
-                        add_range(
-                            &mut fps[p as usize],
-                            true,
-                            off + *disp as i64,
-                            i64::from(kind.object_bytes()),
-                        );
-                    }
-                    if let Some((p, _)) = at(*value) {
-                        fps[p as usize] = None;
-                    }
-                }
-                Inst::Mcpy { dst, src, size, .. } => {
-                    if let Some((p, off)) = at(*dst) {
-                        add_range(&mut fps[p as usize], true, off, *size);
-                    }
-                    if let Some((p, off)) = at(*src) {
-                        add_range(&mut fps[p as usize], false, off, *size);
-                    }
-                }
-                Inst::Mzero { dst, size, .. } => {
-                    if let Some((p, off)) = at(*dst) {
-                        add_range(&mut fps[p as usize], true, off, *size);
-                    }
-                }
-                Inst::Call {
-                    target_pc, call, ..
-                } => {
-                    let CallOperands {
-                        arg_aggs,
-                        args,
-                        fixed_args,
-                        ..
-                    } = &**call;
-                    for (j, &a) in args.iter().enumerate() {
-                        if let Some((p, off)) = at(a) {
-                            // A variadic argument is read off the stack,
-                            // and an aggregate one is marshalled from the
-                            // whole pointee rather than the parameter's
-                            // own accesses.
-                            if j < *fixed_args && !matches!(arg_aggs.get(j), Some(Some(_))) {
-                                edges.push(((func.ent_pc, p as usize), (*target_pc, j), off));
-                            } else {
-                                fps[p as usize] = None;
-                            }
-                        }
-                    }
-                }
-                other => for_each_operand(other, |v| {
-                    if let Some((p, _)) = at(v) {
-                        fps[p as usize] = None;
-                    }
-                }),
-            }
-        }
-        // Returning the pointer hands the object to the caller; a
-        // terminator reading it is not modeled either.
-        for block in &func.blocks {
-            let mut term = block.terminator;
-            term.for_each_operand_mut(|v| {
-                if let Some((p, _)) = at(*v) {
-                    fps[p as usize] = None;
-                }
-            });
-        }
+        let mut fps: Vec<Option<ParamFootprint>> =
+            alloc::vec![Some(ParamFootprint::default()); func.n_params];
+        for_each_param_use(func, |p, u| match u {
+            ParamUse::Access {
+                write, off, width, ..
+            } => add_range(&mut fps[p], write, off, width),
+            ParamUse::Argument {
+                callee, arg, off, ..
+            } => edges.push(((func.ent_pc, p), (callee, arg), off)),
+            ParamUse::Other => fps[p] = None,
+        });
         for (i, fp) in fps.into_iter().enumerate() {
             local.insert((func.ent_pc, i), fp);
         }
@@ -309,6 +203,150 @@ pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
         .collect()
 }
 
+/// For each value that is the address in a parameter, moved by a constant or
+/// not, the parameter and the constant.
+pub(super) fn param_addresses(func: &FunctionSsa) -> Vec<Option<(i64, i64)>> {
+    let n = func.insts.len();
+    let mut state: Vec<u8> = alloc::vec![0u8; n];
+    let mut resolved: Vec<Option<(i64, i64)>> = alloc::vec![None; n];
+    for v in 0..n {
+        resolve_base(&func.insts, v as ValueId, &mut state, &mut resolved, true);
+    }
+    resolved
+}
+
+/// Calls `f` with each use of the address in a parameter of `func`; the
+/// [`param_addresses`] formed from it are not uses. One that the body keeps in
+/// a frame cell, where the value reaches its uses through memory this walk does
+/// not follow, and an aggregate, read through its frame object or as register
+/// parts, have a [`ParamUse::Other`].
+pub(super) fn for_each_param_use(func: &FunctionSsa, mut f: impl FnMut(usize, ParamUse)) {
+    let n = func.insts.len();
+    let resolved = param_addresses(func);
+    let np = func.n_params;
+    for (p, _) in (func.param_aggs.iter().enumerate()).filter(|(_, agg)| agg.is_some()) {
+        f(p, ParamUse::Other);
+    }
+    // A parameter whose value reaches a use through its frame cell
+    // (slot 2 + index) rather than the `ParamRef` this walk follows
+    // is not tracked. The walker emits a dead cell read beside every
+    // promoted parameter, so only a live one counts.
+    let mut used: Vec<bool> = alloc::vec![false; n];
+    let mut mark = |v: ValueId| {
+        if let Some(u) = used.get_mut(v as usize) {
+            *u = true;
+        }
+    };
+    for inst in &func.insts {
+        for_each_operand(inst, &mut mark);
+    }
+    for block in &func.blocks {
+        block.terminator.for_each_operand(&mut mark);
+    }
+    for (i, inst) in func.insts.iter().enumerate() {
+        let cell = match inst {
+            Inst::LocalAddr(s) => *s,
+            Inst::LoadLocal { off, volatile, .. } if used[i] || *volatile => *off,
+            _ => continue,
+        };
+        if cell >= 2 && ((cell - 2) as usize) < np {
+            f((cell - 2) as usize, ParamUse::Other);
+        }
+    }
+    let at = |v: ValueId| -> Option<(usize, i64)> {
+        let (p, off) = (*resolved.get(v as usize)?)?;
+        ((p as usize) < np).then_some((p as usize, off))
+    };
+    for (i, inst) in func.insts.iter().enumerate() {
+        let here = i as ValueId;
+        let mut access = |addr: ValueId, write, disp: i64, width: i64| {
+            if let Some((p, off)) = at(addr) {
+                let taken = accessed(off, disp, width).map(|bytes| ParamUse::Access {
+                    at: here,
+                    write,
+                    off: bytes.start,
+                    width,
+                });
+                f(p, taken.unwrap_or(ParamUse::Other));
+            }
+        };
+        match inst {
+            // An address expression is validated through its own uses.
+            Inst::BinopI {
+                op: BinOp::Add | BinOp::Sub,
+                ..
+            }
+            | Inst::Binop {
+                op: BinOp::Add | BinOp::Sub,
+                ..
+            }
+            | Inst::NonZero(_)
+                if resolved[i].is_some() => {}
+            Inst::ParamRef { .. } => {}
+            Inst::Load {
+                addr, disp, kind, ..
+            } => access(*addr, false, i64::from(*disp), i64::from(kind.bytes())),
+            Inst::Store {
+                addr,
+                disp,
+                value,
+                kind,
+                ..
+            } => {
+                let width = i64::from(kind.object_bytes());
+                access(*addr, true, i64::from(*disp), width);
+                if let Some((p, _)) = at(*value) {
+                    f(p, ParamUse::Other);
+                }
+            }
+            Inst::Mcpy { dst, src, size, .. } => {
+                access(*dst, true, 0, *size);
+                access(*src, false, 0, *size);
+            }
+            Inst::Mzero { dst, size, .. } => access(*dst, true, 0, *size),
+            Inst::Call {
+                target_pc, call, ..
+            } => {
+                let CallOperands {
+                    arg_aggs,
+                    args,
+                    fixed_args,
+                    ..
+                } = &**call;
+                for (j, &a) in args.iter().enumerate() {
+                    let Some((p, off)) = at(a) else { continue };
+                    // A variadic argument is read off the stack, and an
+                    // aggregate one is marshalled from the whole pointee
+                    // rather than the parameter's own accesses.
+                    let fixed = j < *fixed_args && !matches!(arg_aggs.get(j), Some(Some(_)));
+                    let argument = ParamUse::Argument {
+                        at: here,
+                        callee: *target_pc,
+                        arg: j,
+                        off,
+                    };
+                    f(p, if fixed { argument } else { ParamUse::Other });
+                }
+            }
+            other if !used[i] && is_unread_value(func, other) => {}
+            other => for_each_operand(other, |v| {
+                if let Some((p, _)) = at(v) {
+                    f(p, ParamUse::Other);
+                }
+            }),
+        }
+    }
+    // Returning the pointer hands the object to the caller; a
+    // terminator reading it is not modeled either.
+    for block in &func.blocks {
+        block.terminator.for_each_operand(|v| {
+            if let Some((p, _)) = at(v) {
+                f(p, ParamUse::Other);
+            }
+        });
+    }
+}
+
 /// Record one access range on a footprint, or make it opaque once it
 /// carries more ranges than the cap.
 fn add_range(fp: &mut Option<ParamFootprint>, write: bool, off: i64, width: i64) {
@@ -317,9 +355,15 @@ fn add_range(fp: &mut Option<ParamFootprint>, write: bool, off: i64, width: i64)
     if !side.contains(&(off, width)) {
         side.push((off, width));
     }
-    if f.reads.len() + f.writes.len() > MAX_FOOTPRINT_RANGES {
+    let is_far = accessed(off, 0, width).is_none();
+    if is_far || f.reads.len() + f.writes.len() > MAX_FOOTPRINT_RANGES {
         *fp = None;
     }
+}
+
+/// Whether an object of `cells` cells holds the `width` bytes at `off`.
+fn is_in(cells: i64, off: i64, width: i64) -> bool {
+    accessed(off, 0, width).is_some_and(|at| at.start >= 0 && at.end <= cells * 8)
 }
 
 /// Fold a callee parameter's footprint into the caller parameter handed
@@ -338,12 +382,18 @@ fn inherit(
     };
     let before = dst.as_ref().map(|f| f.reads.len() + f.writes.len());
     for &(o, w) in &src.reads {
-        add_range(dst, false, o + off, w);
+        add_range(dst, false, o.wrapping_add(off), w);
     }
     for &(o, w) in &src.writes {
-        add_range(dst, true, o + off, w);
+        add_range(dst, true, o.wrapping_add(off), w);
     }
     dst.as_ref().map(|f| f.reads.len() + f.writes.len()) != before
+}
+
+/// Whether an instruction that nothing reads does nothing: a merge or a
+/// computation that a fold left behind.
+fn is_unread_value(func: &FunctionSsa, inst: &Inst) -> bool {
+    matches!(inst, Inst::Phi { .. }) || func.is_pure(inst)
 }
 
 /// Whether two byte ranges overlap.
@@ -351,11 +401,21 @@ fn overlaps(a: (i64, i64), b: (i64, i64)) -> bool {
     a.0 < b.0 + b.1 && b.0 < a.0 + a.1
 }
 
+/// How many fields of an object can become values, where there may be fewer
+/// registers. The allocator has the ones that are used the most in registers,
+/// and gives the others a slot each, as they had in the object.
+pub(crate) const MAX_FIELDS: usize = 32;
+
 /// The integer registers a split may occupy, and their caller-saved part.
 #[derive(Clone, Copy)]
 pub(crate) struct Budget {
     pub usable: usize,
+    /// The fields of one object that are read, at most.
+    pub fields: usize,
     pub caller: usize,
+    /// Whether an access need not be aligned, so that a block copy can be
+    /// taken apart whatever is known of its ends.
+    pub unaligned: bool,
 }
 
 /// Split local aggregates into per-field scalar slots and re-run mem2reg
@@ -374,6 +434,9 @@ pub(crate) fn run(func: &mut FunctionSsa, budget: Budget, footprints: &Footprint
     //
     // A batch whose fields mem2reg leaves in fresh slots take no fewer cells
     // than their object had is redone with those fields kept in the object.
+    if !may_split(func, |_| false, footprints) {
+        return Vec::new();
+    }
     let temps = copy_arguments(func);
     let mut fully: Vec<i64> = Vec::new();
     let mut settled: BTreeSet<i64> = BTreeSet::new();
@@ -381,18 +444,16 @@ pub(crate) fn run(func: &mut FunctionSsa, budget: Budget, footprints: &Footprint
     let mut batch: Vec<Split> = Vec::new();
     let mut before: Option<FunctionSsa> = None;
     loop {
-        let open = func
-            .multi_cell_slots
-            .iter()
-            .any(|&(base, _)| base < 0 && !settled.contains(&base));
-        let round = if open {
-            before.get_or_insert_with(|| func.clone());
-            split_objects(func, budget, footprints, &settled, &retained)
+        let is_done = |base: i64| settled.contains(&base) || temps.contains(&base);
+        let round = if may_split(func, is_done, footprints) {
+            split_objects(func, budget, footprints, &settled, &retained, &mut before)
         } else {
             Round::default()
         };
         let progress = !round.splits.is_empty();
-        settled.extend(round.splits.iter().map(|s| s.base));
+        // The slot of a vector is an object as well.
+        let made = round.splits.iter().flat_map(|s| &s.slots);
+        settled.extend(round.splits.iter().map(|s| &s.base).chain(made));
         batch.extend(round.splits);
         if progress && round.more {
             continue;
@@ -431,8 +492,87 @@ pub(crate) fn run(func: &mut FunctionSsa, budget: Budget, footprints: &Footprint
             }
         }
     }
+    if !settled.is_empty() {
+        super::unread_bytes::run_one(func);
+    }
     uncopy_arguments(func, &temps);
     fully
+}
+
+/// Whether [`scan_objects`] can admit an object that is not `is_done`: one whose
+/// address no instruction stores, no terminator reads, and no call takes that
+/// does not say what it accesses. This takes one look at each instruction, and
+/// most functions with objects have none that splits.
+fn may_split(func: &FunctionSsa, is_done: impl Fn(i64) -> bool, footprints: &FootprintMap) -> bool {
+    let mut open: Vec<(i64, i64)> = (func.multi_cell_slots.iter().copied())
+        .filter(|&(base, cells)| base < 0 && cells > 0 && !is_done(base))
+        .collect();
+    open.sort_unstable();
+    open.dedup_by_key(|&mut (base, _)| base);
+    if open.is_empty() {
+        return false;
+    }
+    let holder = |cell: i64| {
+        let k = open
+            .partition_point(|&(base, _)| base <= cell)
+            .checked_sub(1)?;
+        (cell < open[k].0 + open[k].1).then_some(k)
+    };
+    let mut is_open = alloc::vec![true; open.len()];
+    let mut left = open.len();
+    let mut close = |k: Option<usize>| {
+        if let Some(k) = k
+            && core::mem::take(&mut is_open[k])
+        {
+            left -= 1;
+        }
+        left == 0
+    };
+    // The object that each value is an address in.
+    let mut at: Vec<Option<usize>> = alloc::vec![None; func.insts.len()];
+    for (i, inst) in func.insts.iter().enumerate() {
+        let of = |v: ValueId| at.get(v as usize).copied().flatten();
+        let none_left = match inst {
+            Inst::LocalAddr(off) => {
+                at[i] = holder(*off).filter(|&k| open[k].0 == *off);
+                false
+            }
+            Inst::BinopI {
+                op: BinOp::Add | BinOp::Sub,
+                lhs: v,
+                ..
+            }
+            | Inst::NonZero(v) => {
+                at[i] = of(*v);
+                false
+            }
+            Inst::Store { value, .. } => close(of(*value)),
+            Inst::LoadLocal { off, .. } | Inst::StoreLocal { off, .. } => close(holder(*off)),
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                let is_known = |j: usize| match inst {
+                    Inst::Call { target_pc, .. } => footprints.contains_key(&(*target_pc, j)),
+                    _ => false,
+                };
+                // An argument by value is a copy.
+                let by_value = |j: usize| call.arg_aggs.get(j).copied().flatten().is_some();
+                let mut none_left = close(holder(call.ret_slot_local));
+                for (j, &a) in call.args.iter().enumerate() {
+                    if !by_value(j) && !is_known(j) {
+                        none_left |= close(of(a));
+                    }
+                }
+                none_left
+            }
+            _ => false,
+        };
+        if none_left {
+            return false;
+        }
+    }
+    let mut ends = func.blocks.iter().filter_map(|b| b.terminator.operand());
+    !ends.any(|v| close(at.get(v as usize).copied().flatten()))
 }
 
 /// Give each by-value aggregate argument naming a candidate object a copy
@@ -628,8 +768,9 @@ fn stranded(func: &FunctionSsa, split: &[Split]) -> BTreeMap<i64, BTreeSet<(i64,
             left.entry(o).or_default().insert(key);
         }
     }
+    let cells = |keys: &BTreeSet<(i64, i64)>| keys.iter().map(|&(_, w)| cells_for(w)).sum::<i64>();
     left.into_iter()
-        .filter(|(o, keys)| split[*o].address_live || keys.len() as i64 >= split[*o].cells)
+        .filter(|(o, keys)| split[*o].address_live || cells(keys) >= split[*o].cells)
         .map(|(o, keys)| (split[o].base, keys))
         .collect()
 }
@@ -873,22 +1014,31 @@ struct Scan {
     accesses: Vec<Access>,
     inits: Vec<BlockInit>,
     copies: Vec<CopyOut>,
-    waiting: Vec<(i64, i64, usize)>,
+    waiting: Vec<(i64, (i64, i64), usize)>,
     dead_reads: Vec<(u32, i64)>,
     address_live: BTreeSet<i64>,
     call_reads: BTreeMap<i64, Vec<(i64, i64)>>,
     call_writes: BTreeMap<i64, Vec<(i64, i64)>>,
+    /// The objects that are read at an offset that nothing bounds.
+    read_anywhere: BTreeSet<i64>,
 }
+
+/// The object and the offset in it that each value is the address of, and the
+/// values that are one at an offset that varies.
+type Addresses<'a> = (&'a [Option<(i64, i64)>], &'a HashMap<ValueId, Varying>);
 
 /// The [`Scan`] of `func` over the objects of `cells_of`, given each
 /// value's resolved address and whether anything reads it.
 fn scan_objects(
     func: &FunctionSsa,
     cells_of: &BTreeMap<i64, i64>,
-    resolved: &[Option<(i64, i64)>],
+    (resolved, varying): Addresses<'_>,
     consumed: &[bool],
-    (budget, footprints): (usize, &FootprintMap),
+    (regs, footprints): (Budget, &FootprintMap),
 ) -> Scan {
+    let budget = regs.usable;
+    // The widest access that a block copy allows at a multiple of its width.
+    let reach = |align: u32| i64::from(if regs.unaligned { align.max(8) } else { align });
     let base_of = |v: ValueId| -> Option<i64> {
         resolved
             .get(v as usize)
@@ -897,23 +1047,46 @@ fn scan_objects(
             .map(|(b, _)| b)
             .filter(|b| cells_of.contains_key(b))
     };
+    let owner_of = |v: ValueId| base_of(v).or_else(|| varying.get(&v).map(|a| a.base));
     // A base drops out the moment any access or use fails a condition.
     let mut declined: BTreeSet<i64> = BTreeSet::new();
     let mut accesses: Vec<Access> = Vec::new();
     let mut inits: Vec<BlockInit> = Vec::new();
     let mut copies: Vec<CopyOut> = Vec::new();
-    let mut waiting: Vec<(i64, i64, usize)> = Vec::new();
+    let mut waiting: Vec<(i64, (i64, i64), usize)> = Vec::new();
     // Loads nothing reads, by object: no field is observed through them.
     let mut dead_reads: Vec<(u32, i64)> = Vec::new();
     // Objects a same-unit call reaches through an argument that is their
-    // address, with the byte ranges its callee reads and writes there.
+    // address, with the byte ranges its callee reads and writes there, and
+    // those accessed at an offset that varies, with the ranges of that.
     // Such an object keeps its storage and its base address; only the
     // fields no callee writes leave it, and one a callee reads keeps its
     // stored bytes up to date (`Expansion::mirror`).
     let mut address_live: BTreeSet<i64> = BTreeSet::new();
     let mut call_reads: BTreeMap<i64, Vec<(i64, i64)>> = BTreeMap::new();
     let mut call_writes: BTreeMap<i64, Vec<(i64, i64)>> = BTreeMap::new();
+    let mut read_anywhere: BTreeSet<i64> = BTreeSet::new();
 
+    let is_inside = |base: i64, off: i64, size: i64| {
+        let end = cells_of[&base] * 8;
+        size > 0 && (0..end).contains(&off) && size <= end - off
+    };
+    // The object that a varying address is in, and the bytes that `size` ones there
+    // can be, if they are known to be inside.
+    let span_at = |addr: ValueId, disp: i64, size: i64| {
+        let a = varying.get(&addr)?;
+        let span = a.span.map(|(lo, hi)| (lo + disp, hi - lo + size));
+        Some((
+            a.base,
+            span.filter(|&(off, size)| is_inside(a.base, off, size)),
+        ))
+    };
+    let mut read = |base: i64, span: Option<(i64, i64)>, reads: &mut Vec<(i64, i64)>| {
+        if span.is_none() {
+            read_anywhere.insert(base);
+        }
+        reads.push(span.unwrap_or((0, cells_of[&base] * 8)));
+    };
     for (i, inst) in func.insts.iter().enumerate() {
         match inst {
             // An address expression built by a constant Add / Sub is a
@@ -926,7 +1099,9 @@ fn scan_objects(
             | Inst::Binop {
                 op: BinOp::Add | BinOp::Sub,
                 ..
-            } if resolved[i].is_some() => {}
+            }
+            | Inst::NonZero(_)
+                if resolved[i].is_some() || varying.contains_key(&(i as ValueId)) => {}
             Inst::Load {
                 addr,
                 disp,
@@ -934,14 +1109,25 @@ fn scan_objects(
                 volatile,
                 ..
             } => {
+                let size = i64::from(kind.bytes());
+                if let Some((base, span)) = span_at(*addr, i64::from(*disp), size) {
+                    if *volatile {
+                        declined.insert(base);
+                    }
+                    address_live.insert(base);
+                    read(base, span, call_reads.entry(base).or_default());
+                }
                 if let Some((base, off)) = resolved.get(*addr as usize).copied().flatten()
                     && let Some(&cells) = cells_of.get(&base)
                 {
-                    let off = off + *disp as i64;
+                    let off = off.wrapping_add(i64::from(*disp));
                     let width = i64::from(kind.bytes());
                     if !*volatile && !consumed[i] {
                         dead_reads.push((i as u32, base));
-                    } else if *volatile || width > 8 || off < 0 || off + width > cells * 8 {
+                    } else if *volatile
+                        || width > 8 && !is_vector(*kind)
+                        || !is_in(cells, off, width)
+                    {
                         declined.insert(base);
                     } else {
                         accesses.push(Access {
@@ -966,9 +1152,12 @@ fn scan_objects(
                 if let Some((base, off)) = resolved.get(*addr as usize).copied().flatten()
                     && let Some(&cells) = cells_of.get(&base)
                 {
-                    let off = off + *disp as i64;
+                    let off = off.wrapping_add(i64::from(*disp));
                     let width = i64::from(kind.object_bytes());
-                    if *volatile || width > 8 || off < 0 || off + width > cells * 8 {
+                    if *volatile
+                        || width > 8 && !is_vector_store(*kind)
+                        || !is_in(cells, off, width)
+                    {
                         declined.insert(base);
                     } else {
                         accesses.push(Access {
@@ -984,8 +1173,16 @@ fn scan_objects(
                         });
                     }
                 }
+                let size = i64::from(kind.object_bytes());
+                if let Some((base, span)) = span_at(*addr, i64::from(*disp), size) {
+                    if *volatile || span.is_none() {
+                        declined.insert(base);
+                    }
+                    address_live.insert(base);
+                    call_writes.entry(base).or_default().extend(span);
+                }
                 // The stored value being an address escapes that base.
-                if let Some(base) = base_of(*value) {
+                if let Some(base) = owner_of(*value) {
                     declined.insert(base);
                 }
             }
@@ -1003,19 +1200,29 @@ fn scan_objects(
                         .filter(|(b, _)| cells_of.contains_key(b))
                 };
                 let (from, into) = (object(*src), object(*dst));
+                if let Some((base, span)) = span_at(*src, 0, *size) {
+                    address_live.insert(base);
+                    read(base, span, call_reads.entry(base).or_default());
+                }
+                if let Some((base, span)) = span_at(*dst, 0, *size) {
+                    if span.is_none() {
+                        declined.insert(base);
+                    }
+                    address_live.insert(base);
+                    call_writes.entry(base).or_default().extend(span);
+                }
                 // A copy out reads the fields in place, one onto the same bytes
                 // is a no-op, and an array-bearing or large object keeps its copy.
                 if let Some((base, off)) = from {
                     if *size <= 0
-                        || off < 0
-                        || off + *size > cells_of[&base] * 8
+                        || !is_in(cells_of[&base], off, *size)
                         || into.is_some_and(|(to, at)| to == base && at != off)
                         || func.array_slots.contains(&base)
                         || cells_of[&base] > budget as i64
                     {
                         declined.insert(base);
                     } else {
-                        if let Some((to, _)) = into.filter(|&(to, _)| to != base) {
+                        if let Some(to) = into.filter(|&(to, _)| to != base) {
                             waiting.push((base, to, copies.len()));
                         }
                         copies.push(CopyOut {
@@ -1023,22 +1230,22 @@ fn scan_objects(
                             base,
                             off,
                             size: *size,
-                            align: *align as i64,
+                            align: reach(*align),
                             nop: into == Some((base, off)),
                         });
                     }
                 }
-                // A copy filling the object from its first byte initializes it.
+                // A copy into the object initializes the fields in its span.
                 if let Some((base, off)) = into
                     && from.map(|(b, _)| b) != Some(base)
                 {
-                    if off == 0 && *size > 0 {
+                    if is_inside(base, off, *size) {
                         inits.push(BlockInit {
                             id: i as u32,
                             base,
-                            off: 0,
+                            off,
                             size: *size,
-                            align: *align as i64,
+                            align: reach(*align),
                             source: InitSource::Copy,
                         });
                     } else {
@@ -1046,19 +1253,25 @@ fn scan_objects(
                     }
                 }
             }
-            // A zero fill from the object's first byte is a fill init; any
-            // other span declines the object.
+            // So does a zero fill.
             Inst::Mzero { dst, size, align } => {
+                if let Some((base, span)) = span_at(*dst, 0, *size) {
+                    if span.is_none() {
+                        declined.insert(base);
+                    }
+                    address_live.insert(base);
+                    call_writes.entry(base).or_default().extend(span);
+                }
                 if let Some((base, off)) = resolved.get(*dst as usize).copied().flatten()
                     && cells_of.contains_key(&base)
                 {
-                    if off == 0 && *size > 0 {
+                    if is_inside(base, off, *size) {
                         inits.push(BlockInit {
                             id: i as u32,
                             base,
-                            off: 0,
+                            off,
                             size: *size,
-                            align: *align as i64,
+                            align: reach(*align),
                             source: InitSource::Fill(0),
                         });
                     } else {
@@ -1079,6 +1292,9 @@ fn scan_objects(
                     ..
                 } = &**call;
                 for (j, &a) in args.iter().enumerate() {
+                    if let Some(a) = varying.get(&a) {
+                        declined.insert(a.base);
+                    }
                     let Some((base, off)) = resolved.get(a as usize).copied().flatten() else {
                         continue;
                     };
@@ -1089,8 +1305,13 @@ fn scan_objects(
                     // every byte of the object, not just the bytes the
                     // callee's own accesses name.
                     let by_value = matches!(arg_aggs.get(j), Some(Some(_)));
+                    let is_far = |&(o, w): &(i64, i64)| accessed(o, off, w).is_none();
                     match footprints.get(&(*target_pc, j)) {
-                        Some(fp) if j < *fixed_args && !by_value => {
+                        Some(fp)
+                            if j < *fixed_args
+                                && !by_value
+                                && !fp.reads.iter().chain(&fp.writes).any(is_far) =>
+                        {
                             address_live.insert(base);
                             call_reads
                                 .entry(base)
@@ -1107,15 +1328,35 @@ fn scan_objects(
                     }
                 }
             }
+            // What nothing reads observes no field.
+            other if !consumed[i] && is_unread_value(func, other) => {}
             other => {
                 for_each_operand(other, |v| {
-                    if let Some(base) = base_of(v) {
+                    if let Some(base) = owner_of(v) {
                         declined.insert(base);
                     }
                 });
             }
         }
     }
+    // A copy out of bytes that all stay in the object reads them there.
+    let stays = |c: &CopyOut| {
+        let mut reached = call_writes.get(&c.base).cloned().unwrap_or_default();
+        reached.sort_unstable();
+        let end = reached
+            .iter()
+            .fold(c.off, |at, &(off, size)| match off <= at {
+                true => at.max(off + size),
+                false => at,
+            });
+        address_live.contains(&c.base) && end >= c.off + c.size
+    };
+    let is_moved: Vec<bool> = copies.iter().map(|c| c.nop || !stays(c)).collect();
+    waiting.retain(|&(_, _, k)| is_moved[k]);
+    let new_index = |k: usize| is_moved[..k].iter().filter(|&&m| m).count();
+    waiting.iter_mut().for_each(|w| w.2 = new_index(w.2));
+    let mut moved = is_moved.iter();
+    copies.retain(|_| *moved.next().expect("one per copy"));
     Scan {
         declined,
         accesses,
@@ -1126,22 +1367,25 @@ fn scan_objects(
         address_live,
         call_reads,
         call_writes,
+        read_anywhere,
     }
 }
 
 /// Rewrite every splittable object's accesses to per-field slots,
 /// decompose its block initializer, and neutralize the dead
 /// base-address instructions. Returns one [`Split`] per object actually
-/// split. `budget` is the target's usable GPR file: an object whose
-/// fields alone take more registers stays memory-resident -- the mem2reg
-/// re-run would spill its loop-carried phis back to the frame at a net
-/// loss -- and is reconsidered after the next promotion.
+/// split. An object of which more than `regs.fields` fields are read stays
+/// memory-resident -- the mem2reg re-run would spill its loop-carried phis
+/// back to the frame at a net loss -- and is reconsidered after the next
+/// promotion.
+/// `before` gets a copy of the function ahead of its first change.
 fn split_objects(
     func: &mut FunctionSsa,
     regs: Budget,
     footprints: &FootprintMap,
     split_already: &BTreeSet<i64>,
     retained: &BTreeMap<i64, BTreeSet<(i64, i64)>>,
+    before: &mut Option<FunctionSsa>,
 ) -> Round {
     let budget = regs.usable;
     let Some(mut cells_of) = candidate_objects(func) else {
@@ -1170,6 +1414,8 @@ fn split_objects(
             .map(|(b, _)| b)
             .filter(|b| cells_of.contains_key(b))
     };
+    let varying = varying_addresses(func, &cells_of, &resolved);
+    let owner_of = |v: ValueId| base_of(v).or_else(|| varying.get(&v).map(|a| a.base));
     // Values an operand or a terminator reads.
     let mut consumed: Vec<bool> = alloc::vec![false; n];
     for inst in &func.insts {
@@ -1198,10 +1444,17 @@ fn split_objects(
         mut address_live,
         call_reads,
         call_writes,
-    } = scan_objects(func, &cells_of, &resolved, &consumed, (budget, footprints));
+        read_anywhere,
+    } = scan_objects(
+        func,
+        &cells_of,
+        (&resolved, &varying),
+        &consumed,
+        (regs, footprints),
+    );
     // A base address reaching a terminator escapes.
     for block in &func.blocks {
-        if let Some(base) = block.terminator.operand().and_then(base_of) {
+        if let Some(base) = block.terminator.operand().and_then(owner_of) {
             declined.insert(base);
         }
     }
@@ -1286,7 +1539,9 @@ fn split_objects(
             // slot's, so promoting it trades one store per store for one
             // load per load. Worth it only where the reads outnumber the
             // writes that pay for them.
-            !reads.iter().any(|&r| overlaps((off, width), r)) || u.loads > u.stores
+            !reads.iter().any(|&r| overlaps((off, width), r))
+                || u.loads > u.stores
+                || u.loads != 0 && read_anywhere.contains(base)
         });
         if fields.is_empty() {
             declined.insert(*base);
@@ -1330,9 +1585,9 @@ fn split_objects(
     // split together; one into a declined candidate stores into its memory.
     let waits: Vec<(i64, i64)> = waiting
         .iter()
-        .filter(|&&(_, to, _)| !declined.contains(&to))
+        .filter(|&&(_, (to, _), _)| !declined.contains(&to))
         .filter(|&&(_, to, k)| !same_fields(&fields_of, &address_live, &copies[k], to))
-        .map(|&(from, to, _)| (from, to))
+        .map(|&(from, (to, _), _)| (from, to))
         .collect();
     declined.extend(waits.iter().map(|&(from, _)| from));
     // Only a field some load reads occupies a register: one that is
@@ -1341,7 +1596,8 @@ fn split_objects(
     // split does not create.
     let mut order: Vec<i64> = (fields_of.iter())
         .filter(|(b, fields)| {
-            !declined.contains(b) && fields.values().filter(|u| u.loads > 0).count() <= budget
+            let read = fields.values().filter(|u| u.loads > 0).count();
+            !declined.contains(b) && read <= regs.fields
         })
         .map(|(&b, _)| b)
         .collect();
@@ -1367,6 +1623,7 @@ fn split_objects(
     if order.is_empty() {
         return Round::default();
     }
+    before.get_or_insert_with(|| func.clone());
     let mut slots_of: BTreeMap<i64, BTreeMap<(i64, i64), i64>> = BTreeMap::new();
     for &base in &order {
         let Some(fields) = fields_of.get(&base) else {
@@ -1390,7 +1647,11 @@ fn split_objects(
             let slot = if cellwise {
                 base + off / 8
             } else {
-                func.locals += 1;
+                let cells = cells_for(width);
+                func.locals += cells;
+                if cells > 1 {
+                    func.multi_cell_slots.push((-func.locals, cells));
+                }
                 -func.locals
             };
             assigned.insert((off, width), slot);
@@ -1564,8 +1825,8 @@ fn split_objects(
         }
     }
     // A fully split over-aligned object (C11 6.7.5) has no storage left to
-    // place: its fields are at most a machine word wide and live in plain
-    // slots, so its region record goes, and the region with the last one.
+    // place: its fields live in plain slots, so its region record goes, and
+    // the region with the last one.
     func.over_aligned
         .retain(|m| !slots_of.contains_key(&m.slot) || address_live.contains(&m.slot));
     if func.over_aligned.is_empty() {
@@ -1921,9 +2182,16 @@ fn expand_writes(func: &mut FunctionSsa, splits: &BTreeMap<u32, Expansion>) {
                     }
                 }
                 Some(e) => {
-                    let (src, dst) = match func.insts[old as usize] {
-                        Inst::Mcpy { src, dst, .. } => (remap(src), remap(dst)),
-                        _ => (NO_VALUE, NO_VALUE),
+                    let (src, dst, known) = match func.insts[old as usize] {
+                        Inst::Mcpy {
+                            src, dst, align, ..
+                        } => (remap(src), remap(dst), align),
+                        _ => (NO_VALUE, NO_VALUE, 0),
+                    };
+                    // Zero for what the copy's alignment covers.
+                    let align = |width: u32| match width <= known {
+                        true => 0,
+                        false => known as u8,
                     };
                     let mut kept_value = NO_VALUE;
                     if e.keep {
@@ -1948,6 +2216,11 @@ fn expand_writes(func: &mut FunctionSsa, splits: &BTreeMap<u32, Expansion>) {
                     for c in &e.copies {
                         let (addr, disp) = (src, c.off as i32);
                         let read = match (c.imm, c.from) {
+                            // Only a fill with zero covers a vector.
+                            (Some(_), _) if is_vector(c.load) => Inst::VecConst {
+                                bits: VecBits::ZERO,
+                                bytes: c.load.bytes(),
+                            },
                             (Some(k), _) => Inst::Imm(k),
                             (None, Some(off)) => Inst::LoadLocal {
                                 off,
@@ -1960,7 +2233,7 @@ fn expand_writes(func: &mut FunctionSsa, splits: &BTreeMap<u32, Expansion>) {
                                 disp,
                                 kind: c.load,
                                 volatile: false,
-                                align: 0,
+                                align: align(u32::from(c.load.bytes())),
                                 pc_rel: false,
                             },
                         };
@@ -1990,7 +2263,7 @@ fn expand_writes(func: &mut FunctionSsa, splits: &BTreeMap<u32, Expansion>) {
                             value: loaded,
                             kind: c.store,
                             volatile: false,
-                            align: 0,
+                            align: align(u32::from(c.store.object_bytes())),
                             pc_rel: false,
                         };
                         tape.add(write, loc, false);
@@ -2012,6 +2285,7 @@ fn expand_writes(func: &mut FunctionSsa, splits: &BTreeMap<u32, Expansion>) {
         block.terminator.for_each_operand_mut(|v| *v = remap(*v));
     }
     tape.install(func);
+    super::invokes::run_one(func);
 }
 
 /// Instruction count an old tape position expands to.
@@ -2026,9 +2300,25 @@ fn group_len(splits: &BTreeMap<u32, Expansion>, old: u32) -> u32 {
     }
 }
 
+fn is_vector(kind: LoadKind) -> bool {
+    matches!(kind, LoadKind::V128 | LoadKind::V256 | LoadKind::V512)
+}
+
+fn is_vector_store(kind: StoreKind) -> bool {
+    matches!(kind, StoreKind::V128 | StoreKind::V256 | StoreKind::V512)
+}
+
+/// The 8-byte cells that a field of `width` bytes takes.
+fn cells_for(width: i64) -> i64 {
+    (width + 7) / 8
+}
+
 /// Load / store kinds moving `width` bytes of a field, FP when `fp`.
 fn copy_kinds(width: i64, fp: bool) -> (LoadKind, StoreKind) {
     match (width, fp) {
+        (16, _) => (LoadKind::V128, StoreKind::V128),
+        (32, _) => (LoadKind::V256, StoreKind::V256),
+        (64, _) => (LoadKind::V512, StoreKind::V512),
         (4, true) => (LoadKind::F32, StoreKind::F32),
         (8, true) => (LoadKind::F64, StoreKind::F64),
         (1, _) => (LoadKind::U8, StoreKind::I8),
@@ -2051,14 +2341,107 @@ fn field_is_fp(
         .is_some_and(|u| u.fp && !u.int)
 }
 
-/// Whether copy `c` into `to` can move field slot to field slot: neither end
-/// keeps its storage for a call, and the fields of both inside the copied span
-/// match in relative offset, width and register class.
+/// An address in the object at `base`, and the first and the last byte that it can be
+/// of, counted from the start of the object, if the offset is bounded.
+#[derive(Clone, Copy)]
+struct Varying {
+    base: i64,
+    span: Option<(i64, i64)>,
+}
+
+/// The addresses made of an object's address and an offset that varies, with the
+/// bounds that the range analysis has for it. Only for an object with a member that
+/// is loaded from a constant offset, which could leave it.
+fn varying_addresses(
+    func: &FunctionSsa,
+    cells_of: &BTreeMap<i64, i64>,
+    resolved: &[Option<(i64, i64)>],
+) -> HashMap<ValueId, Varying> {
+    let mut out: HashMap<ValueId, Varying> = HashMap::default();
+    let known = |v: ValueId| {
+        let (base, off) = resolved.get(v as usize).copied().flatten()?;
+        let span = Some((off, off));
+        cells_of
+            .contains_key(&base)
+            .then_some(Varying { base, span })
+    };
+    let has_member = (func.insts.iter())
+        .filter_map(|i| match i {
+            Inst::Load { addr, .. } => known(*addr).map(|a| a.base),
+            _ => None,
+        })
+        .collect::<BTreeSet<i64>>();
+    let is_sum = |v: ValueId| {
+        let sum = matches!(func.insts[v as usize], Inst::Binop { op: BinOp::Add, .. });
+        sum && resolved[v as usize].is_none()
+    };
+    let starts = |v: ValueId| known(v).is_some_and(|a| has_member.contains(&a.base));
+    let is_wanted = (0..func.insts.len() as ValueId).any(|v| match func.insts[v as usize] {
+        Inst::Binop { lhs, rhs, .. } => is_sum(v) && (starts(lhs) || starts(rhs)),
+        _ => false,
+    });
+    if !is_wanted {
+        return out;
+    }
+    let ranges = super::value_range::operands_where_read(func, &is_sum);
+    let moved = |a: Varying, lo: i128, hi: i128| {
+        // An offset past any object is as good as an unknown one.
+        let add = |at: i64, by: i128| {
+            let sum = i128::from(at) + by;
+            i32::try_from(sum).ok().map(i64::from)
+        };
+        let span = a.span.and_then(|at| Some((add(at.0, lo)?, add(at.1, hi)?)));
+        Varying { span, ..a }
+    };
+    // The tape need not hold an operand ahead of its reader, so each round
+    // extends the addresses by the additions to those found before.
+    for _ in 0..MAX_VARYING_DEPTH {
+        let mut grew = false;
+        for v in 0..func.insts.len() as ValueId {
+            if resolved[v as usize].is_some() || out.contains_key(&v) {
+                continue;
+            }
+            let at = |v: ValueId| known(v).or_else(|| out.get(&v).copied());
+            let found = match func.insts[v as usize] {
+                Inst::Binop { lhs, rhs, .. } if is_sum(v) => ranges.get(&v).and_then(|r| {
+                    let [l, r] = r.map(|r| r.bounds());
+                    match (at(lhs), at(rhs)) {
+                        (Some(a), None) => Some(moved(a, r.0, r.1)),
+                        (None, Some(a)) => Some(moved(a, l.0, l.1)),
+                        _ => None,
+                    }
+                }),
+                Inst::BinopI { op, lhs, rhs_imm } if out.contains_key(&lhs) => {
+                    let by = i128::from(rhs_imm);
+                    match op {
+                        BinOp::Add => at(lhs).map(|a| moved(a, by, by)),
+                        BinOp::Sub => at(lhs).map(|a| moved(a, -by, -by)),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            if let Some(a) = found {
+                out.insert(v, a);
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    out
+}
+
+/// Whether copy `c` into the object `to`, at offset `at`, can move field slot
+/// to field slot: neither end keeps its storage for a call, and the fields of
+/// both inside the copied span match in relative offset, width and register
+/// class.
 fn same_fields(
     fields_of: &BTreeMap<i64, BTreeMap<(i64, i64), FieldUse>>,
     address_live: &BTreeSet<i64>,
     c: &CopyOut,
-    to: i64,
+    (to, at): (i64, i64),
 ) -> bool {
     let inside = |base: i64, from: i64| {
         (fields_of.get(&base).into_iter().flatten())
@@ -2067,7 +2450,7 @@ fn same_fields(
     };
     !address_live.contains(&c.base)
         && !address_live.contains(&to)
-        && inside(c.base, c.off).eq(inside(to, 0))
+        && inside(c.base, c.off).eq(inside(to, at))
 }
 
 /// Resolve `v` to `(base_slot, byte_offset)` when it is a `LocalAddr`
@@ -2084,7 +2467,8 @@ fn resolve_addr(
 }
 
 /// Resolve `v` to `(root, byte offset)` when it is an address expression
-/// built from a root through constant `Add` / `Sub`. The root is a
+/// built from a root through constant `Add` / `Sub`, the offset modulo 2^64
+/// ([`accessed`]). The root is a
 /// `LocalAddr`'s slot, or -- under `param_root` -- a `ParamRef`'s
 /// parameter index.
 fn resolve_base(
@@ -2117,21 +2501,26 @@ fn resolve_base(
             op: BinOp::Add,
             lhs,
             rhs_imm,
-        } => resolve_base(insts, *lhs, state, resolved, param_root).map(|(s, o)| (s, o + *rhs_imm)),
+        } => resolve_base(insts, *lhs, state, resolved, param_root)
+            .map(|(s, o)| (s, o.wrapping_add(*rhs_imm))),
         Inst::BinopI {
             op: BinOp::Sub,
             lhs,
             rhs_imm,
-        } => resolve_base(insts, *lhs, state, resolved, param_root).map(|(s, o)| (s, o - *rhs_imm)),
+        } => resolve_base(insts, *lhs, state, resolved, param_root)
+            .map(|(s, o)| (s, o.wrapping_sub(*rhs_imm))),
+        Inst::NonZero(v) => resolve_base(insts, *v, state, resolved, param_root),
         Inst::Binop {
             op: BinOp::Add,
             lhs,
             rhs,
         } => {
             if let Some(c) = imm(*rhs) {
-                resolve_base(insts, *lhs, state, resolved, param_root).map(|(s, o)| (s, o + c))
+                resolve_base(insts, *lhs, state, resolved, param_root)
+                    .map(|(s, o)| (s, o.wrapping_add(c)))
             } else if let Some(c) = imm(*lhs) {
-                resolve_base(insts, *rhs, state, resolved, param_root).map(|(s, o)| (s, o + c))
+                resolve_base(insts, *rhs, state, resolved, param_root)
+                    .map(|(s, o)| (s, o.wrapping_add(c)))
             } else {
                 None
             }
@@ -2142,7 +2531,8 @@ fn resolve_base(
             rhs,
         } => {
             if let Some(c) = imm(*rhs) {
-                resolve_base(insts, *lhs, state, resolved, param_root).map(|(s, o)| (s, o - c))
+                resolve_base(insts, *lhs, state, resolved, param_root)
+                    .map(|(s, o)| (s, o.wrapping_sub(c)))
             } else {
                 None
             }

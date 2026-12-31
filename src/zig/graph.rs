@@ -31,9 +31,9 @@ pub trait Loader {
     /// there is no such file; `Err` when there is one and it cannot be read.
     fn load(&mut self, from: Option<&str>, path: &str) -> Result<Option<Loaded>, String>;
 
-    /// The bytes of `path` relative to the directory of the file whose key
-    /// is `from`, as `@embedFile` names them.
-    fn embed(&mut self, from: &str, path: &str) -> Option<Vec<u8>>;
+    /// The bytes `@embedFile` takes from the file at `path`, found as
+    /// [`Loader::load`] finds it.
+    fn embed(&mut self, from: Option<&str>, path: &str) -> Option<Vec<u8>>;
 }
 
 /// A loaded graph, with the text of each file for diagnostics: one entry
@@ -42,10 +42,36 @@ pub trait Loader {
 pub struct LoadedGraph {
     pub graph: ModuleGraph,
     pub embedded_files: BTreeMap<(FileId, String), Vec<u8>>,
-    /// Each parsed file's key, by [`FileId`].
-    pub keys: Vec<String>,
+    pub paths: FilePaths,
     /// Name, text and line map of every file loaded, parsed or not.
     pub sources: Vec<(String, String, LineMap)>,
+}
+
+/// Where the names in the files of a loaded graph lead.
+#[derive(Debug, Default)]
+pub struct FilePaths {
+    /// Each parsed file's key, by [`FileId`].
+    pub keys: Vec<String>,
+    modules: BTreeMap<FileId, FileId>,
+    globals: BTreeMap<String, FileId>,
+    deps: BTreeMap<(FileId, String), String>,
+}
+
+impl FilePaths {
+    /// What `@embedFile(name)` in `file` takes, for [`Loader::embed`]: the
+    /// root file of the module `name` where the file's module has one, else
+    /// a path beside the file.
+    pub fn embed_target<'a>(&'a self, file: FileId, name: &'a str) -> (Option<&'a str>, &'a str) {
+        let key = |f: FileId| self.keys[f.0 as usize].as_str();
+        let module = self.modules.get(&file).copied().unwrap_or(file);
+        if let Some(&global) = self.globals.get(name) {
+            return (None, key(global));
+        }
+        match self.deps.get(&(module, name.to_string())) {
+            Some(path) => (None, path),
+            None => (Some(key(file)), name),
+        }
+    }
 }
 
 /// Why a graph did not load.
@@ -58,17 +84,15 @@ pub enum GraphError {
     Parse(Vec<ZigError>, Vec<(String, String, LineMap)>),
 }
 
-/// Builds a [`ModuleGraph`]: [`GraphBuilder::add_module`] for each module,
-/// the first being `root`, [`GraphBuilder::add_dep`] for each dependency,
+/// Builds a [`ModuleGraph`]: [`GraphBuilder::add_module`] for `root` and each
+/// module with dependencies, [`GraphBuilder::add_dep`] for each dependency,
 /// then [`GraphBuilder::finish`].
 #[derive(Default)]
 pub struct GraphBuilder {
     files: Vec<SourceFile>,
-    keys: Vec<String>,
     by_key: BTreeMap<String, Option<FileId>>,
-    named_modules: BTreeMap<String, FileId>,
+    paths: FilePaths,
     module_deps: BTreeMap<(FileId, String), FileId>,
-    file_modules: BTreeMap<FileId, FileId>,
     relative_imports: BTreeMap<(FileId, String), FileId>,
     embedded_files: BTreeMap<(FileId, String), Vec<u8>>,
     texts: Vec<String>,
@@ -103,15 +127,16 @@ impl GraphBuilder {
         if let Some(id) = id
             && is_global_module(name)
         {
-            self.named_modules.insert(name.to_string(), id);
+            self.paths.globals.insert(name.to_string(), id);
         }
         Ok(id)
     }
 
-    /// Lets the files of the module rooted at `module` import the module
-    /// rooted at `dep` as `name`.
-    pub fn add_dep(&mut self, module: FileId, name: &str, dep: FileId) {
-        self.module_deps.insert((module, name.to_string()), dep);
+    /// Gives the module rooted at `module` the dependency `name`, rooted at
+    /// `path`: a Zig module where one of its files imports `name`, which
+    /// loads it, and any file where one embeds `name`.
+    pub fn add_dep(&mut self, module: FileId, name: &str, path: &str) {
+        (self.paths.deps).insert((module, name.to_string()), path.to_string());
     }
 
     /// Walks every file the modules import, then gives the graph, or the
@@ -131,9 +156,9 @@ impl GraphBuilder {
         }
         let graph = ModuleGraph {
             files: self.files,
-            named_modules: self.named_modules,
+            named_modules: self.paths.globals.clone(),
             module_deps: self.module_deps,
-            file_modules: self.file_modules,
+            file_modules: self.paths.modules.clone(),
             relative_imports: self.relative_imports,
             main_module,
         };
@@ -141,7 +166,7 @@ impl GraphBuilder {
         Ok(LoadedGraph {
             graph,
             embedded_files,
-            keys: self.keys,
+            paths: self.paths,
             sources,
         })
     }
@@ -150,12 +175,21 @@ impl GraphBuilder {
         while let Some(id) = self.queue.pop_front() {
             let file = &self.files[id.0 as usize];
             let (imports, embeds) = collect_ast_imports(&file.ast);
-            let (key, sub_path) = (self.keys[id.0 as usize].clone(), file.sub_path.clone());
+            let key = self.paths.keys[id.0 as usize].clone();
+            let sub_path = file.sub_path.clone();
             let module = self.module_of(id);
             for imp in imports {
-                let named = is_global_module(&imp)
-                    || (self.module_deps).contains_key(&(module, imp.clone()));
-                if named || !(imp.ends_with(".zig") || imp.ends_with(".zon")) {
+                let dep = (module, imp.clone());
+                if is_global_module(&imp) || self.module_deps.contains_key(&dep) {
+                    continue;
+                }
+                if let Some(path) = self.paths.deps.get(&dep).cloned() {
+                    if let Some(root) = self.add_module(loader, &imp, &path)? {
+                        self.module_deps.insert(dep, root);
+                    }
+                    continue;
+                }
+                if !(imp.ends_with(".zig") || imp.ends_with(".zon")) {
                     continue;
                 }
                 let Some(found) = loader.load(Some(&key), &imp)? else {
@@ -177,7 +211,8 @@ impl GraphBuilder {
                 self.relative_imports.insert((id, imp), child);
             }
             for emb in embeds {
-                if let Some(bytes) = loader.embed(&key, &emb) {
+                let (from, path) = self.paths.embed_target(id, &emb);
+                if let Some(bytes) = loader.embed(from, path) {
                     self.embedded_files.insert((id, emb), bytes);
                 }
             }
@@ -186,8 +221,8 @@ impl GraphBuilder {
     }
 
     /// The file `found`, parsed once per key and queued for the walk: a
-    /// file of `module`, or the root of a module of its own. A file belongs
-    /// to one module.
+    /// file of `module`, or the root of the module `name`. A file belongs
+    /// to one module, the first that reaches it.
     fn add_file(
         &mut self,
         found: Loaded,
@@ -196,12 +231,12 @@ impl GraphBuilder {
         module: Option<FileId>,
     ) -> Option<FileId> {
         if let Some(&id) = self.by_key.get(&found.key) {
-            let (Some(id), Some(module)) = (id, module) else {
-                return id;
-            };
+            let id = id?;
             let had = self.module_of(id);
-            if had != module {
-                self.report_two_modules(id, [had, module]);
+            if had != module.unwrap_or(id) {
+                let module_name = |m: FileId| self.files[m.0 as usize].name.clone();
+                let names = [module_name(had), module.map_or(name, module_name)];
+                self.report_two_modules(id, names);
             }
             return Some(id);
         }
@@ -230,10 +265,10 @@ impl GraphBuilder {
             ast,
             line_map,
         });
-        self.keys.push(found.key);
+        self.paths.keys.push(found.key);
         self.texts.push(found.text);
         if let Some(module) = module {
-            self.file_modules.insert(id, module);
+            self.paths.modules.insert(id, module);
         }
         self.queue.push_back(id);
         Some(id)
@@ -241,17 +276,12 @@ impl GraphBuilder {
 
     /// The root file of `file`'s module.
     fn module_of(&self, file: FileId) -> FileId {
-        self.file_modules.get(&file).copied().unwrap_or(file)
+        self.paths.modules.get(&file).copied().unwrap_or(file)
     }
 
     /// Zig's error for a file that two modules reach.
-    fn report_two_modules(&mut self, file: FileId, modules: [FileId; 2]) {
-        let name = |m: FileId| self.files[m.0 as usize].name.clone();
-        let msg = format!(
-            "file exists in modules '{}' and '{}'",
-            name(modules[0]),
-            name(modules[1])
-        );
+    fn report_two_modules(&mut self, file: FileId, [first, second]: [String; 2]) {
+        let msg = format!("file exists in modules '{first}' and '{second}'");
         let path = self.files[file.0 as usize].path.clone();
         let mut e = ZigError::new(Phase::Parse, Span::new(0, 0), msg).with_file(path.clone());
         e.notes.push(ZigNote {
@@ -283,6 +313,7 @@ pub fn module_sub_path(from: &str, imp: &str) -> String {
 mod tests {
     use super::*;
     use alloc::format;
+    use alloc::vec;
 
     /// Files by path from one root directory; `unreadable` exists and
     /// cannot be read.
@@ -315,8 +346,12 @@ mod tests {
             }))
         }
 
-        fn embed(&mut self, from: &str, path: &str) -> Option<Vec<u8>> {
-            (join(Some(from), path) == "src/data.bin").then(|| b"bytes".to_vec())
+        fn embed(&mut self, from: Option<&str>, path: &str) -> Option<Vec<u8>> {
+            match join(from, path).as_str() {
+                "src/data.bin" => Some(b"bytes".to_vec()),
+                "font.ttf" => Some(vec![0xff, 0]),
+                _ => None,
+            }
         }
     }
 
@@ -329,7 +364,7 @@ mod tests {
                 "src/main.zig",
                 "const a = @import(\"./a.zig\");\nconst b = @import(\"util/b.zig\");\n\
                  const d = @import(\"dep\");\nconst s = @import(\"std\");\n\
-                 const e = @embedFile(\"data.bin\");\n",
+                 const e = @embedFile(\"data.bin\");\nconst f = @embedFile(\"font\");\n",
             ),
             (
                 "src/a.zig",
@@ -343,7 +378,10 @@ mod tests {
         let root = builder
             .add_module(&mut mem, "root", "src/main.zig")
             .unwrap();
-        builder.add_module(&mut mem, "dep", "lib/dep.zig").unwrap();
+        let root_file = root.expect("the root parses");
+        builder.add_dep(root_file, "dep", "lib/dep.zig");
+        builder.add_dep(root_file, "font", "font.ttf");
+        builder.add_dep(root_file, "unimported", "src/unused.zig");
         let loaded = builder.finish(&mut mem, None).expect("loads");
         let g = &loaded.graph;
         let files: Vec<_> = (g.files.iter())
@@ -353,9 +391,9 @@ mod tests {
             files,
             [
                 ("root", "shown/src/main.zig", "main.zig"),
-                ("dep", "shown/lib/dep.zig", "dep.zig"),
                 ("a", "shown/src/a.zig", "a.zig"),
                 ("b", "shown/src/util/b.zig", "util/b.zig"),
+                ("dep", "shown/lib/dep.zig", "dep.zig"),
             ]
         );
         assert_eq!(root, Some(FileId(0)));
@@ -365,13 +403,17 @@ mod tests {
         assert_eq!(
             imports,
             [
-                (0, "./a.zig", 2),
-                (0, "a.zig", 2),
-                (0, "util/b.zig", 3),
-                (2, "util/b.zig", 3),
-                (3, "../a.zig", 2)
+                (0, "./a.zig", 1),
+                (0, "a.zig", 1),
+                (0, "util/b.zig", 2),
+                (1, "util/b.zig", 2),
+                (2, "../a.zig", 1)
             ]
         );
+        let dep = (FileId(0), "dep".to_string());
+        assert_eq!(g.module_deps, [(dep, FileId(3))].into());
+        let font = loaded.embedded_files.get(&(FileId(0), "font".to_string()));
+        assert_eq!(font, Some(&vec![0xff, 0]));
         assert_eq!(
             loaded
                 .embedded_files
@@ -379,8 +421,8 @@ mod tests {
             Some(&b"bytes".to_vec())
         );
         assert_eq!(
-            loaded.keys,
-            ["src/main.zig", "lib/dep.zig", "src/a.zig", "src/util/b.zig"]
+            loaded.paths.keys,
+            ["src/main.zig", "src/a.zig", "src/util/b.zig", "lib/dep.zig"]
         );
     }
 

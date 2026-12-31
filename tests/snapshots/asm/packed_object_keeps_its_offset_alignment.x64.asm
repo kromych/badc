@@ -33,7 +33,6 @@ Disassembly of section .text:
 <main>:
                	xorl	%eax, %eax
                	movl	$0x1, %ecx
-               	movq	<rip>, %rdx # <addr>
-               	cmpq	$0x9, %rdx
+               	cmpq	$0x9, <rip> # <addr>
                	cmovneq	%rcx, %rax
                	retq

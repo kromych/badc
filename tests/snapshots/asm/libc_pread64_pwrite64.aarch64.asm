@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -63,11 +63,13 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp, #0x60]
                	ldr	x20, [sp], #0x70
                	ret
-               	add	x0, sp, #0x28
-               	add	x1, sp, #0x38
-               	mov	x2, #0x10               // =16
-               	bl	<addr>
-               	sxtw	x0, w0
+               	ldr	x0, [sp, #0x28]
+               	ldr	x1, [sp, #0x38]
+               	eor	x0, x0, x1
+               	ldr	x1, [sp, #0x30]
+               	ldr	x2, [sp, #0x40]
+               	eor	x1, x1, x2
+               	orr	x0, x0, x1
                	cbz	x0, <addr>
                	add	x0, sp, #0x48
                	bl	<addr>
@@ -110,12 +112,10 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp, #0x60]
                	ldr	x20, [sp], #0x70
                	ret
-               	add	x0, sp, #0x28
-               	add	x1, sp, #0x38
-               	mov	x2, #0x8                // =8
-               	bl	<addr>
-               	sxtw	x0, w0
-               	cbz	x0, <addr>
+               	ldr	x0, [sp, #0x28]
+               	ldr	x1, [sp, #0x38]
+               	cmp	x0, x1
+               	b.eq	<addr>
                	add	x0, sp, #0x48
                	bl	<addr>
                	mov	x0, #0x7                // =7

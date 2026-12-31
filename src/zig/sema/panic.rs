@@ -83,7 +83,7 @@ impl Sema {
         self.binding_container(&binding)
     }
 
-    fn binding_container(&self, binding: &DeclBinding) -> Option<ContainerId> {
+    pub(super) fn binding_container(&self, binding: &DeclBinding) -> Option<ContainerId> {
         let DeclBinding::Comptime(tc) = binding else {
             return None;
         };

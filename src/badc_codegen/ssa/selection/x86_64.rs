@@ -92,9 +92,12 @@ pub(crate) fn x86_mask_takes_bt(imm: i64) -> bool {
 /// The flag source whose condition can feed a branch or select.
 pub(crate) enum Condition {
     Compare(BinOp),
-    Mask { carry: bool },
+    Mask {
+        carry: bool,
+    },
     Zero,
-    Asm(u8),
+    /// The condition code that an instruction leaves its result in.
+    Code(u8),
 }
 
 /// A memory comparison reads the original load width. A consumer testing
@@ -115,7 +118,10 @@ pub(crate) fn condition(func: &FunctionSsa, v: ValueId, low_word: bool) -> Optio
             Some(Condition::Compare(op))
         }
         Inst::InlineAsm { .. } | Inst::AsmOut { .. } => {
-            asm_flag_output_nibble(func, v).map(Condition::Asm)
+            asm_flag_output_nibble(func, v).map(Condition::Code)
+        }
+        Inst::SimdVal { op, .. } => {
+            crate::badc_codegen::simd::flag_condition(op).map(Condition::Code)
         }
         Inst::Load { kind, .. }
         | Inst::LoadLocal { kind, .. }
@@ -198,24 +204,34 @@ pub(super) fn carry_increment(
 /// Neither address formation nor the consuming instruction needs scratch.
 #[derive(Clone, Copy, Debug)]
 pub struct VectorMemory {
-    pub base: u8,
-    pub index: Option<u8>,
+    /// The values that form the address, and their registers.
+    pub base: (ValueId, u8),
+    pub index: Option<(ValueId, u8)>,
     pub disp: i32,
     pub input: u8,
     pub dst: u8,
     pub bytes: u8,
 }
 
+impl VectorMemory {
+    /// The values whose registers the instruction reads for the address, in
+    /// place of the loaded value: the load and its address emit nothing.
+    pub fn address(&self) -> impl Iterator<Item = ValueId> {
+        core::iter::once(self.base)
+            .chain(self.index)
+            .map(|(v, _)| v)
+    }
+}
+
 /// A vectorized column update can load the next column before computing
 /// the first product. Delay the read only across ordinary vector reads,
-/// arithmetic and address adds that leave both address registers intact.
+/// arithmetic and address adds that leave the registers of the address intact.
 /// No store, volatile access, spill or implicit register write may intervene.
-fn can_delay_indexed_load(
+fn can_delay_load(
     func: &FunctionSsa,
     places: &[super::Place],
     between: core::ops::Range<ValueId>,
-    base: u8,
-    index: u8,
+    address: &[u8],
 ) -> bool {
     use super::Place::{FpReg, IntReg};
     let reg = |v: ValueId| places[v as usize];
@@ -227,7 +243,7 @@ fn can_delay_indexed_load(
                 rhs,
             } if matches!(reg(lhs), IntReg(_))
                 && matches!(reg(rhs), IntReg(_))
-                && matches!(reg(pc), IntReg(r) if r != base && r != index) => {}
+                && matches!(reg(pc), IntReg(r) if !address.contains(&r)) => {}
             Inst::Load {
                 addr,
                 kind: LoadKind::V128 | LoadKind::V256,
@@ -249,6 +265,8 @@ fn can_delay_indexed_load(
     true
 }
 
+/// The operand of `v` that its instruction reads from memory: the second, or
+/// the first where the operation commutes.
 pub(super) fn vector_memory(
     func: &FunctionSsa,
     first: ValueId,
@@ -257,17 +275,33 @@ pub(super) fn vector_memory(
     places: &[super::Place],
     strict: bool,
 ) -> Option<VectorMemory> {
-    use super::Place::{FpReg, IntReg};
+    use super::Place::FpReg;
     if v == first || counts[v as usize] == 0 || func.fenv_access {
         return None;
     }
     let FpReg(dst) = places[v as usize] else {
         return None;
     };
-    let (lhs, load, bytes) = match &func.insts[v as usize] {
-        Inst::VecBinop {
-            lhs, rhs, bytes, ..
-        } => (*lhs, *rhs, *bytes),
+    let (a, b, bytes, commutes) = match &func.insts[v as usize] {
+        &Inst::VecBinop {
+            op,
+            lhs,
+            rhs,
+            bytes,
+            ..
+        } => {
+            let commutes = matches!(
+                op,
+                BinOp::Add
+                    | BinOp::Mul
+                    | BinOp::And
+                    | BinOp::Or
+                    | BinOp::Xor
+                    | BinOp::Fadd
+                    | BinOp::Fmul
+            );
+            (lhs, rhs, bytes, commutes)
+        }
         Inst::SimdVal {
             op,
             args,
@@ -282,10 +316,31 @@ pub(super) fn vector_memory(
             {
                 return None;
             }
-            (x, y, row.bytes)
+            (x, y, row.bytes, true)
         }
         _ => return None,
     };
+    let mut fold = |input, load| {
+        let at = (first, v, dst, bytes);
+        vector_load(func, at, (input, load), counts, places, strict)
+    };
+    match fold(a, b) {
+        None if commutes => fold(b, a),
+        folded => folded,
+    }
+}
+
+/// `load` as the memory operand of `v`, which takes `input` and has its
+/// result in register `dst`.
+fn vector_load(
+    func: &FunctionSsa,
+    (first, v, dst, bytes): (ValueId, ValueId, u8, u8),
+    (input, load): (ValueId, ValueId),
+    counts: &mut [u32],
+    places: &[super::Place],
+    strict: bool,
+) -> Option<VectorMemory> {
+    use super::Place::{FpReg, IntReg};
     if load < first
         || load >= v
         || v - load > 8
@@ -294,7 +349,7 @@ pub(super) fn vector_memory(
     {
         return None;
     }
-    let FpReg(input) = places[lhs as usize] else {
+    let FpReg(input) = places[input as usize] else {
         return None;
     };
     let Inst::Load {
@@ -314,9 +369,10 @@ pub(super) fn vector_memory(
     {
         return None;
     }
-    let IntReg(mut base) = places[addr as usize] else {
+    let IntReg(at) = places[addr as usize] else {
         return None;
     };
+    let mut base = (addr, at);
     let mut index = None;
     // A single-use add of two allocated registers is a SIB address.
     // If the load is not adjacent to the consumer, prove the registers
@@ -332,13 +388,13 @@ pub(super) fn vector_memory(
         && let (IntReg(a), IntReg(b)) = (places[lhs as usize], places[rhs as usize])
         && b != 4
     {
-        if !can_delay_indexed_load(func, places, load + 1..v, a, b) {
+        if !can_delay_load(func, places, load + 1..v, &[a, b]) {
             return None;
         }
-        base = a;
-        index = Some(b);
+        base = (lhs, a);
+        index = Some((rhs, b));
         counts[addr as usize] = 0;
-    } else if load != v - 1 {
+    } else if !can_delay_load(func, places, load + 1..v, &[at]) {
         return None;
     }
     counts[load as usize] = 0;
@@ -402,13 +458,23 @@ mod tests {
         };
         let mut counts = [1; 6];
         let m = fold(&f, 0, &mut counts, false).unwrap();
-        assert_eq!((m.base, m.index, m.disp), (7, Some(1), 16));
+        assert_eq!((m.base, m.index, m.disp), ((0, 7), Some((1, 1)), 16));
+        assert!(m.address().eq([0, 1]));
         assert_eq!(&counts[3..5], &[0, 0]);
         assert!(fold(&f, 0, &mut [1; 6], true).is_none());
         assert!(fold(&f, 5, &mut [1; 6], false).is_none());
         assert!(fold(&f, 0, &mut [1, 1, 1, 1, 2, 1], false).is_none());
         let m = fold(&f, 0, &mut [1, 1, 1, 2, 1, 1], false).unwrap();
-        assert_eq!((m.base, m.index), (0, None));
+        assert_eq!((m.base, m.index), ((3, 0), None));
+        // The first operand of a sum, not of a difference.
+        for (of, folds) in [(BinOp::Fadd, true), (BinOp::Fsub, false)] {
+            let mut f = f.clone();
+            if let Inst::VecBinop { op, lhs, rhs, .. } = &mut f.insts[5] {
+                (*op, *lhs, *rhs) = (of, 4, 2);
+            }
+            let m = fold(&f, 0, &mut [1; 6], false);
+            assert_eq!(m.map(|m| (m.base, m.input)), folds.then_some(((0, 7), 1)));
+        }
         if let Inst::Load { volatile, .. } = &mut f.insts[4] {
             *volatile = true;
         }
@@ -430,6 +496,15 @@ mod tests {
         let mut uses = [1; 7];
         assert!(vector_memory(&f, 0, 6, &mut uses, &locations, false).is_some());
         assert_eq!(&uses[3..5], &[0, 0]);
+        // The sum stays in its register for another reader, which the add
+        // between leaves alone or not.
+        let shared = |locations: &[Place]| {
+            vector_memory(&f, 0, 6, &mut [1, 1, 1, 2, 1, 1, 1], locations, false)
+        };
+        let m = shared(&locations).unwrap();
+        assert_eq!((m.base, m.index), ((3, 0), None));
+        locations[5] = Place::IntReg(0);
+        assert!(shared(&locations).is_none());
         // If the intermediate add overwrites either SIB input, the load
         // must stay where it was. A failed fold must leave both uses intact.
         for p in [Place::IntReg(1), Place::IntReg(7), Place::Spill(0)] {

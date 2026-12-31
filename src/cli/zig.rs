@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 
 use badc::zig::{
     BuildMode, CompileOptions, GraphBuilder, GraphError, LineMap, Loaded, Loader, OutputMode,
-    ZigError, added_module, compile_graph,
+    ZigError, added_sources, compile_graph,
 };
-use badc::{NativeOptions, OnDemandSources, OutputKind, Vm};
+use badc::{NativeOptions, OnDemandSources, OutputKind};
 
 use super::args::{Cli, ZigModuleArg};
 use super::diag::{eprint_diagnostic, eprint_diagnostics, rendered};
@@ -142,8 +142,8 @@ impl Loader for FsLoader<'_> {
         }))
     }
 
-    fn embed(&mut self, from: &str, path: &str) -> Option<Vec<u8>> {
-        embed_beside(from, path)
+    fn embed(&mut self, from: Option<&str>, path: &str) -> Option<Vec<u8>> {
+        embed_bytes(from, path)
     }
 }
 
@@ -192,8 +192,11 @@ fn unreadable(e: String) -> ! {
     std::process::exit(1);
 }
 
-/// The bytes of `path` beside the file whose key is `from`.
-fn embed_beside(from: &str, path: &str) -> Option<Vec<u8>> {
+/// The bytes of `path`, beside the file whose key is `from` if there is one.
+fn embed_bytes(from: Option<&str>, path: &str) -> Option<Vec<u8>> {
+    let Some(from) = from else {
+        return std::fs::read(path).ok();
+    };
     let dir = Path::new(from).parent().filter(|_| from != "-")?;
     std::fs::read(dir.join(path)).ok()
 }
@@ -249,8 +252,8 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
         match arg {
             ZigModuleArg::Module(name, path) => module = add(&mut builder, name, path),
             ZigModuleArg::Dep(name, path) => {
-                if let (Some(m), Some(dep)) = (module, add(&mut builder, name, path)) {
-                    builder.add_dep(m, name, dep);
+                if let Some(m) = module {
+                    builder.add_dep(m, name, path);
                 }
             }
         }
@@ -310,25 +313,22 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
         cli.front.x86_isa_chosen.then_some(cli.codegen.x86_features),
     );
     opts.x86_features = cli.codegen.x86_features;
-    let keys = loaded.keys;
+    let paths = loaded.paths;
     opts.embed_loader = Some(badc::zig::EmbedLoader(std::rc::Rc::new(
-        move |fid, path| embed_beside(keys.get(fid.0 as usize)?, path),
+        move |fid, name| {
+            let (from, path) = paths.embed_target(fid, name);
+            embed_bytes(from, path)
+        },
     )));
 
-    let graph = loaded.graph;
-    let mut file_meta = loaded.sources;
-    for name in ["builtin", "std"] {
-        if !graph.named_modules.contains_key(name)
-            && let Some((path, source)) = added_module(name, &opts)
-        {
-            let map = LineMap::new(&source);
-            file_meta.push((String::from(path), source.into_owned(), map));
-        }
-    }
-
-    match compile_graph(graph, &opts) {
+    match compile_graph(loaded.graph, &opts) {
         Ok(prog) => prog,
         Err(errs) => {
+            let mut file_meta = loaded.sources;
+            for (path, source) in added_sources(&opts) {
+                let map = LineMap::new(&source);
+                file_meta.push((String::from(path), source.into_owned(), map));
+            }
             write_named_translations(&errs, &file_meta, &translations);
             print_zig_errors(&errs, &file_meta);
             std::process::exit(1);
@@ -390,28 +390,7 @@ fn run_zig_in_process(
     }
     let sources =
         OnDemandSources::new(program.target, front).with_required(cli.link.required.clone());
-    let mut vm = Vm::with_sources(program, badc::StdHost::default(), &sources).with_args(prog_args);
-    if cli.track_pointers {
-        vm = vm.with_pointer_tracking();
-    }
-    if cli.trace {
-        vm = vm.with_trace();
-    }
-    if cli.codegen.dump_ssa {
-        eprint!("{}", vm.ssa_dump());
-    }
-    match vm.run() {
-        Ok(res) => {
-            use std::io::Write;
-            let _ = std::io::stdout().flush();
-            let _ = std::io::stderr().flush();
-            std::process::exit(res as i32);
-        }
-        Err(e) => {
-            eprint_diagnostic(e);
-            std::process::exit(1);
-        }
-    }
+    super::vm::interpret(cli, program, &sources, prog_args)
 }
 
 fn zig_reloc_options(cli: &Cli, pic_link: bool) -> NativeOptions {

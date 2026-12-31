@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -218,7 +218,7 @@ Disassembly of section .text:
                	cmp	w23, #0x10
                	b.lo	<addr>
                	mov	x21, #0x0               // =0
-               	mov	x24, #0x1000            // =4096
+               	mov	x24, #0x7fff            // =32767
                	adrp	x23, <page>
                	ldr	x0, [x23, #0x10]
                	eor	x0, x0, x0, lsl #13
@@ -235,8 +235,7 @@ Disassembly of section .text:
                	and	x0, x20, #0x8000000000000000
                	ubfx	x3, x20, #48, #15
                	and	x1, x20, #0xffffffffffff
-               	mov	x17, #0x7fff            // =32767
-               	cmp	w3, w17
+               	cmp	w3, w24
                	b.ne	<addr>
                	orr	x2, x1, x22
                	cbnz	x2, <addr>
@@ -262,7 +261,7 @@ Disassembly of section .text:
                	cmp	x25, x0
                	b.ne	<addr>
                	add	x21, x21, #0x1
-               	cmp	w21, w24
+               	cmp	w21, #0x1, lsl #12      // =0x1000
                	b.lt	<addr>
                	mov	x0, #0x0                // =0
                	bl	<addr>
@@ -318,7 +317,6 @@ Disassembly of section .text:
                	bl	<addr>
                	cbz	w0, <addr>
                	mov	x20, #0x0               // =0
-               	mov	x22, #0x1000            // =4096
                	adrp	x21, <page>
                	ldr	x0, [x21, #0x10]
                	eor	x0, x0, x0, lsl #13
@@ -331,7 +329,7 @@ Disassembly of section .text:
                	bl	<addr>
                	cbz	w0, <addr>
                	add	x20, x20, #0x1
-               	cmp	w20, w22
+               	cmp	w20, #0x1, lsl #12      // =0x1000
                	b.lt	<addr>
                	mov	x0, #0x0                // =0
                	ldp	x29, x30, [sp, #0x50]

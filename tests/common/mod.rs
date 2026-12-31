@@ -45,6 +45,17 @@ impl AsRef<std::ffi::OsStr> for TempDir {
     }
 }
 
+/// The threads on which a test that has many cases runs them: as many as
+/// `RUST_TEST_THREADS` allows for tests, else one for each `share` processors.
+#[allow(dead_code)]
+pub fn threads(share: usize) -> usize {
+    let allowed = std::env::var("RUST_TEST_THREADS").ok();
+    match allowed.and_then(|n| n.parse().ok()) {
+        Some(n) => usize::max(n, 1),
+        None => std::thread::available_parallelism().map_or(2, |n| n.get().div_ceil(share)),
+    }
+}
+
 /// Records that the running test leaves checks out, and `reason`, a missing
 /// external tool or an unmet condition: the test and the reason go to stderr
 /// and to the file `$BADC_SKIP_LOG` names, which scripts/cargo_test.py lists
@@ -86,6 +97,13 @@ pub fn node_runs() -> bool {
         let out = std::process::Command::new("node").arg("--version").output();
         out.is_ok_and(|o| o.status.success())
     })
+}
+
+/// Whether the output of a WebAssembly link reports no call whose signature is another one
+/// than its callee's.
+#[allow(dead_code)]
+pub fn signatures_match(link: &std::process::Output) -> bool {
+    !String::from_utf8_lossy(&link.stderr).contains("signature mismatch")
 }
 
 /// Modules that declare one 64-bit memory, and one 64-bit funcref table, as

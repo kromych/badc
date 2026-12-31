@@ -2,6 +2,7 @@
 //! where `TypeTable::packed_lanes` says the element's bit size is not its
 //! byte size, lane `i` at bit `i * width`.
 
+use super::super::addr::Addr;
 use super::{FnIrGen, IrVal, host_load_kind};
 use crate::badc_codegen::ir::{BinOp, LoadKind, ValueId};
 use crate::zig::types::{TypeId, TypeKind};
@@ -32,25 +33,21 @@ impl FnIrGen<'_, '_> {
 
     /// A temporary of the vector type `ty`, zeroed where its lanes are
     /// packed so that the bits past the last lane are 0.
-    pub(super) fn alloc_vector_temp(&mut self, ty: TypeId) -> ValueId {
+    pub(super) fn alloc_vector_temp(&mut self, ty: TypeId) -> Addr {
         let dst = self.alloc_temp_addr(ty);
         if self.types().packed_lanes(ty).is_some() {
-            let size = self.types().size_of(ty) as i64;
-            self.b
-                .mzero(dst, size, self.types().align_of(ty).max(1) as u32);
+            self.clear(dst, ty);
         }
         dst
     }
 
-    fn lane_addr(&mut self, base: ValueId, elem: TypeId, i: u32) -> ValueId {
-        match i64::from(i) * self.types().size_of(elem) as i64 {
-            0 => base,
-            off => self.b.binop_imm(BinOp::Add, base, off),
-        }
+    fn lane_addr(&mut self, base: Addr, elem: TypeId, i: u32) -> Addr {
+        let off = u64::from(i) * self.types().size_of(elem);
+        base.at(&mut self.b, off)
     }
 
     /// Lane `i` of the vector of type `vec_ty` at `base`.
-    pub(super) fn load_lane(&mut self, base: ValueId, vec_ty: TypeId, i: u32) -> IrVal {
+    pub(super) fn load_lane(&mut self, base: Addr, vec_ty: TypeId, i: u32) -> IrVal {
         let elem = self.lane_ty(vec_ty);
         match self.types().packed_lanes(vec_ty) {
             Some(w) => {
@@ -65,12 +62,12 @@ impl FnIrGen<'_, '_> {
     }
 
     /// Stores `v` in lane `i` of the vector of type `vec_ty` at `base`.
-    pub(super) fn store_lane(&mut self, base: ValueId, vec_ty: TypeId, i: u32, v: IrVal) {
+    pub(super) fn store_lane(&mut self, base: Addr, vec_ty: TypeId, i: u32, v: IrVal) {
         let elem = self.lane_ty(vec_ty);
         match self.types().packed_lanes(vec_ty) {
             Some(w) => {
                 let host = self.types().size_of(vec_ty);
-                let bits = self.lane_bits(v, elem, w);
+                let bits = self.field_bits(v, elem);
                 self.store_packed_field(base, host, i * w, w, bits);
             }
             None => {
@@ -80,47 +77,33 @@ impl FnIrGen<'_, '_> {
         }
     }
 
-    /// The bits of a lane value `v` of type `elem` and `width` bits, or the
-    /// address of its image when it is wider than 64 bits.
-    fn lane_bits(&mut self, v: IrVal, elem: TypeId, width: u32) -> ValueId {
-        match width > 64 {
-            true => self.as_addr(v, elem),
-            false => self.irval_to_packed_bits(v, elem),
-        }
-    }
-
     /// The addresses of the words of a host of `host` bytes, more than 8,
     /// that the bits from the run-time bit `bit` on lie in -- the word
     /// holding `bit`, and the next one or, when it is the last, that one --
     /// and `bit`'s offset in the first.
-    fn dyn_words(&mut self, host_addr: ValueId, host: u64, bit: ValueId) -> [ValueId; 3] {
+    fn dyn_words(&mut self, host_addr: Addr, host: u64, bit: ValueId) -> ([Addr; 2], ValueId) {
         let k = self.b.binop_imm(BinOp::Shru, bit, 6);
         let at_last = self.b.binop_imm(BinOp::Eq, k, host.div_ceil(8) as i64 - 1);
         let next = self.b.binop_imm(BinOp::Add, k, 1);
         let next = self.b.binop(BinOp::Sub, next, at_last);
-        let [lo, hi] = [k, next].map(|w| {
+        let words = [k, next].map(|w| {
             let off = self.b.binop_imm(BinOp::Shl, w, 3);
-            self.b.binop(BinOp::Add, host_addr, off)
+            host_addr.at_multiple(&mut self.b, off, 8)
         });
-        [lo, hi, self.b.binop_imm(BinOp::And, bit, 63)]
+        (words, self.b.binop_imm(BinOp::And, bit, 63))
     }
 
     /// `extract_bits` at the run-time bit `bit`.
-    pub(super) fn extract_bits_dyn(
-        &mut self,
-        host_addr: ValueId,
-        host: u64,
-        bit: ValueId,
-    ) -> ValueId {
+    pub(super) fn extract_bits_dyn(&mut self, host_addr: Addr, host: u64, bit: ValueId) -> ValueId {
         if host <= 8 {
-            let raw = self.b.load(host_addr, host_load_kind(host).0);
+            let raw = host_addr.load(&mut self.b, host_load_kind(host).0);
             return self.b.binop(BinOp::Shru, raw, bit);
         }
-        let [lo_addr, hi_addr, off] = self.dyn_words(host_addr, host, bit);
-        let lo = self.b.load(lo_addr, LoadKind::I64);
+        let ([lo_addr, hi_addr], off) = self.dyn_words(host_addr, host, bit);
+        let lo = lo_addr.load(&mut self.b, LoadKind::I64);
         let lo = self.b.binop(BinOp::Shru, lo, off);
         // `hi << (64 - off)`, which is 0 when `off` is 0.
-        let hi = self.b.load(hi_addr, LoadKind::I64);
+        let hi = hi_addr.load(&mut self.b, LoadKind::I64);
         let hi = self.b.binop_imm(BinOp::Shl, hi, 1);
         let rest = self.b.binop_imm(BinOp::Xor, off, 63);
         let hi = self.b.binop(BinOp::Shl, hi, rest);
@@ -137,16 +120,11 @@ impl FnIrGen<'_, '_> {
         let chunks = self.types().bitcast_chunks(src_ty, dst_ty)?;
         let src = self.as_addr(v, src_ty);
         let dst = self.alloc_temp_addr(dst_ty);
-        let size = self.types().size_of(dst_ty);
-        self.b.mzero(
-            dst,
-            size as i64,
-            self.types().align_of(dst_ty).max(1) as u32,
-        );
+        self.clear(dst, dst_ty);
         for (from, to, n) in chunks {
-            let from_addr = self.b.binop_imm(BinOp::Add, src, (from / 8) as i64);
-            let to_addr = self.b.binop_imm(BinOp::Add, dst, (to / 8) as i64);
-            let byte = self.b.load(from_addr, LoadKind::U8);
+            let from_addr = src.at(&mut self.b, from / 8);
+            let to_addr = dst.at(&mut self.b, to / 8);
+            let byte = from_addr.load(&mut self.b, LoadKind::U8);
             let part = self.b.binop_imm(BinOp::Shru, byte, (from % 8) as i64);
             self.insert_bits(to_addr, 1, (to % 8) as u32, n, part);
         }

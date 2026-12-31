@@ -3945,6 +3945,263 @@ fn a_mach_o_library_starts_at_zero_without_pagezero_or_a_dynamic_linker() {
     }
 }
 
+/// ld64 defines `_objc_msgSend$<selector>`, which a compiler calls for a
+/// message and leaves undefined, as a stub that passes the selector as the
+/// second argument. The runtime binds the selectors of an image that has
+/// `__objc_imageinfo`.
+#[test]
+fn a_mach_o_link_makes_the_stubs_of_objective_c_messages() {
+    let dir = tempdir("macho-selector-stubs");
+    write_source(
+        &dir,
+        "messages.c",
+        "#include <stdio.h>\n\
+         typedef struct object *id;\n\
+         id objc_getClass(const char *name);\n\
+         id class_of(id self) __asm__(\"_objc_msgSend$class\");\n\
+         signed char is_kind(id self, void *selector, id c) __asm__(\"_objc_msgSend$isKindOfClass:\");\n\
+         signed char responds(id self, void *selector, void *asked)\n\
+             __asm__(\"_objc_msgSend$respondsToSelector:\");\n\
+         void *sel_registerName(const char *name);\n\
+         __attribute__((used, section(\"__DATA,__objc_imageinfo,regular,no_dead_strip\")))\n\
+         static int image_info[2] = {0, 64};\n\
+         int main(void) {\n\
+             id c = objc_getClass(\"NSObject\");\n\
+             printf(\"%d %d %d %d\\n\", class_of(c) == c, is_kind(c, 0, c),\n\
+                    responds(c, 0, sel_registerName(\"alloc\")), responds(c, 0, sel_registerName(\"no\")));\n\
+             return 0;\n\
+         }\n",
+    );
+    let sysroot = |c: &mut Command| {
+        let sdk = Command::new("xcrun").arg("--show-sdk-path").output();
+        let sdk = sdk.ok().and_then(|o| String::from_utf8(o.stdout).ok());
+        let sdk = sdk.filter(|_| cfg!(target_os = "macos"));
+        c.args(sdk.map(|dir| format!("--sysroot={}", dir.trim())));
+    };
+    let mut link = Command::new(badc());
+    link.args([
+        "--target=macos-aarch64",
+        "messages.c",
+        "-o",
+        "img",
+        "-lobjc",
+    ]);
+    sysroot(&mut link);
+    if cfg!(not(target_os = "macos")) {
+        // Without the SDK the two functions of the runtime have no library.
+        link.arg("-Wl,-undefined,dynamic_lookup");
+    }
+    let out = link.current_dir(&dir).output().expect("run badc");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("objc_msgSend$"), "{err}");
+    if cfg!(target_os = "macos") {
+        assert!(out.status.success(), "{err}");
+        let run = Command::new(dir.join("img")).output().expect("run img");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "1 1 1 0\n", "{run:?}");
+    }
+}
+
+/// A Mach-O image has one `__objc_imageinfo`, aligned as its integers, with the
+/// flags of all objects merged. Objects of two ABIs of Swift do not link.
+#[test]
+fn an_image_has_one_objc_image_info() {
+    let dir = tempdir("macho-objc-info");
+    write_source(
+        &dir,
+        "main.c",
+        "char odd = 1;\nint main(void) { return odd; }\n",
+    );
+    for (name, flags) in [
+        ("a.c", "0x40"),
+        ("b.c", "0x05000740"),
+        ("c.c", "0x05000640"),
+    ] {
+        let source = format!(
+            "__attribute__((used, aligned(1),\n\
+                 section(\"__DATA,__objc_imageinfo,regular,no_dead_strip\")))\n\
+             static int info[2] = {{0, {flags}}};\n"
+        );
+        write_source(&dir, name, &source);
+    }
+    let link = |sources: &[&str]| {
+        let mut c = Command::new(badc());
+        c.args(["--target=macos-aarch64", "main.c", "-o", "img"]);
+        c.args(sources)
+            .current_dir(&dir)
+            .output()
+            .expect("run badc")
+    };
+    let out = link(&["a.c", "b.c"]);
+    assert!(out.status.success(), "{out:?}");
+    let image = std::fs::read(dir.join("img")).expect("read img");
+    let name = b"__objc_imageinfo";
+    let at = image
+        .windows(16)
+        .position(|w| w == name)
+        .expect("the section");
+    let field = |o: usize| u64::from_le_bytes(image[at + o..at + o + 8].try_into().unwrap());
+    let (addr, size, offset) = (field(32), field(40), field(48) as u32 as usize);
+    assert_eq!((addr % 4, size), (0, 8));
+    let info = [0u32, 0x0500_0740].map(u32::to_le_bytes).concat();
+    assert_eq!(image[offset..offset + 8], info);
+    let out = link(&["a.c", "b.c", "c.c"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("Swift's ABI"),
+        "{err}"
+    );
+}
+
+/// ld64's `-ObjC` takes the archive members that the runtimes of Objective-C
+/// and Swift look for by their sections: a class or a category in its list, and
+/// any section of Swift. A member that only uses classes joins the link by a
+/// reference, like any other.
+#[test]
+fn objc_takes_the_members_with_classes_and_categories() {
+    let dir = tempdir("macho-objc-members");
+    let in_section = |name: &str, section: &str, value: &str| {
+        format!(
+            "int member_{name} = 1;\n\
+             __attribute__((used, section(\"{section}\")))\n\
+             static {value};\n"
+        )
+    };
+    let entry = |name: &str| format!("void *entry = &member_{name}");
+    let members = [
+        ("class", "__DATA,__objc_classlist", entry("class"), true),
+        ("category", "__DATA,__objc_catlist", entry("category"), true),
+        ("stub", "__DATA,__objc_catlist2", entry("stub"), true),
+        (
+            "swift",
+            "__TEXT,__swift5_types",
+            "const int type = 0".into(),
+            true,
+        ),
+        ("eager", "__DATA,__objc_nlclslist", entry("eager"), false),
+        ("uses", "__DATA,__objc_selrefs", entry("uses"), false),
+        ("data", "__DATA,__swift5_types", entry("data"), false),
+    ];
+    let mut archive = vec!["--ar", "rcs", "libm.a"];
+    let objects: Vec<String> = members.iter().map(|m| format!("{}.o", m.0)).collect();
+    for (name, section, value, _) in &members {
+        let source = format!("{name}.c");
+        write_source(&dir, &source, &in_section(name, section, value));
+        run(
+            Command::new(badc())
+                .args(["--target=macos-aarch64", "-c", &source])
+                .current_dir(&dir),
+            "compile a member",
+        );
+    }
+    archive.extend(objects.iter().map(String::as_str));
+    run(
+        Command::new(badc()).args(archive).current_dir(&dir),
+        "archive",
+    );
+    write_source(&dir, "main.c", "int main(void) { return 0; }\n");
+    for option in [None, Some("-Wl,-ObjC")] {
+        run(
+            Command::new(badc())
+                .args([
+                    "--target=macos-aarch64",
+                    "main.c",
+                    "-L.",
+                    "-lm",
+                    "-o",
+                    "img",
+                ])
+                .args(option)
+                .current_dir(&dir),
+            "link",
+        );
+        let image = std::fs::read(dir.join("img")).expect("read img");
+        for (name, .., is_taken) in &members {
+            let symbol = format!("_member_{name}\0");
+            let is_there = image.windows(symbol.len()).any(|w| w == symbol.as_bytes());
+            assert_eq!(is_there, option.is_some() && *is_taken, "{name} {option:?}");
+        }
+    }
+    let out = Command::new(badc())
+        .args(["--target=linux-x64", "main.c", "-Wl,-ObjC", "-o", "img"])
+        .current_dir(&dir)
+        .output()
+        .expect("run badc");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("-ObjC"), "{err}");
+}
+
+/// A class that only its name refers to, and the methods of a category, come
+/// into a program from an archive by `-ObjC`. What an object has in `__LLVM` for
+/// its compiler stays out of the image. The objects are from the platform's
+/// compiler; hosts without one skip.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn a_program_finds_the_classes_of_an_archive_by_name() {
+    let dir = tempdir("macho-objc-program");
+    write_source(
+        &dir,
+        "late.m",
+        "__attribute__((objc_root_class)) @interface Late + (int)number; @end\n\
+         @implementation Late + (void)initialize { } + (int)number { return 40; } @end\n\
+         __attribute__((used, section(\"__LLVM,__swift_modhash\"))) static const int hash = 7;\n",
+    );
+    write_source(
+        &dir,
+        "more.m",
+        "__attribute__((objc_root_class)) @interface Base + (int)number; @end\n\
+         @interface Base (More) + (int)more; @end\n\
+         @implementation Base (More) + (int)more { return [self number] + 1; } @end\n",
+    );
+    write_source(
+        &dir,
+        "main.m",
+        "#include <objc/runtime.h>\n\
+         __attribute__((objc_root_class)) @interface Base + (int)number; @end\n\
+         @implementation Base + (void)initialize { } + (int)number { return 1; } @end\n\
+         @interface Base (More) + (int)more; @end\n\
+         int main(void) {\n\
+             Class late = objc_getClass(\"Late\");\n\
+             if (!late || !class_getClassMethod(objc_getClass(\"Base\"), @selector(more)))\n\
+                 return 1;\n\
+             return [(id)late number] + [Base more];\n\
+         }\n",
+    );
+    for name in ["late.m", "more.m", "main.m"] {
+        let ok = Command::new("cc")
+            .args(["-w", "-c", name])
+            .current_dir(&dir)
+            .output();
+        if !common::requires("cc", ok.is_ok_and(|o| o.status.success())) {
+            return;
+        }
+    }
+    run(
+        Command::new(badc())
+            .args(["--ar", "rcs", "libm.a", "late.o", "more.o"])
+            .current_dir(&dir),
+        "archive",
+    );
+    let sdk = Command::new("xcrun")
+        .arg("--show-sdk-path")
+        .output()
+        .expect("run xcrun");
+    let sdk = String::from_utf8(sdk.stdout).expect("a path");
+    for (options, status) in [(&["-lm"][..], 1), (&["-lm", "-Wl,-ObjC"], 42)] {
+        run(
+            Command::new(badc())
+                .args(["main.o", "-L.", "-lobjc", "-o", "img"])
+                .arg(format!("--sysroot={}", sdk.trim()))
+                .args(options)
+                .current_dir(&dir),
+            "link",
+        );
+        let out = Command::new(dir.join("img")).output().expect("run img");
+        assert_eq!(out.status.code(), Some(status), "{options:?}: {out:?}");
+        let sections = macho_section_names(&std::fs::read(dir.join("img")).unwrap());
+        assert!(sections.iter().all(|(segment, _)| segment != "__LLVM"));
+    }
+}
+
 /// A weak reference no input defines fails a Mach-O link, an executable's
 /// or a dylib's, as ld64 reports it; under `-undefined dynamic_lookup` it
 /// is a flat-namespace weak import, which dyld sets to 0 when no loaded
@@ -4038,6 +4295,179 @@ fn a_weak_import_from_a_dylib_reads_zero_when_the_dylib_lacks_it() {
     std::fs::rename(lacking.join("libdep.dylib"), &install_name).expect("swap the dylib");
     let status = Command::new(dir.join("prog")).status().expect("run prog");
     assert_eq!(status.code(), Some(42), "without the dylib's names");
+}
+
+/// A Mach-O image loads each library and framework that the command names, in
+/// its order, as with ld64: a program may look by name for what nothing in it
+/// refers to. `-dead_strip_dylibs` leaves out those without a reference, as an
+/// ELF image does.
+#[test]
+fn a_mach_o_image_loads_each_named_library() {
+    let dir = tempdir("macho-named-libraries");
+    let framework = "Dep.framework/Versions/A";
+    std::fs::create_dir_all(dir.join(framework)).expect("create the framework");
+    for (name, library) in [
+        ("one", "libone.dylib"),
+        ("two", "Dep.framework/Versions/A/Dep"),
+    ] {
+        let source = format!("{name}.c");
+        write_source(
+            &dir,
+            &source,
+            &format!("int {name}(void) {{ return 1; }}\n"),
+        );
+        run(
+            Command::new(badc())
+                .args(["--target=macos-aarch64", "--shared", "--export-all"])
+                .args([&source, "-o", library])
+                .current_dir(&dir),
+            "library",
+        );
+    }
+    std::fs::copy(
+        dir.join(framework).join("Dep"),
+        dir.join("Dep.framework/Dep"),
+    )
+    .unwrap();
+    write_source(
+        &dir,
+        "main.c",
+        "#include <dlfcn.h>\n\
+         int main(void) { return !!dlsym(RTLD_DEFAULT, \"one\") + !!dlsym(RTLD_DEFAULT, \"two\"); }\n",
+    );
+    for (options, wanted) in [
+        (
+            &["-framework", "Dep", "-lone"][..],
+            &["Dep", "libone.dylib"][..],
+        ),
+        (&["-lone", "-framework", "Dep"], &["libone.dylib", "Dep"]),
+        (
+            &["-lone", "-framework", "Dep", "-Wl,-dead_strip_dylibs"],
+            &[],
+        ),
+    ] {
+        run(
+            Command::new(badc())
+                .args([
+                    "--target=macos-aarch64",
+                    "main.c",
+                    "-L.",
+                    "-F.",
+                    "-o",
+                    "prog",
+                ])
+                .args(options)
+                .current_dir(&dir),
+            "link",
+        );
+        let image = std::fs::read(dir.join("prog")).expect("read prog");
+        let libraries = macho_libraries(&image);
+        let named = libraries
+            .iter()
+            .filter_map(|(_, name)| name.strip_prefix("@rpath/"));
+        assert_eq!(named.collect::<Vec<_>>(), wanted, "{options:?}");
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            let paths = format!("{0}:{0}/Dep.framework", dir.display());
+            let mut program = Command::new(dir.join("prog"));
+            program.env("DYLD_LIBRARY_PATH", paths);
+            let status = program.status().expect("run prog").code();
+            assert_eq!(status, Some(wanted.len() as i32), "{options:?}");
+        }
+    }
+}
+
+/// ld64's `-weak-l`, `-weak_library`, and `-weak_framework` name a library that
+/// may be missing when the program starts: the image loads it with
+/// `LC_LOAD_WEAK_DYLIB`, and the address of a function of it is null then. One
+/// such option counts for a library that `-l` names, too. Without any, a
+/// library is weak if each reference to it is.
+#[test]
+fn a_program_starts_without_a_weak_library() {
+    let dir = tempdir("macos-weak-library");
+    write_source(
+        &dir,
+        "dep.c",
+        "int dep(void) { return 7; }\nint dep_n = 9;\n",
+    );
+    let strong = "int dep(void);\nextern int dep_n;\n";
+    let weak = "int dep(void) __attribute__((weak_import));\n\
+                extern int dep_n __attribute__((weak_import));\n";
+    let main = "int main(void) {\n\
+                    int (*volatile f)(void) = dep;\n\
+                    int *volatile n = &dep_n;\n\
+                    return f && n ? f() + *n : f || n ? 1 : 42;\n\
+                }\n";
+    write_source(&dir, "strong.c", &[strong, main].concat());
+    write_source(&dir, "weak.c", &[weak, main].concat());
+    let mixed = "int dep(void) __attribute__((weak_import));\nextern int dep_n;\n";
+    write_source(&dir, "mixed.c", &[mixed, main].concat());
+    let badc_for = |args: &[&str]| {
+        let mut c = Command::new(badc());
+        c.arg("--target=macos-aarch64").args(args).current_dir(&dir);
+        c
+    };
+    let framework = "Dep.framework/Versions/A";
+    std::fs::create_dir_all(dir.join(framework)).expect("create the framework");
+    let in_framework = format!("{framework}/Dep");
+    for library in ["libdep.dylib", &in_framework] {
+        run(
+            &mut badc_for(&["--shared", "--export-all", "dep.c", "-o", library]),
+            "library",
+        );
+    }
+    std::fs::copy(dir.join(&in_framework), dir.join("Dep.framework/Dep")).unwrap();
+    for (source, options, command) in [
+        ("strong.c", &["-ldep"][..], LC_LOAD_DYLIB),
+        ("strong.c", &["-Wl,-weak-ldep"], LC_LOAD_WEAK_DYLIB),
+        (
+            "strong.c",
+            &["-Wl,-weak_library,libdep.dylib"],
+            LC_LOAD_WEAK_DYLIB,
+        ),
+        (
+            "strong.c",
+            &["-F.", "-Wl,-weak_framework,Dep"],
+            LC_LOAD_WEAK_DYLIB,
+        ),
+        ("strong.c", &["-ldep", "-Wl,-weak-ldep"], LC_LOAD_WEAK_DYLIB),
+        ("weak.c", &["-ldep"], LC_LOAD_WEAK_DYLIB),
+        ("mixed.c", &["-ldep"], LC_LOAD_DYLIB),
+    ] {
+        let link = ["-L.", "-Wl,-rpath,@loader_path/libs", "-o", "prog", source];
+        run(
+            &mut badc_for(&[&link[..], options].concat()),
+            "link against the library",
+        );
+        let image = std::fs::read(dir.join("prog")).expect("read prog");
+        let mut libraries = macho_libraries(&image).into_iter();
+        let library = libraries.rfind(|(_, name)| name.starts_with("@rpath/"));
+        let (found, name) = library.expect("a command for the library");
+        assert_eq!(found, command, "{source} {options:?}");
+        if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            continue;
+        }
+        let place = dir.join("libs").join(name.trim_start_matches("@rpath/"));
+        std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+        std::fs::copy(dir.join("libdep.dylib"), &place).unwrap();
+        let start = || {
+            Command::new(dir.join("prog"))
+                .output()
+                .expect("run prog")
+                .status
+                .code()
+        };
+        assert_eq!(start(), Some(16), "{source} {options:?} with the library");
+        std::fs::remove_file(&place).unwrap();
+        let without = (command == LC_LOAD_WEAK_DYLIB).then_some(42);
+        assert_eq!(start(), without, "{source} {options:?} without the library");
+    }
+    // Also a library that nothing refers to.
+    write_source(&dir, "none.c", "int main(void) { return 0; }\n");
+    let link = ["none.c", "-L.", "-Wl,-weak-ldep", "-o", "prog"];
+    run(&mut badc_for(&link), "link");
+    let libraries = macho_libraries(&std::fs::read(dir.join("prog")).unwrap());
+    let unused = (LC_LOAD_WEAK_DYLIB, "@rpath/libdep.dylib".to_string());
+    assert!(libraries.contains(&unused), "{libraries:?}");
 }
 
 /// A link input whose suffix names no kind, such as `X.OBJ`, `libx.LIB` or a
@@ -7596,6 +8026,127 @@ fn default_libraries_resolve_as_l_does() {
     }
 }
 
+/// The library of the C runtime that an object of another compiler names gives a PE link what
+/// no DLL exports, here the `operator delete` that takes a size. What the DLLs of the C library
+/// export comes from them, and so do the names that a member of the library needs.
+#[test]
+fn the_c_runtime_library_of_an_object_gives_what_no_dll_has() {
+    let dir = tempdir("c-runtime-library");
+    let compile = |name: &str, text: &str, target: &str| {
+        let (src, obj) = (
+            write_source(&dir, name, text),
+            dir.join(format!("{name}.obj")),
+        );
+        let mut command = Command::new(badc());
+        command
+            .args([&format!("--target={target}"), "-c", "-o"])
+            .arg(&obj)
+            .arg(&src);
+        run(&mut command, &format!("{target}: compile {name}"));
+        obj
+    };
+    let delete = r#"void sized(void *, unsigned long long) __asm__("??3@YAXPEAX_K@Z");"#;
+    let user = format!(
+        "#pragma comment(lib, \"LIBCMT\")\n{delete}\n#include <stdlib.h>\n#include <string.h>\n\
+         int main(void) {{ char *p = malloc(2); strcpy(p, \"a\");\n\
+         int n = (int)strlen(p); sized(p, 2); return n - 1; }}\n"
+    );
+    let library = format!(
+        "{delete}\n#include <stdlib.h>\nvoid sized(void *p, unsigned long long n) {{ (void)n; free(p); }}\n"
+    );
+    let wrong = "unsigned long long strlen(const char *s) { (void)s; return 3; }\n";
+    for target in ["windows-x64", "windows-arm64"] {
+        let main = compile("main.c", &user, target);
+        let members = [
+            compile("delete.c", &library, target),
+            compile("strlen.c", wrong, target),
+        ];
+        let archive = dir.join("libcmt.lib");
+        let _ = std::fs::remove_file(&archive);
+        let mut command = Command::new(badc());
+        run(
+            command.arg("--ar").arg("-o").arg(&archive).args(&members),
+            "archive the members",
+        );
+        let image = dir.join(format!("{target}.exe"));
+        let link = |dirs: &[String]| {
+            let mut command = Command::new(badc());
+            command
+                .arg(format!("--target={target}"))
+                .args(dirs)
+                .env_remove("LIB");
+            command
+                .arg(&main)
+                .arg("-o")
+                .arg(&image)
+                .output()
+                .expect("run badc")
+        };
+        let failed = link(&[]);
+        let messages = String::from_utf8_lossy(&failed.stderr);
+        assert!(
+            !failed.status.success() && messages.contains("??3@YAXPEAX_K@Z"),
+            "{messages}"
+        );
+        let linked = link(&[format!("-L{}", dir.display())]);
+        let messages = String::from_utf8_lossy(&linked.stderr);
+        assert!(linked.status.success(), "{target}: {messages}");
+        let bytes = std::fs::read(&image).unwrap();
+        for name in ["strlen", "free"] {
+            let import = [name.as_bytes(), &[0]].concat();
+            assert!(
+                bytes.windows(import.len()).any(|w| w == import),
+                "{target}: no import of {name}"
+            );
+        }
+        let is_host = cfg!(windows) && target.ends_with("arm64") == cfg!(target_arch = "aarch64");
+        if is_host {
+            run(&mut Command::new(&image), "run the program");
+        }
+    }
+}
+
+/// File names on Windows do not distinguish case, so a PE link finds a library by its name in
+/// another case on every host, whichever way the library is named.
+#[test]
+fn a_pe_link_finds_a_library_whatever_the_case_of_its_name() {
+    let dir = tempdir("library-case");
+    let give = write_source(&dir, "give.c", "int give(void) { return 3; }\n");
+    let named = write_source(
+        &dir,
+        "named.c",
+        "#pragma comment(lib, \"EXTRA\")\nint give(void);\nint main(void) { return give() - 3; }\n",
+    );
+    let plain = write_source(
+        &dir,
+        "plain.c",
+        "int give(void);\nint main(void) { return give() - 3; }\n",
+    );
+    for target in ["windows-x64", "windows-arm64"] {
+        let target = format!("--target={target}");
+        let member = dir.join("give.obj");
+        let mut command = Command::new(badc());
+        command.args([&target, "-c", "-o"]).arg(&member).arg(&give);
+        run(&mut command, "compile the member");
+        let archive = dir.join("Extra.Lib");
+        let _ = std::fs::remove_file(&archive);
+        let mut command = Command::new(badc());
+        command.arg("--ar").arg("-o").arg(&archive).arg(&member);
+        run(&mut command, "archive the member");
+        for (source, library) in [
+            (&named, None),
+            (&plain, Some("-lextra")),
+            (&plain, Some("-l:extra.LIB")),
+        ] {
+            let mut command = Command::new(badc());
+            command.arg(&target).arg(source).args(library);
+            command.arg(format!("-L{}", dir.display())).arg("-o");
+            command.arg(dir.join("program.exe")).env_remove("LIB");
+            run(&mut command, &format!("{target}: {library:?}"));
+        }
+    }
+}
+
 /// `<windows.h>` declares `MessageBoxA` and `MessageBoxW`, bound to
 /// user32.dll, with the message-box constants: a GUI program calling one
 /// links with no other declaration and imports it from user32.dll.
@@ -10707,7 +11258,10 @@ fn a_compiled_resource_file_becomes_the_images_rsrc() {
         res_entry(10, 7, 0x409, b"seven"),
     ]
     .concat();
-    std::fs::write(dir.join("app.res"), res).expect("write .res");
+    // rc.exe names its output as it is told, and the contents decide.
+    for name in ["app.res", "app.lib"] {
+        std::fs::write(dir.join(name), &res).expect("write .res");
+    }
     write_source(
         &dir,
         "app.c",
@@ -10717,13 +11271,16 @@ fn a_compiled_resource_file_becomes_the_images_rsrc() {
          void *r = FindResourceA(0, (const char *)7, (const char *)10);\n\
          return r && SizeofResource(0, r) == 5 ? 0 : 1; }\n",
     );
-    for target in ["windows-x64", "windows-arm64"] {
+    let inputs: [&[&str]; 3] = [&["app.res"], &["app.lib"], &["-L.", "-lapp"]];
+    let targets = ["windows-x64", "windows-arm64"];
+    for (target, input) in targets.iter().flat_map(|t| inputs.map(|i| (t, i))) {
         run(
             Command::new(badc())
                 .arg(format!("--target={target}"))
-                .args(["app.c", "app.res", "-o", "app.exe"])
+                .args(["app.c", "-o", "app.exe"])
+                .args(input)
                 .current_dir(&dir),
-            &format!("{target}: link"),
+            &format!("{target}: link with {input:?}"),
         );
         let pe = std::fs::read(dir.join("app.exe")).expect("read image");
         let u32_at = |off: usize| u32::from_le_bytes(pe[off..off + 4].try_into().unwrap());
@@ -12283,7 +12840,7 @@ fn linker_arguments_pass_through_wl_and_xlinker() {
     let text = std::fs::read_to_string(&map).expect("the map is written");
     assert!(text.contains(".text"), "{text}");
     let out = Command::new(badc())
-        .args(["-q", "--target=linux-x64", "-Wl,-rpath,/opt/lib"])
+        .args(["-q", "--target=linux-x64", "-Wl,--no-such-option"])
         .arg(&src)
         .arg("-o")
         .arg(dir.join("m"))
@@ -12291,8 +12848,163 @@ fn linker_arguments_pass_through_wl_and_xlinker() {
         .expect("run badc");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        !out.status.success() && err.contains("unsupported linker option `-rpath`"),
+        !out.status.success() && err.contains("unsupported linker option `--no-such-option`"),
         "{err}"
+    );
+}
+
+/// `-ffunction-sections` and `-fdata-sections` name a section after each
+/// function and object, a function's jump table included, and a link with
+/// `--gc-sections` drops what the entry does not reach.
+#[test]
+fn functions_and_objects_take_sections_of_their_own() {
+    let dir = TempDir::new("badc-own-sections");
+    let src = dir.join("a.c");
+    let cases: String = (0..12)
+        .map(|i| format!("case {i}: return missing({});\n", i * i % 7))
+        .collect();
+    let text = format!(
+        "extern int missing(int);\n\
+         static int pick(int n) {{ switch (n) {{ {cases} }} return n; }}\n\
+         int (*table[])(int) = {{ pick }};\n\
+         const int fixed = 5;\n\
+         int counter = 7;\n\
+         int unused(int n) {{ return table[0](n); }}\n\
+         int _start(void) {{ return counter + fixed; }}\n"
+    );
+    std::fs::write(&src, text).unwrap();
+    for target in ["linux-x64", "linux-aarch64"] {
+        let obj = dir.join("a.o");
+        let mut cc = Command::new(badc());
+        cc.arg(format!("--target={target}")).arg("-c");
+        cc.args(["-O", "-ffreestanding"]);
+        cc.args(["-ffunction-sections", "-fdata-sections"]);
+        let made = cc.arg("-o").arg(&obj).arg(&src).output().unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let names = elf_section_names(&std::fs::read(&obj).unwrap());
+        for name in [
+            ".text.pick",
+            ".text._start",
+            ".rodata.jump_tables.pick",
+            ".rodata.fixed",
+            ".data.counter",
+        ] {
+            assert!(
+                names.iter().any(|n| n == name),
+                "{target}: {name}: {names:?}"
+            );
+        }
+        assert!(names.iter().any(|n| n.ends_with(".table")), "{names:?}");
+        let script = dir.join("a.ld");
+        let layout = "ENTRY(_start) SECTIONS { . = 0x10000; .text : { *(.text .text.*) } \
+                      .rodata : { *(.rodata .rodata.*) } .data : { *(.data .data.*) } }";
+        std::fs::write(&script, layout).unwrap();
+        let image = dir.join("a.elf");
+        let mut ld = Command::new(badc());
+        ld.arg(format!("--target={target}")).arg("-T").arg(&script);
+        let made = ld.arg("-Wl,--gc-sections").arg("-o").arg(&image).arg(&obj);
+        let made = made.output().unwrap();
+        // Nothing that is left refers to `missing`.
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
+/// The targets for CorgOS: freestanding, with a name of their own, and a
+/// position-independent image that `-T` lays out. `memcpy` comes with the
+/// compiler, and a definition in the program takes its place.
+#[test]
+fn corgos_images_are_position_independent_and_need_no_c_library() {
+    let dir = TempDir::new("badc-corgos");
+    let src = dir.join("a.c");
+    let text = "#if !defined(__corgos__) || defined(__linux__) || __STDC_HOSTED__\n\
+        #error \"the names of the target\"\n\
+        #endif\n\
+        #include <stddef.h>\n\
+        struct big { long words[99]; } from, to;\n\
+        struct big *where = &to;\n\
+        size_t strlen(const char *s) { return s[0]; }\n\
+        int _start(void) { *where = from; return (int)strlen(\"a\"); }\n";
+    std::fs::write(&src, text).unwrap();
+    let script = dir.join("a.ld");
+    let layout = "ENTRY(_start) SECTIONS { . = SIZEOF_HEADERS; .text : { *(.text .text.*) } \
+                  .rela.dyn : { *(.rela.dyn) } .dynamic : { *(.dynamic) } \
+                  .data : { *(.data .data.*) } .bss : { *(.bss .bss.*) } }";
+    std::fs::write(&script, layout).unwrap();
+    for target in ["corgos-x64", "corgos-aarch64"] {
+        let (obj, image) = (dir.join("a.o"), dir.join("a.elf"));
+        let run = |args: &[&str], out: &Path, input: &Path| {
+            let mut cc = Command::new(badc());
+            cc.arg(format!("--target={target}")).args(args);
+            let made = cc.arg("-o").arg(out).arg(input).output().unwrap();
+            assert!(made.status.success(), "{made:?}");
+        };
+        run(&["-c"], &obj, &src);
+        let script = script.to_str().unwrap();
+        run(&["-T", script, "-Wl,--no-dynamic-linker"], &image, &obj);
+        let bytes = std::fs::read(&image).unwrap();
+        const ET_DYN: u8 = 3;
+        assert_eq!((&bytes[..4], bytes[16]), (&b"\x7fELF"[..], ET_DYN));
+        let names = elf_section_names(&bytes);
+        assert!(!names.iter().any(|n| n == ".interp"), "{names:?}");
+    }
+}
+
+/// An image for UEFI is an application of the firmware: it starts at
+/// `efi_main`, imports nothing, and can be loaded at any address. The support
+/// functions of the compiler join it, and on x86-64 its code leaves the vector
+/// registers alone, whose state the firmware need not enable.
+#[test]
+fn uefi_images_are_applications_of_the_firmware() {
+    let dir = TempDir::new("badc-uefi");
+    let src = dir.join("a.c");
+    let text = "#if !defined(__UEFI__) || defined(_WIN32) || __STDC_HOSTED__\n\
+        #error \"the names of the target\"\n\
+        #endif\n\
+        #include <stddef.h>\n\
+        _Static_assert(sizeof(long) == 4 && sizeof(wchar_t) == 2, \"the types\");\n\
+        void *memmove(void *, const void *, size_t);\n\
+        struct big { long words[999]; } from, to;\n\
+        struct big *where = &to;\n\
+        size_t efi_main(void *image, size_t n) {\n\
+        \u{20}   *where = from;\n\
+        \u{20}   for (size_t i = 0; i < 900; i++) to.words[i] += from.words[i + 9];\n\
+        \u{20}   memmove(&from, image, n);\n\
+        \u{20}   return 0;\n\
+        }\n";
+    std::fs::write(&src, text).unwrap();
+    for (target, machine) in [("uefi-x64", 0x8664), ("uefi-aarch64", 0xaa64)] {
+        let made = Command::new(badc())
+            .args(["-O", &format!("--target={target}")])
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let bytes = std::fs::read(dir.join("a.efi")).unwrap();
+        let half = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
+        let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let coff = word(0x3c) as usize + 4;
+        let optional = coff + 20;
+        const EFI_APPLICATION: u16 = 10;
+        assert_eq!(
+            (half(coff), half(optional + 68)),
+            (machine, EFI_APPLICATION)
+        );
+        assert_ne!(word(optional + 16), 0, "{target}: the entry");
+        // The directories of the imports and of the base relocations.
+        let directory = |i: usize| word(optional + 112 + 8 * i + 4);
+        assert_eq!(directory(1), 0, "{target}: imports");
+        assert_ne!(directory(5), 0, "{target}: relocations");
+    }
+    let listing = Command::new(badc())
+        .args(["-O", "--target=uefi-x64", "-S", "-o", "-"])
+        .arg(&src)
+        .output()
+        .unwrap();
+    let listing = String::from_utf8_lossy(&listing.stdout).into_owned();
+    assert!(listing.contains("efi_main"), "{listing}");
+    assert!(
+        !listing.contains("%xmm") && !listing.contains("%ymm"),
+        "{listing}"
     );
 }
 
@@ -13700,7 +14412,6 @@ fn outline_atomics_run_correct() {
 // A program calling the libgcc / compiler-rt __int128 division helpers
 // through their prototypes, as a gcc or clang object does. The expected
 // values are computed apart from badc's own division.
-#[cfg(not(windows))]
 const TI_DIVISION_SRC: &str = "\
 typedef unsigned __int128 u128; typedef __int128 s128; typedef unsigned long long u64;\n\
 extern u128 __udivti3(u128, u128);\n\
@@ -13790,12 +14501,28 @@ fn half_precision_conversions_resolve_on_demand() {
     }
 }
 
-// A program calling the binary128 routines of libgcc and compiler-rt through
-// prototypes that carry the value in a 16-byte vector, the register gcc and
-// clang pass `_Float128` in. The expected images are libgcc's.
-const BINARY128_ROUTINES_SRC: &str = "\
+// The type of a binary128 value: a 16-byte vector, the register gcc and clang
+// pass `_Float128` in. On Windows x64 gcc returns the value through a hidden
+// pointer, as it does a structure. `W(v, n)` is a half of it.
+macro_rules! binary128_type {
+    () => {
+        "\
 typedef unsigned long long u64;\n\
+#if defined(_WIN32) && defined(__x86_64__)\n\
+typedef struct { u64 w[2]; } tf;\n\
+#define W(v, n) ((v).w[n])\n\
+#else\n\
 typedef u64 tf __attribute__((vector_size(16)));\n\
+#define W(v, n) ((v)[n])\n\
+#endif\n"
+    };
+}
+
+// A program calling the binary128 routines of libgcc and compiler-rt through
+// their prototypes. The expected images are libgcc's.
+const BINARY128_ROUTINES_SRC: &str = concat!(
+    binary128_type!(),
+    "\
 extern tf __addtf3(tf, tf);\n\
 extern tf __subtf3(tf, tf);\n\
 extern tf __multf3(tf, tf);\n\
@@ -13814,7 +14541,7 @@ extern tf fmodq(tf, tf);\n\
 extern float __trunctfhf2(tf);\n\
 static tf q(u64 hi, u64 lo) { tf v = {lo, hi}; return v; }\n\
 static unsigned half(float f) { union { float f; unsigned u; } v = {f}; return v.u & 0xffff; }\n\
-static int is(tf v, u64 hi, u64 lo) { return v[1] == hi && v[0] == lo; }\n\
+static int is(tf v, u64 hi, u64 lo) { return W(v, 1) == hi && W(v, 0) == lo; }\n\
 int main(void) {\n\
     tf one = q(0x3fff000000000000ULL, 0), three = q(0x4000800000000000ULL, 0);\n\
     tf tiny = q(0x3f8f000000000000ULL, 0), nan = q(0x7fff800000000000ULL, 0);\n\
@@ -13838,7 +14565,8 @@ int main(void) {\n\
     if (half(__trunctfhf2(q(0x400effe000000000ULL, 0))) != 0x7c00) return 17;\n\
     return 0;\n\
 }\n\
-";
+"
+);
 
 /// The embedded compiler runtime supplies the binary128 arithmetic,
 /// comparisons, conversions and rounding functions on demand, with libgcc's
@@ -13873,9 +14601,10 @@ fn binary128_routines_resolve_on_demand() {
 // up only upward, an exact zero sum is -0 only downward, a signaling NaN
 // operand signals, and a conversion out of range saturates and raises
 // invalid alone.
-const BINARY128_FENV_SRC: &str = "\
+const BINARY128_FENV_SRC: &str = concat!(
+    binary128_type!(),
+    "\
 #include <fenv.h>\n\
-typedef unsigned long long tf __attribute__((vector_size(16)));\n\
 tf __addtf3(tf, tf), __divtf3(tf, tf), __extenddftf2(double);\n\
 double __trunctfdf2(tf);\n\
 int __lttf2(tf, tf), __eqtf2(tf, tf);\n\
@@ -13894,9 +14623,9 @@ int main(void) {\n\
         if (!fetestexcept(FE_INEXACT)) return 20 + i;\n\
         if (d != (i < 2 ? 0x1.199999999999ap+0 : 0x1.1999999999999p+0)) return 30 + i;\n\
         tf q = __divtf3(one, three);\n\
-        if (q[0] != (i == 1 ? 0x5555555555555556ull : 0x5555555555555555ull)) return 40 + i;\n\
+        if (W(q, 0) != (i == 1 ? 0x5555555555555556ull : 0x5555555555555555ull)) return 40 + i;\n\
         tf z = __addtf3(one, m_one);\n\
-        if (z[1] != (i == 2 ? 1ull << 63 : 0) || z[0]) return 50 + i;\n\
+        if (W(z, 1) != (i == 2 ? 1ull << 63 : 0) || W(z, 0)) return 50 + i;\n\
     }\n\
     fesetround(FE_TONEAREST);\n\
     feclearexcept(FE_ALL_EXCEPT);\n\
@@ -13922,7 +14651,8 @@ int main(void) {\n\
     if (__fixunstfdi(big) != ~0ull || fetestexcept(FE_ALL_EXCEPT) != FE_INVALID) return 67;\n\
     return 0;\n\
 }\n\
-";
+"
+);
 
 /// The binary128 routines round in the dynamic direction and raise the
 /// flags libgcc's raise: under the interpreter through its own
@@ -14046,7 +14776,6 @@ fn x87_extended_routines_round_and_raise_as_the_387() {
 // A program calling libgcc's __int128 shift, multiply, negate, compare and
 // bit-count helpers through their prototypes, as a gcc object does. The
 // expected values are computed apart from badc's own arithmetic.
-#[cfg(not(windows))]
 const TI_INTEGER_SRC: &str = "\
 typedef unsigned __int128 u128; typedef __int128 s128; typedef unsigned long long u64;\n\
 extern s128 __ashlti3(s128, int);\n\
@@ -14084,12 +14813,11 @@ int main(void) {\n\
 
 // The embedded compiler-rt object supplies them on demand, with libgcc's
 // results.
-#[cfg(not(windows))]
 #[test]
 fn int128_integer_helpers_resolve_on_demand() {
     let dir = tempdir("ti-integer");
     let src = write_source(&dir, "m.c", TI_INTEGER_SRC);
-    let exe = dir.join("m");
+    let exe = dir.join(format!("m{}", std::env::consts::EXE_SUFFIX));
     run(
         Command::new(badc())
             .arg("-o")
@@ -14111,12 +14839,11 @@ fn int128_integer_helpers_resolve_on_demand() {
 
 // The embedded compiler-rt object supplies the __int128 division helpers a
 // program references, with libgcc's results.
-#[cfg(not(windows))]
 #[test]
 fn int128_division_helpers_resolve_on_demand() {
     let dir = tempdir("ti-division");
     let src = write_source(&dir, "m.c", TI_DIVISION_SRC);
-    let exe = dir.join("m");
+    let exe = dir.join(format!("m{}", std::env::consts::EXE_SUFFIX));
     run(
         Command::new(badc())
             .arg("-o")
@@ -14993,6 +15720,96 @@ fn elf_needed(bytes: &[u8]) -> Vec<String> {
             String::from_utf8_lossy(&bytes[n..end]).into_owned()
         })
         .collect()
+}
+
+/// The directories in which the loader of an ELF64 or Mach-O image looks for
+/// its libraries, with the tags of the ELF entries that name them.
+fn loader_search_path(bytes: &[u8]) -> (Vec<String>, Vec<u64>) {
+    let text = |at: usize| text_at(bytes, at);
+    if bytes.starts_with(b"\x7fELF") {
+        let (tags, str_off) = elf_dynamic_tags(bytes);
+        let paths = tags.iter().filter(|(tag, _)| matches!(tag, 15 | 29));
+        let paths: Vec<_> = paths
+            .map(|&(tag, at)| (tag, text(str_off + at as usize)))
+            .collect();
+        let dirs = paths.iter().flat_map(|(_, path)| path.split(':'));
+        return (
+            dirs.map(String::from).collect(),
+            paths.iter().map(|p| p.0).collect(),
+        );
+    }
+    let commands = macho_commands(bytes);
+    let paths = commands.iter().filter(|c| c.0 == 0x8000_001c);
+    (paths.map(|&(_, at)| text(at + 12)).collect(), Vec::new())
+}
+
+/// `-rpath` names the directories in which the loader looks for the libraries
+/// of an image: one `LC_RPATH` for each, and `DT_RUNPATH`, the tag that GNU ld
+/// and lld use by default, for all. A directory given twice is there once. The
+/// library is not where the link found it, so the program starts by this path.
+#[test]
+fn an_image_names_the_directories_of_rpath_to_its_loader() {
+    let dir = tempdir("rpath");
+    write_source(&dir, "dep.c", "int dep(void) { return 42; }\n");
+    write_source(
+        &dir,
+        "main.c",
+        "int dep(void);\nint main(void) { return dep(); }\n",
+    );
+    const DT_RUNPATH: u64 = 29;
+    let host = match cfg!(target_os = "macos") {
+        true => "macos-aarch64",
+        false => host_linux_target(),
+    };
+    for (target, library, own, tag) in [
+        ("linux-x64", "libdep.so", "$ORIGIN", Some(DT_RUNPATH)),
+        ("linux-aarch64", "libdep.so", "$ORIGIN", Some(DT_RUNPATH)),
+        ("macos-aarch64", "libdep.dylib", "@loader_path", None),
+    ] {
+        let badc_for = || {
+            let mut c = Command::new(badc());
+            c.arg(format!("--target={target}")).current_dir(&dir);
+            c
+        };
+        for d in ["link", "libs"] {
+            std::fs::create_dir_all(dir.join(d)).expect("create the directory");
+        }
+        let built = format!("link/{library}");
+        run(
+            badc_for().args(["--shared", "--export-all", "dep.c", "-o", &built]),
+            "library",
+        );
+        let own = format!("{own}/libs");
+        run(
+            badc_for()
+                .args([
+                    "main.c",
+                    "-Llink",
+                    "-ldep",
+                    "-o",
+                    "prog",
+                    "-Wl,-rpath,/first",
+                ])
+                .arg(format!("-Wl,-rpath={own}"))
+                .args(["-Xlinker", "-rpath", "-Xlinker", "/first"]),
+            "link with a search path",
+        );
+        let (dirs, tags) = loader_search_path(&std::fs::read(dir.join("prog")).unwrap());
+        assert_eq!(dirs, ["/first", &own], "{target}");
+        assert_eq!(tags, Vec::from_iter(tag), "{target}");
+        std::fs::rename(dir.join(&built), dir.join("libs").join(library)).unwrap();
+        if target == host {
+            let status = Command::new(dir.join("prog")).status().expect("run prog");
+            assert_eq!(status.code(), Some(42), "{target}");
+        }
+    }
+    let out = Command::new(badc())
+        .args(["--target=windows-x64", "main.c", "-Wl,-rpath,/first"])
+        .current_dir(&dir)
+        .output()
+        .expect("run badc");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("-rpath"), "{err}");
 }
 
 /// Program headers of an ELF64 image as
@@ -20753,42 +21570,61 @@ fn the_ld_persona_searches_past_an_incompatible_library() {
     }
 }
 
+/// The section headers of an ELF32 image: `(type, flags, offset, size, link)`.
+#[cfg(target_os = "linux")]
+fn elf32_sections(b: &[u8]) -> Vec<[usize; 5]> {
+    let word = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as usize;
+    let count = u16::from_le_bytes([b[48], b[49]]) as usize;
+    let headers = (0..count).map(|i| word(32) + i * 40);
+    let fields = headers.map(|at| [4, 8, 16, 20, 24].map(|field| word(at + field)));
+    fields.collect()
+}
+
+/// `(name, section)` of the entries of an ELF32 symbol table.
+#[cfg(target_os = "linux")]
+fn elf32_symbols(b: &[u8], sections: &[[usize; 5]], table: usize) -> Vec<(String, u16)> {
+    let [_, _, off, size, strings] = sections[table];
+    let strings = &b[sections[strings][2]..];
+    let entries = b[off..off + size].as_chunks::<16>().0.iter();
+    let symbols = entries.map(|s| {
+        let name = &strings[u32::from_le_bytes(s[..4].try_into().unwrap()) as usize..];
+        let end = name.iter().position(|&c| c == 0).unwrap();
+        let name = String::from_utf8_lossy(&name[..end]).into_owned();
+        (name, u16::from_le_bytes([s[14], s[15]]))
+    });
+    symbols.collect()
+}
+
 /// `(type, symbol)` of every dynamic relocation of an ELF32 image, sorted.
 #[cfg(target_os = "linux")]
 fn elf32_dynamic_relocs(path: &Path) -> Vec<(u32, String)> {
     let b = std::fs::read(path).expect("read image");
-    let u16_at = |at: usize| u16::from_le_bytes([b[at], b[at + 1]]) as usize;
-    let u32_at = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as usize;
-    let (shoff, shnum) = (u32_at(32), u16_at(48));
-    // (type, flags, offset, size, link) of section `i`.
-    let sh = |i: usize| {
-        let at = shoff + i * 40;
-        (
-            u32_at(at + 4),
-            u32_at(at + 8),
-            u32_at(at + 16),
-            u32_at(at + 20),
-            u32_at(at + 24),
-        )
-    };
+    let sections = elf32_sections(&b);
     let mut out = Vec::new();
-    for i in 0..shnum {
-        let (kind, flags, off, size, link) = sh(i);
+    for &[kind, flags, off, size, link] in &sections {
         if kind != 9 || flags & 2 == 0 {
             continue;
         }
-        let (_, _, sym_off, _, str_link) = sh(link);
-        let str_off = sh(str_link).2;
-        for e in (off..off + size).step_by(8) {
-            let info = u32_at(e + 4);
-            let name_at = str_off + u32_at(sym_off + (info >> 8) * 16);
-            let end = b[name_at..].iter().position(|&c| c == 0).unwrap();
-            let name = String::from_utf8_lossy(&b[name_at..name_at + end]).into_owned();
-            out.push(((info & 0xff) as u32, name));
+        let symbols = elf32_symbols(&b, &sections, link);
+        for e in b[off..off + size].as_chunks::<8>().0 {
+            let info = u32::from_le_bytes(e[4..].try_into().unwrap());
+            out.push((info & 0xff, symbols[(info >> 8) as usize].0.clone()));
         }
     }
     out.sort();
     out
+}
+
+/// The names that the dynamic symbol table of an ELF32 image defines, sorted.
+#[cfg(target_os = "linux")]
+fn elf32_dynamic_definitions(path: &Path) -> Vec<String> {
+    let b = std::fs::read(path).expect("read image");
+    let sections = elf32_sections(&b);
+    let table = (sections.iter().position(|s| s[0] == 11)).expect("a dynamic symbol table");
+    let symbols = elf32_symbols(&b, &sections, table).into_iter();
+    let mut names: Vec<String> = symbols.filter(|s| s.1 != 0).map(|s| s.0).collect();
+    names.sort();
+    names
 }
 
 // An i386 library and the executables calling it, linked by the GNU ld
@@ -20797,7 +21633,8 @@ fn elf32_dynamic_relocs(path: &Path) -> Vec<(u32, String)> {
 // and relocations naming them unless -Bsymbolic or -Bsymbolic-functions
 // binds them in place, and a PIE and a position-dependent executable
 // import through lazy PLT entries, the latter reading the library's object
-// through a copy. Each image's dynamic relocations are the set GNU ld 2.46.1
+// through a copy. Both export their definitions of names that the library
+// defines too. Each image's dynamic relocations are the set GNU ld 2.46.1
 // writes, type for type (R_386_32 1, COPY 5, GLOB_DAT 6, JUMP_SLOT 7,
 // RELATIVE 8; bfd 2.42 writes no JUMP_SLOT for the library's `f`); where an
 // i386 loader is installed, each executable prints what the bindings give.
@@ -20942,6 +21779,10 @@ fn an_i386_shared_library_and_its_executables_bind_as_gnu_ld_binds_them() {
                     relocs(&want_relocs),
                     "{flag:?} {kind}"
                 );
+                // The library defines the first two as well.
+                let mut want_names = vec!["f", "g"];
+                want_names.extend((kind == "-no-pie").then_some("lib_data"));
+                assert_eq!(elf32_dynamic_definitions(&exe), want_names, "{kind}");
                 if let Some(loader) = loader {
                     let out = run(
                         Command::new(loader)
@@ -25245,6 +26086,44 @@ fn libgcc_unwinds_badc_frames_and_restores_their_saves() {
     }
 }
 
+/// A program reaches the unwinder of the platform through `<unwind.h>` and through declarations of
+/// its own (C17 7.1.4p2): the link takes the functions from libgcc_s on Linux and from libSystem
+/// on macOS.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_program_reaches_the_unwinder_of_the_platform() {
+    let dir = tempdir("a_program_reaches_the_unwinder_of_the_platform");
+    let declared = "int _Unwind_Backtrace(int (*)(void *, void *), void *);\n\
+                    unsigned long _Unwind_GetIP(void *);\n\
+                    void *_Unwind_FindEnclosingFunction(void *);\n\
+                    typedef int reason; typedef void context;\n";
+    let included = "#include <unwind.h>\n\
+                    typedef _Unwind_Reason_Code reason; typedef _Unwind_Context context;\n";
+    let body = "int main(void);\n\
+                static reason one(context *c, void *p) {\n\
+                    void *f = _Unwind_FindEnclosingFunction((void *)_Unwind_GetIP(c));\n\
+                    *(int *)p += f == (void *)main;\n\
+                    return 0;\n\
+                }\n\
+                __attribute__((noinline)) int frames(int k) {\n\
+                    int n = 0;\n\
+                    _Unwind_Backtrace(one, &n);\n\
+                    return n + k;\n\
+                }\n\
+                int main(void) { return frames(6) - 7; }\n";
+    for (name, head) in [("declared", declared), ("included", included)] {
+        let source = write_source(&dir, &format!("{name}.c"), &format!("{head}{body}"));
+        for opt in ["-O0", "-O"] {
+            let program = dir.join(format!("{name}{opt}"));
+            let mut link = Command::new(badc());
+            link.arg("-q").arg(opt).arg("-o").arg(&program).arg(&source);
+            run(&mut link, "link a program that uses the unwinder");
+            let status = Command::new(&program).status().expect("run the program");
+            assert_eq!(status.code(), Some(0), "{name} {opt}");
+        }
+    }
+}
+
 /// The program [`libgcc_unwinds_badc_frames_and_restores_their_saves`] runs.
 #[cfg(target_os = "linux")]
 const UNWIND_PROBE: &str = r#"#include <dlfcn.h>
@@ -25755,6 +26634,42 @@ fn input_call_frame_tables_reach_the_image() {
             );
         }
     }
+}
+
+/// The load commands of a Mach-O image, each with its place in the file.
+fn macho_commands(bytes: &[u8]) -> Vec<(u32, usize)> {
+    let u32at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+    let mut at = 32;
+    let commands = (0..u32at(16)).map(|_| {
+        let command = (u32at(at), at);
+        at += u32at(at + 4) as usize;
+        command
+    });
+    let commands: Vec<_> = commands.collect();
+    assert_eq!(
+        at,
+        32 + u32at(20) as usize,
+        "the header has the size of the commands"
+    );
+    commands
+}
+
+/// The string at an offset of a file.
+fn text_at(bytes: &[u8], at: usize) -> String {
+    let end = bytes[at..].iter().position(|&b| b == 0).unwrap() + at;
+    String::from_utf8_lossy(&bytes[at..end]).into_owned()
+}
+
+const LC_LOAD_DYLIB: u32 = 0xC;
+const LC_LOAD_WEAK_DYLIB: u32 = 0x8000_0018;
+
+/// The libraries that a Mach-O image loads, each with its load command.
+fn macho_libraries(bytes: &[u8]) -> Vec<(u32, String)> {
+    let commands = macho_commands(bytes).into_iter();
+    let loads = commands.filter(|c| matches!(c.0, LC_LOAD_DYLIB | LC_LOAD_WEAK_DYLIB));
+    loads
+        .map(|(command, at)| (command, text_at(bytes, at + 24)))
+        .collect()
 }
 
 /// `(segment, section)` pairs of a Mach-O image, in declaration order.

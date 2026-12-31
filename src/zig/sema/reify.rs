@@ -3,18 +3,81 @@
 //! result type the builtin declares, and attribute arguments are read by
 //! field name.
 
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::zig::ast::{ContainerLayout, ExprId, PtrSize};
+use crate::zig::ast::{ContainerLayout, ExprId, ExprKind, PtrSize};
 use crate::zig::types::*;
 
 use super::comptime_val::*;
 use super::eval::EvalFrame;
 use super::{EvalSite, Sema};
 
+/// What tells apart the types that one `@Struct`, `@Enum` or `@Union` makes,
+/// as Zig hashes its arguments: the same ones give the same type again.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum ReifiedShape {
+    /// Each field with its type, whether it is `comptime`, its alignment, and
+    /// its default value.
+    Struct(
+        ContainerLayout,
+        Option<TypeId>,
+        Vec<(String, TypeId, bool, u64, Option<ComptimeKey>)>,
+    ),
+    Enum(TypeId, bool, Vec<(String, ComptimeKey)>),
+    /// Each field with its type and its alignment.
+    Union(ContainerLayout, Option<TypeId>, Vec<(String, TypeId, u64)>),
+}
+
 impl Sema {
+    /// Names the type that `expr` makes, when it is a call of a builtin that
+    /// makes one: Zig names it after the declaration or the function call
+    /// whose value it is. `expr` is to be evaluated next.
+    pub(super) fn name_reified(
+        &mut self,
+        file: FileId,
+        expr: ExprId,
+        name: impl FnOnce(&Self) -> String,
+    ) {
+        let e = self.files[file.0 as usize].ast.expr(expr);
+        if let ExprKind::BuiltinCall { name: builtin, .. } = &e.kind
+            && matches!(builtin.as_str(), "Struct" | "Enum" | "Union")
+        {
+            let span = e.span;
+            self.reified_name = Some((file, span, name(self)));
+        }
+    }
+
+    /// The type of `shape` that the builtin at `site` makes: `make` gives it
+    /// the name it takes, or one after what holds the call.
+    fn intern_reified(
+        &mut self,
+        site: EvalSite,
+        name: Option<String>,
+        shape: ReifiedShape,
+        make: impl FnOnce(&mut Self, String) -> TypeId,
+    ) -> TypeId {
+        let EvalSite { file, cid, span } = site;
+        let word = match &shape {
+            ReifiedShape::Struct(..) => "struct",
+            ReifiedShape::Enum(..) => "enum",
+            ReifiedShape::Union(..) => "union",
+        };
+        let key = (file, span.start, span.end, shape);
+        if let Some(&ty) = self.reified_types.get(&key) {
+            return ty;
+        }
+        let name = name.unwrap_or_else(|| {
+            let scope = self.scope_name(file, cid, span, true);
+            format!("{scope}__{word}_{}", self.types.len())
+        });
+        let ty = make(self, name);
+        self.reified_types.insert(key, ty);
+        ty
+    }
+
     pub(crate) fn eval_reify_builtin(
         &mut self,
         site: EvalSite,
@@ -23,6 +86,10 @@ impl Sema {
         args: &[ExprId],
     ) -> Option<TypedComptime> {
         let EvalSite { file, span, .. } = site;
+        // The arguments may make types with names of their own.
+        let type_name = (self.reified_name.take())
+            .filter(|(f, at, _)| (*f, *at) == (file, span))
+            .map(|(.., name)| name);
         let argv = self.reify_args(site, frame, name, args)?;
         let arg = |i: usize| argv.get(i).cloned();
         let ty = match name {
@@ -46,7 +113,7 @@ impl Sema {
                     .enumerate()
                     .map(|(i, fty)| plain_field(format!("{i}"), fty))
                     .collect();
-                self.alloc_reified_struct(ContainerLayout::Auto, None, true, fields)
+                self.intern_reified_tuple(fields)
             }
             "Struct" => {
                 let layout = self.container_layout(&arg(0)?)?;
@@ -71,7 +138,29 @@ impl Sema {
                     }
                     fields.push(f);
                 }
-                self.alloc_reified_struct(layout, backing_ty, false, fields)
+                let mut shape = Vec::with_capacity(fields.len());
+                for f in &fields {
+                    let default = f
+                        .comptime_val_idx
+                        .map(|i| self.comptime_defaults[i].clone());
+                    let default = default.map(|v| self.value_key(v.ty, &v.val));
+                    shape.push((f.name.clone(), f.ty, f.is_comptime, f.align, default));
+                }
+                let shape = ReifiedShape::Struct(layout, backing_ty, shape);
+                self.intern_reified(site, type_name, shape, |s, name| {
+                    let ty = s.types.alloc_struct(StructInfo {
+                        name,
+                        layout,
+                        backing_ty,
+                        is_tuple: false,
+                        fields,
+                        size: 0,
+                        align: 1,
+                        container_id: None,
+                    });
+                    s.types.set_unresolved(ty, true);
+                    ty
+                })
             }
             "Enum" => {
                 let tag_ty = arg(0)?.val.as_type()?;
@@ -90,13 +179,20 @@ impl Sema {
                     }
                     fields.push(EnumFieldInfo::new(name, v));
                 }
-                self.types.alloc_enum(EnumInfo {
-                    name: format!("Enum_{}", self.types.len()),
-                    backing_ty: tag_ty,
-                    tag_explicit: true,
-                    fields,
-                    non_exhaustive: self.tag_name(&mode)? == "nonexhaustive",
-                    container_id: None,
+                let non_exhaustive = self.tag_name(&mode)? == "nonexhaustive";
+                let shape = (fields.iter())
+                    .map(|f| (f.name.clone(), self.value_key(tag_ty, f.value())))
+                    .collect();
+                let shape = ReifiedShape::Enum(tag_ty, non_exhaustive, shape);
+                self.intern_reified(site, type_name, shape, |s, name| {
+                    s.types.alloc_enum(EnumInfo {
+                        name,
+                        backing_ty: tag_ty,
+                        tag_explicit: true,
+                        fields,
+                        non_exhaustive,
+                        container_id: None,
+                    })
                 })
             }
             "Union" => {
@@ -114,10 +210,13 @@ impl Sema {
                 if let Some(t) = tag_ty {
                     self.ensure_type_laid_out(t);
                 }
-                let tag_fields = match tag_ty.map(|t| self.types.get(t).clone()) {
-                    Some(TypeKind::Enum(e)) => e.fields,
-                    _ => Vec::new(),
+                let tag_enum = match tag_ty.map(|t| self.types.get(t)) {
+                    Some(TypeKind::Enum(e)) => Some(e.clone()),
+                    _ => None,
                 };
+                let tags: BTreeMap<&str, &ComptimeVal> = (tag_enum.iter().flat_map(|e| &e.fields))
+                    .map(|f| (f.name.as_str(), f.value()))
+                    .collect();
                 let mut fields = Vec::with_capacity(names.len());
                 for (i, (name, fty)) in names.into_iter().zip(types).enumerate() {
                     let align = attrs
@@ -126,28 +225,31 @@ impl Sema {
                         .and_then(|(a, at)| self.named_field(at, a, "align"))
                         .and_then(|v| opt_int(&v))
                         .unwrap_or(0) as u64;
-                    let tag = (tag_fields.iter().find(|f| f.name == name))
-                        .map_or(ComptimeVal::Int(i as i128), |f| f.value().clone());
+                    let tag = (tags.get(name.as_str()).copied().cloned())
+                        .unwrap_or(ComptimeVal::Int(i as i128));
                     fields.push(UnionFieldInfo::new(name, fty, align, tag));
                 }
-                let mut uinfo = UnionInfo {
-                    name: format!("Union_{}", self.types.len()),
-                    layout,
-                    tag_ty,
-                    safety_tag: None,
-                    backing_ty: arg_ty.filter(|_| layout == ContainerLayout::Packed),
-                    fields,
-                    tag_offset: 0,
-                    payload_offset: 0,
-                    payload_size: 0,
-                    size: 0,
-                    align: 1,
-                    container_id: None,
-                };
-                uinfo.safety_tag = self.safety_tag(&uinfo);
-                let ty = self.types.alloc_union(uinfo);
-                self.types.set_unresolved(ty, true);
-                ty
+                let shape = fields.iter().map(|f| (f.name.clone(), f.ty, f.align));
+                let shape = ReifiedShape::Union(layout, arg_ty, shape.collect());
+                self.intern_reified(site, type_name, shape, |s, name| {
+                    let mut uinfo = UnionInfo {
+                        name,
+                        layout,
+                        tag_ty,
+                        safety_tag: None,
+                        backing_ty: arg_ty.filter(|_| layout == ContainerLayout::Packed),
+                        fields,
+                        tag_offset: None,
+                        payload_offset: 0,
+                        size: 0,
+                        align: 1,
+                        container_id: None,
+                    };
+                    uinfo.safety_tag = s.safety_tag(&uinfo);
+                    let ty = s.types.alloc_union(uinfo);
+                    s.types.set_unresolved(ty, true);
+                    ty
+                })
             }
             "Pointer" => {
                 let size = arg(0)?;
@@ -161,10 +263,10 @@ impl Sema {
                 let child = arg(2)?.val.as_type()?;
                 let sent = arg(3)?;
                 let sentinel = match sent.val {
-                    v if sent.ty == child => Some(self.types.intern_sentinel(v)),
+                    v if sent.ty == child => Some(self.intern_sentinel(v, child)),
                     ComptimeVal::Optional(None) | ComptimeVal::Null => None,
-                    ComptimeVal::Optional(Some(v)) => Some(self.types.intern_sentinel(*v)),
-                    v => Some(self.types.intern_sentinel(v)),
+                    ComptimeVal::Optional(Some(v)) => Some(self.intern_sentinel(*v, child)),
+                    v => Some(self.intern_sentinel(v, child)),
                 };
                 let flag = |s: &Self, f: &str| {
                     s.named_field(attrs.ty, &attrs.val, f)
@@ -303,31 +405,6 @@ impl Sema {
             }
             _ => None,
         }
-    }
-
-    fn alloc_reified_struct(
-        &mut self,
-        layout: ContainerLayout,
-        backing_ty: Option<TypeId>,
-        is_tuple: bool,
-        fields: Vec<StructFieldInfo>,
-    ) -> TypeId {
-        if is_tuple && layout == ContainerLayout::Auto && backing_ty.is_none() {
-            return self.intern_reified_tuple(fields);
-        }
-        let sinfo = StructInfo {
-            name: format!("Struct_{}", self.types.len()),
-            layout,
-            backing_ty,
-            is_tuple,
-            fields,
-            size: 0,
-            align: 1,
-            container_id: None,
-        };
-        let ty = self.types.alloc_struct(sinfo);
-        self.types.set_unresolved(ty, true);
-        ty
     }
 
     /// The field or tag name an enum literal, enum value or union value

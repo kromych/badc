@@ -1,0 +1,518 @@
+== a call of an unsafe function
+unsafe fn f() {}
+fn main() { f(); }
+-- error
+2:13 call to unsafe function `f` is unsafe and requires unsafe function or block
+== a call of an unsafe method
+struct S;
+impl S { unsafe fn m(&self) {} }
+fn main() { S.m(); }
+-- error
+3:13 call to unsafe function `S::m` is unsafe and requires unsafe function or block
+== a call of an unsafe function of a type
+struct S;
+impl S { unsafe fn n() -> S { S } }
+fn main() { let s = S::n(); }
+-- error
+3:21 call to unsafe function `S::n` is unsafe and requires unsafe function or block
+== a call through a pointer to an unsafe function
+fn main() { let f: unsafe fn() = || {}; f(); }
+-- error
+1:41 call to unsafe function is unsafe and requires unsafe function or block
+== a call of a foreign function
+unsafe extern "C" { fn abs(x: i32) -> i32; }
+fn main() { println!("{}", abs(-1)); }
+-- error
+2:28 call to unsafe function `abs` is unsafe and requires unsafe function or block
+== a dereference of a raw pointer
+fn main() { let x = 1; let p = &raw const x; println!("{}", *p); }
+-- error
+1:61 dereference of raw pointer is unsafe and requires unsafe function or block
+== an assignment through a raw pointer
+fn main() { let mut x = 1; let p = &raw mut x; *p = 2; }
+-- error
+1:48 dereference of raw pointer is unsafe and requires unsafe function or block
+== a field of what a raw pointer points to
+struct S { a: u8 }
+fn main() { let s = S { a: 1 }; let p = &raw const s; let a = (*p).a; }
+-- error
+2:63 dereference of raw pointer is unsafe and requires unsafe function or block
+== a use of a mutable static
+static mut N: u8 = 1;
+fn main() { let n = N; }
+-- error
+2:21 use of mutable static is unsafe and requires unsafe function or block
+== an assignment to a mutable static
+static mut N: u8 = 1;
+fn main() { N = 2; }
+-- error
+2:13 use of mutable static is unsafe and requires unsafe function or block
+== a use of a foreign static
+unsafe extern "C" { static environ: *const u8; }
+fn main() { let e = environ; }
+-- error
+2:21 use of extern static is unsafe and requires unsafe function or block
+== a read of a field of a union
+union U { a: u8, b: i8 }
+fn main() { let u = U { a: 1 }; let b = u.b; }
+-- error
+2:41 access to union field is unsafe and requires unsafe function or block
+== a field of a union in a pattern
+union U { a: u8, b: i8 }
+fn main() { let u = U { a: 1 }; let U { b } = u; }
+-- error
+2:41 access to union field is unsafe and requires unsafe function or block
+== an unsafe operation in a function that is nested in an unsafe block
+unsafe fn f() {}
+fn main() { unsafe { fn g() { f() } g() } }
+-- error
+2:31 call to unsafe function `f` is unsafe and requires unsafe function or block
+== an unsafe operation in the initial value of a constant
+const unsafe fn f() -> u8 { 1 }
+const N: u8 = f();
+fn main() {}
+-- error
+2:15 call to unsafe function `f` is unsafe and requires unsafe function or block
+== an unsafe block does not reach what follows it
+unsafe fn f() {}
+fn main() { unsafe { f() }; f(); }
+-- error
+2:29 call to unsafe function `f` is unsafe and requires unsafe function or block
+== assembly outside of an unsafe block
+use std::arch::asm;
+fn main() { asm!("nop"); }
+-- error
+2:13 use of inline assembly is unsafe and requires unsafe function or block
+== operations that need no unsafe block, and those in one
+union U { a: u8, b: i8 }
+static mut N: u8 = 1;
+unsafe extern "C" { safe fn abs(x: i32) -> i32; }
+unsafe fn f(x: u8) -> u8 { *(&raw const x) + g(x) }
+unsafe fn g(x: u8) -> u8 { x }
+const C: u8 = unsafe { h() };
+const unsafe fn h() -> u8 { 5 }
+trait T { unsafe fn t(&self) -> u8; }
+impl T for u8 { unsafe fn t(&self) -> u8 { *self } }
+fn main() {
+    let mut u = U { a: 1 };
+    u.a = 200;
+    let p = &raw mut N;
+    let q = std::ptr::addr_of!(u.b);
+    let x = unsafe {
+        *p += 1;
+        let add = |x: u8| *p + g(x);
+        add(3) + f(1) + 4u8.t()
+    };
+    println!("{x} {} {} {}", unsafe { *q }, abs(-3), C);
+    let v = vec![1, 2];
+    println!("{} {:?}", unsafe { v.get_unchecked(1) }, unsafe { std::ptr::read(p) });
+}
+-- prints
+11 -56 3 5
+2 2
+== a function that is unsafe since 2024 is safe before, edition 2021
+fn main() {
+    std::env::set_var("BADC_TEST_NAME", "1");
+    println!("{:?}", std::env::var("BADC_TEST_NAME"));
+    std::env::remove_var("BADC_TEST_NAME");
+    println!("{:?}", std::env::var("BADC_TEST_NAME"));
+}
+-- prints
+Ok("1")
+Err(NotPresent)
+== a function that is unsafe since 2024
+fn main() {
+    std::env::set_var("BADC_TEST_NAME", "1");
+}
+-- error
+2:5 call to unsafe function `set_var` is unsafe and requires unsafe function or block
+== attributes that need unsafe
+#![allow(warnings)]
+mod p1 { unsafe extern "C" { fn f<'a>(x: &'a u8); } }
+mod p2 { unsafe extern { fn f(x: u8); } }
+mod p3 { struct Z; #[unsafe(no_mangle)] pub fn f2() {} }
+mod p4 { struct Z; #[unsafe(export_name = "f4x")] pub fn f4() {} }
+mod p5 { struct Z; #[link_section = "__TEXT,__a"] pub fn f5() {} }
+mod p6 { struct Z; #[unsafe(link_section = "__TEXT,__b")] pub fn f6() {} }
+mod p7 { struct Z; #[cfg_attr(all(), unsafe(no_mangle))] pub fn f12() {} }
+mod p8 { struct Z; #[cfg_attr(any(), no_mangle)] pub fn f13() {} }
+mod p9 { struct Z; #[unsafe(no_mangle)] pub static F18: u8 = 1; }
+mod p10 { macro_rules! m { ($(#[$a:meta])* $n:ident) => { $(#[$a])* pub fn $n() {} } } m!(#[unsafe(no_mangle)] f22); }
+mod p11 { struct Z; #[unsafe(naked)] pub extern "C" fn f23() { core::arch::naked_asm!("ret") } }
+fn main() {}
+-- errors
+6:22 unsafe attribute used without unsafe
+== an attribute that takes no unsafe
+#![allow(warnings)]
+mod p1 { struct Z; #[unsafe(cold)] pub fn f7() {} }
+fn main() {}
+-- errors
+2:22 `cold` is not an unsafe attribute
+== an unsafe attribute under a condition
+#![allow(warnings)]
+mod p1 { struct Z; #[cfg_attr(all(), no_mangle)] pub fn f11() {} }
+fn main() {}
+-- errors
+2:* unsafe attribute used without unsafe
+== a condition is not an unsafe attribute
+#![allow(warnings)]
+mod p1 { struct Z; #[unsafe(cfg_attr(all(), no_mangle))] pub fn f14() {} }
+fn main() {}
+-- errors
+2:* unsafe attribute used without unsafe
+== a derive takes no unsafe
+#![allow(warnings)]
+mod p1 { struct Z; #[unsafe(derive(Clone))] pub struct F15; }
+fn main() {}
+-- errors
+2:22 `derive` is not an unsafe attribute
+== unsafe within unsafe
+#![allow(warnings)]
+mod p1 { struct Z; #[unsafe(unsafe(no_mangle))] pub fn f17() {} }
+fn main() {}
+-- errors
+2:29 expected identifier, found keyword `unsafe`
+== an unsafe attribute of a static
+#![allow(warnings)]
+mod p1 { struct Z; #[no_mangle] pub static F19: u8 = 1; }
+fn main() {}
+-- errors
+2:22 unsafe attribute used without unsafe
+== an unsafe attribute of a method
+#![allow(warnings)]
+mod p1 { struct S; impl S { #[no_mangle] pub fn f20() {} } }
+fn main() {}
+-- errors
+2:31 unsafe attribute used without unsafe
+== an unsafe attribute that a macro passes on
+#![allow(warnings)]
+mod p1 { macro_rules! m { ($(#[$a:meta])* $n:ident) => { $(#[$a])* pub fn $n() {} } } m!(#[no_mangle] f21); }
+fn main() {}
+-- errors
+2:92 unsafe attribute used without unsafe
+== a naked function without unsafe
+#![allow(warnings)]
+mod p1 { struct Z; #[naked] pub extern "C" fn f24() { core::arch::naked_asm!("ret") } }
+fn main() {}
+-- errors
+2:22 unsafe attribute used without unsafe
+== extern blocks without unsafe
+#![allow(warnings)]
+mod p1 { extern "C" { fn f<'a>(x: &'a u8); } }
+mod p2 { extern { fn f(x: u8); } }
+fn main() {}
+-- errors
+2:10 extern blocks must be unsafe
+3:10 extern blocks must be unsafe
+== a debug build checks what unsafe functions demand
+#![allow(warnings)]
+use std::alloc::Layout;
+use std::hint::{self, black_box as bb};
+use std::num::NonZero;
+use std::process::{Command, Stdio};
+use std::ptr::{self, NonNull};
+use std::{env, mem, slice};
+
+#[repr(u8)]
+#[derive(Clone, Copy)]
+enum Three {
+    One = 1,
+    Two = 2,
+    Five = 5,
+}
+
+#[repr(align(4))]
+struct Words([u8; 12]);
+static WORDS: Words = Words([1; 12]);
+/// A pointer that is not aligned.
+fn odd() -> *mut u32 {
+    unsafe { WORDS.0.as_ptr().add(bb(1)).cast_mut().cast() }
+}
+
+const CASES: &[(&str, fn())] = &[
+    ("ptr::copy requires that both pointer arguments are aligned", || unsafe {
+        ptr::copy(odd(), &mut 1, 1);
+    }),
+    ("the specified memory ranges do not overlap", || unsafe {
+        let mut v = [1u8, 2, 3];
+        ptr::copy_nonoverlapping(v.as_ptr(), v.as_mut_ptr().add(1), 2);
+    }),
+    ("ptr::write_bytes requires that the destination pointer", || unsafe {
+        bb(ptr::null_mut::<u8>()).write_bytes(0, 3);
+    }),
+    ("ptr::replace requires that the pointer argument is aligned", || unsafe {
+        ptr::replace(odd(), 2);
+    }),
+    ("slice::get_unchecked requires that the index is within", || unsafe {
+        bb([1, 2].as_slice().get_unchecked(bb(2)));
+    }),
+    ("slice::get_unchecked_mut requires that the range is within", || unsafe {
+        bb([1, 2].as_mut_slice().get_unchecked_mut(1..bb(3)));
+    }),
+    ("str::get_unchecked requires that the range is within the string", || unsafe {
+        bb("ab".get_unchecked(bb(3)..));
+    }),
+    ("slice::from_raw_parts requires the pointer to be aligned", || unsafe {
+        bb(slice::from_raw_parts(odd(), 1));
+    }),
+    ("slice::split_at_unchecked requires the index to be within", || unsafe {
+        bb([1, 2].split_at_unchecked(bb(3)));
+    }),
+    ("u8::unchecked_add cannot overflow", || unsafe { bb(bb(200u8).unchecked_add(bb(100))); }),
+    ("i32::unchecked_mul cannot overflow", || unsafe { bb(bb(i32::MAX).unchecked_mul(bb(2))); }),
+    ("hint::unreachable_unchecked must never be reached", || unsafe {
+        hint::unreachable_unchecked()
+    }),
+    ("hint::assert_unchecked must never be called when the condition", || unsafe {
+        hint::assert_unchecked(bb(false));
+    }),
+    ("invalid value for `char`", || unsafe { bb(char::from_u32_unchecked(bb(0xD800))); }),
+    ("NonZero::new_unchecked requires the argument to be non-zero", || unsafe {
+        bb(NonZero::new_unchecked(bb(0u8)));
+    }),
+    ("NonNull::new_unchecked requires that the pointer is non-null", || unsafe {
+        bb(NonNull::new_unchecked(bb(ptr::null_mut::<u8>())));
+    }),
+    ("Layout::from_size_align_unchecked requires that align is a power of 2", || unsafe {
+        bb(Layout::from_size_align_unchecked(1, bb(3)));
+    }),
+    ("Vec::set_len requires that new_len <= capacity()", || unsafe {
+        let mut v = vec![1u8];
+        v.set_len(bb(1000));
+    }),
+    ("misaligned pointer dereference: address must be a multiple of 0x4 but is 0x", || unsafe {
+        bb(*odd());
+    }),
+    ("misaligned pointer dereference: address must be a multiple of 0x4 but is 0x", || unsafe {
+        bb(&*odd());
+    }),
+    ("null pointer dereference occurred", || unsafe { *bb(ptr::null_mut::<u8>()) = 1; }),
+    ("null reference produced", || unsafe { bb(&*bb(ptr::null::<()>())); }),
+    ("trying to construct an enum from an invalid value 0x3", || unsafe {
+        bb(mem::transmute::<u8, Three>(bb(3)));
+    }),
+];
+
+fn main() {
+    if let Some(n) = env::args().nth(1) {
+        CASES[n.parse::<usize>().unwrap()].1();
+        return println!("went on");
+    }
+    // A program without debug assertions can do anything.
+    let cases = CASES.iter().enumerate().filter(|_| cfg!(debug_assertions));
+    let runs = cases.map(|(n, (message, _))| {
+        let mut program = Command::new(env::current_exe().unwrap());
+        let program = program.arg(n.to_string()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        (n, message, program.spawn().unwrap())
+    });
+    for (n, message, run) in runs.collect::<Vec<_>>() {
+        let run = run.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&run.stderr);
+        if !text.contains(message) || run.status.success() || !run.stdout.is_empty() {
+            println!("{n}: {message}: {} {text}", run.status);
+        }
+    }
+    println!("{} cases", CASES.len());
+}
+-- wasm lacks processes
+-- prints
+23 cases
+== a debug build accepts valid uses of unusual pointers
+#![allow(warnings)]
+use std::hint::black_box as bb;
+use std::{mem, ptr};
+
+#[repr(packed)]
+struct Packed {
+    first: u8,
+    rest: u64,
+}
+#[repr(align(8))]
+struct Aligned {
+    a: u8,
+    b: u16,
+}
+
+fn main() {
+    let (null, null_mut) = (bb(ptr::null::<()>()), bb(ptr::null_mut::<()>()));
+    unsafe {
+        // Nothing of size 0 is read or written.
+        ptr::write(null_mut, ());
+        ptr::read(null);
+        *null_mut = *null;
+        ptr::copy_nonoverlapping::<u8>(bb(ptr::null()), bb(ptr::null_mut()), bb(0));
+        ptr::swap(null_mut, null_mut);
+        ptr::replace(null_mut, ());
+        // No access.
+        let number = bb(ptr::null::<u32>());
+        let _ = *number;
+        let _ = &raw const *number;
+        let odd = bb(1usize) as *const Aligned;
+        println!("{:?} {:?}", &raw const (*odd).b, number);
+        // The fields of a packed struct have no alignment.
+        let list = [Packed { first: 1, rest: 2 }, Packed { first: 3, rest: 4 }];
+        let second = bb(&raw const list[1]);
+        println!("{} {}", { (*second).rest }, (&raw const (*second).rest).read_unaligned());
+        // A reference needs the alignment of its own type only.
+        let bytes = [u64::from_ne_bytes([7; 8]); 3];
+        let inside = bb(&raw const bytes).cast::<Aligned>().byte_add(4);
+        println!("{}", *(&(*inside).a));
+        println!("{:?}", mem::transmute::<u8, Option<bool>>(bb(1)));
+        println!("{:?}", mem::transmute::<i8, std::cmp::Ordering>(bb(-1)));
+    }
+}
+-- prints
+0x1 0x0
+4 4
+7
+Some(true)
+Less
+== methods of function pointers as values
+#![feature(fn_traits, unboxed_closures)]
+fn plus(a: u32, b: String) -> String {
+    format!("{a}{b}")
+}
+fn by_trait<F: Fn(u32, String) -> String>(mut f: F) {
+    let (call, call_mut) = (<F as Fn<(u32, String)>>::call, <F as FnMut<(u32, String)>>::call_mut);
+    let call_once = <F as FnOnce<(u32, String)>>::call_once;
+    println!("{} {}", call(&f, (1, "a".into())), call_mut(&mut f, (2, "b".into())));
+    println!("{}", call_once(f, (3, "c".into())));
+}
+fn main() {
+    by_trait(plus);
+    by_trait(plus as fn(u32, String) -> String);
+    let end = String::from("!");
+    by_trait(move |n, text| format!("{n}{text}{end}"));
+    by_trait(Box::new(plus));
+}
+-- prints
+1a 2b
+3c
+1a 2b
+3c
+1a! 2b!
+3c!
+1a 2b
+3c
+== volatile reads and writes of values of all kinds
+use std::hint::black_box as bb;
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Mixed { a: u8, b: u32, c: u16 }
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[repr(C, align(16))]
+struct Wide([u64; 40]);
+#[derive(Debug)]
+struct Empty;
+fn main() {
+    unsafe {
+        let mut n = 5u64;
+        let p = bb(&raw mut n);
+        p.write_volatile(p.read_volatile() + 1);
+        println!("{n}");
+        let mut f = (1.5f32, 2.5f64, 'x', true, -3i8, u128::MAX - 1);
+        let p = bb(&raw mut f);
+        (&raw mut (*p).0).write_volatile((&raw const (*p).0).read_volatile() * 2.0);
+        (&raw mut (*p).1).write_volatile((&raw const (*p).1).read_volatile() * 2.0);
+        (&raw mut (*p).2).write_volatile('y');
+        (&raw mut (*p).3).write_volatile(!(&raw const (*p).3).read_volatile());
+        (&raw mut (*p).4).write_volatile((&raw const (*p).4).read_volatile() - 1);
+        (&raw mut (*p).5).write_volatile((&raw const (*p).5).read_volatile() + 1);
+        println!("{f:?}");
+        let mut m = Mixed { a: 1, b: 2, c: 3 };
+        let p = bb(&raw mut m);
+        let v = p.read_volatile();
+        p.write_volatile(Mixed { a: v.a + 1, b: v.b + 1, c: v.c + 1 });
+        println!("{v:?} {m:?}");
+        let mut w = Wide(std::array::from_fn(|i| i as u64));
+        let p = bb(&raw mut w);
+        let mut v = p.read_volatile();
+        v.0[39] = 7;
+        p.write_volatile(v);
+        println!("{} {}", w == v, w.0.iter().sum::<u64>());
+        let mut text = "abc";
+        let p = bb(&raw mut text);
+        let old = p.read_volatile();
+        p.write_volatile("defg");
+        println!("{old} {text}");
+        let empty = Empty;
+        println!("{:?}", bb(&raw const empty).read_volatile());
+        let mut bytes = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
+        let p = bb(&raw mut bytes);
+        let mut b = std::ptr::read_volatile(p);
+        b.reverse();
+        std::ptr::write_volatile(p, b);
+        println!("{bytes:?}");
+    }
+}
+-- prints
+6
+(3.0, 5.0, 'y', false, -4, 340282366920938463463374607431768211455)
+Mixed { a: 1, b: 2, c: 3 } Mixed { a: 2, b: 3, c: 4 }
+true 748
+abc defg
+Empty
+[19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
+== raw pointers that may be null beside references made of them
+use std::num::{NonZeroU8, NonZeroU64};
+use std::ptr::{NonNull, null, null_mut};
+struct Node { v: u32, next: *const Node }
+struct Link<'a> { v: u32, next: Option<&'a Link<'a>> }
+#[inline(never)]
+fn either(p: *const u32, made: bool) -> (u32, bool) {
+    let seen = if made { Some(unsafe { &*p }) } else { None };
+    (seen.copied().unwrap_or(9), p.is_null())
+}
+#[inline(never)]
+fn before(p: *const u32) -> u32 {
+    let nothing = p.is_null();
+    if nothing { return 3; }
+    let r = Some(unsafe { &*p });
+    if r.is_none() { 4 } else { *r.unwrap() }
+}
+#[inline(never)]
+fn sum(mut p: *const Node) -> u32 {
+    let mut n = 0;
+    while let Some(node) = unsafe { p.as_ref() } { n += node.v; p = node.next; }
+    n
+}
+#[inline(never)]
+fn total(mut at: Option<&Link<'_>>) -> u32 {
+    let mut n = 0;
+    while let Some(link) = at { n += link.v; at = link.next; }
+    n
+}
+#[inline(never)]
+fn part<'a>(p: *const u32, n: usize) -> Option<&'a [u32]> {
+    if p.is_null() { None } else { Some(unsafe { std::slice::from_raw_parts(p, n) }) }
+}
+#[inline(never)]
+fn small(n: u32) -> (bool, bool, u8) {
+    let (low, wide) = (NonZeroU8::new(n as u8), NonZeroU64::new(u64::from(n) << 32));
+    (low.is_some(), wide.is_some(), low.map_or(0, |v| v.get()))
+}
+#[inline(never)]
+fn call(f: Option<fn(u32) -> u32>, n: u32) -> u32 { match f { Some(f) => f(n), None => n } }
+fn main() {
+    let x = 5;
+    println!("{:?} {:?} {:?}", either(&x, true), either(&x, false), either(null(), false));
+    println!("{} {}", before(&x), before(null()));
+    let a = Node { v: 1, next: null() };
+    let b = Node { v: 2, next: &a };
+    println!("{} {} {}", sum(&b), sum(&a), sum(null()));
+    let c = Link { v: 3, next: None };
+    let d = Link { v: 4, next: Some(&c) };
+    println!("{} {} {}", total(Some(&d)), total(d.next), total(c.next));
+    println!("{:?} {:?} {:?}", part(&x, 1), part(&x, 0), part(null(), 1));
+    println!("{:?} {:?} {:?}", small(0), small(256), small(511));
+    println!("{} {}", call(Some(|n| n + 1), 6), call(None, 6));
+    println!("{:?} {}", NonNull::new(null_mut::<u8>()), NonNull::new(&x as *const u32 as *mut u32).is_some());
+}
+-- prints
+(5, false) (9, false) (9, true)
+5 3
+3 1 0
+7 3 0
+Some([5]) Some([]) None
+(false, false, 0) (false, true, 0) (true, true, 255)
+7 6
+None true

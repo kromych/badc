@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -28,25 +28,25 @@ Disassembly of section .text:
                	ldr	x12, [x5]
                	ldr	x4, [sp, #0x58]
                	ldr	x3, [x4]
-               	eor	x24, x3, x12
+               	eor	x25, x3, x12
                	ldr	x11, [x5, #0x8]
                	ldr	x3, [x4, #0x8]
-               	eor	x23, x3, x11
+               	eor	x24, x3, x11
                	ldr	x10, [x5, #0x10]
                	ldr	x3, [x4, #0x10]
-               	eor	x22, x3, x10
+               	eor	x23, x3, x10
                	ldr	x9, [x5, #0x18]
                	ldr	x3, [x4, #0x18]
-               	eor	x21, x3, x9
+               	eor	x22, x3, x9
                	ldr	x8, [x5, #0x20]
                	ldr	x3, [x4, #0x20]
-               	eor	x20, x3, x8
+               	eor	x21, x3, x8
                	ldr	x7, [x5, #0x28]
                	ldr	x3, [x4, #0x28]
-               	eor	x1, x3, x7
+               	eor	x20, x3, x7
                	ldr	x6, [x5, #0x30]
                	ldr	x3, [x4, #0x30]
-               	eor	x15, x3, x6
+               	eor	x1, x3, x6
                	ldr	x13, [x5, #0x38]
                	ldr	x3, [x4, #0x38]
                	eor	x14, x3, x13
@@ -55,11 +55,9 @@ Disassembly of section .text:
                	add	x4, x4, <lo12>
                	lsr	x3, x12, #56
                	ldr	x5, [x4, x3, lsl #3]
-               	adrp	x3, <addr>
-               	add	x3, x3, <lo12>
-               	add	x4, x3, #0x800
+               	add	x15, x4, #0x800
                	ubfx	x3, x13, #48, #8
-               	ldr	x3, [x4, x3, lsl #3]
+               	ldr	x3, [x15, x3, lsl #3]
                	eor	x5, x5, x3
                	adrp	x3, <addr>
                	add	x3, x3, <lo12>
@@ -107,13 +105,10 @@ Disassembly of section .text:
                	adrp	x4, <addr>
                	add	x4, x4, <lo12>
                	lsr	x3, x11, #56
-               	ldr	x5, [x4, x3, lsl #3]
-               	adrp	x3, <addr>
-               	add	x3, x3, <lo12>
-               	add	x4, x3, #0x800
+               	ldr	x4, [x4, x3, lsl #3]
                	ubfx	x3, x12, #48, #8
-               	ldr	x3, [x4, x3, lsl #3]
-               	eor	x5, x5, x3
+               	ldr	x3, [x15, x3, lsl #3]
+               	eor	x5, x4, x3
                	adrp	x3, <addr>
                	add	x3, x3, <lo12>
                	add	x4, x3, #0x1, lsl #12   // =0x1000
@@ -157,13 +152,10 @@ Disassembly of section .text:
                	adrp	x4, <addr>
                	add	x4, x4, <lo12>
                	lsr	x3, x10, #56
-               	ldr	x5, [x4, x3, lsl #3]
-               	adrp	x3, <addr>
-               	add	x3, x3, <lo12>
-               	add	x4, x3, #0x800
+               	ldr	x4, [x4, x3, lsl #3]
                	ubfx	x3, x11, #48, #8
-               	ldr	x3, [x4, x3, lsl #3]
-               	eor	x5, x5, x3
+               	ldr	x3, [x15, x3, lsl #3]
+               	eor	x5, x4, x3
                	adrp	x3, <addr>
                	add	x3, x3, <lo12>
                	add	x4, x3, #0x1, lsl #12   // =0x1000
@@ -349,7 +341,7 @@ Disassembly of section .text:
                	add	x4, x3, x17
                	and	x3, x6, #0xff
                	ldr	x3, [x4, x3, lsl #3]
-               	eor	x25, x5, x3
+               	eor	x2, x5, x3
                	adrp	x4, <addr>
                	add	x4, x4, <lo12>
                	lsr	x3, x6, #56
@@ -398,7 +390,7 @@ Disassembly of section .text:
                	add	x4, x3, x17
                	and	x3, x13, #0xff
                	ldr	x3, [x4, x3, lsl #3]
-               	eor	x2, x5, x3
+               	eor	x15, x5, x3
                	adrp	x4, <addr>
                	add	x4, x4, <lo12>
                	lsr	x3, x13, #56
@@ -440,28 +432,72 @@ Disassembly of section .text:
                	add	x4, x3, #0x3, lsl #12   // =0x3000
                	ubfx	x3, x11, #8, #8
                	ldr	x3, [x4, x3, lsl #3]
-               	eor	x5, x5, x3
+               	eor	x4, x5, x3
                	adrp	x3, <addr>
                	add	x3, x3, <lo12>
                	mov	x17, #0x3800            // =14336
-               	add	x4, x3, x17
+               	add	x7, x3, x17
                	and	x3, x12, #0xff
-               	ldr	x3, [x4, x3, lsl #3]
-               	eor	x13, x5, x3
+               	ldr	x3, [x7, x3, lsl #3]
+               	eor	x13, x4, x3
                	adrp	x4, <addr>
                	add	x4, x4, <lo12>
-               	lsr	x3, x24, #56
-               	ldr	x5, [x4, x3, lsl #3]
+               	lsr	x3, x25, #56
+               	ldr	x4, [x4, x3, lsl #3]
                	adrp	x3, <addr>
                	add	x3, x3, <lo12>
-               	add	x4, x3, #0x800
+               	add	x6, x3, #0x800
                	ubfx	x3, x14, #48, #8
+               	ldr	x3, [x6, x3, lsl #3]
+               	eor	x5, x4, x3
+               	adrp	x3, <addr>
+               	add	x3, x3, <lo12>
+               	add	x4, x3, #0x1, lsl #12   // =0x1000
+               	ubfx	x3, x1, #40, #8
                	ldr	x3, [x4, x3, lsl #3]
                	eor	x5, x5, x3
                	adrp	x3, <addr>
                	add	x3, x3, <lo12>
+               	mov	x17, #0x1800            // =6144
+               	add	x4, x3, x17
+               	ubfx	x3, x20, #32, #8
+               	ldr	x3, [x4, x3, lsl #3]
+               	eor	x5, x5, x3
+               	adrp	x3, <addr>
+               	add	x3, x3, <lo12>
+               	add	x4, x3, #0x2, lsl #12   // =0x2000
+               	ubfx	x3, x21, #24, #8
+               	ldr	x3, [x4, x3, lsl #3]
+               	eor	x5, x5, x3
+               	adrp	x3, <addr>
+               	add	x3, x3, <lo12>
+               	mov	x17, #0x2800            // =10240
+               	add	x4, x3, x17
+               	ubfx	x3, x22, #16, #8
+               	ldr	x3, [x4, x3, lsl #3]
+               	eor	x5, x5, x3
+               	adrp	x3, <addr>
+               	add	x3, x3, <lo12>
+               	add	x4, x3, #0x3, lsl #12   // =0x3000
+               	ubfx	x3, x23, #8, #8
+               	ldr	x3, [x4, x3, lsl #3]
+               	eor	x4, x5, x3
+               	and	x3, x24, #0xff
+               	ldr	x3, [x7, x3, lsl #3]
+               	eor	x3, x4, x3
+               	ldr	x17, [sp, #0x70]
+               	eor	x12, x3, x17
+               	adrp	x4, <addr>
+               	add	x4, x4, <lo12>
+               	lsr	x3, x24, #56
+               	ldr	x4, [x4, x3, lsl #3]
+               	ubfx	x3, x25, #48, #8
+               	ldr	x3, [x6, x3, lsl #3]
+               	eor	x5, x4, x3
+               	adrp	x3, <addr>
+               	add	x3, x3, <lo12>
                	add	x4, x3, #0x1, lsl #12   // =0x1000
-               	ubfx	x3, x15, #40, #8
+               	ubfx	x3, x14, #40, #8
                	ldr	x3, [x4, x3, lsl #3]
                	eor	x5, x5, x3
                	adrp	x3, <addr>
@@ -497,29 +533,26 @@ Disassembly of section .text:
                	and	x3, x23, #0xff
                	ldr	x3, [x4, x3, lsl #3]
                	eor	x3, x5, x3
-               	ldr	x17, [sp, #0x70]
-               	eor	x12, x3, x17
+               	ldr	x17, [sp, #0x78]
+               	eor	x11, x3, x17
                	adrp	x4, <addr>
                	add	x4, x4, <lo12>
                	lsr	x3, x23, #56
-               	ldr	x5, [x4, x3, lsl #3]
-               	adrp	x3, <addr>
-               	add	x3, x3, <lo12>
-               	add	x4, x3, #0x800
+               	ldr	x4, [x4, x3, lsl #3]
                	ubfx	x3, x24, #48, #8
-               	ldr	x3, [x4, x3, lsl #3]
-               	eor	x5, x5, x3
+               	ldr	x3, [x6, x3, lsl #3]
+               	eor	x5, x4, x3
                	adrp	x3, <addr>
                	add	x3, x3, <lo12>
                	add	x4, x3, #0x1, lsl #12   // =0x1000
-               	ubfx	x3, x14, #40, #8
+               	ubfx	x3, x25, #40, #8
                	ldr	x3, [x4, x3, lsl #3]
                	eor	x5, x5, x3
                	adrp	x3, <addr>
                	add	x3, x3, <lo12>
                	mov	x17, #0x1800            // =6144
                	add	x4, x3, x17
-               	ubfx	x3, x15, #32, #8
+               	ubfx	x3, x14, #32, #8
                	ldr	x3, [x4, x3, lsl #3]
                	eor	x5, x5, x3
                	adrp	x3, <addr>
@@ -548,8 +581,7 @@ Disassembly of section .text:
                	and	x3, x22, #0xff
                	ldr	x3, [x4, x3, lsl #3]
                	eor	x3, x5, x3
-               	ldr	x17, [sp, #0x78]
-               	eor	x11, x3, x17
+               	eor	x10, x3, x28
                	adrp	x4, <addr>
                	add	x4, x4, <lo12>
                	lsr	x3, x22, #56
@@ -570,13 +602,13 @@ Disassembly of section .text:
                	add	x3, x3, <lo12>
                	mov	x17, #0x1800            // =6144
                	add	x4, x3, x17
-               	ubfx	x3, x14, #32, #8
+               	ubfx	x3, x25, #32, #8
                	ldr	x3, [x4, x3, lsl #3]
                	eor	x5, x5, x3
                	adrp	x3, <addr>
                	add	x3, x3, <lo12>
                	add	x4, x3, #0x2, lsl #12   // =0x2000
-               	ubfx	x3, x15, #24, #8
+               	ubfx	x3, x14, #24, #8
                	ldr	x3, [x4, x3, lsl #3]
                	eor	x5, x5, x3
                	adrp	x3, <addr>
@@ -599,7 +631,7 @@ Disassembly of section .text:
                	and	x3, x21, #0xff
                	ldr	x3, [x4, x3, lsl #3]
                	eor	x3, x5, x3
-               	eor	x10, x3, x28
+               	eor	x9, x3, x27
                	adrp	x4, <addr>
                	add	x4, x4, <lo12>
                	lsr	x3, x21, #56
@@ -626,14 +658,14 @@ Disassembly of section .text:
                	adrp	x3, <addr>
                	add	x3, x3, <lo12>
                	add	x4, x3, #0x2, lsl #12   // =0x2000
-               	ubfx	x3, x14, #24, #8
+               	ubfx	x3, x25, #24, #8
                	ldr	x3, [x4, x3, lsl #3]
                	eor	x5, x5, x3
                	adrp	x3, <addr>
                	add	x3, x3, <lo12>
                	mov	x17, #0x2800            // =10240
                	add	x4, x3, x17
-               	ubfx	x3, x15, #16, #8
+               	ubfx	x3, x14, #16, #8
                	ldr	x3, [x4, x3, lsl #3]
                	eor	x5, x5, x3
                	adrp	x3, <addr>
@@ -649,7 +681,7 @@ Disassembly of section .text:
                	and	x3, x20, #0xff
                	ldr	x3, [x4, x3, lsl #3]
                	eor	x3, x5, x3
-               	eor	x9, x3, x27
+               	eor	x8, x3, x26
                	adrp	x4, <addr>
                	add	x4, x4, <lo12>
                	lsr	x3, x20, #56
@@ -683,13 +715,13 @@ Disassembly of section .text:
                	add	x3, x3, <lo12>
                	mov	x17, #0x2800            // =10240
                	add	x4, x3, x17
-               	ubfx	x3, x14, #16, #8
+               	ubfx	x3, x25, #16, #8
                	ldr	x3, [x4, x3, lsl #3]
                	eor	x5, x5, x3
                	adrp	x3, <addr>
                	add	x3, x3, <lo12>
                	add	x4, x3, #0x3, lsl #12   // =0x3000
-               	ubfx	x3, x15, #8, #8
+               	ubfx	x3, x14, #8, #8
                	ldr	x3, [x4, x3, lsl #3]
                	eor	x5, x5, x3
                	adrp	x3, <addr>
@@ -699,7 +731,7 @@ Disassembly of section .text:
                	and	x3, x1, #0xff
                	ldr	x3, [x4, x3, lsl #3]
                	eor	x3, x5, x3
-               	eor	x8, x3, x26
+               	eor	x7, x3, x2
                	adrp	x4, <addr>
                	add	x4, x4, <lo12>
                	lsr	x3, x1, #56
@@ -739,20 +771,20 @@ Disassembly of section .text:
                	adrp	x3, <addr>
                	add	x3, x3, <lo12>
                	add	x4, x3, #0x3, lsl #12   // =0x3000
-               	ubfx	x3, x14, #8, #8
+               	ubfx	x3, x25, #8, #8
                	ldr	x3, [x4, x3, lsl #3]
                	eor	x5, x5, x3
                	adrp	x3, <addr>
                	add	x3, x3, <lo12>
                	mov	x17, #0x3800            // =14336
                	add	x4, x3, x17
-               	and	x3, x15, #0xff
+               	and	x3, x14, #0xff
                	ldr	x3, [x4, x3, lsl #3]
                	eor	x3, x5, x3
-               	eor	x7, x3, x25
+               	eor	x6, x3, x15
                	adrp	x4, <addr>
                	add	x4, x4, <lo12>
-               	lsr	x3, x15, #56
+               	lsr	x3, x14, #56
                	ldr	x5, [x4, x3, lsl #3]
                	adrp	x3, <addr>
                	add	x3, x3, <lo12>
@@ -796,113 +828,63 @@ Disassembly of section .text:
                	add	x3, x3, <lo12>
                	mov	x17, #0x3800            // =14336
                	add	x4, x3, x17
-               	and	x3, x14, #0xff
-               	ldr	x3, [x4, x3, lsl #3]
-               	eor	x3, x5, x3
-               	eor	x6, x3, x2
-               	adrp	x4, <addr>
-               	add	x4, x4, <lo12>
-               	lsr	x3, x14, #56
-               	ldr	x5, [x4, x3, lsl #3]
-               	adrp	x3, <addr>
-               	add	x3, x3, <lo12>
-               	add	x4, x3, #0x800
-               	ubfx	x3, x15, #48, #8
-               	ldr	x3, [x4, x3, lsl #3]
-               	eor	x5, x5, x3
-               	adrp	x3, <addr>
-               	add	x3, x3, <lo12>
-               	add	x4, x3, #0x1, lsl #12   // =0x1000
-               	ubfx	x3, x1, #40, #8
-               	ldr	x3, [x4, x3, lsl #3]
-               	eor	x5, x5, x3
-               	adrp	x3, <addr>
-               	add	x3, x3, <lo12>
-               	mov	x17, #0x1800            // =6144
-               	add	x4, x3, x17
-               	ubfx	x3, x20, #32, #8
-               	ldr	x3, [x4, x3, lsl #3]
-               	eor	x5, x5, x3
-               	adrp	x3, <addr>
-               	add	x3, x3, <lo12>
-               	add	x4, x3, #0x2, lsl #12   // =0x2000
-               	ubfx	x3, x21, #24, #8
-               	ldr	x3, [x4, x3, lsl #3]
-               	eor	x5, x5, x3
-               	adrp	x3, <addr>
-               	add	x3, x3, <lo12>
-               	mov	x17, #0x2800            // =10240
-               	add	x4, x3, x17
-               	ubfx	x3, x22, #16, #8
-               	ldr	x3, [x4, x3, lsl #3]
-               	eor	x5, x5, x3
-               	adrp	x3, <addr>
-               	add	x3, x3, <lo12>
-               	add	x4, x3, #0x3, lsl #12   // =0x3000
-               	ubfx	x3, x23, #8, #8
-               	ldr	x3, [x4, x3, lsl #3]
-               	eor	x5, x5, x3
-               	adrp	x3, <addr>
-               	add	x3, x3, <lo12>
-               	mov	x17, #0x3800            // =14336
-               	add	x4, x3, x17
-               	and	x3, x24, #0xff
+               	and	x3, x25, #0xff
                	ldr	x3, [x4, x3, lsl #3]
                	eor	x3, x5, x3
                	eor	x14, x3, x13
                	add	x0, x0, #0x1
-               	mov	x24, x12
-               	mov	x23, x11
-               	mov	x22, x10
-               	mov	x21, x9
+               	mov	x25, x12
+               	mov	x24, x11
+               	mov	x23, x10
+               	mov	x22, x9
                	mov	x9, x27
                	mov	x10, x28
                	ldr	x11, [sp, #0x78]
                	ldr	x12, [sp, #0x70]
-               	mov	x15, x6
-               	mov	x1, x7
-               	mov	x20, x8
-               	mov	x6, x2
+               	mov	x1, x6
+               	mov	x20, x7
+               	mov	x21, x8
+               	mov	x6, x15
                	mov	x8, x26
-               	mov	x7, x25
+               	mov	x7, x2
                	cmp	w0, #0xa
                	b.lt	<addr>
                	ldr	x2, [sp, #0x60]
                	ldr	x4, [x2]
                	ldr	x3, [sp, #0x58]
                	ldr	x0, [x3]
-               	eor	x0, x24, x0
+               	eor	x0, x25, x0
                	eor	x0, x4, x0
                	str	x0, [x2]
                	ldr	x4, [x2, #0x8]
                	ldr	x0, [x3, #0x8]
-               	eor	x0, x23, x0
+               	eor	x0, x24, x0
                	eor	x0, x4, x0
                	str	x0, [x2, #0x8]
                	ldr	x4, [x2, #0x10]
                	ldr	x0, [x3, #0x10]
-               	eor	x0, x22, x0
+               	eor	x0, x23, x0
                	eor	x0, x4, x0
                	str	x0, [x2, #0x10]
                	ldr	x4, [x2, #0x18]
                	ldr	x0, [x3, #0x18]
-               	eor	x0, x21, x0
+               	eor	x0, x22, x0
                	eor	x0, x4, x0
                	str	x0, [x2, #0x18]
                	ldr	x4, [x2, #0x20]
                	ldr	x0, [x3, #0x20]
-               	eor	x0, x20, x0
+               	eor	x0, x21, x0
                	eor	x0, x4, x0
                	str	x0, [x2, #0x20]
                	ldr	x4, [x2, #0x28]
                	ldr	x0, [x3, #0x28]
-               	eor	x0, x1, x0
+               	eor	x0, x20, x0
                	eor	x0, x4, x0
                	str	x0, [x2, #0x28]
-               	ldr	x1, [x2, #0x30]
+               	ldr	x4, [x2, #0x30]
                	ldr	x0, [x3, #0x30]
-               	eor	x0, x15, x0
                	eor	x0, x1, x0
+               	eor	x0, x4, x0
                	str	x0, [x2, #0x30]
                	ldr	x1, [x2, #0x38]
                	ldr	x0, [x3, #0x38]

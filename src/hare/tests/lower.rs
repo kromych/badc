@@ -908,7 +908,7 @@ export fn main() void = { _ = test_main(); };
         let (d_big, _) = crate::hare::lower::abi::build_va_arg_desc(&hir.types, target, big_ty);
 
         match target {
-            Target::LinuxX64 => {
+            Target::ElfX64(_) => {
                 assert_eq!(d_mixed.kind, VaArgDesc::EIGHTBYTES);
                 assert!(tmp_mixed);
                 assert_eq!(
@@ -921,7 +921,7 @@ export fn main() void = { _ = test_main(); };
                 assert_eq!(d_big.kind, VaArgDesc::MEMORY);
                 assert!(!d_big.by_ref);
             }
-            Target::LinuxAarch64 => {
+            Target::ElfAarch64(_) => {
                 assert_eq!(d_mixed.kind, VaArgDesc::INT);
                 assert!(!d_mixed.by_ref);
                 assert_eq!(d_hfa2.kind, VaArgDesc::HOMOGENEOUS);
@@ -937,13 +937,13 @@ export fn main() void = { _ = test_main(); };
                 assert!(!tmp_hfa3);
                 assert!(d_big.by_ref);
             }
-            Target::WindowsX64 => {
+            Target::PeX64(_) => {
                 assert!(d_mixed.by_ref);
                 assert!(!d_hfa2.by_ref);
                 assert!(d_hfa3.by_ref);
                 assert!(d_big.by_ref);
             }
-            Target::WindowsAarch64 => {
+            Target::PeAarch64(_) => {
                 assert!(!d_mixed.by_ref);
                 assert!(d_hfa3.by_ref);
                 assert!(d_big.by_ref);

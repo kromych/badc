@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use super::super::token::Token;
 use super::Compiler;
 use crate::badc_codegen::error::C5Error;
-use crate::badc_codegen::target::Target;
+use crate::badc_codegen::target::{Target, VaListX64};
 use crate::badc_codegen::types::Ty;
 use crate::badc_codegen::types::{StructDef, StructField};
 use crate::badc_codegen::types::{
@@ -23,6 +23,14 @@ use crate::badc_codegen::types::{
     is_struct_value_ty, pointee_size_no_struct, strip_unsigned, struct_id_of, struct_ptr_depth,
     struct_ty_for, unsigned_ty, usual_arith_common_ty, with_signedness_of,
 };
+
+/// gcc's name of the type of an x86-64 `va_list`.
+pub(super) fn va_list_name(form: VaListX64) -> &'static str {
+    match form {
+        VaListX64::SysV => "__builtin_sysv_va_list",
+        VaListX64::Ms => "__builtin_ms_va_list",
+    }
+}
 
 impl Compiler {
     /// Element size in bytes for a pointer type. Pointer-to-struct
@@ -254,7 +262,7 @@ impl Compiler {
     /// or returns an SVE value, or names `aarch64_sve_pcs`.
     pub(super) fn variant_pcs_names(&mut self) -> Vec<alloc::string::String> {
         let mut names = core::mem::take(&mut self.assembly.asm_variant_pcs);
-        if self.target != Target::LinuxAarch64 {
+        if !matches!(self.target, Target::ElfAarch64(_)) {
             return names;
         }
         let sve = |t: i64| self.sve_type_of(t).is_some();
@@ -323,7 +331,7 @@ impl Compiler {
     /// fields make it exactly 16 bytes on every target (LLP64 `long`
     /// would be 8). Registered once, on first use.
     pub(super) fn builtin_int128_tag(&mut self) -> i64 {
-        if let Some(id) = self.structs.iter().position(|s| s.name == "__int128") {
+        if let Some(id) = self.structs.iter().position(|s| s.is_int128()) {
             return struct_ty_for(id);
         }
         let half = |name: &str, offset: usize| StructField {
@@ -384,42 +392,66 @@ impl Compiler {
         struct_ty_for(self.structs.len() - 1)
     }
 
-    /// True when the current identifier spells the builtin type name
-    /// `__builtin_va_list`.
-    pub(super) fn is_lex_va_list_spelling(&self) -> bool {
-        self.lex.tk == Token::Id && self.symbols[self.lex.curr_id_idx].name == "__builtin_va_list"
+    /// The platform whose `va_list` the current identifier names. On x86-64
+    /// gcc's names of the lists of both conventions are types as well, except
+    /// where the program has a typedef of that name.
+    pub(super) fn lex_va_list(&self) -> Option<Target> {
+        if self.lex.tk != Token::Id {
+            return None;
+        }
+        let symbol = &self.symbols[self.lex.curr_id_idx];
+        if symbol.name == "__builtin_va_list" {
+            return Some(self.target);
+        }
+        if !self.target.is_x86_64() || symbol.class == Token::Typedef as i64 {
+            return None;
+        }
+        [VaListX64::SysV, VaListX64::Ms]
+            .into_iter()
+            .find(|&form| symbol.name == va_list_name(form))
+            .map(|form| self.target.abi_row(form.conv()))
+    }
+
+    /// The form of the `va_list` operand of type `ty`, `None` where the
+    /// target has a single form.
+    pub(super) fn va_list_form(&self, ty: i64) -> Option<VaListX64> {
+        self.target.is_x86_64().then_some(if is_struct_ty(ty) {
+            VaListX64::SysV
+        } else {
+            VaListX64::Ms
+        })
     }
 
     /// System V AMD64 3.5.7 defines `va_list` as an array of one record.
     /// AAPCS64 Appendix B defines it as the record itself.
-    pub(super) fn va_list_is_array(&self) -> bool {
-        self.target == Target::LinuxX64
+    fn va_list_is_array(row: Target) -> bool {
+        matches!(row, Target::ElfX64(_))
     }
 
-    pub(super) fn builtin_va_list_tag(&mut self) -> i64 {
-        if self.va_list_is_array() {
+    pub(super) fn builtin_va_list_tag(&mut self, row: Target) -> i64 {
+        if Self::va_list_is_array(row) {
             self.pending.set_base_array(1, Vec::new(), false);
         }
-        self.va_list_base_tag()
+        self.va_list_base_tag(row)
     }
 
     /// A library builtin takes the adjusted parameter type (C17 6.7.6.3p7)
     /// without setting the array bound on a declaration in progress.
     pub(super) fn va_list_param_ty(&mut self) -> i64 {
-        let tag = self.va_list_base_tag();
-        if self.va_list_is_array() {
+        let tag = self.va_list_base_tag(self.target);
+        if Self::va_list_is_array(self.target) {
             self.ptr_level(tag)
         } else {
             tag
         }
     }
 
-    /// The record or pointer cursor underlying `__builtin_va_list`.
-    fn va_list_base_tag(&mut self) -> i64 {
+    /// The record or pointer cursor underlying the `va_list` of `row`.
+    fn va_list_base_tag(&mut self, row: Target) -> i64 {
         let ptr = self.ptr_level(crate::badc_codegen::types::void_ty());
         let uint = unsigned_ty(Ty::Int as i64);
-        let (tag, fields, size): (&str, &[(&str, usize, i64)], usize) = match self.target {
-            Target::LinuxX64 => (
+        let (tag, fields, size): (&str, &[(&str, usize, i64)], usize) = match row {
+            Target::ElfX64(_) => (
                 "__va_list_tag",
                 &[
                     ("gp_offset", 0, uint),
@@ -429,7 +461,7 @@ impl Compiler {
                 ],
                 24,
             ),
-            Target::LinuxAarch64 => (
+            Target::ElfAarch64(_) => (
                 "__va_list",
                 &[
                     ("__stack", 0, ptr),
@@ -528,7 +560,7 @@ impl Compiler {
             return false;
         }
         let id = struct_id_of(t);
-        self.structs.get(id).is_some_and(|s| s.name == "__int128")
+        self.structs.get(id).is_some_and(|s| s.is_int128())
     }
 
     /// True when a member of type `t` is an aggregate the initializer
@@ -956,7 +988,7 @@ impl Compiler {
         is_type_start_token(self.lex.tk)
             || self.is_lex_typedef_name()
             || self.is_lex_int128_spelling()
-            || self.is_lex_va_list_spelling()
+            || self.lex_va_list().is_some()
             || self.lex_sve_type().is_some()
             // A leading C23 `[[ ... ]]` attribute introduces a
             // declaration (`[[noreturn]] void f(void);`).
@@ -1106,12 +1138,24 @@ impl Compiler {
         crate::badc_codegen::types::atomic_layout(size, align, self.target, self.freestanding)
     }
 
+    /// The alignment of a member of type `ty` that nothing else asks for. A
+    /// type name lowers it in GNU's layout, and not in Microsoft's.
+    pub(super) fn member_align_of(&self, ty: i64) -> usize {
+        match self.target.ms_layout() {
+            true => self.align_of_type(self.quals.naturally_aligned(ty)),
+            false => self.align_of_type(ty),
+        }
+    }
+
     /// Natural alignment (in bytes) for a value of the given `ty`.
     /// Mirrors the C alignment rule: the value lives on a boundary
     /// equal to its size for scalars (`char` = 1, `int` = 4,
     /// `long` / pointer = 8). Struct values inherit the max
     /// alignment of their fields, capped at `MAX_STATIC_ALIGN`.
     pub(super) fn align_of_type(&self, ty: i64) -> usize {
+        if let Some(align) = self.quals.lowered_align(ty) {
+            return align as usize;
+        }
         if self.quals.is_atomic_object_ty(ty) {
             return self.atomic_layout_of(ty).align;
         }
@@ -1163,7 +1207,7 @@ impl Compiler {
                 return natural;
             }
         }
-        self.align_of_type(ty)
+        self.align_of_type(self.quals.naturally_aligned(ty))
     }
 
     /// C99 6.2.5p20 lays array elements contiguously, so an element type

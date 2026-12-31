@@ -3,8 +3,9 @@
 //! local, parameter or capture neither used nor discarded with `_ = x`, one
 //! both used and discarded, and a `var` never evaluated by reference
 //! (`checkUsed`); a name declared again (`detectLocalShadowing`,
-//! `scanContainer`); an unused or redefined label; and a discarded switch or
-//! error capture.
+//! `scanContainer`); an unused or redefined label; a discarded switch or
+//! error capture; a jump out of a deferred expression; and code after an
+//! expression that never yields a value (`reachableExpr`, `blockExprStmts`).
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -96,6 +97,8 @@ enum Frame<'a> {
     Scope,
     /// A container's declarations, which hide the locals outside it.
     Namespace(BTreeMap<&'a str, Span>),
+    /// The `defer` or `errdefer` at this place, whose expression is checked.
+    Defer(Span),
     Target(Target<'a>),
 }
 
@@ -222,7 +225,7 @@ impl<'a> Walker<'a> {
                     outer = true;
                 }
                 Frame::Scope | Frame::Target(_) => outer = true,
-                Frame::Local(_) => {}
+                Frame::Local(_) | Frame::Defer(_) => {}
             }
         }
         if let Some((msg, prev, what)) = found {
@@ -329,11 +332,35 @@ impl<'a> Walker<'a> {
         self.failed = true;
     }
 
+    /// Reports `what`, which may not leave a deferred expression, at `span`
+    /// inside of one.
+    fn in_defer(&mut self, span: Span, what: &str) {
+        let outer = self.frames.iter().rev().find_map(|f| match f {
+            Frame::Defer(at) => Some(Some(*at)),
+            Frame::Namespace(_) => Some(None),
+            _ => None,
+        });
+        if let Some(Some(at)) = outer {
+            self.fail_in_defer(span, what, at);
+        }
+    }
+
+    fn fail_in_defer(&mut self, span: Span, what: &str, at: Span) {
+        let msg = format!("{what} defer expression");
+        self.fail(span, msg, &[(at, "defer expression here")]);
+    }
+
     /// The result locations of a `break` and a `continue` to `label`, which
-    /// is used then, or to the innermost loop.
-    fn jump(&mut self, label: Option<&str>) -> (Rl, Rl) {
+    /// is used then, or to the innermost loop. The jump `what` at `span` is
+    /// reported when it leaves a deferred expression.
+    fn jump(&mut self, label: Option<&str>, span: Span, what: &str) -> (Rl, Rl) {
         for f in self.frames.iter_mut().rev() {
             match f {
+                Frame::Defer(at) => {
+                    let at = *at;
+                    self.fail_in_defer(span, what, at);
+                    break;
+                }
                 Frame::Target(t) => {
                     let hit = match label {
                         Some(name) => t.label.is_some_and(|l| l.name == name),
@@ -373,6 +400,72 @@ impl<'a> Walker<'a> {
         }));
     }
 
+    /// Whether the syntax of `id` says that it yields no value, as AstGen's
+    /// `refIsNoReturn`.
+    fn diverts(&self, id: ExprId) -> bool {
+        match &self.ast.expr(id).kind {
+            ExprKind::Return(_)
+            | ExprKind::Break { .. }
+            | ExprKind::Continue { .. }
+            | ExprKind::Unreachable => true,
+            ExprKind::NoSuspend(e) => self.diverts(*e),
+            ExprKind::BuiltinCall { name, .. } => {
+                matches!(name.as_str(), "panic" | "trap" | "compileError")
+            }
+            _ => false,
+        }
+    }
+
+    /// Reports the code at `next`, which only runs after `id`, when `id`
+    /// yields no value.
+    fn reaches(&mut self, id: ExprId, next: Span) {
+        if !self.failed && self.diverts(id) {
+            let at = self.ast.expr(id).span;
+            let msg = "unreachable code".into();
+            self.error(next, msg, &[(at, "control flow is diverted here")]);
+        }
+    }
+
+    /// Checks that the operands whose value the expression `id` needs yield one.
+    fn check_operands(&mut self, id: ExprId) {
+        let e = self.ast.expr(id);
+        let arg = |args: &[ExprId], i: usize| [args.get(i).copied(), None];
+        let (operands, next) = match &e.kind {
+            ExprKind::Return(v)
+            | ExprKind::Break { value: v, .. }
+            | ExprKind::Continue { value: v, .. } => ([*v, None], id),
+            ExprKind::Try(v) if !matches!(self.ast.expr(*v).kind, ExprKind::Call { .. }) => {
+                ([Some(*v), None], id)
+            }
+            ExprKind::Catch { lhs, rhs, .. }
+            | ExprKind::Binary {
+                op: BinaryOp::Orelse,
+                lhs,
+                rhs,
+                ..
+            } => ([Some(*lhs), None], *rhs),
+            ExprKind::Binary { op, lhs, rhs, .. }
+                if !matches!(
+                    op,
+                    BinaryOp::And | BinaryOp::Or | BinaryOp::Shl | BinaryOp::Shr
+                ) =>
+            {
+                ([Some(*lhs), Some(*rhs)], id)
+            }
+            ExprKind::BuiltinCall { name, args } => match name.as_str() {
+                "as" => (arg(args, 1), id),
+                "bitCast" => (arg(args, 0), id),
+                "unionInit" => (arg(args, 2), id),
+                _ => return,
+            },
+            _ => return,
+        };
+        let next = self.ast.expr(next).span;
+        for operand in operands.into_iter().flatten() {
+            self.reaches(operand, next);
+        }
+    }
+
     fn exprs(&mut self, ids: impl IntoIterator<Item = Option<ExprId>>) {
         for e in ids.into_iter().flatten() {
             self.expr(e, Rl::Val);
@@ -409,13 +502,20 @@ impl<'a> Walker<'a> {
                 return self.fail(e.span, msg.into(), &[]);
             }
         }
+        self.check_operands(id);
         match &e.kind {
             ExprKind::Ident(name) => self.ident(id, name, e.span, rl),
             ExprKind::Block { label, stmts } => {
                 let mark = self.frames.len();
                 self.target(label, Kind::Block, rl.place(), Rl::Val);
-                for &s in stmts {
+                for (i, &s) in stmts.iter().enumerate() {
                     self.stmt(s);
+                    let (StmtKind::Expr(e) | StmtKind::NoSuspend(e)) = &ast.stmt(s).kind else {
+                        continue;
+                    };
+                    if let Some(&next) = stmts.get(i + 1) {
+                        self.reaches(*e, ast.stmt(next).span);
+                    }
                 }
                 self.close(mark);
             }
@@ -423,9 +523,16 @@ impl<'a> Walker<'a> {
                 op: UnaryOp::AddrOf,
                 operand,
             } => self.expr(*operand, Rl::Ref),
+            ExprKind::Return(value) => {
+                self.in_defer(e.span, "cannot return from");
+                self.exprs([*value]);
+            }
+            ExprKind::Try(base) => {
+                self.in_defer(e.span, "'try' not allowed inside");
+                self.expr(*base, rl.place());
+            }
             ExprKind::Field { base, .. }
             | ExprKind::UnwrapOptional(base)
-            | ExprKind::Try(base)
             | ExprKind::Comptime(base)
             | ExprKind::NoSuspend(base) => self.expr(*base, rl.place()),
             ExprKind::Index { base, index } => {
@@ -566,13 +673,13 @@ impl<'a> Walker<'a> {
                 self.close(outer);
             }
             ExprKind::Break { label, value } => {
-                let (rl, _) = self.jump(label.as_deref());
+                let (rl, _) = self.jump(label.as_deref(), e.span, "cannot break out of");
                 if let Some(v) = value {
                     self.expr(*v, rl);
                 }
             }
             ExprKind::Continue { label, value } => {
-                let (_, rl) = self.jump(label.as_deref());
+                let (_, rl) = self.jump(label.as_deref(), e.span, "cannot continue out of");
                 if let Some(v) = value {
                     self.expr(*v, rl);
                 }
@@ -664,11 +771,15 @@ impl<'a> Walker<'a> {
         match &ast.stmt(id).kind {
             StmtKind::VarDecl(v) => {
                 self.exprs([v.ty, v.align, v.addrspace, v.linksection, v.init]);
+                if let Some(e) = v.init {
+                    self.reaches(e, ast.stmt(id).span);
+                }
                 let cat = if v.is_const { Cat::Const } else { Cat::Var };
                 self.declare(&v.name, v.name_span, cat);
             }
             StmtKind::Destructure { targets, value, .. } => {
                 self.expr(*value, Rl::Val);
+                self.reaches(*value, ast.stmt(id).span);
                 for t in targets {
                     match t {
                         DestructureTarget::VarDecl {
@@ -696,12 +807,18 @@ impl<'a> Walker<'a> {
                     self.expr(*rhs, Rl::Val);
                 }
             }
-            StmtKind::Expr(e)
-            | StmtKind::Defer { body: e }
-            | StmtKind::Comptime(e)
-            | StmtKind::NoSuspend(e) => self.expr(*e, Rl::Val),
+            StmtKind::Expr(e) | StmtKind::Comptime(e) | StmtKind::NoSuspend(e) => {
+                self.expr(*e, Rl::Val)
+            }
+            StmtKind::Defer { body } => {
+                let mark = self.frames.len();
+                self.frames.push(Frame::Defer(ast.stmt(id).span));
+                self.expr(*body, Rl::Val);
+                self.close(mark);
+            }
             StmtKind::ErrDefer { capture, body } => {
                 let mark = self.frames.len();
+                self.frames.push(Frame::Defer(ast.stmt(id).span));
                 if let Some(c) = capture.as_ref().filter(|c| c.name != "_") {
                     self.push_local(&c.name, c.span, Cat::Capture);
                 }
@@ -998,6 +1115,110 @@ fn loc() void {
             errors(src),
             ["pointless discard of local constant @ k", "  used here @ k"]
         );
+    }
+
+    /// The expression of a `defer` or `errdefer` ends where it began: no
+    /// `return`, `try`, `break`, or `continue` leaves it.
+    #[test]
+    fn a_deferred_expression_is_not_left() {
+        for (body, message) in [
+            ("defer return;", "cannot return from defer expression"),
+            ("errdefer return;", "cannot return from defer expression"),
+            (
+                "defer { if (b) return; }",
+                "cannot return from defer expression",
+            ),
+            (
+                "defer h() catch return;",
+                "cannot return from defer expression",
+            ),
+            (
+                "defer { defer return; }",
+                "cannot return from defer expression",
+            ),
+            (
+                "defer try h();",
+                "'try' not allowed inside defer expression",
+            ),
+            (
+                "while (b) { defer break; }",
+                "cannot break out of defer expression",
+            ),
+            (
+                "l: { defer break :l; }",
+                "cannot break out of defer expression",
+            ),
+            (
+                "while (b) { defer continue; }",
+                "cannot continue out of defer expression",
+            ),
+            ("defer { while (b) { break; } }", ""),
+            ("defer { while (b) { continue; } }", ""),
+            ("defer { l: { break :l; } }", ""),
+            ("defer h() catch {};", ""),
+            ("defer { _ = struct { fn q() u8 { return 1; } }.q(); }", ""),
+        ] {
+            let src = format!("fn h() !void {{}}\nfn f(b: bool) !void {{ _ = &b; {body} }}\n");
+            let errs = errors(&src);
+            match message {
+                "" => assert_eq!(errs, Vec::<String>::new(), "{src}"),
+                _ => {
+                    assert!(errs[0].starts_with(message), "{src}{errs:?}");
+                    assert!(
+                        errs[1].starts_with("  defer expression here"),
+                        "{src}{errs:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Only the syntax counts: a loop with no end, a block that returns, or
+    /// a call of a function of type `noreturn` diverts nothing.
+    #[test]
+    fn code_after_a_diverting_expression_is_unreachable() {
+        for body in [
+            "return; _ = 1;",
+            "while (true) { break; _ = 1; }",
+            "while (true) { continue; _ = 1; }",
+            "if (b) { unreachable; _ = 1; }",
+            "if (b) { @panic(\"\"); _ = 1; }",
+            "if (b) { @trap(); _ = 1; }",
+            "if (b) { nosuspend return; _ = 1; }",
+            "const x: u8 = return; _ = x;",
+            "const x, const y = return; _ = .{ x, y };",
+            "return return;",
+            "_ = 1 + return;",
+            "_ = 1 <<| return;",
+            "_ = @as(u8, return);",
+            "_ = (return) orelse 1;",
+            "_ = switch (@as(u8, 1)) { else => l: { break :l return; } };",
+        ] {
+            let src = format!("fn f(b: bool) void {{ _ = &b; {body} }}\n");
+            let errs = errors(&src);
+            assert!(
+                errs.iter().any(|e| e.starts_with("unreachable code")),
+                "{src}{errs:?}"
+            );
+        }
+        for body in [
+            "return;",
+            "while (true) {} _ = 1;",
+            "{ return; } _ = 1;",
+            "if (b) { comptime unreachable; _ = 1; }",
+            "g(); _ = 1;",
+            "if (b) return else return; _ = 1;",
+            "if (b) return; _ = 1;",
+            "g(return);",
+            "_ = 1 << return;",
+            "_ = 1 >> return;",
+            "switch (return) { else => {} }",
+        ] {
+            let src = format!(
+                "fn g() noreturn {{ unreachable; }}\nfn f(b: bool) void {{ _ = &b; {body} }}\n"
+            );
+            assert_eq!(errors(&src), Vec::<String>::new(), "{src}");
+        }
     }
 
     #[test]

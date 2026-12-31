@@ -66,14 +66,8 @@ fn rotates(back: ValueId, h_insts: Vec<Inst>, body_insts: Vec<Inst>) -> bool {
             block(body_end..body_end, Terminator::Return(None)),
         ],
     );
-    let idom = dominators(&func);
     let preds = SuccGraph::current(&func).preds();
-    let loops = crate::badc_codegen::passes::layout::natural_loops(
-        &func,
-        &idom,
-        &preds,
-        &crate::badc_codegen::passes::layout::rpo_numbers(&func),
-    );
+    let loops = crate::badc_codegen::passes::layout::natural_loops(&func);
     can_rotate_top_header(&func, &loops[0], 1, 0, 2, 2, 3, &preds)
 }
 
@@ -233,7 +227,7 @@ fn a_site_in_the_destination_is_the_copy_that_serves_the_loop() {
             low_word_args: 0,
             arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
             fp_return: false,
-            arg_aggs: Vec::new(),
+            arg_aggs: Default::default(),
             ret_agg: None,
             ret_slot_local: 0,
             ..Default::default()
@@ -697,7 +691,7 @@ fn a_hoist_that_would_buy_a_callee_saved_register_is_dropped() {
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                 fp_return: false,
-                arg_aggs: Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 ..Default::default()
@@ -1086,6 +1080,25 @@ fn a_load_that_could_fault_or_change_stays() {
         )
         .is_empty()
     );
+}
+
+/// A load through a parameter moves if its bytes are in the object that each
+/// call passes the address of, and stays if there may be none.
+#[test]
+fn a_load_from_the_object_of_a_parameter_moves_out() {
+    let moved = |object: Vec<u64>| {
+        let mut f = sum_loop(load_at(8), vec![]);
+        f.insts[0] = Inst::ParamRef {
+            idx: 0,
+            kind: LoadKind::I64,
+        };
+        f.param_objects = object.into();
+        plan_loads(&f, 0, &[], &Weights::default()).len()
+    };
+    assert_eq!(moved(vec![16]), 1);
+    assert_eq!(moved(vec![15]), 0);
+    assert_eq!(moved(vec![0]), 0);
+    assert_eq!(moved(vec![]), 0);
 }
 
 /// An x86-64 floating add takes the load as its memory operand, a load

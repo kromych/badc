@@ -626,7 +626,7 @@ pub(crate) fn asm_operand_form(func: &FunctionSsa, arg: u32) -> alloc::string::S
             None | Some(Inst::Undef) => "an undefined value",
             Some(Inst::ExceptionCode) => "an exception code",
             Some(Inst::ParentLocalAddr { .. }) => "the address of an enclosing function's object",
-            Some(Inst::Copy { value, .. } | Inst::Extend { value, .. }) => {
+            Some(Inst::Copy { value, .. } | Inst::Extend { value, .. } | Inst::NonZero(value)) => {
                 v = *value;
                 continue;
             }
@@ -766,14 +766,16 @@ mod tests {
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                 callee_conv: crate::badc_codegen::target::CallConv::Target,
-                arg_aggs: alloc::vec::Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack: false,
-                extra_arg_widths: alloc::vec::Vec::new(),
+                extra_arg_widths: Default::default(),
                 ret_type_tag: None,
                 must_tail: false,
+                on_panic: Default::default(),
+                cells_around: 0,
             }
             .into(),
         }
@@ -794,10 +796,11 @@ mod tests {
                     value: false,
                     volatile_object: false,
                     early_clobber: false,
-                    fp_regs: 0,
+                    regs: 0,
                 }],
                 clobber_regs: 0,
                 clobber_fp_regs: 0,
+                late_clobbers: (0, 0),
                 clobber_memory: false,
                 basic: false,
                 volatile: true,
@@ -1042,7 +1045,7 @@ mod tests {
                     value: false,
                     volatile_object: false,
                     early_clobber: false,
-                    fp_regs: 0,
+                    regs: 0,
                 })
                 .collect()
         };
@@ -1059,6 +1062,7 @@ mod tests {
                 ]),
                 clobber_regs: 0,
                 clobber_fp_regs: 0,
+                late_clobbers: (0, 0),
                 clobber_memory: false,
                 basic: false,
                 volatile: true,

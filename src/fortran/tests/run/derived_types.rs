@@ -1016,3 +1016,172 @@ end program deep_components
     );
     assert_eq!(run_all(&src), 222);
 }
+
+/// The right side of a defined assignment is the second argument as an
+/// expression in parentheses: what the subroutine does to the first argument
+/// does not change it.
+#[test]
+#[cfg(feature = "linker")]
+fn a_defined_assignment_takes_the_value_of_its_right_side() {
+    let src = r#"
+module m
+  type pair
+    integer :: a = 0, b = 0
+    integer, allocatable :: list(:)
+  end type
+  interface assignment(=)
+    module procedure swap, turn
+  end interface
+contains
+  subroutine swap(l, r)
+    type(pair), intent(inout) :: l
+    type(pair), intent(in) :: r
+    l%a = r%b
+    l%b = r%a
+    if (allocated(l%list)) deallocate(l%list)
+    if (allocated(r%list)) then
+      allocate(l%list(size(r%list)))
+      l%list = r%list + 1
+    end if
+  end subroutine
+  subroutine turn(l, r)
+    type(pair), intent(inout) :: l(:)
+    type(pair), intent(in) :: r(:)
+    integer :: i
+    do i = 1, size(r)
+      l(i)%a = r(size(r) + 1 - i)%a
+    end do
+  end subroutine
+end module
+program p
+  use m
+  type(pair) :: z, v(3)
+  type(pair), target :: t
+  type(pair), pointer :: q
+  z%a = 1
+  z%b = 2
+  allocate(z%list(3))
+  z%list = [4, 5, 6]
+  z = z
+  if (z%a /= 2 .or. z%b /= 1) stop 1
+  if (any(z%list /= [5, 6, 7])) stop 2
+  v(2)%a = 7
+  v(2) = v(2)
+  if (v(2)%a /= 0 .or. v(2)%b /= 7) stop 3
+  v%a = [1, 2, 3]
+  v = v
+  if (any(v%a /= [3, 2, 1])) stop 6
+  q => t
+  t%a = 8
+  q = t
+  if (t%a /= 0 .or. t%b /= 8) stop 4
+  t = q
+  if (t%a /= 8 .or. t%b /= 0) stop 5
+  stop 42
+end program
+"#;
+    assert_eq!(run_all(src), 42);
+}
+
+/// As above, where the two sides are different names: of members of an
+/// EQUIVALENCE group, of an object and a dummy argument with the TARGET
+/// attribute, or of an associate name and its selector.
+#[test]
+#[cfg(feature = "linker")]
+fn a_defined_assignment_between_two_names_of_one_object() {
+    let src = r#"
+module m
+  type pair
+    sequence
+    integer :: a, b
+  end type
+  type(pair), target :: g
+  interface assignment(=)
+    module procedure swap
+  end interface
+contains
+  subroutine swap(l, r)
+    type(pair), intent(inout) :: l
+    type(pair), intent(in) :: r
+    l%a = r%b
+    l%b = r%a
+  end subroutine
+  subroutine expect(x, code)
+    type(pair), intent(inout) :: x
+    integer, intent(in) :: code
+    if (x%a /= 2 .or. x%b /= 1) then
+      print *, 'case', code, x%a, x%b
+      stop 1
+    end if
+    x%a = 1
+    x%b = 2
+  end subroutine
+  subroutine group
+    type(pair) :: x, y, u, v
+    equivalence (x, y), (u, v)
+    save u
+    x%a = 1
+    x%b = 2
+    x = y
+    call expect(x, 1)
+    call inner
+    call expect(x, 2)
+    u%a = 1
+    u%b = 2
+    u = v
+    call expect(u, 3)
+  contains
+    subroutine inner
+      y = x
+    end subroutine
+  end subroutine
+  subroutine targets(x, y)
+    type(pair), target, intent(inout) :: x, y
+    x = y
+  end subroutine
+  subroutine with_module(x)
+    type(pair), target, intent(inout) :: x
+    x = g
+  end subroutine
+  subroutine to_module(x)
+    type(pair), target, intent(inout) :: x
+    call inner
+  contains
+    subroutine inner
+      g = x
+    end subroutine
+  end subroutine
+  subroutine with_host
+    type(pair), target :: h
+    h%a = 1
+    h%b = 2
+    call inner(h)
+    call expect(h, 4)
+  contains
+    subroutine inner(x)
+      type(pair), target, intent(inout) :: x
+      x = h
+    end subroutine
+  end subroutine
+end module
+program p
+  use m
+  call group
+  g%a = 1
+  g%b = 2
+  call targets(g, g)
+  call expect(g, 5)
+  call with_module(g)
+  call expect(g, 6)
+  call to_module(g)
+  call expect(g, 7)
+  call with_host
+  associate (n => g)
+    n = g
+  end associate
+  call expect(g, 8)
+  stop 42
+end program
+"#;
+    assert_eq!(run_all(src), 42);
+}

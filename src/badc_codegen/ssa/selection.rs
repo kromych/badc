@@ -70,8 +70,8 @@ pub struct SelectionPlan {
     /// skips the `cset` / `setcc` materialization and the terminator
     /// emits `b.cond` (aarch64) or `j.cond` (x86_64), a select `csel` or
     /// `cmov`, directly off the flags the compare set. The compare's
-    /// value keeps its place: on x86_64 the destination register doubles
-    /// as the operand-staging scratch, so its color stays in the used sets.
+    /// value has no place on aarch64 then. On x86_64 it keeps its own: the
+    /// destination register doubles as the operand-staging scratch.
     pub branch_fused: Vec<bool>,
     /// Per value: a mask in `branch_fused` that selects read, which sets
     /// the flags with aarch64 `tst` where a branch's mask is its `tbz`.
@@ -201,6 +201,7 @@ fn preserves_flags(inst: &Inst, is_x86: bool, strict: bool) -> bool {
         | Inst::SegStore { .. }
         | Inst::Extend { .. }
         | Inst::Copy { .. }
+        | Inst::NonZero(_)
         | Inst::AsmOut { .. }
         | Inst::Fneg(_)
         | Inst::Fma { .. } => true,
@@ -293,8 +294,10 @@ fn place_survives(
     let callee_or_spill = match tp {
         Place::Spill(_) => true,
         Place::IntReg(r) if target.is_aarch64() => (20..=28).contains(&r),
-        Place::IntReg(r) if target == Target::LinuxX64 => matches!(r, 3 | 5 | 12..=15),
-        Place::IntReg(r) if target == Target::WindowsX64 => matches!(r, 3 | 5 | 6 | 7 | 12..=15),
+        Place::IntReg(r) if matches!(target, Target::ElfX64(_)) => matches!(r, 3 | 5 | 12..=15),
+        Place::IntReg(r) if matches!(target, Target::PeX64(_)) => {
+            matches!(r, 3 | 5 | 6 | 7 | 12..=15)
+        }
         _ => false,
     };
     for p in (from + 1)..to {
@@ -739,6 +742,9 @@ pub(super) fn plan_selection(
         {
             places[v] = Place::None;
         }
+        if !is_x86 && branch_fused[v] {
+            places[v] = Place::None;
+        }
     }
     SelectionPlan {
         sxtw_source,
@@ -813,6 +819,7 @@ fn plan_sign_narrow(
             | Inst::Bswap { .. }
             | Inst::BitCount { .. }
             | Inst::Copy { .. }
+            | Inst::NonZero(_)
             | Inst::FpCast { .. }
             | Inst::Neg(_)
             | Inst::Fneg(_)

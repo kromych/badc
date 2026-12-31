@@ -1,5 +1,4 @@
 use super::*;
-use crate::badc_codegen::ir::CallOperands;
 
 /// Per-function stack-frame layout. Every region is an explicit byte
 /// count, 16-aligned at each boundary, so the prologue and the epilogue
@@ -55,6 +54,9 @@ pub(crate) struct Frame {
     pub region_base: Option<u8>,
     /// Byte size of the realigned region, a multiple of 16.
     pub realign_region_bytes: u32,
+    /// What rsp is a multiple of ahead of each call's window: 16, or the
+    /// alignment that a stack argument needs ([`super::CallPlan::sp_align`]).
+    pub sp_align: u32,
     /// Bytes reserved directly below the frame base for the stack-protector
     /// canary, 0 when the function is unprotected. Counted in `frame_bytes`
     /// and in `alloc_spill_base`; every local slot sits below the region, so
@@ -202,7 +204,7 @@ pub(crate) fn frame_pointer_free(
         a.mcount_frame = entry.profile.is_some_and(|call| call.after_prologue);
         a
     };
-    if !matches!(target, Target::LinuxX64 | Target::WindowsX64)
+    if !matches!(target, Target::ElfX64(_) | Target::PeX64(_))
         || !native.omits_frame_pointer()
         || target.abi_row(func.conv) != target
         || abi.mcount_frame
@@ -218,12 +220,9 @@ pub(crate) fn frame_pointer_free(
     {
         return false;
     }
-    let out = func
-        .insts
-        .iter()
-        .filter_map(|i| call_stack_bytes(func, i, abi, target))
-        .max();
-    out.unwrap_or(0) <= super::ssa::emit_common::MAX_UNPROBED_STACK_STEP
+    let mut plans = (func.insts.iter()).filter_map(|i| call_plan(func, i, abi, target));
+    let most = super::ssa::emit_common::MAX_UNPROBED_STACK_STEP;
+    plans.all(|p| p.scratch_bytes <= most && p.sp_align <= 16)
         && func.insts.iter().all(|inst| match inst {
             Inst::InlineAsm { asm, .. } => {
                 use super::super::ir::AsmConstraint;
@@ -247,46 +246,30 @@ pub(crate) fn frame_pointer_free(
         })
 }
 
-/// The bytes of stack arguments `inst` passes, a call's; `None` for any
-/// other instruction. System V places a variadic call's arguments as a
-/// named one's.
-fn call_stack_bytes(
+/// The placement of the arguments of `inst`, a call; `None` for any other
+/// instruction.
+fn call_plan(
     func: &FunctionSsa,
     inst: &Inst,
     abi: super::Abi,
     target: Target,
-) -> Option<u32> {
-    let widths = crate::badc_codegen::ir::ArgWidths::default();
-    let (args, arg_aggs, fp_arg_mask, abi) = match inst {
-        Inst::Call { call, .. } | Inst::CallIndirect { call, .. } => {
-            let CallOperands {
-                arg_aggs,
-                args,
-                callee_conv,
-                fp_arg_mask,
-                ..
-            } = &**call;
-            (
-                args,
-                arg_aggs,
-                fp_arg_mask,
-                super::call::callee_abi(abi, target, *callee_conv),
-            )
-        }
-        Inst::CallExt { call, .. } => {
-            let CallOperands {
-                arg_aggs,
-                args,
-                fp_arg_mask,
-                ..
-            } = &**call;
-            (args, arg_aggs, fp_arg_mask, abi)
-        }
-        _ => return None,
+) -> Option<super::CallPlan> {
+    let call = inst.call_operands()?;
+    let abi = match inst {
+        Inst::CallExt { .. } => abi,
+        _ => super::call::callee_abi(abi, target, call.callee_conv),
     };
-    let aggs = super::ssa::emit_common::build_call_aggs(func, args, arg_aggs, abi);
-    let n = args.len();
-    Some(super::plan_call_args_aggs(n, n, fp_arg_mask, abi, &aggs, false, widths).scratch_bytes)
+    let aggs = super::ssa::emit_common::build_call_aggs(func, &call.args, &call.arg_aggs, abi);
+    Some(call.plan(&aggs, abi))
+}
+
+/// The widest alignment that a call of `func` needs rsp to have.
+fn call_sp_align(func: &FunctionSsa, abi: super::Abi, target: Target) -> u32 {
+    if func.agg_descs.iter().all(|d| d.align <= 16) {
+        return 16;
+    }
+    let plans = (func.insts.iter()).filter_map(|i| call_plan(func, i, abi, target));
+    plans.map(|p| p.sp_align).max().unwrap_or(16)
 }
 
 #[cfg(test)]
@@ -327,7 +310,7 @@ pub(crate) fn compute_frame_with_tail_calls(
     // the unwind codes reach them (`emit_prologue`). With no frame pointer
     // the first push takes the place `push rbp` would.
     let saved_fpr_bytes = alloc.fp_used.len() as u32 * 16;
-    let win64 = target == Target::WindowsX64;
+    let win64 = matches!(target, Target::PeX64(_));
     let saves_first = win64 && func.frees_rbp;
     let pushed = alloc.gpr_used.len() as u32 * 8;
     let saves_top = match (win64, saves_first) {
@@ -387,11 +370,11 @@ pub(crate) fn compute_frame_with_tail_calls(
         + static_region_bytes;
     // An automatic object aligned above 16 lives in a realigned region below
     // the static frame, addressed through rsp; the frame is then dynamic-sp
-    // (C11 6.7.5).
-    let realign_align = if func.frame_align > 16 {
-        func.frame_align as u32
-    } else {
-        0
+    // (C11 6.7.5). A stack argument aligned above 16 realigns rsp as well.
+    let sp_align = call_sp_align(func, abi, target);
+    let realign_align = match sp_align.max(func.frame_align.max(0) as u32) {
+        a if a > 16 => a,
+        _ => 0,
     };
     let (volatile_gprs, zero_gprs) = if abi.hardening.zero_call_used_gprs && !func.is_naked {
         super::ssa::reg_alloc::used_volatile_gprs(
@@ -418,16 +401,7 @@ pub(crate) fn compute_frame_with_tail_calls(
         ),
         fixed_regs,
         fp_scratch: alloc.fp_scratch,
-        wide_regs: alloc
-            .wide
-            .iter()
-            .any(|&w| w >= super::ssa::reg_alloc::VecWidth::V256)
-            || func.insts.iter().any(|i| match i {
-                Inst::Simd { op, .. } | Inst::SimdVal { op, .. } => {
-                    crate::badc_codegen::simd::get(*op).bytes >= 32
-                }
-                _ => false,
-            }),
+        wide_regs: (0..func.insts.len() as u32).any(|v| is_wide_code(func, alloc, v)),
         parts: super::ssa::emit_common::FrameStack {
             record: 0,
             locals: declared_locals_bytes,
@@ -453,7 +427,12 @@ pub(crate) fn compute_frame_with_tail_calls(
         dynamic_sp: super::ssa::emit_common::uses_dynamic_alloca(func) || realign_align > 0,
         realign_align,
         region_base,
-        realign_region_bytes: if realign_align > 0 { region_bytes } else { 0 },
+        realign_region_bytes: if func.frame_align > 16 {
+            region_bytes
+        } else {
+            0
+        },
+        sp_align,
         omit_fp: false,
         red_zone: abi.red_zone,
         pushes_alone: false,
@@ -482,8 +461,8 @@ pub(crate) fn compute_frame_with_tail_calls(
         let windows = func
             .insts
             .iter()
-            .filter_map(|i| call_stack_bytes(func, i, abi, target));
-        frame.out = windows.max().unwrap_or(0);
+            .filter_map(|i| call_plan(func, i, abi, target));
+        frame.out = windows.map(|p| p.scratch_bytes).max().unwrap_or(0);
         frame.frame_bytes += frame.out;
         frame.parts.outgoing += frame.out;
         if !frame.red_zone {
@@ -505,8 +484,8 @@ pub(crate) fn compute_frame_with_tail_calls(
     if win64 && !frame.omit_fp && !frame.dynamic_sp && !func.is_naked {
         let windows = (func.insts.iter().enumerate())
             .filter(|(pc, _)| !tail_calls.contains(pc))
-            .filter_map(|(_, i)| call_stack_bytes(func, i, abi, target));
-        frame.out = windows.max().unwrap_or(0);
+            .filter_map(|(_, i)| call_plan(func, i, abi, target));
+        frame.out = windows.map(|p| p.scratch_bytes).max().unwrap_or(0);
         frame.frame_bytes += frame.out;
         frame.parts.outgoing += frame.out;
     }
@@ -584,6 +563,7 @@ pub(super) fn asm_operand_regs(
         &asm.operands,
         asm.clobber_regs | fixed.kept_gpr(),
         asm.clobber_fp_regs | fixed.fpr,
+        asm.late_clobbers,
         &|i| asm_operand_const_at(func, args, i),
         &|i| {
             matches!(asm.operands[i].constraint, AsmConstraint::Mem)
@@ -680,7 +660,7 @@ pub(crate) fn asm_site_write_masks(
     if let Some(shape) = bound_shape(func, asm, args, fixed, target) {
         return (
             (asm.clobber_regs | bound_scratch_reserved(&shape, asm, fixed, full).0) & !fixed.gpr,
-            asm.clobber_fp_regs & !fixed.fpr,
+            (asm.clobber_fp_regs | shape.fp_named) & !fixed.fpr,
         );
     }
     let Ok(op_reg) = asm_operand_regs(func, asm, args, fixed, target) else {
@@ -737,6 +717,8 @@ pub(super) struct BoundShape {
     fp_out: usize,
     /// The read-write value output, `Some(true)` for an `x` one.
     rw: Option<bool>,
+    /// The vector registers that inputs name, each for itself.
+    fp_named: u32,
 }
 
 impl BoundShape {
@@ -758,10 +740,11 @@ impl BoundShape {
 
 /// The shape of a statement whose register operands bind to their values'
 /// registers, as an instruction's do, or `None`: each operand is an
-/// immediate, an `r` or `x` input value, or a value output, one of them at
-/// most read-write, none `&` or segment-qualified; the clobbers spare rsp,
-/// rbp and the frame's own register; and the scratch outside them can hold
-/// every operand that has no register.
+/// immediate, an `r` or `x` input value, an input in the vector register that
+/// it alone names, or a value output, one of them at most read-write, none `&`
+/// or segment-qualified; the clobbers spare rsp, rbp and the frame's own
+/// register; and the scratch outside them can hold every operand that has no
+/// register.
 pub(super) fn bound_shape(
     func: &FunctionSsa,
     asm: &super::super::ir::AsmBlock,
@@ -780,11 +763,21 @@ pub(super) fn bound_shape(
         gp_out: 0,
         fp_out: 0,
         rw: None,
+        fp_named: 0,
     };
     for (i, op) in asm.operands.iter().enumerate() {
-        // A segment-qualified operand, or one restricted to a register.
-        if op.seg != AsmSeg::None || op.fp_regs != 0 {
+        // A segment-qualified operand, or one that needs one of some general registers.
+        if op.seg != AsmSeg::None || op.regs != 0 && op.constraint != C::Fp {
             return None;
+        }
+        if op.regs != 0 {
+            let is_input = !op.is_output && op.value && op.width >= 16 && !op.static_arg;
+            let taken = asm.clobber_fp_regs | fixed.fpr | shape.fp_named;
+            if !is_input || op.regs.count_ones() != 1 || taken & op.regs != 0 {
+                return None;
+            }
+            shape.fp_named |= op.regs;
+            continue;
         }
         if op.is_output {
             if !op.value || op.early_clobber || (op.is_rw && shape.rw.is_some()) {
@@ -792,7 +785,7 @@ pub(super) fn bound_shape(
             }
             let fp = match op.constraint {
                 C::Reg if op.width <= 8 => false,
-                C::Fp if op.width == 16 => true,
+                C::Fp if op.width >= 16 => true,
                 _ => return None,
             };
             if op.is_rw {
@@ -811,13 +804,15 @@ pub(super) fn bound_shape(
                     crate::badc_codegen::asm::x86_imm_alternative_accepts(imm, v)
                 }) => {}
             C::Reg | C::RegOrImm { reg: None, .. } if op.width <= 8 => shape.gp_in += 1,
-            C::Fp if op.value && op.width == 16 && !op.static_arg => shape.fp_in += 1,
+            C::Fp if op.value && op.width >= 16 && !op.static_arg => shape.fp_in += 1,
             _ => return None,
         }
     }
     let gp = bound_gp_scratch(asm, fixed, shape.gp_need()).len();
-    let fp = bound_fp_scratch(asm, fixed, target).len();
-    (gp >= shape.gp_need() && fp >= shape.fp_need()).then_some(shape)
+    let fp = bound_fp_scratch(asm, fixed, target);
+    let is_named = |r: &u8| shape.fp_named & (1 << r) != 0;
+    (gp >= shape.gp_need() && fp.len() >= shape.fp_need() && !fp.iter().any(is_named))
+        .then_some(shape)
 }
 
 /// The first `need` of [`BOUND_SCRATCH`] the statement neither clobbers
@@ -866,7 +861,8 @@ pub(crate) fn asm_binds_directly(
 /// avoids ([`bound_scratch_reserved`]): an input the clobbers and the
 /// reserved scratch; the read-write output the same, and its input, read
 /// by the move ahead of the template, the reserved scratch; a `=` output,
-/// written once the inputs are read, the clobbers and the outputs' part.
+/// written once the inputs are read, the clobbers and the outputs' part. A
+/// vector register that an input names is for no other operand.
 pub(crate) fn asm_site_bound_values(
     func: &FunctionSsa,
     asm: &super::super::ir::AsmBlock,
@@ -891,11 +887,11 @@ pub(crate) fn asm_site_bound_values(
     let (scratch, outputs) = (scratch & !fixed.gpr, outputs & !fixed.gpr);
     let (gpr, fpr) = (
         asm.clobber_regs & !fixed.gpr,
-        asm.clobber_fp_regs & !fixed.fpr,
+        (asm.clobber_fp_regs | shape.fp_named) & !fixed.fpr,
     );
     for (op, &a) in asm.operands.iter().zip(args) {
         if !op.is_output && !op.static_arg && !matches!(op.constraint, C::Imm) {
-            out.push((a, gpr | scratch, fpr));
+            out.push((a, gpr | scratch, fpr & !op.regs));
         } else if op.is_output && op.is_rw {
             out.push((a, scratch, 0));
         }
@@ -919,10 +915,10 @@ pub(super) struct BoundPlan {
     pub(super) stores: alloc::vec::Vec<(usize, u8)>,
 }
 
-/// Bind each input to its value's register or a scratch it is loaded into,
-/// and each value output to its value's register or a scratch no other
-/// output holds, which a non-`&` output may share with an input (the GNU C
-/// extended asm operand model). The scratch is [`BOUND_SCRATCH`] less the
+/// Bind each input to the register it names, its value's, or a scratch it is
+/// loaded into, and each value output to its value's register or a scratch no
+/// other output holds, which a non-`&` output may share with an input (the GNU
+/// C extended asm operand model). The scratch is [`BOUND_SCRATCH`] less the
 /// clobbers, the `fixed` registers, `live_gp` (the registers of values live
 /// across the statement) and, for an input, every operand's. `None` when it
 /// runs out.
@@ -1001,7 +997,15 @@ pub(super) fn plan_bound_operands(
         });
     }
     for &i in &inputs {
+        let named = asm.operands[i].regs;
         op_reg[i] = Some(match at(i) {
+            r if named != 0 => {
+                let own = named.trailing_zeros() as u8;
+                if r != Some(own) {
+                    loads.push((i, own));
+                }
+                own
+            }
             Some(r) => r,
             None => {
                 let s = take(&mut pool[bank(i)])?;
@@ -1068,8 +1072,9 @@ pub(crate) fn asm_bound_scratch_suffices(
         || plan_bound_operands(func, asm, args, places, outs, live_gp, fixed, target).is_some()
 }
 
-/// `reg_alloc::asm_operand_hints` over a staged statement's registers.
-pub(crate) fn asm_staged_hints(
+/// `reg_alloc::asm_operand_hints` over a staged statement's registers, or
+/// those that the operands of a bound one name.
+pub(crate) fn asm_hints(
     func: &FunctionSsa,
     asm: &super::super::ir::AsmBlock,
     args: &[u32],
@@ -1080,12 +1085,17 @@ pub(crate) fn asm_staged_hints(
     if crate::badc_codegen::asm::asm_statement_is_noop(
         asm,
         crate::badc_codegen::asm::AsmComments::X86,
-    ) || asm_binds_directly(func, asm, args, fixed, target)
-    {
+    ) {
         return alloc::vec::Vec::new();
     }
-    let Ok(op_reg) = asm_operand_regs(func, asm, args, fixed, target) else {
-        return alloc::vec::Vec::new();
+    let op_reg = if asm_binds_directly(func, asm, args, fixed, target) {
+        let named = |regs: u32| (regs != 0).then_some(regs.trailing_zeros() as u8);
+        asm.operands.iter().map(|op| named(op.regs)).collect()
+    } else {
+        match asm_operand_regs(func, asm, args, fixed, target) {
+            Ok(regs) => regs,
+            Err(_) => return alloc::vec::Vec::new(),
+        }
     };
     super::super::ssa::reg_alloc::asm_operand_hints(func, asm, args, site, &op_reg)
 }
@@ -1525,4 +1535,19 @@ pub(super) fn compute_param_from_home(
     abi: super::Abi,
 ) -> alloc::vec::Vec<bool> {
     param_home_clobber_set(func, alloc, abi)
+}
+
+/// Whether instruction `v` is 256- or 512-bit code: it makes a value that wide
+/// or its operation is that wide. One that nothing reads is not emitted.
+pub(super) fn is_wide_code(func: &FunctionSsa, alloc: &Allocation, v: u32) -> bool {
+    use super::ssa::reg_alloc::VecWidth;
+    let is_wide_op = || match &func.insts[v as usize] {
+        Inst::Simd { op, .. } | Inst::SimdVal { op, .. } => {
+            crate::badc_codegen::simd::get(*op).bytes >= 32
+        }
+        Inst::InlineAsm { asm, .. } => asm.has_wide_operand(),
+        _ => false,
+    };
+    (alloc.width(v) >= VecWidth::V256 || is_wide_op())
+        && !super::ssa::emit_common::is_dead_pure(func, v, alloc)
 }

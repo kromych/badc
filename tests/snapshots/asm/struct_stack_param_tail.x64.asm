@@ -152,12 +152,12 @@ Disassembly of section .text:
                	movzbq	0x13(%r10), %r11
                	movb	%r11b, 0x13(%rsp)
                	callq	<addr>
-               	movl	$0x1, %ebx
-               	xorl	%eax, %eax
                	ucomiss	<rip>, %xmm0
-               	movq	%rax, %r10
-               	cmovpq	%rbx, %r10
-               	cmoveq	%r10, %rbx
+               	setne	%bl
+               	movzbq	%bl, %rbx
+               	setp	%r10b
+               	movzbq	%r10b, %r10
+               	orq	%r10, %rbx
                	leaq	0x48(%rsp), %r9
                	movq	%r9, %r10
                	movq	(%r10), %r11
@@ -227,8 +227,8 @@ Disassembly of section .text:
                	callq	<addr>
                	leaq	0x1(%rbx), %rcx
                	cmpl	%eax, %ebp
-               	cmoveq	%rbx, %rcx
-               	movq	%rcx, %rax
+               	movq	%rbx, %rax
+               	cmovneq	%rcx, %rax
                	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%rbp

@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 
 use super::ssa;
 use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::init_table::{InitTable, TableSlot, init_order};
 use crate::badc_codegen::ir::{FunctionSsa, Inst, Terminator};
 use crate::badc_codegen::program::Program;
 use crate::badc_codegen::symbol::Linkage;
@@ -55,6 +56,7 @@ impl VmUnit {
     pub(super) fn lift(
         mut program: Program,
         is_user: bool,
+        strict_align: bool,
         host_supplies: &dyn Fn(&str) -> bool,
     ) -> Result<Self, C5Error> {
         use crate::badc_codegen::ssa::shadow;
@@ -68,7 +70,13 @@ impl VmUnit {
             .filter(|(_, name)| weak.contains(name.as_str()))
             .map(|(&pc, _)| pc)
             .collect();
-        let mut funcs = shadow::produce_ssa_funcs(&program, program.target, false, true)?;
+        let options = crate::badc_codegen::ssa::bodies::BodyOptions {
+            target: program.target,
+            optimize: false,
+            jump_tables: true,
+            strict_align,
+        };
+        let mut funcs = shadow::produce_ssa_funcs_with(&program, options)?;
         // TODO: structured exception handling under the interpreter.
         if let Some(f) = funcs.iter().find(|f| f.has_seh()) {
             return Err(crate::badc_codegen::error::C5Error::hard(
@@ -288,27 +296,34 @@ pub(super) fn units(
     sources: Sources<'_>,
     host_supplies: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<VmUnit>, C5Error> {
+    let strict_align = program.strict_align;
     #[cfg(feature = "linker")]
     if let Some(sources) = sources {
         let joined = sources.joined_units(&program)?;
         let units = (joined.unwrap_or_else(|| alloc::vec![program]).into_iter())
             .enumerate()
             .map(|(i, p)| {
-                let mut unit = VmUnit::lift(p, true, host_supplies)?;
+                let mut unit = VmUnit::lift(p, true, strict_align, host_supplies)?;
                 unit.place = crate::badc_backend::joined::link_position(i, sources.ahead());
                 Ok(unit)
             })
             .collect::<Result<_, C5Error>>()?;
-        return pull_members(units, sources, host_supplies);
+        return pull_members(units, sources, strict_align, host_supplies);
     }
     let _ = sources;
-    Ok(alloc::vec![VmUnit::lift(program, true, host_supplies)?])
+    Ok(alloc::vec![VmUnit::lift(
+        program,
+        true,
+        strict_align,
+        host_supplies
+    )?])
 }
 
 #[cfg(feature = "linker")]
 fn pull_members(
     mut units: Vec<VmUnit>,
     sources: &dyn crate::badc_backend::linker::on_demand::RuntimeSources,
+    strict_align: bool,
     host_supplies: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<VmUnit>, C5Error> {
     let mut defined: BTreeSet<String> = BTreeSet::new();
@@ -324,7 +339,7 @@ fn pull_members(
     }
     let members = sources.interp_members()?;
     crate::badc_backend::linker::on_demand::select(members, &mut defined, &mut undefined, |m| {
-        let mut unit = VmUnit::lift(m.program.clone(), false, host_supplies)?;
+        let mut unit = VmUnit::lift(m.program.clone(), false, strict_align, host_supplies)?;
         unit.place = units.len();
         let refs = unit.undefined(host_supplies).into_iter().collect();
         units.push(unit);
@@ -557,7 +572,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
     let mut debug_info = collect_debug.then(super::debug::VmDebugInfo::default);
     let mut file_indices: BTreeMap<String, u32> = BTreeMap::new();
     let mut seen_ext_globals: BTreeSet<String> = BTreeSet::new();
-    let mut inits: Vec<(Option<u32>, usize, bool, usize)> = Vec::new();
+    let mut inits: Vec<(usize, InitTable, usize)> = Vec::new();
     for (k, mut u) in units.into_iter().enumerate() {
         let b = &bases[k];
         let internal: BTreeSet<String> = u.internal().into_iter().map(String::from).collect();
@@ -795,8 +810,23 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                 slot_value(r)?,
             );
         }
+        for TableSlot { table, offset } in program.table_slots() {
+            let is_here = |at: u64| at == offset as u64;
+            let own = program.code_relocs.iter().find(|r| is_here(r.data_offset));
+            let mut others = program.extern_data_relocs.iter();
+            let pc = match own.map(|r| super::host_index_u64(r.target_ent_pc)) {
+                Some(pc) => match u.imports.get(&pc) {
+                    Some(name) => code(name),
+                    None => Some(b.code.at(pc)),
+                },
+                None => {
+                    (others.find(|r| is_here(r.data_offset))).and_then(|r| code(&r.symbol_name))
+                }
+            };
+            inits.extend(pc.map(|pc| (u.place, table, pc)));
+        }
         for f in &program.init_funcs {
-            inits.push((f.priority, u.place, f.is_destructor, b.code.at(f.ent_pc)));
+            inits.push((u.place, f.table(), b.code.at(f.ent_pc)));
         }
         if let Some(dbg) = debug_info.as_mut() {
             let file_map = merge_source_files(dbg, &mut file_indices, &u.program, &mut funcs);
@@ -895,17 +925,10 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
             image[off..off + pw].copy_from_slice(&runtime.to_le_bytes()[..pw]);
         }
     }
-    // Constructors / destructors, ordered as the native `.init_array`
-    // path runs them: prioritized ascending, then unprioritized, by link
-    // order within a priority (a stable sort keeps a unit's source order).
-    inits.sort_by_key(|&(p, place, ..)| (p.is_none(), p.unwrap_or(0), place));
-    for (_, _, dtor, pc) in inits {
-        if dtor {
-            out.fini_pcs.push(pc);
-        } else {
-            out.init_pcs.push(pc);
-        }
-    }
+    // A stable sort keeps a unit's source order.
+    inits.sort_by_key(|e| e.0);
+    let order = init_order(inits.into_iter().map(|(_, table, pc)| (table, pc)));
+    (out.init_pcs, out.fini_pcs) = (order.init, order.fini);
     out.data = image;
     out.debug = debug_info;
     Ok(out)

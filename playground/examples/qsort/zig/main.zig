@@ -33,7 +33,9 @@ pub fn main() !void {
     }
     sort(a);
 
-    const out = std.io.getStdOut().writer();
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var stdout = std.Io.File.stdout().writerStreaming(io, &.{});
+    const out = &stdout.interface;
     for (a, 0..) |x, i| {
         if (i > 0) try out.print(" ", .{});
         try out.print("{d}", .{x});

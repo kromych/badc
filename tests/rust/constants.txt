@@ -1,0 +1,1554 @@
+== values, functions, layouts, and shared data
+use std::mem::{align_of, size_of};
+const A: u64 = { let a = 1 << 31; a as u64 };
+const B: [u8; 3] = { let mut b = [0u8; 3]; let mut i = 0; while i < 3 { b[i] = (i * i) as u8 + 1; i += 1; } b };
+struct Unit(u8);
+impl Unit { const LEN: usize = 4; const ALL: [Unit; Self::LEN] = [Unit(1), Unit(2), Unit(3), Unit(4)]; const fn get(&self) -> u32 { (1 << (self.0 as u32 + 1)) - 1 } }
+const MASKS: [u32; Unit::LEN] = { let mut m = [0; Unit::LEN]; let mut i = 0; while i < m.len() { m[i] = Unit::ALL[i].get(); i += 1; } m };
+struct Uses { a: [u16; LATER], b: [u8; size_of::<Later>()] }
+struct Later { x: [u32; LATER], y: u8 }
+const LATER: usize = twice(SMALL as usize);
+const SMALL: i8 = "abc".len() as i8;
+const fn twice(n: usize) -> usize { if n == 0 { 0 } else { twice(n - 1) + 2 } }
+const TEXT: &str = pick(&["zero", "one", "two"], 1);
+const fn pick<'a>(list: &[&'a str], i: usize) -> &'a str { list[i] }
+trait Sized2 { const N: usize; const DOUBLE: usize = Self::N * 2; }
+impl Sized2 for u8 { const N: usize = 1; }
+impl<T: Sized2, const K: usize> Sized2 for [T; K] { const N: usize = T::N * K; }
+static COUNT: [u8; <[u8; 5] as Sized2>::DOUBLE] = [7; <[u8; 5] as Sized2>::DOUBLE];
+static LINK: Node = Node { value: 1, next: Some(&TAIL) };
+static TAIL: Node = Node { value: 2, next: Some(&LINK) };
+struct Node { value: u8, next: Option<&'static Node> }
+unsafe impl Sync for Node {}
+enum E { A = SMALL as isize, B, C = (E::B as isize) * 10 }
+const F: fn(u32) -> u32 = { const fn inc(x: u32) -> u32 { x + 1 } inc };
+const FLOATS: (f32, f64, i32) = (1.5f32 * 3.0, 1.0 / 3.0, -7.9f64 as i32);
+const WRAP: (u8, u8, i32, Option<u8>) = (200u8.wrapping_add(100), 200u8.saturating_add(100), i32::MIN.wrapping_neg(), 200u8.checked_add(100));
+const S: &[&[u8]] = &[&[1, 2], &[], b"xyz"];
+const MATCHED: u32 = match (Some(3u32), b"b") { (Some(n @ 1..=3), [b'a'..=b'c']) => n * 7, (None, _) => 0, _ => 1 };
+const NESTED: Option<Result<u16, &str>> = Some(Ok(u16::MAX));
+const BYTES: [u8; 4] = 0x1234_5678u32.to_be_bytes();
+const PTR: *const u8 = &B as *const [u8; 3] as *const u8;
+fn main() {
+    println!("{A} {B:?} {MASKS:?} {} {}", size_of::<Uses>(), align_of::<Uses>());
+    println!("{TEXT} {LATER} {SMALL} {:?} {}", COUNT, <[[u8; 2]; 3]>::N);
+    println!("{} {} {}", LINK.next.unwrap().value, TAIL.next.unwrap().next.unwrap().value, LINK.value);
+    println!("{} {} {} {}", E::A as i32, E::B as i32, E::C as i32, F(41));
+    println!("{FLOATS:?} {WRAP:?} {S:?} {MATCHED} {NESTED:?} {BYTES:x?}");
+    println!("{}", unsafe { *PTR.add(2) });
+    const { assert!(size_of::<Later>() == 28, "layout") };
+}
+-- prints
+18446744071562067968 [1, 2, 5] [3, 7, 15, 31] 40 2
+one 6 3 [7, 7, 7, 7, 7, 7, 7, 7, 7, 7] 6
+2 2 1
+3 4 40 42
+(4.5, 0.3333333333333333, -7) (44, 255, -2147483648, None) [[1, 2], [], [120, 121, 122]] 21 Some(Ok(65535)) [12, 34, 56, 78]
+5
+== an operator that overflows
+const A: u8 = 200 + 100;
+fn main() { println!("{A}"); }
+-- error
+1:15 attempt to compute `200_u8 + 100_u8`, which would overflow
+== a negative length
+const N: usize = 3 - 4;
+fn main() { println!("{N}"); }
+-- error
+1:18 attempt to compute `3_usize - 4_usize`, which would overflow
+== a shift by too much
+const N: u32 = 1 << 40u32;
+fn main() { println!("{N}"); }
+-- error
+1:16 attempt to shift left by `40_u32`, which would overflow
+== a shift by a negative number
+const N: i32 = 1 >> -1i32;
+fn main() { println!("{N}"); }
+-- error
+1:16 attempt to shift right by `-1_i32`, which would overflow
+== a division by zero
+const Z: i32 = 0; const N: i32 = 5 / Z;
+fn main() { println!("{N}"); }
+-- error
+1:34 attempt to divide `5_i32` by zero
+== a remainder by zero
+const Z: i32 = 0; const N: i32 = 5 % Z;
+fn main() { println!("{N}"); }
+-- error
+1:34 attempt to calculate the remainder of `5_i32` with a divisor of zero
+== a division that overflows
+const M: i32 = i32::MIN; const N: i32 = M / -1;
+fn main() { println!("{N}"); }
+-- error
+1:41 attempt to compute `i32::MIN / -1_i32`, which would overflow
+== a negation that overflows
+const N: i8 = -i8::MIN;
+fn main() { println!("{N}"); }
+-- error
+1:15 attempt to negate `i8::MIN`, which would overflow
+== an index out of an array
+const T: [u8; 3] = [1, 2, 3]; const N: u8 = T[T.len()];
+fn main() { println!("{N}"); }
+-- error
+1:45 index out of bounds: the length is 3 but the index is 3
+== an index out of a slice
+const T: &[u8] = &[1, 2, 3]; const N: u8 = T[7];
+fn main() { println!("{N}"); }
+-- error
+1:44 index out of bounds: the length is 3 but the index is 7
+== a panic
+const N: u8 = panic!("no value");
+fn main() { println!("{N}"); }
+-- error
+1:15 evaluation panicked: no value
+== a panic with a formatted text
+const N: u8 = { let s = "abc"; panic!("{}", s) };
+fn main() { println!("{N}"); }
+-- error
+1:32 evaluation panicked: abc
+== a failed assertion
+const _: () = assert!(size_of::<u16>() == 3);
+fn main() {}
+-- error
+1:15 evaluation panicked: assertion failed: size_of::<u16>() == 3
+== a failed assertion with a text
+const _: () = assert!(1 + 1 == 3, "sums");
+fn main() {}
+-- error
+1:15 evaluation panicked: sums
+== `unwrap` of `None`
+const N: u8 = None::<u8>.unwrap();
+fn main() { println!("{N}"); }
+-- error
+1:15 evaluation panicked: called `Option::unwrap()` on a `None` value
+== `expect` of `None`
+const N: u8 = None::<u8>.expect("a number");
+fn main() { println!("{N}"); }
+-- error
+1:15 evaluation panicked: a number
+== constants that need each other
+const A: u8 = B + 1; const B: u8 = A;
+fn main() { println!("{A}"); }
+-- error
+1:1 cycle detected when
+== a function without an end
+const fn f(n: u64) -> u64 { f(n + 1) }
+const N: u64 = f(0);
+fn main() { println!("{N}"); }
+-- error
+2:16 reached the configured maximum number of stack frames
+== unreachable code
+const N: u8 = match 3u8 { 1 => 2, _ => unreachable!() };
+fn main() { println!("{N}"); }
+-- error
+1:40 evaluation panicked: internal error: entered unreachable code
+== a null pointer
+const N: u8 = unsafe { *std::ptr::null::<u8>() };
+fn main() { println!("{N}"); }
+-- error
+1:24 memory access failed: attempting to access 1 byte, but got null pointer
+== a pointer behind the end
+const T: [u8; 2] = [1, 2]; const N: u8 = unsafe { *(&T as *const u8).add(2) };
+fn main() { println!("{N}"); }
+-- error
+1:51 memory access failed: attempting to access 1 byte, but got
+== a call of a function that is not `const`
+fn f() -> u8 { 3 } const N: u8 = f();
+fn main() { println!("{N}"); }
+-- error
+1:34 cannot call non-const function `f` in constants
+== a call of an associated function that is not `const`
+const N: String = String::from("a");
+fn main() { println!("{N}"); }
+-- error
+1:19 cannot call non-const associated function `<String as From<&str>>::from` in constants
+== the length of an array
+fn main() { let a = [0u8; { let n = 2; n * 3 }]; println!("{}", a.len()); }
+-- prints
+6
+== the length of an array that is negative
+const N: usize = 2; fn main() { let a = [0u8; N - 3]; println!("{}", a.len()); }
+-- error
+1:47 attempt to compute `2_usize - 3_usize`, which would overflow
+== discriminants after explicit ones
+enum E { A = 255, B } #[repr(u8)] enum F { A = 254, B } fn main() { println!("{} {}", E::B as i32, F::B as u8); }
+-- prints
+256 255
+== a discriminant after the last one
+#[repr(u8)] enum F { A = 255, B } fn main() { println!("{}", F::B as u8); }
+-- error
+1:31 enum discriminant overflowed
+== a constant that fails for one type
+struct W<T>(T); impl<T> W<T> { const BAD: () = assert!(size_of::<T>() == 4); } fn main() { W::<u32>::BAD; let () = W::<u8>::BAD; }
+-- error
+1:48 evaluation panicked: assertion failed: size_of::<T>() == 4
+== const blocks
+fn f<T>() -> usize { const { size_of::<T>() * 2 } } fn main() { println!("{} {}", f::<u8>(), f::<[u16; 3]>()); }
+-- prints
+2 12
+== a const block that fails for one argument
+fn f<const N: usize>() -> usize { const { N - 1 } } fn main() { println!("{} {}", f::<3>(), f::<0>()); }
+-- error
+1:43 attempt to compute `0_usize - 1_usize`, which would overflow
+== a value of another type
+const A: u8 = "a"; fn main() {}
+-- error
+1:15 mismatched types
+== floating-point numbers
+const A: f32 = 0.1 + 0.2; const B: f64 = 0.1 + 0.2; const C: bool = f64::NAN == f64::NAN; const D: u8 = 300.7f32 as u8; const E: i8 = f32::NAN as i8;
+fn main() { println!("{A} {B} {C} {D} {E} {:?}", 1e300f64 as f32); }
+-- prints
+0.3 0.30000000000000004 false 255 0 inf
+== characters
+const A: char = b'a' as char; const B: u32 = '\u{e9}' as u32; const C: Option<char> = char::from_u32(0x1F600); const D: Option<char> = char::from_u32(0xD800);
+fn main() { println!("{A} {B} {} {D:?} {}", C.unwrap() as u32, const { char::from_digit(7, 10).unwrap() }); }
+-- prints
+a 233 128512 None 7
+== a constant that nothing uses
+const A: u8 = 1 - 2; fn main() {}
+-- error
+1:15 attempt to compute `1_u8 - 2_u8`, which would overflow
+== mutable references
+const fn fill(a: &mut [u8], v: u8) { let mut i = 0; while i < a.len() { a[i] = v; i += 1; } }
+const A: [u8; 4] = { let mut a = [0; 4]; fill(&mut a, 9); let (x, y) = a.split_at_mut(1); x[0] = y[2] - 1; a };
+fn main() { println!("{A:?}"); }
+-- prints
+[8, 9, 9, 9]
+== loops and labels
+const P: [bool; 20] = { let mut p = [true; 20]; p[0] = false; p[1] = false; let mut i = 2; while i < 20 { let mut j = i * i; while j < 20 { p[j] = false; j += i; } i += 1; } p };
+const FIRST: usize = 'l: loop { let mut i = 14; loop { if P[i] { break 'l i; } i += 1; } };
+fn main() { println!("{:?} {FIRST}", P.iter().enumerate().filter(|p| *p.1).map(|p| p.0).collect::<Vec<_>>()); }
+-- prints
+[2, 3, 5, 7, 11, 13, 17, 19] 17
+== strings
+const S: &str = concat!("a", 1, 'c', true); const N: usize = S.len(); const B: &[u8] = S.as_bytes(); const C: u8 = B[1]; const T: &str = match std::str::from_utf8(&[104, 105]) { Ok(s) => s, Err(_) => "" };
+fn main() { println!("{S} {N} {C} {T}"); }
+-- prints
+a1ctrue 7 49 hi
+== statics
+static mut M: [u32; 3] = [1, 2, 3]; static R: &[u32] = &[4, 5]; static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(R.len() + 7);
+fn main() { unsafe { M[1] += R[1]; println!("{} {}", { M[1] }, N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)); } }
+-- prints
+7 9
+== 128-bit integers
+const A: u128 = u128::MAX / 3; const B: i128 = -(1 << 100); const C: u128 = (A >> 7) ^ 0xff; const D: bool = A > 5; const E: u64 = (A % 1_000_000_007) as u64;
+fn main() { println!("{A} {B} {C} {D} {E}"); }
+-- prints
+113427455640312821154458202477256070485 -1267650600228229401496703205376 886151997189943915269204706853562965 true 759877430
+== functions and closures in an array
+const fn add(a: i32) -> i32 { a + 1 } const T: [fn(i32) -> i32; 2] = [add, |x| x * 2]; fn main() { println!("{} {}", T[0](4), T[1](4)); }
+-- prints
+5 8
+== objects
+trait D { fn d(&self) -> u8; } impl D for u8 { fn d(&self) -> u8 { *self } } const V: &dyn D = &7u8; static W: &[&(dyn D + Sync)] = &[&1u8, &2u8];
+fn main() { println!("{} {}", V.d(), W.iter().map(|w| w.d()).sum::<u8>()); }
+-- prints
+7 3
+== a constant with interior mutability is a new value at each use
+use std::cell::Cell; const C: Cell<u8> = Cell::new(5); const N: u8 = { let c = Cell::new(3u8); c.get() + 1 };
+fn main() { C.set(9); println!("{} {N}", C.get()); }
+-- prints
+5 4
+== constants of every kind as patterns
+const ARRAY: [u8; 2] = [1, 2]; const SLICE: &[u16] = &[10, 20]; const BYTES: &[u8] = b"ab"; const TEXT: &str = "t";
+#[derive(PartialEq, Eq)] struct Pair { a: u8, b: Option<&'static str> }
+const PAIR: Pair = Pair { a: 7, b: Some("x") };
+const fn wide() -> &'static [u16] { &[3, 4, 5] }
+const MADE: &[u16] = wide();
+fn main() {
+    println!("{} {}", matches!([1, 2], ARRAY), matches!([1, 3], ARRAY));
+    println!("{} {}", matches!(&[10u16, 20][..], SLICE), matches!(&[10u16, 21][..], SLICE));
+    println!("{} {}", matches!(&b"ab"[..], BYTES), matches!("t", TEXT));
+    println!("{} {}", matches!(Pair { a: 7, b: Some("x") }, PAIR), matches!(Pair { a: 7, b: None }, PAIR));
+    println!("{} {}", matches!(&[3u16, 4, 5][..], MADE), matches!(&[3u16, 4][..], MADE));
+}
+-- prints
+true false
+true false
+true true
+true false
+true false
+== a length that depends on the size of a pointer to the type
+struct A { bytes: [u8; size_of::<Option<Box<A>>>()], next: Option<Box<A>> }
+struct B<T: ?Sized> { bytes: [u8; size_of::<&A>() * 2], last: T }
+fn main() { println!("{} {} {}", size_of::<A>(), size_of::<B<u32>>(), size_of::<&B<str>>()); }
+-- prints
+16 20 16
+-- wasm prints
+8 12 8
+== default values of fields
+#![feature(default_field_values)]
+struct P<const N: usize> { a: usize = N * 2, b: [u8; N] = [1; N], c: Option<&'static str> = None }
+fn main() { let p = P::<3> { .. }; let q = P::<1> { a: 5, .. }; println!("{} {:?} {:?} {} {:?}", p.a, p.b, p.c, q.a, q.b); }
+-- prints
+6 [1, 1, 1] None 5 [1]
+== statics that name each other
+struct Node(u8, Option<&'static Node>);
+static A: Node = Node(1, Some(&B)); static B: Node = Node(A.0 + 1, None);
+static mut COUNT: u32 = FIRST * 2; const FIRST: u32 = 21;
+fn main() { unsafe { COUNT += 1; println!("{} {} {}", A.1.unwrap().0, B.0, { COUNT }); } }
+-- prints
+2 2 43
+== a static that reads itself
+static A: u8 = A + 1;
+fn main() { println!("{A}"); }
+-- error
+1:16 encountered static that tried to access itself during initialization
+== constants in the headers of impls
+use std::ops::Index;
+struct A; const N: usize = pick(&[2, 3]) as usize; const fn pick(s: &[u8]) -> u8 { s[0] }
+const M: usize = { let v = [5u8, 6]; let r: &[u8] = &v; r.len() + V.0[1] as usize };
+struct V2([u8; 2]); const V: V2 = V2([1, 2]);
+impl Index<[u8; N]> for A { type Output = str; fn index(&self, i: [u8; N]) -> &str { ["a", "b"][i[0] as usize] } }
+impl AsRef<[u8; M]> for A { fn as_ref(&self) -> &[u8; M] { &[9; M] } }
+trait T { const K: usize; }
+impl T for [u8; N] { const K: usize = N + 1; }
+impl T for [u8; M] { const K: usize = M; }
+impl From<[u8; <[u8; 2] as T>::K]> for A { fn from(_: [u8; 3]) -> A { A } }
+fn main() {
+    let s = "lifetime"; println!("{} {}", &s[1..], &s[..2]);
+    let b = Some(Box::new(5u8)); println!("{:?} {:?}", b.as_ref().map(Box::as_ref), &A[[1, 0]]);
+    println!("{:?} {}", A.as_ref(), { let _: A = [0u8; 3].into(); 7 });
+}
+-- prints
+ifetime li
+Some(5) "b"
+[9, 9, 9, 9] 7
+== types with lengths that depend on their own layout
+use std::mem::{size_of, MaybeUninit, ManuallyDrop};
+struct A { b: Option<Box<A>>, c: std::rc::Weak<A>, d: Vec<A>, e: fn(A) -> A, f: *const (u8, A), g: std::marker::PhantomData<A>, h: [Box<A>; 0] }
+enum E { L(Box<E>), M(Vec<(u8, E)>), N, O(&'static [E]) }
+struct T<X: ?Sized> { n: u16, p: Option<std::rc::Rc<T<[u8]>>>, x: X }
+struct K { x: [u8; size_of::<Option<Box<K>>>()], n: Option<Box<K>> }
+struct Two<X> { a: X, b: Option<Box<Two<Two2>>> }
+struct Two2(u8, u32);
+fn main() {
+    println!("{} {} {}", size_of::<A>(), size_of::<T<u64>>(), size_of::<&T<[u8]>>());
+    println!("{} {} {}", size_of::<K>(), size_of::<Two<u8>>(), size_of::<Option<(MaybeUninit<Box<A>>, ManuallyDrop<Box<A>>)>>());
+    println!("{:?} {}", std::mem::offset_of!(T<u64>, x), size_of::<E>() <= 32);
+}
+-- prints
+56 32 16
+16 16 16
+24 true
+-- wasm prints
+28 24 8
+8 8 8
+16 true
+== a length that needs itself
+struct S { a: [u8; std::mem::size_of::<S>()] }
+fn main() {}
+-- error
+1:20 cycle detected when evaluating type-level constant
+== a length that is not evaluated by any use
+struct S<T> { a: [T; 3 - 4] }
+fn main() {}
+-- error
+1:22 attempt to compute `3_usize - 4_usize`, which would overflow
+== a signature with a constant that fails
+fn f(x: [u8; [1, 2][2]]) {}
+fn main() {}
+-- error
+1:14 index out of bounds: the length is 2 but the index is 2
+== constants that hold functions whose bodies name them
+struct R { f: fn(u8) -> &'static R, n: u8 }
+impl R { const NOOP: R = R { f: |_| &R::NOOP, n: 1 }; }
+struct V { f: fn(u8) -> R2 } struct R2 { v: &'static V, n: u8 }
+impl R2 { const NOOP: R2 = { const VT: V = V { f: |_| R2::NOOP }; R2 { v: &VT, n: 2 } }; }
+const A: fn() -> u8 = || B; const B: u8 = { let _f = A; 3 };
+fn named() -> &'static R3 { &R3::K } struct R3(fn() -> &'static R3, u8); impl R3 { const K: R3 = R3(named, 4); }
+static S: (fn() -> u8, u8) = (|| S.1, 5);
+fn main() { println!("{} {}", (R::NOOP.f)(0).n, R::NOOP.n); println!("{} {}", (R2::NOOP.v.f)(0).n, R2::NOOP.n); println!("{} {}", A(), B); println!("{}", (R3::K.0)().1); println!("{}", (S.0)()); }
+-- prints
+1 1
+2 2
+3 3
+4
+5
+== tables behind references that need the size of a future
+
+use std::future::Future;
+use std::hint::black_box;
+use std::pin::{pin, Pin};
+use std::task::{Context, Poll, Waker};
+
+struct Table {
+    call: fn(u32) -> u32,
+    size: usize,
+    offsets: [usize; 2],
+    inner: &'static [usize],
+}
+struct Helper<T>(T);
+impl<T> Helper<T> {
+    const SIZE: usize = size_of::<T>();
+    const NEXT: usize = Self::SIZE.next_multiple_of(16);
+    const TABLE: &'static Table = &Table {
+        call: |n| n + 3,
+        size: Self::SIZE,
+        offsets: [Self::NEXT, 5],
+        inner: &[Self::SIZE, 9],
+    };
+}
+fn table<T>(_: &T) -> &'static Table {
+    &Table {
+        call: |n| n * 2,
+        size: Helper::<T>::SIZE,
+        offsets: [Helper::<T>::NEXT, align_of::<T>()],
+        inner: &[size_of::<T>(), 7, Helper::<T>::NEXT],
+    }
+}
+fn size_ref<T>(_: &T) -> &'static usize {
+    &size_of::<T>()
+}
+struct Twice(bool);
+impl Future for Twice {
+    type Output = ();
+    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+        self.0 = !self.0;
+        if self.0 { Poll::Pending } else { Poll::Ready(()) }
+    }
+}
+async fn waits<const N: usize>() -> u8 {
+    let x = black_box([3u8; N]);
+    Twice(false).await;
+    x[N / 2]
+}
+#[inline(never)]
+fn clobber(n: u64) -> u64 {
+    let a = black_box([n; 512]);
+    a.iter().sum()
+}
+fn check<T: Future>(f: T) {
+    let (t, c, s) = (table(&f), Helper::<T>::TABLE, size_ref(&f));
+    clobber(u64::MAX / 1024);
+    let size = size_of_val(&f);
+    println!("{} {} {}", (t.call)(4), t.size == size, t.offsets == [size.next_multiple_of(16), align_of::<T>()]);
+    println!("{:?} {}", t.inner[1], t.inner[0] == size && t.inner[2] == t.offsets[0]);
+    println!("{} {} {:?} {}", (c.call)(4), c.size == size, c.offsets[1], c.inner == [size, 9]);
+    println!("{} {}", *s == size, size > 0);
+    let mut f = pin!(f);
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut polls = 1;
+    while f.as_mut().poll(&mut cx).is_pending() { polls += 1; }
+    println!("{polls}");
+}
+fn main() {
+    check(waits::<100>());
+    check(async { waits::<33>().await + waits::<1>().await });
+    check(std::future::ready(1u16));
+}
+-- prints
+8 true true
+7 true
+7 true 5 true
+true true
+2
+8 true true
+7 true
+7 true 5 true
+true true
+3
+8 true true
+7 true
+7 true 5 true
+true true
+1
+== parameters in the length of an array
+fn f<const N: usize>() -> [u8; N + 1] { todo!() }
+fn main() {}
+-- error
+1:32 generic parameters may not be used in const operations
+== parameters in the length of a repetition
+fn f<const N: usize>() { let x = [0u8; N + 1]; }
+fn main() {}
+-- error
+1:40 generic parameters may not be used in const operations
+== a type parameter in the length of an array
+fn f<T>() { let x: [u8; size_of::<Option<T>>()]; }
+fn main() {}
+-- error
+1:42 generic parameters may not be used in const operations
+== parameters in a constant argument
+struct S<const N: usize>([u8; N]);
+fn f<const N: usize>(s: S<{ N + 1 }>) {}
+fn main() {}
+-- error
+2:29 generic parameters may not be used in const operations
+== a generic `Self` in the length of an array
+struct S<T>(T);
+impl<T> S<T> { const N: usize = size_of::<T>(); fn f() -> [u8; Self::N] { todo!() } }
+fn main() {}
+-- error
+2:64 generic `Self` types are currently not permitted in anonymous constants
+== constants that can use parameters
+#[derive(Debug)]
+struct S<const N: usize>([u8; N]);
+impl<const N: usize> S<N> {
+    const HALF: usize = N / 2;
+    fn new() -> Self { S([1; N]) }
+    fn same(&self) -> S<{ N }> { S(self.0) }
+}
+struct T;
+impl T {
+    const N: usize = 3;
+    fn f() -> [usize; Self::N] { [Self::N; Self::N] }
+}
+fn sizes<T, const N: usize>() -> [usize; N] { [const { size_of::<T>() + N }; N] }
+fn main() {
+    println!("{:?} {} {:?}", S::<3>::new().same(), S::<9>::HALF, T::f());
+    println!("{:?}", sizes::<u16, 2>());
+}
+-- prints
+S([1, 1, 1]) 4 [3, 3, 3]
+[4, 4]
+== a mutable borrow that a constant keeps
+const C: &u8 = &mut 0; fn main() {}
+-- error
+1:16 mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+== a mutable borrow of an empty array that a constant keeps
+const C: &[u8] = &mut []; fn main() {}
+-- error
+1:18 mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+== a mutable borrow that a static keeps
+static S: &mut [u8] = &mut [1, 2]; static mut T: &mut [u8] = &mut [1, 2]; fn main() {}
+-- error
+1:23 mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+== a mutable borrow in a constant block
+fn main() { let _: &u8 = const { &mut 0 }; }
+-- error
+1:34 mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+== a mutable borrow in a field of a constant
+const C: (&u8, u8) = (&mut 5, 1); fn main() {}
+-- error
+1:23 mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+== a mutable borrow behind another one in a constant
+const C: &u8 = &mut *&mut 5; fn main() {}
+-- error
+1:22 mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+== a cell that a constant borrows
+use std::sync::atomic::AtomicU8; const C: &AtomicU8 = &AtomicU8::new(0); fn main() {}
+-- error
+1:55 interior mutable shared borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+== a cell in a field that a constant borrows
+use std::cell::Cell; const C: &(u8, Option<Cell<u8>>) = &(1, Some(Cell::new(1))); fn main() {}
+-- error
+1:57 interior mutable shared borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+== a cell from a function that a constant borrows
+use std::cell::Cell; const fn f() -> Cell<u8> { Cell::new(1) } const C: &Cell<u8> = match 1 { _ => &f() }; fn main() {}
+-- error
+1:100 interior mutable shared borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+== a cell that a static mut borrows
+use std::sync::atomic::AtomicU8; static mut S: &AtomicU8 = &AtomicU8::new(0); fn main() {}
+-- error
+1:60 interior mutable shared borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+== borrows in constants
+use std::cell::Cell;
+const EMPTY: &Option<Cell<u8>> = &None;
+const PAIR: &(u8, Option<Cell<u8>>) = &(1, None);
+const COUNTED: u8 = {
+    let x = &mut 5;
+    *x += 1;
+    *x
+};
+const READ: u8 = *&mut 7;
+static mut OWNED: &mut [u8] = &mut [1, 2, 3];
+fn main() {
+    println!("{} {} {COUNTED} {READ}", EMPTY.is_none(), PAIR.0);
+    let owned = unsafe { &mut *&raw mut OWNED };
+    owned[1] = 9;
+    println!("{owned:?}");
+}
+-- prints
+true 1 6 7
+[1, 9, 3]
+== closures that constants borrow
+struct D { f: &'static (dyn Fn() -> u8 + Send + Sync), g: &'static dyn Fn(u8) -> u8 } static A: &D2 = &D2 { f: &|| 5 }; struct D2 { f: &'static (dyn Fn() -> u8 + Send + Sync) } const B: &D = &D { f: &|| 5, g: &|x| x + 1 }; fn main() { println!("{} {} {}", (A.f)(), (B.f)(), (B.g)(3)); }
+-- prints
+5 5 4
+== references to constants live as long as the program
+use std::ops::{Index, Deref};
+#[derive(Debug, PartialEq, Clone, Copy)] struct P { a: u32, b: (u32, u8) }
+#[derive(Debug, PartialEq)] enum E { A(u32), B { x: u32 }, C }
+trait R { fn r(&self) -> &Self { self } } impl R for u32 {} impl R for P {} impl<const N: usize> R for [u32; N] {}
+struct W([u32; 3]); impl Index<usize> for W { type Output = u32; fn index(&self, i: usize) -> &u32 { &self.0[i] } }
+impl Deref for P { type Target = u32; fn deref(&self) -> &u32 { &self.a } }
+const K: P = P { a: 71, b: (72, 7) }; const ARR: [u32; 3] = [81, 82, 83];
+fn f01() -> &'static u32 { let ref x = 101; x }
+fn f02() -> &'static u32 { let (ref x, _) = (102, 1); x }
+fn f03() -> &'static u32 { let [_, ref x, ..] = [1, 103, 3]; x }
+fn f04() -> &'static u32 { let P { b: (ref x, _), .. } = P { a: 1, b: (104, 1) }; x }
+fn f05() -> &'static u32 { match 105 { ref x => x } }
+fn f06() -> &'static u32 { match (106, 'a') { (ref x, 'a') => x, _ => &0 } }
+fn f07() -> &'static u32 { if let ref x = 107 { x } else { &0 } }
+fn f08() -> &'static u32 { if let E::A(ref x) = E::A(108) { x } else { &0 } }
+fn f09() -> &'static u32 { let &ref x = &109; x }
+fn f10() -> &'static u32 { 110.r() }
+fn f11() -> &'static [u32] { &[111, 112, 113][..] }
+fn f12() -> &'static [u32] { &[111, 112, 113][1..] }
+fn f13() -> &'static u32 { let ref x = K; &x.a }
+fn f14() -> &'static u32 { let P { a: ref x, .. } = K; x }
+fn f15() -> &'static u32 { &K.b.0 }
+fn f16() -> &'static P { K.r() }
+fn f17() -> &'static u32 { &W([1, 117, 3])[1] }
+fn f18() -> &'static u32 { let ref x = ARR[1]; x }
+fn f19() -> &'static u32 { &*P { a: 119, b: (0, 0) } }
+fn f20() -> &'static u32 { let E::B { x: ref y } = (E::B { x: 120 }) else { return &0 }; y }
+fn f21() -> &'static u32 { let ref x = if false { 1 } else { 2 }; &121 }
+fn f22() -> &'static Option<String> { let ref x = None; x }
+fn f23() -> &'static u32 { let x @ &y = &123; x }
+fn f24() -> &'static u32 { while let ref x = 124 { return x; } &0 }
+fn f25() -> &'static u32 { let ref x = 100 + 25; x }
+fn f26() -> &'static u32 { let ref x = (126); x }
+fn f27() -> &'static u32 { let ref x = { 127 }; &127 }
+fn f28() -> &'static [u32] { [128, 1].as_slice() }
+fn f29() -> &'static u32 { let x = [1, 129].last().unwrap(); x }
+fn f30() -> &'static str { let ref x = "130"; x }
+fn f31() -> &'static &'static str { let ref x = "131"; x }
+fn f32() -> &'static u32 { let (ref x, y) = (132, 5); x }
+fn f33() -> &'static [u32; 0] { let ref mut x = []; x }
+fn f34() -> &'static u32 { match K { P { ref a, .. } => a } }
+fn clobber(n: u32) -> u64 { let a = [n as u64 * 7; 300]; std::hint::black_box(&a); a.iter().sum::<u64>() + if n > 0 { clobber(n - 1) } else { 0 } }
+macro_rules! all { ($($f:ident)*) => { $( { let x = $f(); let n = clobber(30); let y = std::hint::black_box(x); println!("{} {:?}", stringify!($f), y); } )* } }
+fn main() { all!(f01 f02 f03 f04 f05 f06 f07 f08 f09 f10 f11 f12 f13 f14 f15 f16 f17 f18 f19 f20 f21 f22 f23 f24 f25 f26 f27 f28 f29 f30 f31 f32 f33 f34); }
+-- prints
+f01 101
+f02 102
+f03 103
+f04 104
+f05 105
+f06 106
+f07 107
+f08 108
+f09 109
+f10 110
+f11 [111, 112, 113]
+f12 [112, 113]
+f13 71
+f14 71
+f15 72
+f16 P { a: 71, b: (72, 7) }
+f17 117
+f18 82
+f19 119
+f20 120
+f21 121
+f22 None
+f23 123
+f24 124
+f25 125
+f26 126
+f27 127
+f28 [128, 1]
+f29 129
+f30 "130"
+f31 "131"
+f32 132
+f33 []
+f34 71
+== references to constants of every form
+use std::cell::Cell; use std::time::Duration;
+#[derive(Debug, PartialEq, Clone, Copy)] struct P { a: u32, b: (u32, u8) }
+#[derive(Debug)] struct G<T>(T, u32);
+#[derive(Debug, PartialEq)] enum E { A(u32), B { x: u32 }, C }
+trait T { const V: u32; const N: Option<u32>; } impl T for u8 { const V: u32 = 777; const N: Option<u32> = Some(778); }
+const K: P = P { a: 71, b: (72, 7) }; const ARR: [u32; 3] = [81, 82, 83]; const EMPTY: Option<Cell<u32>> = None; const NOSTR: Option<String> = None;
+fn g01() -> &'static u32 { let ref x: u32 = 101; x }
+fn g02() -> &'static u32 { &{ 102 } }
+fn g03() -> &'static std::ops::Range<u32> { &(1..103) }
+fn g04() -> &'static i32 { &-104 }
+fn g05() -> &'static u32 { &!105 }
+fn g06() -> &'static u32 { &(100 + 6) }
+fn g07() -> &'static u8 { &(107u32 as u8) }
+fn g08() -> &'static u32 { &(27 << 2) }
+fn g09() -> &'static u32 { &(109 / 1) }
+fn g10() -> &'static Option<u32> { &Some(110) }
+fn g11() -> &'static E { &E::A(111) }
+fn g12() -> &'static E { &E::B { x: 112 } }
+fn g13() -> &'static [u32; 4] { &[113; 4] }
+fn g14() -> &'static u32 { &u32::MAX }
+fn g15() -> &'static usize { &std::mem::size_of::<u64>() }
+fn g17() -> &'static Option<Cell<u32>> { &None }
+fn g18() -> &'static Option<Cell<u32>> { &EMPTY }
+fn g19() -> &'static Option<String> { &NOSTR }
+fn g20() -> &'static u32 { &(K.a + 1) }
+fn g21() -> &'static [u32] { &ARR[1..] }
+fn g22() -> &'static u32 { &ARR[5 - 4] }
+fn g23() -> &'static [&'static [u32]] { &[&[123], &[1, 2]] }
+fn g24() -> &'static dyn Fn(u32) -> u32 { &|x| x + 124 }
+fn g25() -> &'static dyn std::fmt::Debug { &125 }
+fn g26<X: T>() -> &'static u32 { &X::V }
+fn g27<X: T>() -> &'static Option<u32> { &X::N }
+fn g28<X: 'static + std::fmt::Debug>() -> &'static Option<X> { &None }
+fn g29() -> &'static G<u8> { &G(1, 129) }
+fn g30() -> &'static (P, E) { &(K, E::C) }
+fn g31() -> &'static u32 { let (_, (ref x, _)) = (1, (131, 'c')); x }
+fn g32() -> &'static u32 { let G(_, ref x) = G("a", 132); x }
+fn g33() -> &'static u32 { match (K, 2) { (P { ref a, .. }, 2) => a, _ => &0 } }
+fn g34() -> &'static u32 { match Some(134) { Some(ref x) if *x > 1 => x, _ => &0 } }
+fn g35() -> &'static u32 { let x = &K; let P { a, .. } = x; a }
+fn g36() -> &'static u32 { let x: &'static [u32] = &[1, 136]; let [_, y] = x else { return &0 }; y }
+fn g37() -> &'static u32 { (|| { let ref x = 137; x })() }
+fn g38() -> &'static u32 { let f = |k: bool| -> &'static u32 { if k { &138 } else { let ref y = 139; y } }; f(false) }
+fn g39() -> &'static str { let ref x = *"140"; x }
+fn g40() -> &'static f64 { let ref x = 1.5 * 2.0; x }
+fn g41() -> &'static bool { let ref x = 1 < 2; x }
+fn g42() -> &'static char { let ref x = 'x'; x }
+fn g43() -> &'static &'static u32 { let ref x = &143; x }
+fn g44() -> &'static u32 { let ref x = const { 100 + 44 }; x }
+fn g45() -> &'static fn() -> &'static u32 { &(g09 as fn() -> &'static u32) }
+fn g46() -> &'static (u32, u32) { let ref x = (1, ARR[2]); x }
+fn g47() -> &'static u32 { let [ref a, .., ref b] = [147, 1, 2]; if *b == 2 { a } else { b } }
+fn g48() -> &'static [u32] { let [_, ref rest @ ..] = [1, 148, 149]; rest }
+fn g49() -> &'static u32 { if let (ref x, true) = (149, 1 + 1 == 2) { x } else { &0 } }
+fn clobber(n: u32) -> u64 { let a = [n as u64 * 7; 300]; std::hint::black_box(&a); a.iter().sum::<u64>() + if n > 0 { clobber(n - 1) } else { 0 } }
+macro_rules! all { ($($f:ident)*) => { $( { let x = $f(); let n = clobber(30); let y = std::hint::black_box(x); println!("{} {:?}", stringify!($f), y); } )* } }
+fn h26() -> &'static u32 { g26::<u8>() }
+fn h27() -> &'static Option<u32> { g27::<u8>() }
+fn h28() -> &'static Option<String> { g28::<String>() }
+fn calls() { let (f, g) = (g24(), g45()); clobber(30); println!("{} {}", f(1), g()); }
+fn main() { calls(); all!(g01 g02 g03 g04 g05 g06 g07 g08 g09 g10 g11 g12 g13 g14 g15 g17 g18 g19 g20 g21 g22 g23 g25 h26 h27 h28 g29 g30 g31 g32 g33 g34 g35 g36 g37 g38 g39 g40 g41 g42 g43 g44 g46 g47 g48 g49 ); }
+-- prints
+125 109
+g01 101
+g02 102
+g03 1..103
+g04 -104
+g05 4294967190
+g06 106
+g07 107
+g08 108
+g09 109
+g10 Some(110)
+g11 A(111)
+g12 B { x: 112 }
+g13 [113, 113, 113, 113]
+g14 4294967295
+g15 8
+g17 None
+g18 None
+g19 None
+g20 72
+g21 [82, 83]
+g22 82
+g23 [[123], [1, 2]]
+g25 125
+h26 777
+h27 Some(778)
+h28 None
+g29 G(1, 129)
+g30 (P { a: 71, b: (72, 7) }, C)
+g31 131
+g32 132
+g33 71
+g34 134
+g35 71
+g36 136
+g37 137
+g38 139
+g39 "140"
+g40 3.0
+g41 true
+g42 'x'
+g43 143
+g44 144
+g46 (1, 83)
+g47 147
+g48 [148, 149]
+g49 149
+== a closure in a branch of a constant that is not taken
+struct Foo<T, const N: usize>(T);
+impl<T, const N: usize> Foo<T, N> {
+    const BAR: () = if N == 0 { panic!() };
+}
+struct Invoke<T, const N: usize>(T);
+impl<T, const N: usize> Invoke<T, N> {
+    const FUN: fn() = if N != 0 { || Foo::<T, N>::BAR } else { || {} };
+}
+fn main() {
+    Invoke::<(), 0>::FUN();
+    Invoke::<(), 1>::FUN();
+    println!("done");
+}
+-- prints
+done
+== temporaries in loops
+const fn make(n: u8) -> [u8; 3] {
+    [n, n + 1, n + 2]
+}
+const fn sum(a: &[u8]) -> u32 {
+    let mut i = 0;
+    let mut s = 0;
+    while i < a.len() {
+        s += a[i] as u32;
+        i += 1;
+    }
+    s
+}
+const A: u32 = {
+    let mut t = 0;
+    let mut i = 0;
+    while i < 50 {
+        t += sum(&make(i));
+        t += sum(&[i, i + 1]);
+        i += 1;
+    }
+    t
+};
+fn main() {
+    println!("{A}");
+}
+-- prints
+6325
+== a reference to a part of a constant in a pattern
+const T: [(u8, &str); 3] = [(1, "a"), (2, "bc"), (3, "")];
+const fn find(n: u8) -> &'static str {
+    let mut i = 0;
+    while i < T.len() {
+        let (k, ref v) = T[i];
+        if k == n {
+            return *v;
+        }
+        i += 1;
+    }
+    "none"
+}
+const A: &str = find(2);
+const B: &str = find(9);
+fn main() {
+    println!("{A} {B}");
+}
+-- prints
+bc none
+== a pattern changes a copy of a constant
+const C: [u8; 3] = [1, 2, 3];
+const fn f() -> u8 {
+    match C {
+        ref mut x => {
+            x[0] = 9;
+            x[0] + C[0]
+        }
+    }
+}
+const fn g() -> u8 {
+    let mut c = C;
+    c[1] = 7;
+    let [a, ref mut b, _] = C;
+    *b += a;
+    c[1] + *b + C[1]
+}
+const A: (u8, u8) = (f(), g());
+fn main() {
+    println!("{A:?}");
+}
+-- prints
+(10, 12)
+== references to arrays and slices in constants
+const X: &[&[u8]] = {
+    let a = &[1, 2];
+    let b: &'static [u8] = &[3];
+    &[a, b, &[]]
+};
+const Y: &&u8 = &&X[0][1];
+fn main() {
+    println!("{X:?} {Y}");
+}
+-- prints
+[[1, 2], [3], []] 2
+== calls of constant functions are promoted in constants
+const fn id<T>(x: &T) -> &T {
+    x
+}
+const X: &u8 = {
+    let y = id(&5);
+    y
+};
+const fn mk(n: u8) -> (u8, u8) {
+    (n, n)
+}
+const P: &(u8, u8) = {
+    let x = &mk(3);
+    x
+};
+const Q: &u8 = &mk(4).1;
+static S: &(u8, u8) = {
+    let x = &mk(6);
+    x
+};
+fn main() {
+    println!("{X} {P:?} {Q} {S:?}");
+}
+-- prints
+5 (3, 3) 4 (6, 6)
+== references to statics are promoted in statics
+static NONE: Option<u8> = None;
+static R: &&Option<u8> = {
+    let x = &&NONE;
+    x
+};
+static T: (u8, [u8; 2]) = (1, [2, 3]);
+static F: &&[u8; 2] = {
+    let y = &&T.1;
+    y
+};
+fn main() {
+    println!("{R:?} {F:?}");
+}
+-- prints
+None [2, 3]
+== halves of an array change places
+const fn rev<const N: usize>(mut a: [u8; N]) -> [u8; N] {
+    let mut i = 0;
+    while i < N / 2 {
+        let (l, r) = a.split_at_mut(N / 2);
+        let t = l[i];
+        let k = r.len() - 1 - i;
+        l[i] = r[k];
+        r[k] = t;
+        i += 1;
+    }
+    a
+}
+const A: [u8; 5] = rev(*b"abcde");
+fn main() {
+    println!("{}", std::str::from_utf8(&A).unwrap());
+}
+-- prints
+edcba
+== text made of two texts
+const fn concat<const N: usize>(a: &str, b: &str) -> [u8; N] {
+    let mut out = [0; N];
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut i = 0;
+    while i < a.len() {
+        out[i] = a[i];
+        i += 1;
+    }
+    while i < N {
+        out[i] = b[i - a.len()];
+        i += 1;
+    }
+    out
+}
+const A: &str = {
+    const B: [u8; 5] = concat("ab", "cde");
+    match std::str::from_utf8(&B) {
+        Ok(s) => s,
+        Err(_) => panic!(),
+    }
+};
+fn main() {
+    println!("{A}");
+}
+-- prints
+abcde
+== an array filled element by element
+use std::mem::MaybeUninit;
+const fn build() -> [u32; 4] {
+    let mut a: [MaybeUninit<u32>; 4] = [const { MaybeUninit::uninit() }; 4];
+    let mut i = 0;
+    while i < 4 {
+        a[i].write(i as u32 * 3);
+        i += 1;
+    }
+    unsafe { std::mem::transmute(a) }
+}
+const A: [u32; 4] = build();
+const S: u32 = {
+    let p = A.as_ptr();
+    let mut s = 0;
+    let mut i = 0;
+    while i < 4 {
+        s += unsafe { *p.add(i) };
+        i += 1;
+    }
+    s
+};
+fn main() {
+    println!("{A:?} {S}");
+}
+-- prints
+[0, 3, 6, 9] 18
+== function objects and enums in arrays
+use std::fmt::Write;
+const E: fmt::Arguments = format_args!("a");
+use std::fmt;
+const F: &dyn Fn(u8) -> u8 = &|x| x + 1;
+const G: [Option<Box<u8>>; 3] = [const { None }; 3];
+const H: Result<&str, u8> = Ok("x");
+enum V {
+    A(u8, &'static str),
+    B { x: [bool; 2] },
+    C,
+}
+const I: [V; 3] = [V::A(1, "q"), V::B { x: [true, false] }, V::C];
+fn main() {
+    let mut s = String::new();
+    write!(s, "{}{}", E, F(2)).unwrap();
+    for v in &I {
+        match v {
+            V::A(n, t) => s += &format!("{n}{t}"),
+            V::B { x } => s += &format!("{x:?}"),
+            V::C => s.push('c'),
+        }
+    }
+    println!("{s} {} {H:?}", G.len());
+}
+-- prints
+a31q[true, false]c 3 Ok("x")
+== a list of nodes behind references
+struct List {
+    v: u8,
+    next: Option<&'static List>,
+}
+const L: List = List {
+    v: 1,
+    next: Some(&List {
+        v: 2,
+        next: Some(&List { v: 3, next: None }),
+    }),
+};
+const fn len(mut l: &List) -> u32 {
+    let mut n = 1;
+    while let Some(x) = l.next {
+        l = x;
+        n += l.v as u32;
+    }
+    n
+}
+const N: u32 = len(&L);
+fn main() {
+    println!("{N}");
+}
+-- prints
+6
+== mutable references to parts
+const fn f(a: &mut [u8; 3], i: usize) -> &mut u8 {
+    &mut a[i]
+}
+const A: [u8; 3] = {
+    let mut a = [1; 3];
+    *f(&mut a, 1) = 5;
+    *f(&mut a, 2) += 1;
+    let b = &mut a;
+    b[0] = 9;
+    let c = &mut *b;
+    c[2] *= 2;
+    a
+};
+const fn g(x: &mut Option<u8>) -> Option<u8> {
+    let y = x.take();
+    *x = Some(3);
+    y
+}
+const B: (Option<u8>, Option<u8>) = {
+    let mut o = Some(1);
+    let t = g(&mut o);
+    (t, o)
+};
+fn main() {
+    println!("{A:?} {B:?}");
+}
+-- prints
+[9, 5, 4] (Some(1), Some(3))
+== slices of a constant and distances of their addresses
+const T: &[u8] = &[1, 2, 3, 4, 5];
+const HALF: (&[u8], &[u8]) = T.split_at(2);
+const SUB: &[u8] = {
+    let (_, b) = T.split_at(1);
+    let (a, _) = b.split_at(3);
+    a
+};
+const CH: Option<&[u8; 2]> = T.first_chunk();
+const EQ: bool = {
+    let (a, b) = (T.as_ptr(), unsafe { T.as_ptr().add(2) });
+    unsafe { b.offset_from(a) == 2 }
+};
+fn main() {
+    println!("{HALF:?} {SUB:?} {CH:?} {EQ}");
+}
+-- prints
+([1, 2], [3, 4, 5]) [2, 3, 4] Some([1, 2]) true
+== values that need a destructor move out of a function
+const fn swap(mut a: (String, Vec<u8>)) -> (Vec<u8>, String) {
+    let s = std::mem::replace(&mut a.0, String::new());
+    let v = std::mem::replace(&mut a.1, Vec::new());
+    std::mem::forget(a);
+    (v, s)
+}
+const A: (Vec<u8>, String) = swap((String::new(), Vec::new()));
+const V: [Vec<u8>; 2] = [const { Vec::new() }; 2];
+fn main() {
+    println!("{A:?} {V:?}");
+}
+-- prints
+([], "") [[], []]
+== addresses copied byte by byte
+use std::mem::MaybeUninit;
+const fn cp<T: Copy>(x: T) -> T {
+    let mut o = MaybeUninit::<T>::uninit();
+    let f = &raw const x as *const MaybeUninit<u8>;
+    let t = o.as_mut_ptr() as *mut MaybeUninit<u8>;
+    let mut i = 0;
+    while i < size_of::<T>() {
+        unsafe { *t.add(i) = *f.add(i) };
+        i += 1;
+    }
+    unsafe { o.assume_init() }
+}
+static X: u8 = 7;
+const R: &u8 = cp(&X);
+const T: &str = cp("text");
+const P: (u8, u32) = cp((1, 2));
+const F: fn(u8) -> u8 = cp(g as fn(u8) -> u8);
+const O: Option<&u8> = cp(Some(&X));
+const N: Option<&u8> = cp(None);
+fn g(x: u8) -> u8 {
+    x + 1
+}
+fn main() {
+    println!("{R} {T} {P:?} {} {O:?} {N:?}", F(1));
+}
+-- prints
+7 text (1, 2) 2 Some(7) None
+== a large table read in a loop
+const T: [u32; 4096] = {
+    let mut t = [0; 4096];
+    let mut i = 0;
+    while i < 4096 {
+        t[i] = i as u32 * 7;
+        i += 1;
+    }
+    t
+};
+const fn sum() -> u32 {
+    let mut s = 0u32;
+    let mut i = 0;
+    while i < T.len() {
+        s = s.wrapping_add(T[i]);
+        i += 1;
+    }
+    s
+}
+const S: u32 = sum();
+struct B {
+    t: [u32; 4096],
+    n: u8,
+}
+const C: B = B { t: T, n: 1 };
+const fn all() -> u32 {
+    let mut s = 0u32;
+    let mut i = 0;
+    while i < 4096 {
+        s = s.wrapping_add(C.t[i] ^ C.n as u32);
+        i += 1;
+    }
+    s
+}
+const A: u32 = all();
+fn main() {
+    println!("{S} {A}");
+}
+-- prints
+58705920 58705920
+== large values in a loop
+const fn f(n: usize) -> [u8; 64] {
+    [n as u8; 64]
+}
+const X: u32 = {
+    let mut s = 0;
+    let mut i = 0;
+    while i < 1000 {
+        s += f(i)[i % 64] as u32;
+        let r = &f(i + 1);
+        s += r[0] as u32;
+        i += 1;
+    }
+    s
+};
+fn main() {
+    println!("{X}");
+}
+-- prints
+249664
+== bytes without a value in a struct
+use std::mem;
+const A: [u8; 8] = unsafe { mem::transmute(1u64.to_be()) };
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct P {
+    a: u8,
+    b: u32,
+}
+const B: P = P { a: 1, b: 2 };
+const D: [mem::MaybeUninit<u8>; 8] = unsafe { mem::transmute(B) };
+const E: u8 = unsafe { D[0].assume_init() };
+const F: P = unsafe { mem::transmute(D) };
+fn main() {
+    println!("{A:?} {E} {}", F.b);
+}
+-- prints
+[0, 0, 0, 0, 0, 0, 0, 1] 1 2
+== a union read as another type
+union U {
+    a: [u8; 4],
+    b: u32,
+}
+const A: U = U { a: [1, 2, 3, 4] };
+const B: u32 = unsafe { A.b };
+const C: &str = unsafe {
+    union V {
+        s: &'static str,
+        p: (usize, usize),
+    }
+    let v = V { s: "abc" };
+    let w = v;
+    w.s
+};
+fn main() {
+    println!("{B:x} {C}");
+}
+-- prints
+4030201 abc
+== hints that hold
+const A: u8 = unsafe {
+    std::hint::assert_unchecked(1 < 2);
+    3
+};
+const fn f(x: Option<u8>) -> u8 {
+    match x {
+        Some(n) => n,
+        None => unsafe { std::hint::unreachable_unchecked() },
+    }
+}
+const B: u8 = f(Some(4));
+fn main() {
+    println!("{A} {B}");
+}
+-- prints
+3 4
+== statics that refer to each other in a circle
+struct Node {
+    v: u8,
+    l: Option<&'static Node>,
+    r: Option<&'static Node>,
+}
+static A: Node = Node {
+    v: 1,
+    l: Some(&B),
+    r: Some(&C),
+};
+static B: Node = Node {
+    v: 2,
+    l: None,
+    r: Some(&A),
+};
+static C: Node = Node {
+    v: 3,
+    l: Some(&A),
+    r: Some(&C),
+};
+static D: [&Node; 3] = [&A, &B, &C];
+fn main() {
+    println!(
+        "{} {}",
+        D[2].r.unwrap().l.unwrap().v,
+        D[1].r.unwrap().r.unwrap().v
+    );
+}
+-- prints
+1 3
+== references to a struct with one field
+#[repr(transparent)]
+struct Id([u8; 4]);
+const fn id(s: &[u8; 4]) -> &Id {
+    unsafe { &*(s as *const [u8; 4] as *const Id) }
+}
+const A: &Id = id(b"abcd");
+#[repr(transparent)]
+struct S(str);
+impl S {
+    const fn new(s: &str) -> &S {
+        unsafe { &*(s as *const str as *const S) }
+    }
+}
+const B: &S = S::new("xy");
+fn main() {
+    println!("{:?} {}", A.0, &B.0);
+}
+-- prints
+[97, 98, 99, 100] xy
+== a value that no boolean has
+use std::mem;
+const X: bool = unsafe { mem::transmute(3u8) };
+fn main() {
+    println!("{X}");
+}
+-- error
+2:1 constructing invalid value of type bool: encountered 0x03, but expected a boolean
+== a value that no variant has
+use std::mem;
+#[repr(u8)]
+#[derive(Clone, Copy)]
+enum E {
+    A = 1,
+    B = 4,
+}
+const X: E = unsafe { mem::transmute(2u8) };
+fn main() {
+    println!("{}", X as u8);
+}
+-- error
+8:1 constructing invalid value of type E: at .<enum-tag>, encountered 0x02, but expected a valid enum tag
+== a null reference
+use std::mem;
+const X: &u8 = unsafe { mem::transmute(0usize) };
+fn main() {
+    println!("{X}");
+}
+-- error
+2:1 constructing invalid value of type &u8: encountered a null reference
+== a slice that is longer than its array
+use std::mem;
+const X: &[u8] = unsafe { mem::transmute((&1u8, 5usize)) };
+fn main() {
+    println!("{X:?}");
+}
+-- error
+2:1 constructing invalid value of type &[u8]: encountered a dangling reference (going beyond the bounds of its allocation)
+== a reference with a wrong alignment
+use std::mem;
+const X: &u32 = unsafe { mem::transmute(&[1u8, 2, 3, 4, 5]) };
+fn main() {
+    println!("{X}");
+}
+-- error
+2:1 constructing invalid value of type &u32: encountered an unaligned reference (required 4 byte alignment but found 1)
+== an object without a vtable
+use std::mem;
+trait T {
+    fn f(&self) {}
+}
+const X: &dyn T = unsafe { mem::transmute((&1u8, &2usize)) };
+fn main() {
+    X.f();
+}
+-- error
+5:1 constructing invalid value of type &dyn T: encountered
+== the address of a variable that has ended
+const X: *const u8 = {
+    let a = 1;
+    &raw const a
+};
+fn main() {
+    println!("{X:?}");
+}
+-- error
+1:1 encountered dangling pointer in final value of constant
+== numbers made of the bytes between fields
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct P {
+    a: u8,
+    b: u32,
+}
+const B: P = P { a: 1, b: 2 };
+const D: [u8; 8] = unsafe { std::mem::transmute(B) };
+fn main() {
+    println!("{D:?}");
+}
+-- error
+8:1 constructing invalid value of type [u8; 8]: at [1], encountered uninitialized memory, but expected an integer
+== a hint that does not hold
+const A: u8 = unsafe {
+    std::hint::assert_unchecked(1 > 2);
+    3
+};
+fn main() {
+    println!("{A}");
+}
+-- error
+2:5 `assume` called with `false`
+== objects and values without a size behind references
+trait Shape {
+    fn area(&self) -> u32;
+}
+struct Square(u32);
+impl Shape for Square {
+    fn area(&self) -> u32 {
+        self.0 * self.0
+    }
+}
+struct Named<T: ?Sized> {
+    name: u8,
+    value: T,
+}
+static A: &(dyn Shape + Sync) = &Square(3);
+const B: &[&dyn Shape] = &[&Square(1), &Square(2)];
+static C: &Named<dyn Shape + Sync> = &Named { name: 1, value: Square(5) };
+const D: &Named<[u16]> = &Named { name: 2, value: [1, 2, 3] };
+fn main() {
+    println!("{} {} {} {}", A.area(), B[1].area(), C.value.area(), C.name);
+    println!("{} {:?}", D.name, &D.value);
+}
+-- prints
+9 4 25 1
+2 [1, 2, 3]
+== shared cells in statics
+use std::cell::{Cell, UnsafeCell};
+struct Shared(UnsafeCell<u8>);
+unsafe impl Sync for Shared {}
+static A: Shared = Shared(UnsafeCell::new(4));
+static B: &Shared = &A;
+static P: &[&Shared; 2] = &[&A, &A];
+const C: Cell<[u8; 2]> = Cell::new([1, 2]);
+const D: Option<Cell<u8>> = None;
+const E: &Option<Cell<u8>> = &D;
+fn main() {
+    unsafe { *B.0.get() = 7 };
+    println!("{} {:?} {}", unsafe { *P[1].0.get() }, C.get(), E.is_none());
+}
+-- prints
+7 [1, 2] true
+== an array of which only one element has a value
+use std::mem::MaybeUninit;
+const X: [u8; 4] = {
+    let mut a = [MaybeUninit::uninit(); 4];
+    a[0] = MaybeUninit::new(1u8);
+    unsafe { std::mem::transmute(a) }
+};
+fn main() {
+    println!("{X:?}");
+}
+-- error
+2:1 constructing invalid value of type [u8; 4]: at [1], encountered uninitialized memory, but expected an integer
+== matching on a text
+const fn number(x: &str) -> u8 {
+    match x {
+        "one" => 1,
+        _ => 0,
+    }
+}
+fn main() {}
+-- error
+3:9 cannot match on `str` in constant functions
+== a static behind its visibility
+use std::mem::transmute;
+#[allow(unused)]
+pub(crate) static Y: [bool; 2] = unsafe { transmute([1u8, 2]) };
+fn main() {}
+-- error
+3:1 constructing invalid value of type [bool; 2]: at [1], encountered 0x02, but expected a boolean
+== an address behind the end
+const A: *const u8 = unsafe { <*const u8>::add(&1, 2) };
+fn main() {
+    println!("{A:?}");
+}
+-- error
+1:31 in-bounds pointer arithmetic failed: attempting to offset pointer by 2 bytes, but got
+== a constant that an array of no elements repeats is not evaluated
+trait Has { type Result; const VALUE: Self::Result; }
+impl<R> Has for fn() -> R { type Result = R; const VALUE: R = panic!(); }
+fn f(b: bool) -> u32 {
+    if b {
+        let _: [<fn() -> ! as Has>::Result; 0] = [<fn() -> ! as Has>::VALUE; 0];
+    }
+    7
+}
+fn main() {
+    println!("{} {}", f(false), f(true));
+}
+-- prints
+7 7
+== constants of a function whose where clause is about a lifetime
+trait Has { type Type; }
+impl<'b> Has for &'b u8 { type Type = u8; }
+fn f<'a>(_: &'a u8) -> bool where &'a u8: Has {
+    let x: Result<u8, &'static [usize; 3]> = const {
+        if std::mem::needs_drop::<<&'a u8 as Has>::Type>() { Ok(1) } else { Err(&[8, 8, 8]) }
+    };
+    matches!(x, Ok(1))
+}
+fn main() {
+    println!("{}", f(&1));
+}
+-- prints
+false
+== constants whose bytes are equal where one has padding or an absent field
+enum R { From(u8), No }
+static A: &[R] = &[R::No];
+static B: &[[u8; 2]] = &[[1, 0]];
+struct S { r: &'static [R], b: &'static [[u8; 2]] }
+static C: &[S] = &[S { r: &[R::No, R::From(3)], b: &[[1, 0], [0, 3]] }];
+const fn sum(b: &[[u8; 2]]) -> u8 { b[0][0] + b[0][1] }
+const D: u8 = sum(&[[1, 0]]);
+fn main() {
+    let first = |r: &R| match r { R::From(n) => *n, R::No => 9 };
+    println!("{} {} {} {} {}", first(&A[0]), B[0][1], first(&C[0].r[1]), C[0].b[1][1], D);
+}
+-- prints
+9 0 3 3 1
+== functions overflow in constants as they do at run time
+const fn add(x: i8, y: i8) -> i8 {
+    x + y
+}
+const fn negate(x: i8) -> i8 {
+    -x
+}
+// Only without the checks of a debug build do they have a result.
+const RESULTS: [i8; 3] = match cfg!(debug_assertions) {
+    true => [-56, 127, -128],
+    false => [add(100, 100), add(-128, -1), negate(-128)],
+};
+fn main() {
+    println!("{RESULTS:?}");
+}
+-- prints
+[-56, 127, -128]
+== an operator that overflows in a function in every build
+const fn quotient(a: i8, b: i8) -> i8 {
+    a / b
+}
+const SMALLEST: i8 = quotient(i8::MIN, -1);
+fn main() {
+    println!("{SMALLEST}");
+}
+-- error
+4:22 attempt to compute `i8::MIN / -1_i8`, which would overflow
+== operands in constants that are no values of their types
+use std::mem::transmute;
+const fn read_bool(byte: &u8) -> bool {
+    unsafe { *(byte as *const u8 as *const bool) }
+}
+const CONDITION: u32 = unsafe { if *(&3u8 as *const u8 as *const bool) { 1 } else { 0 } };
+const CAST: u32 = unsafe { *(&3u8 as *const u8 as *const bool) as u32 };
+const EQUAL: bool = unsafe { *(&3u8 as *const u8 as *const bool) == true };
+const NOT: bool = unsafe { !*(&3u8 as *const u8 as *const bool) };
+const CHAR: u32 = unsafe { *(&0xD800u32 as *const u32 as *const char) as u32 };
+const LESS: bool = unsafe { *(&0x110000u32 as *const u32 as *const char) < 'a' };
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum Small {
+    One = 1,
+    Two = 2,
+}
+#[derive(Clone, Copy)]
+#[repr(u16)]
+enum Wide {
+    One = 1,
+    Two = 0x102,
+}
+const TAG: u8 = unsafe { *(&3u8 as *const u8 as *const Small) as u8 };
+#[rustfmt::skip]
+const WIDE: u8 = unsafe { match *(&3u16 as *const u16 as *const Wide) { Wide::One => 1, Wide::Two => 2 } };
+const FINE: (bool, u32, u8) = (read_bool(&1), unsafe { transmute::<u32, char>(97) } as u32, Small::Two as u8);
+fn main() {
+    let _ = (FINE, Small::One, Wide::One);
+}
+-- errors
+5:36 interpreting an invalid 8-bit value as a bool: 0x03
+6:28 interpreting an invalid 8-bit value as a bool: 0x03
+7:30 interpreting an invalid 8-bit value as a bool: 0x03
+8:28 interpreting an invalid 8-bit value as a bool: 0x03
+9:28 interpreting an invalid 32-bit value as a char: 0x0000d800
+10:29 interpreting an invalid 32-bit value as a char: 0x00110000
+23:26 enum value has invalid tag: 0x03
+25:* *

@@ -2,17 +2,26 @@
 
 use super::super::comptime_val::*;
 use super::super::options::Operand;
-use super::super::{CallModifier, CallSite, EvalSite, Sema};
+use super::super::{Arity, CallForm, CallModifier, CallSite, ComptimeArgs, EvalSite, Sema};
 use super::{EvalFlow, EvalFrame, EvalMode, EvalStop, LocalSlot, const_env};
 use crate::zig::ast::*;
 use crate::zig::span::Span;
 use crate::zig::types::*;
-use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+
+/// What gives a call's arguments their result types.
+#[derive(Clone, Copy)]
+enum ParamTypes<'a> {
+    /// The parameters of a function's declaration.
+    Declared(&'a FnTemplateKey),
+    /// Those of a function type, for a call through a pointer, and where the
+    /// function is declared, when it is known.
+    OfType(&'a FnTypeInfo, Option<(FileId, Span)>),
+}
 
 impl Sema {
     /// Execute a Zig function template at compile time with concrete comptime arguments.
@@ -59,9 +68,9 @@ impl Sema {
         };
         let body_expr = fdecl.body?;
 
-        // The call is memoized by its arguments coerced to the parameter
-        // types, unless one reaches a `comptime var`, which can change between
-        // calls; a constant's slot cannot.
+        // A call that gives a type is memoized by its arguments coerced to the
+        // parameter types, unless one reaches a `comptime var`, which can
+        // change between calls; a constant's slot cannot.
         let mut env = BTreeMap::new();
         let (mut memo_args, mut has_slot_arg) = (Vec::with_capacity(args.len()), false);
         for (i, p) in fdecl.proto.params.iter().enumerate() {
@@ -82,14 +91,16 @@ impl Sema {
                 ParamType::Anytype => arg,
             };
             has_slot_arg |= coerced.val.refs_comptime_var(&self.heap);
-            memo_args.push((coerced.ty, coerced.val.to_key()));
+            memo_args.push(coerced.clone());
             if let Some(ref pname) = p.name {
                 env.insert(pname.clone(), LocalSlot::Const(coerced));
             }
         }
-        let memo_key = (key.clone(), memo_args);
-        if !has_slot_arg && let Some(cached) = self.comptime_fn_memo.get(&memo_key).cloned() {
-            return Some(cached);
+        if !has_slot_arg && self.comptime_fn_memo.contains_key(key) {
+            let args = self.memo_args(&memo_args);
+            if let Some(cached) = self.comptime_fn_memo[key].get(&args) {
+                return Some(cached.clone());
+            }
         }
         let diags = self.reports;
         let inferred = self
@@ -110,7 +121,23 @@ impl Sema {
                 let (_, _, memo) = self.instance_params(key, &fdecl.proto, &specs, site)?;
                 Some(self.inferred_error_set(&memo, &specs))
             });
-        let ret_ty = self.instance_return_type(key, &env, fdecl.proto.ret_ty, inferred.flatten());
+        // The type of a run-time call does not depend on the values of its
+        // run-time arguments.
+        let mut typed_env = None;
+        if mode.type_only && !site.inline && !self.is_inline_fn(key) {
+            let env = typed_env.insert(env.clone());
+            for p in fdecl.proto.params.iter().filter(|p| !p.is_comptime) {
+                if let Some(name) = &p.name
+                    && let Some(LocalSlot::Const(v)) = env.get_mut(name)
+                    && !self.comptime_only(v.ty)
+                {
+                    v.val = ComptimeVal::RuntimeValue;
+                }
+            }
+        }
+        let env_of_type = typed_env.as_ref().unwrap_or(&env);
+        let ret_ty =
+            self.instance_return_type(key, env_of_type, fdecl.proto.ret_ty, inferred.flatten());
         if self.reports > diags {
             return None;
         }
@@ -154,15 +181,22 @@ impl Sema {
                 None
             }
         };
-        // Cache pure type-returning or non-mutating results (especially `fn(...) type`).
         if !has_slot_arg
             && self.reports == diags
             && let Some(ref res) = result
             && (ret_ty == Some(TypeId::TYPE) || res.ty == TypeId::TYPE)
         {
-            self.comptime_fn_memo.insert(memo_key, res.clone());
+            let args = self.memo_args(&memo_args);
+            let types = self.comptime_fn_memo.entry(key.clone()).or_default();
+            types.insert(args, res.clone());
         }
         result
+    }
+
+    fn memo_args(&mut self, args: &[TypedComptime]) -> ComptimeArgs {
+        (args.iter())
+            .map(|a| (a.ty, self.value_key(a.ty, &a.val)))
+            .collect()
     }
 
     /// `@call` at comptime: the call it stands for, over the argument tuple's
@@ -208,11 +242,8 @@ impl Sema {
             TypeKind::Struct(s) if s.is_tuple => s.fields.len(),
             _ => {
                 let name = self.types.type_name(tv.ty);
-                self.err(
-                    file,
-                    span,
-                    format!("`@call` takes an argument tuple, not `{name}`"),
-                );
+                let at = self.expr_span(file, args[2]);
+                self.err(file, at, format!("expected a tuple, found `{name}`"));
                 return EvalFlow::Err;
             }
         };
@@ -247,8 +278,10 @@ impl Sema {
                 EvalFlow::Value(v) => v,
                 other => return other,
             };
-            self.exec_comptime_memcpy(&dst, &src);
-            return EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void));
+            return match self.eval_copy(site, frame, args, [&dst, &src], name == "memmove") {
+                true => EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void)),
+                false => EvalFlow::Err,
+            };
         }
         let res =
             self.eval_comptime_builtin(EvalSite { file, cid, span }, frame, name, args, target_ty);
@@ -259,21 +292,24 @@ impl Sema {
         }
     }
 
-    /// The call `callee_expr(arg_exprs)` at `call`, an inline call when an
+    /// The call `callee_expr(args)` at `call`, an inline call when an
     /// `.always_inline` modifier makes it one.
     pub(super) fn eval_comptime_call(
         &mut self,
         (call, cid): (CallSite, ContainerId),
         frame: &mut EvalFrame,
         callee_expr: ExprId,
-        arg_exprs: &[ExprId],
+        args: (&[ExprId], CallForm),
         target_ty: Option<TypeId>,
     ) -> EvalFlow {
         let (file, span) = (call.file, call.span);
         // Check for method call `obj.method(args...)` or decl-literal call `.method(args...)`.
         let ce = self.files[file.0 as usize].ast.expr(callee_expr).clone();
+        let at = self.callee_span(file, callee_expr);
+        // As in run-time code, the callee of `@call` is an expression of its own.
+        let is_plain = args.1 == CallForm::Plain;
         if let ExprKind::EnumLiteral(ref mname) = ce.kind
-            && let Some(tt) = target_ty
+            && let Some(tt) = target_ty.filter(|_| is_plain)
             && let Some(tcid) = self
                 .types
                 .container_id_of(self.types.decl_literal_scope(tt))
@@ -281,7 +317,8 @@ impl Sema {
                 .resolve_container_decl(tcid, mname)
                 .and_then(|b| b.fn_template(&self.types).cloned())
         {
-            let vals = match self.eval_call_args(file, cid, frame, Some(&key), vec![], arg_exprs) {
+            let callee = ParamTypes::Declared(&key);
+            let vals = match self.eval_call_args((file, cid), frame, (callee, at), vec![], args) {
                 Ok(vals) => vals,
                 Err(flow) => return flow,
             };
@@ -290,10 +327,24 @@ impl Sema {
                 None => EvalFlow::Err,
             };
         }
-        if let ExprKind::Field { base, name, .. } = ce.kind {
-            let base_val = match self.eval_expr_flow(file, cid, frame, base, None) {
-                EvalFlow::Value(v) => v,
-                other => return other,
+        let callee_site = EvalSite {
+            file,
+            cid,
+            span: ce.diagnostic_span(),
+        };
+        let callee_val = if let ExprKind::Field {
+            base,
+            name,
+            name_at,
+        } = ce.kind
+        {
+            let receiver = match self.eval_ref((file, cid), frame, base, true, None) {
+                Ok(r) => r,
+                Err(flow) => return flow,
+            };
+            let base_val = match self.read_ref(frame.mode, receiver.clone()) {
+                Ok(v) => v,
+                Err(flow) => return flow,
             };
             // Namespace call: `Mod.func(...)` (base is `Type`).
             if base_val.ty == TypeId::TYPE {
@@ -306,23 +357,18 @@ impl Sema {
                         .resolve_container_decl(tcid, &name)
                         .and_then(|b| b.fn_template(&self.types).cloned())
                 {
-                    let vals = match self.eval_call_args(
-                        file,
-                        cid,
-                        frame,
-                        Some(&key),
-                        vec![],
-                        arg_exprs,
-                    ) {
-                        Ok(vals) => vals,
-                        Err(flow) => return flow,
-                    };
+                    let callee = ParamTypes::Declared(&key);
+                    let vals =
+                        match self.eval_call_args((file, cid), frame, (callee, at), vec![], args) {
+                            Ok(vals) => vals,
+                            Err(flow) => return flow,
+                        };
                     return match self.call_fn_in(frame.mode, &mut frame.stop, &key, &vals, call) {
                         Some(v) => EvalFlow::Value(v),
                         None => EvalFlow::Err,
                     };
                 }
-            } else {
+            } else if is_plain {
                 // Method call: `val.method(args...)` where `val` is a struct/enum/union (or pointer to one).
                 let recv_struct_ty = match self.types.get(base_val.ty) {
                     TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
@@ -334,12 +380,13 @@ impl Sema {
                         || frame.mode.type_only && binding.extern_fn().is_some())
                 {
                     let key = binding.fn_template(&self.types);
-                    let sig = binding
-                        .extern_fn()
-                        .and_then(|(_, ty)| match self.types.get(ty) {
-                            TypeKind::Fn(sig) => Some(sig.clone()),
-                            _ => None,
-                        });
+                    let extern_fn = binding.extern_fn();
+                    let declared =
+                        extern_fn.and_then(|(id, _)| self.extern_fn_decls.get(&id).copied());
+                    let sig = extern_fn.and_then(|(_, ty)| match self.types.get(ty) {
+                        TypeKind::Fn(sig) => Some(sig.clone()),
+                        _ => None,
+                    });
                     let first = match key {
                         Some(k) => self.param_result_type(k, 0, &[]),
                         None => sig.as_ref().and_then(|f| f.params.first().copied()),
@@ -350,40 +397,7 @@ impl Sema {
                     let self_arg = if needs_ptr
                         && !matches!(self.types.get(base_val.ty), TypeKind::Pointer(_))
                     {
-                        if let Some((slot, path, elem_ty, attrs)) =
-                            self.resolve_var_place(file, cid, frame, base)
-                        {
-                            let pty = self.types.place_ptr(elem_ty, attrs);
-                            TypedComptime::new(
-                                pty,
-                                ComptimeVal::Ptr(ComptimePtr::Slot {
-                                    slot,
-                                    path,
-                                    offset: 0,
-                                }),
-                            )
-                        } else if let Some((id, offset, ty, attrs)) =
-                            self.resolve_comptime_global_lvalue(file, cid, frame, base)
-                        {
-                            // A global receiver is its own place, not a copy.
-                            let pty = self.types.place_ptr(ty, attrs);
-                            TypedComptime::new(pty, self.global_addr(id, offset))
-                        } else if self.in_runtime_local(file, frame, base) {
-                            // An implicit address in a method call has the
-                            // same qualifiers as an explicit `&receiver`.
-                            let attrs = self.runtime_place_attrs(file, cid, frame, base);
-                            let pty = self.types.place_ptr(base_val.ty, attrs);
-                            TypedComptime::new(pty, ComptimeVal::RuntimeValue)
-                        } else {
-                            let pty = self.types.intern_one_ptr(base_val.ty, true);
-                            TypedComptime::new(
-                                pty,
-                                ComptimeVal::Ptr(ComptimePtr::Const {
-                                    val: Box::new(base_val.val),
-                                    ty: base_val.ty,
-                                }),
-                            )
-                        }
+                        self.ref_address(receiver)
                     } else if !needs_ptr
                         && matches!(self.types.get(base_val.ty), TypeKind::Pointer(_))
                     {
@@ -395,49 +409,67 @@ impl Sema {
                         base_val
                     };
                     let Some(key) = key else {
-                        let Some(mut sig) = sig.filter(|f| !f.params.is_empty()) else {
-                            self.err(file, span, "method requires a receiver parameter");
-                            return EvalFlow::Err;
+                        return match sig {
+                            Some(sig) => {
+                                let recv = Some((self_arg, ce.span));
+                                let sig = (&sig, declared);
+                                self.eval_call_type((file, cid), frame, sig, at, recv, args)
+                            }
+                            None => EvalFlow::Err,
                         };
-                        self.coerce_comptime(file, ce.span, self_arg, sig.params.remove(0));
-                        return self.eval_call_type(file, cid, frame, span, &sig, arg_exprs);
                     };
-                    let vals = match self.eval_call_args(
-                        file,
-                        cid,
-                        frame,
-                        Some(key),
-                        vec![self_arg],
-                        arg_exprs,
-                    ) {
-                        Ok(vals) => vals,
-                        Err(flow) => return flow,
-                    };
+                    let (callee, first) = (ParamTypes::Declared(key), vec![self_arg]);
+                    let vals =
+                        match self.eval_call_args((file, cid), frame, (callee, at), first, args) {
+                            Ok(vals) => vals,
+                            Err(flow) => return flow,
+                        };
                     return match self.call_fn_in(frame.mode, &mut frame.stop, key, &vals, call) {
                         Some(v) => EvalFlow::Value(v),
                         None => EvalFlow::Err,
                     };
                 }
             }
-        }
-
-        let callee_val = match self.eval_expr_flow(file, cid, frame, callee_expr, None) {
-            EvalFlow::Value(v) => v,
-            other => return other,
+            // A pointer to a function in a field of the operand, whose
+            // evaluation is not repeated.
+            let field = self.field_ref(callee_site, frame, receiver, (&name, name_at), false);
+            match field.and_then(|field| self.read_ref(frame.mode, field)) {
+                Ok(v) => v,
+                Err(flow) => return flow,
+            }
+        } else {
+            match self.eval_expr_flow(file, cid, frame, callee_expr, None) {
+                EvalFlow::Value(v) => v,
+                other => return other,
+            }
         };
         let key = callee_val.fn_template(&self.types);
-        if frame.mode.type_only && key.is_none() {
-            let ty = match self.types.get(callee_val.ty) {
-                TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
-                _ => callee_val.ty,
-            };
-            if let TypeKind::Fn(sig) = self.types.get(ty).clone()
-                && !sig.is_generic(&self.types)
-            {
-                return self.eval_call_type(file, cid, frame, span, &sig, arg_exprs);
-            }
+        let fn_ty = match self.types.get(callee_val.ty) {
+            TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
+            _ => callee_val.ty,
+        };
+        let sig = match self.types.get(fn_ty) {
+            TypeKind::Fn(sig) => Some(sig.clone()),
+            _ => None,
+        };
+        if frame.mode.type_only
+            && key.is_none()
+            && let Some(sig) = &sig
+            && !sig.is_generic(&self.types)
+        {
+            let sig = (sig, self.fn_declared_at(&callee_val));
+            return self.eval_call_type((file, cid), frame, sig, at, None, args);
         }
-        let vals = match self.eval_call_args(file, cid, frame, key, vec![], arg_exprs) {
+        let callee = match (key, &sig) {
+            (Some(key), _) => ParamTypes::Declared(key),
+            (None, Some(sig)) => ParamTypes::OfType(sig, self.fn_declared_at(&callee_val)),
+            (None, None) => {
+                let name = self.types.type_name(callee_val.ty);
+                self.err(file, at, format!("type `{name}` not a function"));
+                return EvalFlow::Err;
+            }
+        };
+        let vals = match self.eval_call_args((file, cid), frame, (callee, at), vec![], args) {
             Ok(vals) => vals,
             Err(flow) => return flow,
         };
@@ -471,26 +503,26 @@ impl Sema {
     /// `@TypeOf` has a signature but need not have a body to evaluate.
     fn eval_call_type(
         &mut self,
-        file: FileId,
-        cid: ContainerId,
+        (file, cid): (FileId, ContainerId),
         frame: &mut EvalFrame,
-        span: Span,
-        sig: &FnTypeInfo,
-        args: &[ExprId],
+        (sig, declared): (&FnTypeInfo, Option<(FileId, Span)>),
+        at: Span,
+        recv: Option<(TypedComptime, Span)>,
+        (args, form): (&[ExprId], CallForm),
     ) -> EvalFlow {
-        let n = sig.params.len();
-        if args.len() < n || !sig.is_varargs && args.len() != n {
-            let min = if sig.is_varargs { "at least " } else { "" };
-            self.err(
-                file,
-                span,
-                format!("expected {min}{n} argument(s), found {}", args.len()),
-            );
+        let arity = Arity::of_type(sig, declared);
+        if !self.takes_args((file, at), arity, args.len(), recv.is_some()) {
             return EvalFlow::Err;
         }
-        for (i, &arg) in args.iter().enumerate() {
-            let target = sig.params.get(i).copied();
-            let val = match self.eval_expr_flow(file, cid, frame, arg, target) {
+        let mut params = sig.params.iter().copied();
+        if let Some((recv, at)) = recv
+            && let Some(ty) = params.next()
+        {
+            self.coerce_comptime(file, at, recv, ty);
+        }
+        for &arg in args {
+            let target = params.next();
+            let val = match self.eval_expr_flow(file, cid, frame, arg, form.result_type(target)) {
                 EvalFlow::Value(v) => v,
                 flow => return flow,
             };
@@ -503,24 +535,47 @@ impl Sema {
     }
 
     /// Appends the values of `arg_exprs` to `vals`, each evaluated with its
-    /// parameter's type in `key` as the result type when that type resolves.
+    /// parameter's type in `callee` as the result type when that type resolves
+    /// and the call has the `form` that gives one.
     fn eval_call_args(
         &mut self,
-        file: FileId,
-        cid: ContainerId,
+        (file, cid): (FileId, ContainerId),
         frame: &mut EvalFrame,
-        key: Option<&FnTemplateKey>,
+        (callee, at): (ParamTypes<'_>, Span),
         mut vals: Vec<TypedComptime>,
-        arg_exprs: &[ExprId],
+        (arg_exprs, form): (&[ExprId], CallForm),
     ) -> Result<Vec<TypedComptime>, EvalFlow> {
+        if let Some(arity) = self.arity_of(callee)
+            && !self.takes_args((file, at), arity, arg_exprs.len(), !vals.is_empty())
+        {
+            return Err(EvalFlow::Err);
+        }
         for &ae in arg_exprs {
-            let target = key.and_then(|k| self.param_result_type(k, vals.len(), &vals));
-            match self.eval_expr_flow(file, cid, frame, ae, target) {
+            let target = match callee {
+                ParamTypes::Declared(key) => self.param_result_type(key, vals.len(), &vals),
+                ParamTypes::OfType(sig, _) => {
+                    (sig.params.get(vals.len()).copied()).filter(|&t| t != TypeId::GENERIC)
+                }
+            };
+            match self.eval_expr_flow(file, cid, frame, ae, form.result_type(target)) {
                 EvalFlow::Value(v) => vals.push(v),
                 other => return Err(other),
             }
         }
         Ok(vals)
+    }
+
+    fn arity_of(&self, callee: ParamTypes<'_>) -> Option<Arity> {
+        match callee {
+            ParamTypes::Declared(key) => {
+                let decl = &self.files[key.file.0 as usize].ast.decl(key.decl).kind;
+                let DeclKind::Fn(FnDecl { proto, .. }) = decl else {
+                    return None;
+                };
+                Some(Arity::of_decl(key.file, proto))
+            }
+            ParamTypes::OfType(sig, declared) => Some(Arity::of_type(sig, declared)),
+        }
     }
 
     /// The type of parameter `idx` of `key` over the arguments `prior` before

@@ -847,7 +847,7 @@ mod tests {
             ] {
                 assert!(!win.admit(name), "{name}");
             }
-            assert_eq!(win.admit("_getws"), target == Target::WindowsX64);
+            assert_eq!(win.admit("_getws"), matches!(target, Target::PeX64(_)));
             let ucrt = &win.parts[0].1;
             assert_eq!(ucrt.soname, "ucrtbase.dll");
             assert!(ucrt.exports.contains("__stdio_common_vsnwprintf_s"));

@@ -265,6 +265,9 @@ pub struct LdsOptions {
     pub undefined: Vec<String>,
     /// `--dynamic-linker`: the `PT_INTERP` program interpreter.
     pub interp: Option<String>,
+    /// `--export-dynamic`: the dynamic symbol table of an executable has
+    /// every global definition, as that of a shared object does.
+    pub export_dynamic: bool,
     /// Shared libraries named on the command line, in order. Each takes
     /// a `DT_NEEDED` and satisfies references its exports name.
     pub shared_libs: Vec<SharedInput>,
@@ -333,6 +336,7 @@ impl Default for LdsOptions {
             gc_sections: false,
             undefined: Vec::new(),
             interp: None,
+            export_dynamic: false,
             shared_libs: Vec::new(),
             rpath: Vec::new(),
             new_dtags: false,

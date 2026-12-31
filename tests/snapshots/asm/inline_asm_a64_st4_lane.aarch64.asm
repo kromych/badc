@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -17,14 +17,14 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x60
-               	add	x0, sp, #0x20
+               	add	x0, sp, #0x40
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldp	x16, x17, [x1]
                	stp	x16, x17, [x0]
                	ldp	x16, x17, [x1, #0x10]
                	stp	x16, x17, [x0, #0x10]
-               	add	x1, sp, #0x40
+               	add	x1, sp, #0x20
                	stp	xzr, xzr, [x1]
                	stp	xzr, xzr, [x1, #0x10]
                	mov	x16, x0
@@ -33,40 +33,40 @@ Disassembly of section .text:
                	ld4	{ v0.s, v1.s, v2.s, v3.s }[3], [x16]
                	st4	{ v0.s, v1.s, v2.s, v3.s }[0], [x17], #16
                	st4	{ v0.s, v1.s, v2.s, v3.s }[3], [x17]
-               	ldr	w0, [sp, #0x40]
-               	ldr	w1, [sp, #0x20]
+               	ldr	w0, [sp, #0x20]
+               	ldr	w1, [sp, #0x40]
                	cmp	w0, w1
                	b.eq	<addr>
                	mov	x0, #0x0                // =0
                	add	sp, sp, #0x60
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldr	w0, [sp, #0x44]
-               	ldr	w1, [sp, #0x24]
+               	ldr	w0, [sp, #0x24]
+               	ldr	w1, [sp, #0x44]
                	cmp	w0, w1
                	b.ne	<addr>
-               	ldr	w0, [sp, #0x48]
-               	ldr	w1, [sp, #0x28]
+               	ldr	w0, [sp, #0x28]
+               	ldr	w1, [sp, #0x48]
                	cmp	w0, w1
                	b.ne	<addr>
-               	ldr	w0, [sp, #0x4c]
-               	ldr	w1, [sp, #0x2c]
+               	ldr	w0, [sp, #0x2c]
+               	ldr	w1, [sp, #0x4c]
                	cmp	w0, w1
                	b.ne	<addr>
-               	ldr	w0, [sp, #0x50]
-               	ldr	w1, [sp, #0x30]
+               	ldr	w0, [sp, #0x30]
+               	ldr	w1, [sp, #0x50]
                	cmp	w0, w1
                	b.ne	<addr>
-               	ldr	w0, [sp, #0x54]
-               	ldr	w1, [sp, #0x34]
+               	ldr	w0, [sp, #0x34]
+               	ldr	w1, [sp, #0x54]
                	cmp	w0, w1
                	b.ne	<addr>
-               	ldr	w0, [sp, #0x58]
-               	ldr	w1, [sp, #0x38]
+               	ldr	w0, [sp, #0x38]
+               	ldr	w1, [sp, #0x58]
                	cmp	w0, w1
                	b.ne	<addr>
-               	ldr	w0, [sp, #0x5c]
-               	ldr	w1, [sp, #0x3c]
+               	ldr	w0, [sp, #0x3c]
+               	ldr	w1, [sp, #0x5c]
                	cmp	w0, w1
                	b.ne	<addr>
                	add	x0, sp, #0x38

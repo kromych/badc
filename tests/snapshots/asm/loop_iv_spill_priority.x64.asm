@@ -32,7 +32,7 @@ Disassembly of section .text:
                	pushq	%rbp
                	pushq	%rbx
                	xorl	%ecx, %ecx
-               	movl	(%rdi), %eax
+               	movl	%cs:(%rdi), %eax
                	leal	0x1(%rax), %r9d
                	movl	0x4(%rdi), %eax
                	leal	0x2(%rax), %r10d
@@ -51,48 +51,44 @@ Disassembly of section .text:
                	movq	%rcx, %rax
                	movq	%rcx, %rdx
                	andq	$0x7, %rdx
-               	movl	(%rdi,%rdx,4), %edx
-               	leal	0x1(%rcx), %esi
-               	imull	%esi, %edx
-               	addl	%edx, %eax
-               	movl	%eax, %edx
-               	shll	%edx
-               	xorl	%edx, %eax
-               	leal	(%rax,%rcx), %esi
+               	movl	(%rdi,%rdx,4), %esi
                	leal	0x1(%rcx), %edx
-               	movq	%rdx, %rax
-               	andq	$0x7, %rax
-               	movl	(%rdi,%rax,4), %eax
-               	leal	0x2(%rcx), %r8d
-               	imull	%r8d, %eax
+               	imull	%edx, %esi
                	addl	%esi, %eax
                	movl	%eax, %esi
                	shll	%esi
                	xorl	%esi, %eax
-               	leal	(%rax,%rdx), %esi
-               	leal	0x2(%rcx), %edx
+               	leal	(%rax,%rcx), %r8d
                	movq	%rdx, %rax
                	andq	$0x7, %rax
-               	movl	(%rdi,%rax,4), %eax
-               	leal	0x3(%rcx), %r8d
-               	imull	%r8d, %eax
-               	addl	%esi, %eax
-               	movl	%eax, %esi
-               	shll	%esi
-               	xorl	%esi, %eax
-               	leal	(%rax,%rdx), %esi
+               	movl	(%rdi,%rax,4), %esi
+               	leal	0x2(%rcx), %eax
+               	imull	%eax, %esi
+               	addl	%r8d, %esi
+               	movl	%esi, %r8d
+               	shll	%r8d
+               	xorl	%r8d, %esi
+               	leal	(%rsi,%rdx), %r8d
+               	movq	%rax, %rdx
+               	andq	$0x7, %rdx
+               	movl	(%rdi,%rdx,4), %esi
                	leal	0x3(%rcx), %edx
+               	imull	%edx, %esi
+               	addl	%r8d, %esi
+               	movl	%esi, %r8d
+               	shll	%r8d
+               	xorl	%r8d, %esi
+               	addl	%eax, %esi
                	movq	%rdx, %rax
                	andq	$0x7, %rax
                	movl	(%rdi,%rax,4), %eax
-               	leal	0x4(%rcx), %r8d
-               	imull	%r8d, %eax
+               	addl	$0x4, %ecx
+               	imull	%ecx, %eax
                	addl	%esi, %eax
                	movl	%eax, %esi
                	shll	%esi
                	xorl	%esi, %eax
                	addl	%edx, %eax
-               	addl	$0x4, %ecx
                	cmpl	$0x3e8, %ecx            # imm = 0x3E8
                	jb	<addr>
                	xorl	%r9d, %eax

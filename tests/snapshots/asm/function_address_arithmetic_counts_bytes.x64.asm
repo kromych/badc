@@ -76,10 +76,9 @@ Disassembly of section .text:
                	subq	%rax, %rcx
                	cmpq	$-0x4, %rcx
                	jne	<addr>
-               	movq	<rip>, %rax # <addr>
-               	leaq	-<rip>, %rcx # <addr>
-               	subq	%rcx, %rax
-               	cmpq	$0x6, %rax
+               	movq	<rip>, %rcx # <addr>
+               	subq	%rax, %rcx
+               	cmpq	$0x6, %rcx
                	jne	<addr>
                	movq	<rip>, %rax # <addr>
                	subq	<rip>, %rax # <addr>

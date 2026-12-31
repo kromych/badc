@@ -129,17 +129,6 @@ impl Parser {
         if (self.verbose || self.verbose_ld) && self.positional.len() <= 1 {
             return Ok(Parsed::Print(badc::BUILD_INFO));
         }
-        // A hosted executable badc links reports a fatal signal it takes
-        // under -fcrash-report, on by default while a -fsanitize check runs:
-        // the runtime's handler joins the link.
-        let crash_report = (self.link.crash_report).unwrap_or(self.front.sanitize.enabled != 0);
-        if crash_report
-            && mode == Mode::NativeExecutable
-            && !self.compile_only
-            && !self.freestanding
-        {
-            self.link.required.push(String::from("__badc_crash_report"));
-        }
         let target = Target::parse(self.target_spec.as_deref()).ok_or_else(|| {
             let names = Target::ALL
                 .iter()
@@ -151,6 +140,29 @@ impl Parser {
                 self.target_spec.as_deref().unwrap_or_default()
             ))
         })?;
+        // These systems have no C library and no runtime that starts a program.
+        if target.is_corgos() || target.is_uefi() {
+            self.freestanding = true;
+            self.front.freestanding = true;
+        }
+        // The images of this one are position-independent.
+        if target.is_corgos() {
+            let code = &mut self.codegen;
+            if !code.fpic && !code.fno_pic {
+                (code.fpic, code.fpie, code.pic_level) = (true, true, 2);
+            }
+        }
+        // A hosted executable badc links reports a fatal signal it takes
+        // under -fcrash-report, on by default while a -fsanitize check runs:
+        // the runtime's handler joins the link.
+        let crash_report = (self.link.crash_report).unwrap_or(self.front.sanitize.enabled != 0);
+        if crash_report
+            && mode == Mode::NativeExecutable
+            && !self.compile_only
+            && !self.freestanding
+        {
+            self.link.required.push(String::from("__badc_crash_report"));
+        }
         for name in &self.fixed_reg_names {
             match badc::fixed_register(target, name) {
                 Ok(reg) => self.codegen.fixed_regs.insert(reg),
@@ -354,7 +366,7 @@ impl Parser {
         // object contracts: the call names `__fentry__` / `mcount` for
         // the link and the records are sections of the object.
         // TODO: the aarch64 `-pg` form and the PE / Mach-O records.
-        let is_elf_target = matches!(target, Target::LinuxX64 | Target::LinuxAarch64);
+        let is_elf_target = matches!(target, Target::ElfX64(_) | Target::ElfAarch64(_));
         if self.codegen.profiling.enabled && matches!(mode, Mode::Jit | Mode::Interp) {
             return Err(ParseError::diag(
                 "badc: error: `-pg` needs a compiled output: `--jit` and `--interp` \
@@ -393,7 +405,7 @@ impl Parser {
             ));
         }
         if h.shadow_call_stack {
-            if target != Target::LinuxAarch64 {
+            if !matches!(target, Target::ElfAarch64(_)) {
                 return Err(ParseError::diag(format!(
                     "badc: error: `-fsanitize=shadow-call-stack` needs linux-aarch64, got {}",
                     target.id_str()
@@ -677,6 +689,11 @@ impl Parser {
     /// `-msse2` and an extension that needs SSE bring the registers back, in
     /// command-line order.
     fn apply_x86_isa(&mut self, target: Target) -> Result<(), ParseError> {
+        // The firmware does not enable the state of the vector registers.
+        if target == Target::UefiX64 {
+            let general = String::from("-mgeneral-regs-only");
+            self.isa_args.insert(0, general);
+        }
         if self.isa_args.is_empty() || !target.is_x86_64() {
             return Ok(());
         }
@@ -872,7 +889,7 @@ impl Parser {
         if mode != Mode::NativeExecutable || self.compile_only {
             return Ok(());
         }
-        if self.freestanding && self.link.pie == Some(true) {
+        if self.freestanding && self.link.pie == Some(true) && self.link.script_path.is_none() {
             return Err(ParseError::diag(
                 "badc: error: `-pie` contradicts `--freestanding`, whose image is \
                  placed at its link address",
@@ -895,7 +912,7 @@ impl Parser {
     /// links no image there, and `-fPIC` contradicts it. `tiny` is an
     /// aarch64 model.
     fn check_code_model(&self, mode: Mode, target: Target) -> Result<(), ParseError> {
-        if self.code_model_tiny && target != Target::LinuxAarch64 {
+        if self.code_model_tiny && !matches!(target, Target::ElfAarch64(_)) {
             return Err(ParseError::diag(
                 "badc: error: `-mcmodel=tiny` requires an aarch64 ELF target \
                  (--target=linux-aarch64)",
@@ -904,7 +921,7 @@ impl Parser {
         if self.codegen.code_model != badc::CodeModel::Kernel {
             return Ok(());
         }
-        if target != Target::LinuxX64 {
+        if !matches!(target, Target::ElfX64(_)) {
             return Err(ParseError::diag(
                 "badc: error: `-mcmodel=kernel` requires an x86-64 ELF target \
                  (--target=linux-x64)",

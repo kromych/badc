@@ -26,18 +26,12 @@ Disassembly of section .text:
                	int3
 
 <label_template>:
-               	subq	$0x18, %rsp
                	movslq	%edi, %rdi
-               	leaq	(%rsp), %rax
-               	leaq	<rip>, %rcx
-               	movups	(%rcx), %xmm14
-               	movups	%xmm14, (%rax)
-               	jmpq	*(%rsp,%rdi,8)
+               	leaq	<rip>, %rax
+               	jmpq	*(%rax,%rdi,8)
                	movl	$0xa, %eax
-               	addq	$0x18, %rsp
                	retq
                	movl	$0x14, %eax
-               	addq	$0x18, %rsp
                	retq
 
 <main>:

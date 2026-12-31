@@ -45,324 +45,219 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x80, %rsp
-               	subq	$0x40, %rsp
-               	andq	$-0x20, %rsp
-               	leaq	<rip>, %rax
-               	movups	(%rax), %xmm2
-               	leaq	<rip>, %rax
-               	movups	(%rax), %xmm3
-               	leaq	<rip>, %rax
-               	movups	(%rax), %xmm4
-               	leaq	<rip>, %rax
-               	movups	(%rax), %xmm5
+               	subq	$0x48, %rsp
+               	vmovdqu	<rip>, %xmm0
+               	vmovdqu	<rip>, %xmm1
+               	vmovdqu	<rip>, %xmm2
+               	vmovdqu	<rip>, %xmm4
+               	vmovdqa	%xmm0, %xmm0
+               	vinserti128	$0x1, %xmm1, %ymm0, %ymm3
                	vmovdqa	%xmm2, %xmm0
-               	vinserti128	$0x1, %xmm3, %ymm0, %ymm0
+               	vinserti128	$0x1, %xmm4, %ymm0, %ymm4
+               	vmovdqa	%xmm3, %xmm0
                	vmovdqa	%xmm4, %xmm1
-               	vinserti128	$0x1, %xmm5, %ymm1, %ymm1
-               	vmovdqa	%xmm0, %xmm6
-               	vmovdqa	%xmm1, %xmm7
-               	vaesenc	%xmm7, %xmm6, %xmm6
-               	vextracti128	$0x1, %ymm0, %xmm7
-               	vextracti128	$0x1, %ymm1, %xmm8
-               	vaesenc	%xmm8, %xmm7, %xmm7
-               	vmovq	%xmm6, %rax
-               	vmovq	%rax, %xmm8
-               	vpextrq	$0x1, %xmm6, %rax
-               	movapd	%xmm8, %xmm6
-               	vpinsrq	$0x1, %rax, %xmm6, %xmm6
-               	vmovq	%xmm7, %rax
-               	vmovq	%rax, %xmm8
-               	vpextrq	$0x1, %xmm7, %rax
-               	movapd	%xmm8, %xmm7
-               	vpinsrq	$0x1, %rax, %xmm7, %xmm7
-               	vinserti128	$0x1, %xmm7, %ymm6, %ymm6
-               	leaq	(%rsp), %r9
-               	vmovups	%ymm6, (%rsp)
-               	leaq	0x20(%rsp), %rax
-               	vaesenc	%xmm4, %xmm2, %xmm6
-               	movups	%xmm6, 0x20(%rsp)
-               	leaq	0x30(%rsp), %rcx
-               	vaesenc	%xmm5, %xmm3, %xmm6
-               	movups	%xmm6, 0x30(%rsp)
-               	movups	%xmm2, -0x10(%rbp)
-               	movups	%xmm3, -0x20(%rbp)
-               	movups	%xmm4, -0x30(%rbp)
-               	movups	%xmm5, -0x40(%rbp)
-               	vmovups	%ymm0, -0x60(%rbp)
-               	vmovups	%ymm1, -0x80(%rbp)
-               	movq	%r9, %r10
-               	vmovups	(%r10), %ymm0
-               	movq	%rax, %r10
-               	movups	(%r10), %xmm1
-               	movq	%rcx, %r10
-               	movups	(%r10), %xmm2
-               	callq	<addr>
-               	vmovups	-0x60(%rbp), %ymm0
-               	vmovups	-0x80(%rbp), %ymm1
-               	testl	%eax, %eax
-               	jne	<addr>
-               	vzeroupper
-               	movl	$0x1, %eax
-               	leave
-               	retq
-               	vmovdqa	%xmm0, %xmm2
-               	vmovdqa	%xmm1, %xmm3
-               	vaesenclast	%xmm3, %xmm2, %xmm2
-               	vextracti128	$0x1, %ymm0, %xmm3
-               	vextracti128	$0x1, %ymm1, %xmm4
-               	vaesenclast	%xmm4, %xmm3, %xmm3
-               	vmovq	%xmm2, %rax
-               	vmovq	%rax, %xmm4
-               	vpextrq	$0x1, %xmm2, %rax
-               	movapd	%xmm4, %xmm2
-               	vpinsrq	$0x1, %rax, %xmm2, %xmm2
-               	vmovq	%xmm3, %rax
-               	vmovq	%rax, %xmm4
-               	vpextrq	$0x1, %xmm3, %rax
-               	movapd	%xmm4, %xmm3
-               	vpinsrq	$0x1, %rax, %xmm3, %xmm3
-               	vinserti128	$0x1, %xmm3, %ymm2, %ymm2
-               	leaq	(%rsp), %r9
-               	vmovups	%ymm2, (%rsp)
-               	leaq	0x20(%rsp), %rax
-               	movups	-0x10(%rbp), %xmm14
-               	movups	-0x30(%rbp), %xmm15
-               	vaesenclast	%xmm15, %xmm14, %xmm2
-               	movups	%xmm2, 0x20(%rsp)
-               	leaq	0x30(%rsp), %rcx
-               	movups	-0x20(%rbp), %xmm14
-               	movups	-0x40(%rbp), %xmm15
-               	vaesenclast	%xmm15, %xmm14, %xmm2
-               	movups	%xmm2, 0x30(%rsp)
-               	vmovups	%ymm0, -0x60(%rbp)
-               	vmovups	%ymm1, -0x80(%rbp)
-               	movq	%r9, %r10
-               	vmovups	(%r10), %ymm0
-               	movq	%rax, %r10
-               	movups	(%r10), %xmm1
-               	movq	%rcx, %r10
-               	movups	(%r10), %xmm2
-               	callq	<addr>
-               	vmovups	-0x60(%rbp), %ymm0
-               	vmovups	-0x80(%rbp), %ymm1
-               	testl	%eax, %eax
-               	jne	<addr>
-               	vzeroupper
-               	movl	$0x2, %eax
-               	leave
-               	retq
-               	vmovdqa	%xmm0, %xmm2
-               	vmovdqa	%xmm1, %xmm3
-               	vaesdec	%xmm3, %xmm2, %xmm2
-               	vextracti128	$0x1, %ymm0, %xmm3
-               	vextracti128	$0x1, %ymm1, %xmm4
-               	vaesdec	%xmm4, %xmm3, %xmm3
-               	vmovq	%xmm2, %rax
-               	vmovq	%rax, %xmm4
-               	vpextrq	$0x1, %xmm2, %rax
-               	movapd	%xmm4, %xmm2
-               	vpinsrq	$0x1, %rax, %xmm2, %xmm2
-               	vmovq	%xmm3, %rax
-               	vmovq	%rax, %xmm4
-               	vpextrq	$0x1, %xmm3, %rax
-               	movapd	%xmm4, %xmm3
-               	vpinsrq	$0x1, %rax, %xmm3, %xmm3
-               	vinserti128	$0x1, %xmm3, %ymm2, %ymm2
-               	leaq	(%rsp), %r9
-               	vmovups	%ymm2, (%rsp)
-               	leaq	0x20(%rsp), %rax
-               	movups	-0x10(%rbp), %xmm14
-               	movups	-0x30(%rbp), %xmm15
-               	vaesdec	%xmm15, %xmm14, %xmm2
-               	movups	%xmm2, 0x20(%rsp)
-               	leaq	0x30(%rsp), %rcx
-               	movups	-0x20(%rbp), %xmm14
-               	movups	-0x40(%rbp), %xmm15
-               	vaesdec	%xmm15, %xmm14, %xmm2
-               	movups	%xmm2, 0x30(%rsp)
-               	vmovups	%ymm0, -0x60(%rbp)
-               	vmovups	%ymm1, -0x80(%rbp)
-               	movq	%r9, %r10
-               	vmovups	(%r10), %ymm0
-               	movq	%rax, %r10
-               	movups	(%r10), %xmm1
-               	movq	%rcx, %r10
-               	movups	(%r10), %xmm2
-               	callq	<addr>
-               	vmovups	-0x60(%rbp), %ymm0
-               	vmovups	-0x80(%rbp), %ymm1
-               	testl	%eax, %eax
-               	jne	<addr>
-               	vzeroupper
-               	movl	$0x3, %eax
-               	leave
-               	retq
-               	vmovdqa	%xmm0, %xmm2
-               	vmovdqa	%xmm1, %xmm3
-               	vaesdeclast	%xmm3, %xmm2, %xmm2
-               	vextracti128	$0x1, %ymm0, %xmm3
-               	vextracti128	$0x1, %ymm1, %xmm4
-               	vaesdeclast	%xmm4, %xmm3, %xmm3
-               	vmovq	%xmm2, %rax
-               	vmovq	%rax, %xmm4
-               	vpextrq	$0x1, %xmm2, %rax
-               	movapd	%xmm4, %xmm2
-               	vpinsrq	$0x1, %rax, %xmm2, %xmm2
-               	vmovq	%xmm3, %rax
-               	vmovq	%rax, %xmm4
-               	vpextrq	$0x1, %xmm3, %rax
-               	movapd	%xmm4, %xmm3
-               	vpinsrq	$0x1, %rax, %xmm3, %xmm3
-               	vinserti128	$0x1, %xmm3, %ymm2, %ymm2
-               	leaq	(%rsp), %r9
-               	vmovups	%ymm2, (%rsp)
-               	leaq	0x20(%rsp), %rax
-               	movups	-0x10(%rbp), %xmm14
-               	movups	-0x30(%rbp), %xmm15
-               	vaesdeclast	%xmm15, %xmm14, %xmm2
-               	movups	%xmm2, 0x20(%rsp)
-               	leaq	0x30(%rsp), %rcx
-               	movups	-0x20(%rbp), %xmm14
-               	movups	-0x40(%rbp), %xmm15
-               	vaesdeclast	%xmm15, %xmm14, %xmm2
-               	movups	%xmm2, 0x30(%rsp)
-               	vmovups	%ymm0, -0x60(%rbp)
-               	vmovups	%ymm1, -0x80(%rbp)
-               	movq	%r9, %r10
-               	vmovups	(%r10), %ymm0
-               	movq	%rax, %r10
-               	movups	(%r10), %xmm1
-               	movq	%rcx, %r10
-               	movups	(%r10), %xmm2
-               	callq	<addr>
-               	vmovups	-0x60(%rbp), %ymm0
-               	vmovups	-0x80(%rbp), %ymm1
-               	testl	%eax, %eax
-               	jne	<addr>
-               	vzeroupper
-               	movl	$0x4, %eax
-               	leave
-               	retq
-               	vmovdqa	%xmm0, %xmm2
-               	vmovdqa	%xmm1, %xmm3
-               	vpclmulqdq	$0x0, %xmm3, %xmm2, %xmm2
-               	vextracti128	$0x1, %ymm0, %xmm3
-               	vextracti128	$0x1, %ymm1, %xmm4
-               	vpclmulqdq	$0x0, %xmm4, %xmm3, %xmm3
-               	vmovq	%xmm2, %rax
-               	vmovq	%rax, %xmm4
-               	vpextrq	$0x1, %xmm2, %rax
-               	movapd	%xmm4, %xmm2
-               	vpinsrq	$0x1, %rax, %xmm2, %xmm2
-               	vmovq	%xmm3, %rax
-               	vmovq	%rax, %xmm4
-               	vpextrq	$0x1, %xmm3, %rax
-               	movapd	%xmm4, %xmm3
-               	vpinsrq	$0x1, %rax, %xmm3, %xmm3
-               	vinserti128	$0x1, %xmm3, %ymm2, %ymm2
-               	leaq	(%rsp), %r9
-               	vmovups	%ymm2, (%rsp)
-               	leaq	0x20(%rsp), %rax
-               	movups	-0x10(%rbp), %xmm14
-               	movups	-0x30(%rbp), %xmm15
-               	vpclmulqdq	$0x0, %xmm15, %xmm14, %xmm2
-               	movups	%xmm2, 0x20(%rsp)
-               	leaq	0x30(%rsp), %rcx
-               	movups	-0x20(%rbp), %xmm14
-               	movups	-0x40(%rbp), %xmm15
-               	vpclmulqdq	$0x0, %xmm15, %xmm14, %xmm2
-               	movups	%xmm2, 0x30(%rsp)
-               	vmovups	%ymm0, -0x60(%rbp)
-               	vmovups	%ymm1, -0x80(%rbp)
-               	movq	%r9, %r10
-               	vmovups	(%r10), %ymm0
-               	movq	%rax, %r10
-               	movups	(%r10), %xmm1
-               	movq	%rcx, %r10
-               	movups	(%r10), %xmm2
-               	callq	<addr>
-               	vmovups	-0x60(%rbp), %ymm0
-               	vmovups	-0x80(%rbp), %ymm1
-               	testl	%eax, %eax
-               	jne	<addr>
-               	vzeroupper
-               	movl	$0x5, %eax
-               	leave
-               	retq
-               	vmovdqa	%xmm0, %xmm2
-               	vmovdqa	%xmm1, %xmm3
-               	vpclmulqdq	$0x11, %xmm3, %xmm2, %xmm2
-               	vextracti128	$0x1, %ymm0, %xmm3
-               	vextracti128	$0x1, %ymm1, %xmm4
-               	vpclmulqdq	$0x11, %xmm4, %xmm3, %xmm3
-               	vmovq	%xmm2, %rax
-               	vmovq	%rax, %xmm4
-               	vpextrq	$0x1, %xmm2, %rax
-               	movapd	%xmm4, %xmm2
-               	vpinsrq	$0x1, %rax, %xmm2, %xmm2
-               	vmovq	%xmm3, %rax
-               	vmovq	%rax, %xmm4
-               	vpextrq	$0x1, %xmm3, %rax
-               	movapd	%xmm4, %xmm3
-               	vpinsrq	$0x1, %rax, %xmm3, %xmm3
-               	vinserti128	$0x1, %xmm3, %ymm2, %ymm2
-               	leaq	(%rsp), %r9
-               	vmovups	%ymm2, (%rsp)
-               	leaq	0x20(%rsp), %rax
-               	movups	-0x10(%rbp), %xmm14
-               	movups	-0x30(%rbp), %xmm15
-               	vpclmulqdq	$0x11, %xmm15, %xmm14, %xmm2
-               	movups	%xmm2, 0x20(%rsp)
-               	leaq	0x30(%rsp), %rcx
-               	movups	-0x20(%rbp), %xmm14
-               	movups	-0x40(%rbp), %xmm15
-               	vpclmulqdq	$0x11, %xmm15, %xmm14, %xmm2
-               	movups	%xmm2, 0x30(%rsp)
-               	vmovups	%ymm0, -0x60(%rbp)
-               	vmovups	%ymm1, -0x80(%rbp)
-               	movq	%r9, %r10
-               	vmovups	(%r10), %ymm0
-               	movq	%rax, %r10
-               	movups	(%r10), %xmm1
-               	movq	%rcx, %r10
-               	movups	(%r10), %xmm2
-               	callq	<addr>
-               	vmovups	-0x60(%rbp), %ymm0
-               	vmovups	-0x80(%rbp), %ymm1
-               	testl	%eax, %eax
-               	jne	<addr>
-               	vzeroupper
-               	movl	$0x6, %eax
-               	leave
-               	retq
-               	leaq	<rip>, %rax
-               	movups	(%rax), %xmm3
-               	vmovdqa	%xmm0, %xmm2
-               	vmovdqa	%xmm1, %xmm4
-               	vaesenc	%xmm4, %xmm2, %xmm2
-               	vextracti128	$0x1, %ymm0, %xmm0
-               	vextracti128	$0x1, %ymm1, %xmm1
                	vaesenc	%xmm1, %xmm0, %xmm0
-               	vmovq	%xmm2, %rax
-               	vmovq	%rax, %xmm1
-               	vpextrq	$0x1, %xmm2, %rax
-               	vpinsrq	$0x1, %rax, %xmm1, %xmm1
+               	vextracti128	$0x1, %ymm3, %xmm1
+               	vextracti128	$0x1, %ymm4, %xmm2
+               	vaesenc	%xmm2, %xmm1, %xmm1
                	vmovq	%xmm0, %rax
                	vmovq	%rax, %xmm2
                	vpextrq	$0x1, %xmm0, %rax
                	movapd	%xmm2, %xmm0
                	vpinsrq	$0x1, %rax, %xmm0, %xmm0
-               	vinserti128	$0x1, %xmm0, %ymm1, %ymm0
+               	vmovq	%xmm1, %rax
+               	vmovq	%rax, %xmm2
+               	vpextrq	$0x1, %xmm1, %rax
+               	movapd	%xmm2, %xmm1
+               	vpinsrq	$0x1, %rax, %xmm1, %xmm1
+               	vinserti128	$0x1, %xmm1, %ymm0, %ymm0
+               	vmovdqu	<rip>, %xmm1
+               	vmovdqu	<rip>, %xmm2
+               	vmovups	%ymm3, 0x20(%rsp)
+               	vmovups	%ymm4, (%rsp)
+               	callq	<addr>
+               	vmovups	0x20(%rsp), %ymm3
+               	vmovups	(%rsp), %ymm4
+               	testl	%eax, %eax
+               	jne	<addr>
                	vzeroupper
-               	vpcmpeqb	%xmm3, %xmm0, %xmm0
+               	movl	$0x1, %eax
+               	addq	$0x48, %rsp
+               	retq
+               	vmovdqa	%xmm3, %xmm0
+               	vmovdqa	%xmm4, %xmm1
+               	vaesenclast	%xmm1, %xmm0, %xmm0
+               	vextracti128	$0x1, %ymm3, %xmm1
+               	vextracti128	$0x1, %ymm4, %xmm2
+               	vaesenclast	%xmm2, %xmm1, %xmm1
+               	vmovq	%xmm0, %rax
+               	vmovq	%rax, %xmm2
+               	vpextrq	$0x1, %xmm0, %rax
+               	movapd	%xmm2, %xmm0
+               	vpinsrq	$0x1, %rax, %xmm0, %xmm0
+               	vmovq	%xmm1, %rax
+               	vmovq	%rax, %xmm2
+               	vpextrq	$0x1, %xmm1, %rax
+               	movapd	%xmm2, %xmm1
+               	vpinsrq	$0x1, %rax, %xmm1, %xmm1
+               	vinserti128	$0x1, %xmm1, %ymm0, %ymm0
+               	vmovdqu	<rip>, %xmm1
+               	vmovdqu	<rip>, %xmm2
+               	vmovups	%ymm3, 0x20(%rsp)
+               	vmovups	%ymm4, (%rsp)
+               	callq	<addr>
+               	vmovups	0x20(%rsp), %ymm3
+               	vmovups	(%rsp), %ymm4
+               	testl	%eax, %eax
+               	jne	<addr>
+               	vzeroupper
+               	movl	$0x2, %eax
+               	addq	$0x48, %rsp
+               	retq
+               	vmovdqa	%xmm3, %xmm0
+               	vmovdqa	%xmm4, %xmm1
+               	vaesdec	%xmm1, %xmm0, %xmm0
+               	vextracti128	$0x1, %ymm3, %xmm1
+               	vextracti128	$0x1, %ymm4, %xmm2
+               	vaesdec	%xmm2, %xmm1, %xmm1
+               	vmovq	%xmm0, %rax
+               	vmovq	%rax, %xmm2
+               	vpextrq	$0x1, %xmm0, %rax
+               	movapd	%xmm2, %xmm0
+               	vpinsrq	$0x1, %rax, %xmm0, %xmm0
+               	vmovq	%xmm1, %rax
+               	vmovq	%rax, %xmm2
+               	vpextrq	$0x1, %xmm1, %rax
+               	movapd	%xmm2, %xmm1
+               	vpinsrq	$0x1, %rax, %xmm1, %xmm1
+               	vinserti128	$0x1, %xmm1, %ymm0, %ymm0
+               	vmovdqu	<rip>, %xmm1
+               	vmovdqu	<rip>, %xmm2
+               	vmovups	%ymm3, 0x20(%rsp)
+               	vmovups	%ymm4, (%rsp)
+               	callq	<addr>
+               	vmovups	0x20(%rsp), %ymm3
+               	vmovups	(%rsp), %ymm4
+               	testl	%eax, %eax
+               	jne	<addr>
+               	vzeroupper
+               	movl	$0x3, %eax
+               	addq	$0x48, %rsp
+               	retq
+               	vmovdqa	%xmm3, %xmm0
+               	vmovdqa	%xmm4, %xmm1
+               	vaesdeclast	%xmm1, %xmm0, %xmm0
+               	vextracti128	$0x1, %ymm3, %xmm1
+               	vextracti128	$0x1, %ymm4, %xmm2
+               	vaesdeclast	%xmm2, %xmm1, %xmm1
+               	vmovq	%xmm0, %rax
+               	vmovq	%rax, %xmm2
+               	vpextrq	$0x1, %xmm0, %rax
+               	movapd	%xmm2, %xmm0
+               	vpinsrq	$0x1, %rax, %xmm0, %xmm0
+               	vmovq	%xmm1, %rax
+               	vmovq	%rax, %xmm2
+               	vpextrq	$0x1, %xmm1, %rax
+               	movapd	%xmm2, %xmm1
+               	vpinsrq	$0x1, %rax, %xmm1, %xmm1
+               	vinserti128	$0x1, %xmm1, %ymm0, %ymm0
+               	vmovdqu	<rip>, %xmm1
+               	vmovdqu	<rip>, %xmm2
+               	vmovups	%ymm3, 0x20(%rsp)
+               	vmovups	%ymm4, (%rsp)
+               	callq	<addr>
+               	vmovups	0x20(%rsp), %ymm3
+               	vmovups	(%rsp), %ymm4
+               	testl	%eax, %eax
+               	jne	<addr>
+               	vzeroupper
+               	movl	$0x4, %eax
+               	addq	$0x48, %rsp
+               	retq
+               	vmovdqa	%xmm3, %xmm0
+               	vmovdqa	%xmm4, %xmm1
+               	vpclmulqdq	$0x0, %xmm1, %xmm0, %xmm0
+               	vextracti128	$0x1, %ymm3, %xmm1
+               	vextracti128	$0x1, %ymm4, %xmm2
+               	vpclmulqdq	$0x0, %xmm2, %xmm1, %xmm1
+               	vmovq	%xmm0, %rax
+               	vmovq	%rax, %xmm2
+               	vpextrq	$0x1, %xmm0, %rax
+               	movapd	%xmm2, %xmm0
+               	vpinsrq	$0x1, %rax, %xmm0, %xmm0
+               	vmovq	%xmm1, %rax
+               	vmovq	%rax, %xmm2
+               	vpextrq	$0x1, %xmm1, %rax
+               	movapd	%xmm2, %xmm1
+               	vpinsrq	$0x1, %rax, %xmm1, %xmm1
+               	vinserti128	$0x1, %xmm1, %ymm0, %ymm0
+               	vmovdqu	<rip>, %xmm1
+               	vmovdqu	<rip>, %xmm2
+               	vmovups	%ymm3, 0x20(%rsp)
+               	vmovups	%ymm4, (%rsp)
+               	callq	<addr>
+               	vmovups	0x20(%rsp), %ymm3
+               	vmovups	(%rsp), %ymm4
+               	testl	%eax, %eax
+               	jne	<addr>
+               	vzeroupper
+               	movl	$0x5, %eax
+               	addq	$0x48, %rsp
+               	retq
+               	vmovdqa	%xmm3, %xmm0
+               	vmovdqa	%xmm4, %xmm1
+               	vpclmulqdq	$0x11, %xmm1, %xmm0, %xmm0
+               	vextracti128	$0x1, %ymm3, %xmm1
+               	vextracti128	$0x1, %ymm4, %xmm2
+               	vpclmulqdq	$0x11, %xmm2, %xmm1, %xmm1
+               	vmovq	%xmm0, %rax
+               	vmovq	%rax, %xmm2
+               	vpextrq	$0x1, %xmm0, %rax
+               	movapd	%xmm2, %xmm0
+               	vpinsrq	$0x1, %rax, %xmm0, %xmm0
+               	vmovq	%xmm1, %rax
+               	vmovq	%rax, %xmm2
+               	vpextrq	$0x1, %xmm1, %rax
+               	movapd	%xmm2, %xmm1
+               	vpinsrq	$0x1, %rax, %xmm1, %xmm1
+               	vinserti128	$0x1, %xmm1, %ymm0, %ymm0
+               	vmovdqu	<rip>, %xmm1
+               	vmovdqu	<rip>, %xmm2
+               	vmovups	%ymm3, 0x20(%rsp)
+               	vmovups	%ymm4, (%rsp)
+               	callq	<addr>
+               	vmovups	0x20(%rsp), %ymm3
+               	vmovups	(%rsp), %ymm4
+               	testl	%eax, %eax
+               	jne	<addr>
+               	vzeroupper
+               	movl	$0x6, %eax
+               	addq	$0x48, %rsp
+               	retq
+               	vmovdqa	%xmm3, %xmm0
+               	vmovdqa	%xmm4, %xmm1
+               	vaesenc	%xmm1, %xmm0, %xmm0
+               	vextracti128	$0x1, %ymm3, %xmm1
+               	vextracti128	$0x1, %ymm4, %xmm2
+               	vaesenc	%xmm2, %xmm1, %xmm1
+               	vmovq	%xmm0, %rax
+               	vmovq	%rax, %xmm2
+               	vpextrq	$0x1, %xmm0, %rax
+               	movapd	%xmm2, %xmm0
+               	vpinsrq	$0x1, %rax, %xmm0, %xmm0
+               	vmovq	%xmm1, %rax
+               	vmovq	%rax, %xmm2
+               	vpextrq	$0x1, %xmm1, %rax
+               	movapd	%xmm2, %xmm1
+               	vpinsrq	$0x1, %rax, %xmm1, %xmm1
+               	vinserti128	$0x1, %xmm1, %ymm0, %ymm0
+               	vzeroupper
+               	vpcmpeqb	<rip>, %xmm0, %xmm0
                	pmovmskb	%xmm0, %eax
                	xorl	%ecx, %ecx
                	movl	$0x7, %edx
                	cmpl	$0xffff, %eax           # imm = 0xFFFF
                	cmovneq	%rdx, %rcx
                	movq	%rcx, %rax
-               	leave
+               	addq	$0x48, %rsp
                	retq

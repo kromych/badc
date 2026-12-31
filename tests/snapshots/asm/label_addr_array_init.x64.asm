@@ -26,17 +26,10 @@ Disassembly of section .text:
                	int3
 
 <run_auto>:
-               	subq	$0x28, %rsp
                	movslq	%edi, %rdi
-               	leaq	0x8(%rsp), %rax
-               	leaq	<rip>, %rcx
-               	movups	(%rcx), %xmm14
-               	movups	%xmm14, (%rax)
-               	movq	0x10(%rcx), %r10
-               	movq	%r10, 0x10(%rax)
-               	jmpq	*0x8(%rsp,%rdi,8)
+               	leaq	<rip>, %rax
+               	jmpq	*(%rax,%rdi,8)
                	movl	$0xa, %eax
-               	addq	$0x28, %rsp
                	retq
                	movl	$0x14, %eax
                	jmp	<addr>

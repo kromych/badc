@@ -27,102 +27,91 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x48, %rsp
-               	leaq	(%rsp), %rcx
-               	leaq	0x1(%rcx), %rax
-               	subq	%rcx, %rax
+               	leaq	(%rsp), %rdx
+               	leaq	0x1(%rdx), %rax
+               	subq	%rdx, %rax
                	cmpq	$0x1, %rax
                	setne	%dil
                	movzbq	%dil, %rdi
-               	movq	<rip>, %rdx # <addr>
+               	movq	<rip>, %rcx # <addr>
                	xorl	%eax, %eax
-               	testq	%rdx, %rdx
+               	testq	%rcx, %rcx
                	je	<addr>
-               	leaq	0x1(%rdx), %rsi
-               	subq	%rdx, %rsi
+               	leaq	0x1(%rcx), %rsi
+               	subq	%rcx, %rsi
                	cmpq	$0x1, %rsi
-               	setne	%dl
-               	movzbq	%dl, %rdx
-               	leaq	<rip>, %rsi # <addr>
-               	movq	%rsi, <rip> # <addr>
-               	orl	%edi, %edx
+               	setne	%sil
+               	movzbq	%sil, %rsi
+               	leaq	<rip>, %rcx # <addr>
+               	movq	%rcx, <rip> # <addr>
+               	orl	%edi, %esi
+               	leaq	0x2(%rdx), %rdi
+               	subq	%rdx, %rdi
+               	cmpq	$0x2, %rdi
+               	setne	%dil
+               	movzbq	%dil, %rdi
+               	orl	%edi, %esi
+               	testq	%rcx, %rcx
+               	je	<addr>
                	leaq	0x2(%rcx), %rdi
                	subq	%rcx, %rdi
                	cmpq	$0x2, %rdi
-               	setne	%cl
-               	movzbq	%cl, %rcx
-               	orl	%ecx, %edx
-               	testq	%rsi, %rsi
-               	je	<addr>
-               	leaq	0x2(%rsi), %rax
-               	subq	%rsi, %rax
-               	cmpq	$0x2, %rax
-               	setne	%al
-               	movzbq	%al, %rax
-               	leaq	<rip>, %rsi # <addr>
-               	movq	%rsi, <rip> # <addr>
-               	orl	%edx, %eax
-               	leaq	(%rsp), %rcx
-               	leaq	0x4(%rcx), %rdx
-               	subq	%rcx, %rdx
-               	cmpq	$0x4, %rdx
-               	setne	%cl
-               	movzbq	%cl, %rcx
-               	orl	%ecx, %eax
-               	xorl	%ecx, %ecx
-               	testq	%rsi, %rsi
-               	je	<addr>
-               	leaq	0x4(%rsi), %rdx
-               	subq	%rsi, %rdx
-               	cmpq	$0x4, %rdx
+               	setne	%dil
+               	movzbq	%dil, %rdi
+               	movq	%rcx, <rip> # <addr>
+               	orl	%esi, %edi
+               	leaq	0x4(%rdx), %rsi
+               	subq	%rdx, %rsi
+               	cmpq	$0x4, %rsi
                	setne	%sil
                	movzbq	%sil, %rsi
-               	leaq	<rip>, %rdx # <addr>
-               	movq	%rdx, <rip> # <addr>
-               	orl	%eax, %esi
-               	leaq	(%rsp), %rax
-               	leaq	0x8(%rax), %rdi
-               	subq	%rax, %rdi
+               	orl	%esi, %edi
+               	testq	%rcx, %rcx
+               	je	<addr>
+               	leaq	0x4(%rcx), %rsi
+               	subq	%rcx, %rsi
+               	cmpq	$0x4, %rsi
+               	setne	%sil
+               	movzbq	%sil, %rsi
+               	movq	%rcx, <rip> # <addr>
+               	orl	%edi, %esi
+               	leaq	0x8(%rdx), %rdi
+               	subq	%rdx, %rdi
                	cmpq	$0x8, %rdi
                	setne	%dil
                	movzbq	%dil, %rdi
                	orl	%edi, %esi
-               	movq	<rip>, %rdi # <addr>
-               	testq	%rdi, %rdi
+               	testq	%rcx, %rcx
                	je	<addr>
-               	leaq	0x8(%rdi), %rcx
-               	subq	%rdi, %rcx
-               	cmpq	$0x8, %rcx
-               	setne	%cl
-               	movzbq	%cl, %rcx
-               	movq	%rdx, <rip> # <addr>
-               	orl	%esi, %ecx
-               	leaq	0x10(%rax), %rsi
-               	movq	%rsi, %rdi
-               	subq	%rax, %rdi
-               	cmpq	$0x10, %rdi
-               	setne	%al
-               	movzbq	%al, %rax
-               	leaq	(%rsp), %rdi
-               	subq	%rdi, %rsi
+               	leaq	0x8(%rcx), %rdi
+               	subq	%rcx, %rdi
+               	cmpq	$0x8, %rdi
+               	setne	%dil
+               	movzbq	%dil, %rdi
+               	movq	%rcx, <rip> # <addr>
+               	orl	%esi, %edi
+               	leaq	0x10(%rdx), %rsi
+               	subq	%rdx, %rsi
                	cmpq	$0x10, %rsi
-               	setne	%sil
-               	movzbq	%sil, %rsi
-               	orl	%esi, %eax
-               	orl	%eax, %ecx
-               	xorl	%eax, %eax
-               	testq	%rdx, %rdx
+               	setne	%dl
+               	movzbq	%dl, %rdx
+               	orl	%edx, %edi
+               	testq	%rcx, %rcx
                	je	<addr>
-               	leaq	0x10(%rdx), %rax
-               	subq	%rdx, %rax
+               	leaq	0x10(%rcx), %rax
+               	subq	%rcx, %rax
                	cmpq	$0x10, %rax
                	setne	%al
                	movzbq	%al, %rax
-               	leaq	<rip>, %rdx # <addr>
-               	movq	%rdx, <rip> # <addr>
-               	orl	%ecx, %eax
+               	movq	%rcx, <rip> # <addr>
+               	orl	%edi, %eax
                	addq	$0x48, %rsp
                	retq
-               	movq	%rcx, %rsi
+               	movq	%rax, %rdi
                	jmp	<addr>
-               	movq	%rax, %rdx
+               	movq	%rax, %rsi
+               	jmp	<addr>
+               	movq	%rax, %rdi
+               	jmp	<addr>
+               	movq	%rax, %rsi
                	jmp	<addr>

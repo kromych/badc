@@ -35,6 +35,7 @@ use crate::badc_codegen::error::C5Error;
 use super::link_err;
 use super::mach_o_object::mach_o_machine;
 use super::object::{NativeMachine, SharedLibrary};
+use crate::badc_codegen::DylibLoad;
 use crate::badc_codegen::diag::Code;
 
 /// The tag this module's diagnostics carry.
@@ -97,7 +98,7 @@ pub fn parse_mach_o_loader(bytes: &[u8]) -> Result<SharedLibrary, C5Error> {
         ));
     }
     let mut lib = parse_exports(bytes)?;
-    lib.main_executable = true;
+    lib.load = DylibLoad::MainExecutable;
     Ok(lib)
 }
 
@@ -211,7 +212,7 @@ fn parse_exports(bytes: &[u8]) -> Result<SharedLibrary, C5Error> {
         export_symbols,
         export_versions: alloc::collections::BTreeMap::new(),
         from_image: true,
-        main_executable: false,
+        load: Default::default(),
         export_ordinals: Default::default(),
         export_hints: Default::default(),
         references: Default::default(),
@@ -355,6 +356,18 @@ struct TbdDoc {
 /// umbrella document declares only `arm64e-macos`, and the export
 /// surface is what matters here, not the slice's code.
 pub fn parse_tbd(text: &str, arch: &str, platform: &str) -> Result<SharedLibrary, C5Error> {
+    parse_tbd_with_reexports(text, arch, platform, |_| None)
+}
+
+/// Like [`parse_tbd`], resolving non-inlined `reexported-libraries` entries
+/// via `load_reexport(install_name)` (e.g. sibling `.tbd` stubs in the macOS
+/// SDK tree).
+pub fn parse_tbd_with_reexports(
+    text: &str,
+    arch: &str,
+    platform: &str,
+    mut load_reexport: impl FnMut(&str) -> Option<String>,
+) -> Result<SharedLibrary, C5Error> {
     let machine = match arch {
         "arm64" => NativeMachine::Aarch64,
         "x86_64" => NativeMachine::X86_64,
@@ -366,14 +379,15 @@ pub fn parse_tbd(text: &str, arch: &str, platform: &str) -> Result<SharedLibrary
             ));
         }
     };
-    let docs = scan_tbd_documents(text)?;
-    let Some(primary) = docs.first() else {
+    let mut docs = scan_tbd_documents(text)?;
+    if docs.is_empty() {
         return Err(link_err(
             Code::MALFORMED_INPUT,
             MODULE,
             "tbd holds no document",
         ));
-    };
+    }
+    let primary_install_name = docs[0].install_name.clone();
     let exact = format!("{arch}-{platform}");
     let fallback = if arch == "arm64" {
         Some(format!("arm64e-{platform}"))
@@ -386,23 +400,25 @@ pub fn parse_tbd(text: &str, arch: &str, platform: &str) -> Result<SharedLibrary
                 .as_ref()
                 .is_some_and(|f| targets.iter().any(|t| t == f))
     };
-    if !matches(&primary.targets) {
+    if !matches(&docs[0].targets) {
         return Err(link_err(
             Code::MALFORMED_INPUT,
             MODULE,
             &format!(
                 "tbd for `{}` has no {exact} target (targets: {})",
-                primary.install_name,
-                primary.targets.join(", "),
+                docs[0].install_name,
+                docs[0].targets.join(", "),
             ),
         ));
     }
     let mut symbols: BTreeSet<String> = BTreeSet::new();
-    let mut pending: Vec<&TbdDoc> = alloc::vec![primary];
-    let mut folded: BTreeSet<&str> = BTreeSet::new();
-    folded.insert(primary.install_name.as_str());
-    while let Some(doc) = pending.pop() {
-        for (targets, names) in &doc.symbols {
+    let mut pending: Vec<usize> = alloc::vec![0];
+    let mut folded: BTreeSet<String> = BTreeSet::new();
+    folded.insert(primary_install_name.clone());
+    while let Some(doc_idx) = pending.pop() {
+        let doc_symbols = docs[doc_idx].symbols.clone();
+        let doc_reexports = docs[doc_idx].reexported_libs.clone();
+        for (targets, names) in &doc_symbols {
             if !matches(targets) {
                 continue;
             }
@@ -410,27 +426,36 @@ pub fn parse_tbd(text: &str, arch: &str, platform: &str) -> Result<SharedLibrary
                 symbols.insert(n.clone());
             }
         }
-        for (targets, libs) in &doc.reexported_libs {
+        for (targets, libs) in &doc_reexports {
             if !matches(targets) {
                 continue;
             }
             for lib in libs {
-                if !folded.insert(lib.as_str()) {
+                if !folded.insert(lib.clone()) {
                     continue;
                 }
-                // TODO: a reexported library with no inlined document
-                // would need resolving against the SDK tree; every
-                // umbrella the SDK ships inlines its members, so a
-                // miss only drops that library's names.
-                if let Some(d) = docs.iter().find(|d| &d.install_name == lib) {
-                    pending.push(d);
+                if let Some(pos) = docs.iter().position(|d| &d.install_name == lib) {
+                    pending.push(pos);
+                } else if let Some(ext_text) = load_reexport(lib)
+                    && let Ok(ext_docs) = scan_tbd_documents(&ext_text)
+                    && !ext_docs.is_empty()
+                {
+                    let base = docs.len();
+                    let target_pos = ext_docs
+                        .iter()
+                        .position(|d| &d.install_name == lib)
+                        .unwrap_or(0);
+                    docs.extend(ext_docs);
+                    if matches(&docs[base + target_pos].targets) {
+                        pending.push(base + target_pos);
+                    }
                 }
             }
         }
     }
     let (exports, export_symbols) = c_names(symbols);
     Ok(SharedLibrary {
-        soname: primary.install_name.clone(),
+        soname: primary_install_name,
         machine,
         exports,
         slot_exports: Default::default(),
@@ -440,7 +465,7 @@ pub fn parse_tbd(text: &str, arch: &str, platform: &str) -> Result<SharedLibrary
         export_symbols,
         export_versions: alloc::collections::BTreeMap::new(),
         from_image: true,
-        main_executable: false,
+        load: Default::default(),
         export_ordinals: Default::default(),
         export_hints: Default::default(),
         references: Default::default(),
@@ -832,7 +857,7 @@ mod tests {
         assert!(!is_mach_o_dylib(&exe));
         assert!(parse_mach_o_dylib(&exe).is_err());
         // An executable is read as a bundle's loader, and a dylib is not.
-        assert!(parse_mach_o_loader(&exe).is_ok_and(|l| l.main_executable));
+        assert!(parse_mach_o_loader(&exe).is_ok_and(|l| l.load == DylibLoad::MainExecutable));
         assert!(parse_mach_o_loader(&dylib("/usr/lib/x.dylib", &[], false)).is_err());
     }
 
@@ -967,5 +992,35 @@ exports:
             assert!(lib.exports.contains(name), "libSystem must export {name}");
         }
         assert!(lib.exports.len() > 1000, "got {}", lib.exports.len());
+    }
+
+    #[test]
+    fn external_reexported_tbd_resolves_transitively() {
+        let umbrella = "\
+--- !tapi-tbd
+tbd-version: 4
+targets: [ arm64-macos ]
+install-name: '/System/Library/Frameworks/Umbrella.framework/Versions/A/Umbrella'
+reexported-libraries:
+  - targets: [ arm64-macos ]
+    libraries: [ '/System/Library/Frameworks/Sub.framework/Versions/A/Sub' ]
+...
+";
+        let sub = "\
+--- !tapi-tbd
+tbd-version: 4
+targets: [ arm64-macos ]
+install-name: '/System/Library/Frameworks/Sub.framework/Versions/A/Sub'
+exports:
+  - targets: [ arm64-macos ]
+    symbols: [ _SubExportedFn ]
+...
+";
+        let lib = parse_tbd_with_reexports(umbrella, "arm64", "macos", |name| {
+            (name == "/System/Library/Frameworks/Sub.framework/Versions/A/Sub")
+                .then(|| sub.to_string())
+        })
+        .expect("parse umbrella with external reexport");
+        assert!(lib.exports.contains("SubExportedFn"));
     }
 }

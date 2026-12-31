@@ -28,8 +28,6 @@
 
 #[cfg(all(feature = "headers", feature = "inline-asm"))]
 use super::fixture_tables::BADC_FIXTURES;
-#[cfg(feature = "headers")]
-use super::fixture_tables::jit_refused;
 
 use crate::{Compiler, NativeOptions, jit_run, jit_run_with_options};
 
@@ -42,30 +40,10 @@ const PARITY: &[(&str, i32)] = super::fixture_tables::JIT_FIXTURES;
 const HOST_GAPS: &[(&str, &str)] = &[
     ("winmain_command_line.c", WINMAIN),
     ("wwinmain_command_line.c", WINMAIN),
-    ("constructor_table_entry_names_its_slot.c", TLS),
-    ("block_scope_object_alignment.c", TLS),
-    ("block_scope_thread_local.c", TLS),
-    ("deferred_jit_thread_local.c", TLS),
+    ("constructor_table_entry_names_its_slot.c", TLS_CALLBACKS),
+    ("tls_callbacks_run.c", TLS_CALLBACKS),
     ("scanf_reads_the_standard_input.c", STDIN),
     ("inline_asm_section_symbol_minus_label.c", ASM_DATA),
-    ("msvc_decl_decorators.c", TLS),
-    ("thread_local_address_init.c", TLS),
-    ("thread_local_aggregate_initializers.c", TLS),
-    ("thread_local_basic.c", TLS),
-    ("thread_local_block_static_shadow.c", TLS),
-    ("thread_local_fn_pointer_defined_later.c", TLS),
-    ("thread_local_gnu.c", TLS),
-    ("thread_local_image_alignment.c", TLS),
-    ("thread_local_initializer.c", TLS),
-    ("thread_local_library_function_slot.c", TLS),
-    ("thread_local_object_alignment.c", TLS),
-    ("thread_local_reads_a_code_slot.c", TLS),
-    ("thread_local_slot_escapes_a_function.c", TLS),
-    ("thread_local_tentative_array.c", TLS),
-    ("thread_local_tentative_completed_later.c", TLS),
-    ("thread_local_zero_images.c", TLS),
-    ("tls_callbacks_run.c", TLS),
-    ("weak_thread_local_definition_by_symbol.c", TLS),
     ("seh_except_constant_filter.c", SEH),
     ("seh_except_filter.c", SEH),
     ("seh_finally.c", SEH),
@@ -82,7 +60,7 @@ const HOST_GAPS: &[(&str, &str)] = &[
 #[cfg(windows)]
 const WINMAIN: &str = "the run calls its entry as `main(argc, argv)`";
 #[cfg(windows)]
-const TLS: &str = "the JIT runs no thread-local storage";
+const TLS_CALLBACKS: &str = "the loader calls TLS callbacks, and only those of an image";
 #[cfg(windows)]
 const ASM_DATA: &str = "the JIT does not resolve an asm section's relocation against data";
 #[cfg(windows)]
@@ -98,8 +76,7 @@ const ASM_SECTION: &str = "an asm section's data reference needs a load-time rel
 const PROCESS_WIDE: &str = "a vectored handler is the process's, so it sees the exceptions \
     of the programs that run beside it";
 #[cfg(windows)]
-const THREADS: &str = "the JIT unmaps a program once its main returns, while a detached \
-    thread may still run its code, and runs main on a thread whose exit runs the \
+const THREADS: &str = "an in-process run calls main on a thread whose exit runs the \
     destructors main's keys leave set";
 /// `badc --jit` runs these as the process's own (`cli_fixture_smoke`).
 #[cfg(not(windows))]
@@ -887,6 +864,60 @@ fn a_programs_code_outlasts_a_call_to_its_handler() {
     drop(alone);
     for event in [added, entered, go] {
         unsafe { CloseHandle(event) };
+    }
+}
+
+/// The destructor of a thread-specific value runs when the thread of the caller ends.
+#[cfg(all(unix, feature = "headers"))]
+#[test]
+fn a_programs_code_outlasts_the_values_of_its_thread() {
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    static ENDED: AtomicU64 = AtomicU64::new(0);
+    let src = format!(
+        "#include <pthread.h>\n\
+        static void at_end(void *arg) {{ ++*(volatile long long *)arg; }}\n\
+        int main(void) {{\n\
+            pthread_key_t key;\n\
+            if (pthread_key_create(&key, at_end)) return 1;\n\
+            return pthread_setspecific(key, (void *){:p});\n\
+        }}\n",
+        ENDED.as_ptr()
+    );
+    let run = move || jit_exit(&src, &["jit-key"]);
+    assert_eq!(std::thread::spawn(run).join().expect("the run panicked"), 0);
+    assert_eq!(ENDED.load(SeqCst), 1);
+}
+
+/// A detached thread goes on in the program's code after `main` has returned.
+/// The code and the data live until it has ended.
+#[cfg(feature = "headers")]
+#[test]
+fn a_programs_code_outlasts_its_threads() {
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    static STEPS: AtomicU64 = AtomicU64::new(0);
+    let src = format!(
+        "#include <pthread.h>\n#include <sched.h>\n#include <unistd.h>\n\
+        static volatile int started;\n\
+        static void *late(void *arg) {{\n\
+            volatile long long *steps = (volatile long long *){:p};\n\
+            started = 1;\n\
+            for (int i = 0; i < 20; i++) {{ usleep(5000); ++*steps; }}\n\
+            return arg;\n\
+        }}\n\
+        int main(void) {{\n\
+            pthread_t t;\n\
+            if (pthread_create(&t, 0, late, 0) || pthread_detach(t)) return 1;\n\
+            while (!started) sched_yield();\n\
+            return 0;\n\
+        }}\n",
+        STEPS.as_ptr()
+    );
+    assert_eq!(jit_exit(&src, &["jit-late-thread"]), 0);
+    assert!(STEPS.load(SeqCst) < 20, "the run waited for the thread");
+    let start = std::time::Instant::now();
+    while STEPS.load(SeqCst) < 20 {
+        assert!(start.elapsed().as_secs() < 60, "the thread did not go on");
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
 
@@ -2752,40 +2783,6 @@ fn jit_fixture(name: &str) -> i32 {
 #[test]
 fn zero_filled_static_storage_runs() {
     assert_eq!(jit_exit(super::zero_filled_storage_source(), &[]), 0);
-}
-
-/// A construct the JIT declines must fail to load with a diagnostic
-/// naming it, on every JIT host. Left undriven, the combination
-/// regressed to a fault in the generated code instead: nothing in the
-/// suite ran a thread-local through the JIT.
-#[cfg(feature = "headers")]
-#[test]
-fn refused_fixtures_are_refused() {
-    let refused: Vec<(&str, &str)> = (jit_refused().into_iter())
-        .map(|name| (name, "thread-local storage"))
-        .collect();
-    let failures = super::parity_failures(&refused, |name, needle| {
-        let src = super::with_prelude(&super::load_fixture(name));
-        let program = match Compiler::new(src).compile() {
-            Ok(p) => p,
-            Err(e) => return Some(format!("{name}: compile failed: {e}")),
-        };
-        match jit_run(&program, &[name.to_string()]) {
-            Ok(exit) => Some(format!("{name}: expected a refusal, ran and exited {exit}")),
-            Err(e) => {
-                let msg = format!("{e}");
-                (!msg.contains(needle))
-                    .then(|| format!("{name}: refusal does not name `{needle}`: {msg}"))
-            }
-        }
-    });
-    assert!(
-        failures.is_empty(),
-        "{} of {} refused JIT fixtures did not refuse as expected:\n  {}",
-        failures.len(),
-        refused.len(),
-        failures.join("\n  ")
-    );
 }
 
 /// The C runtime's `.CRT$X*` tables run under the JIT as in an image: the

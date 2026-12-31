@@ -1,5 +1,6 @@
 //! Numeric, pointer, and representation conversions.
 
+use super::super::addr::Addr;
 use super::super::wide_int::*;
 use super::{FnIrGen, IrVal};
 use crate::badc_codegen::bigint::BigInt;
@@ -79,15 +80,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     .types()
                     .size_of(src_ty)
                     .max(self.types().size_of(dst_ty))
-                    .max(8) as i64;
+                    .max(8);
                 let al = self
                     .types()
                     .align_of(src_ty)
                     .max(self.types().align_of(dst_ty))
-                    .max(8) as i64;
-                let slot = self.b.alloc_synthetic_struct(sz, al);
-                let addr = self.b.local_addr(slot);
-                self.b.mzero(addr, sz, al as u32);
+                    .max(8);
+                let slot = self.b.alloc_synthetic_struct(sz as i64, al as i64);
+                let addr = Addr::new(self.b.local_addr(slot), al);
+                addr.clear(&mut self.b, sz);
                 self.copy_val_to_addr(ov, addr, src_ty);
                 self.load_val_from_addr(addr, dst_ty)
             }
@@ -230,6 +231,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let v = float_to_limbs(&mut self.b, fv, n);
                     return self.store_int_limbs(&v, dst_ty);
                 }
+                if signed && bits == 32 {
+                    return IrVal::Scalar(self.b.fp_to_fitting_int(fv));
+                }
                 let fk = if signed {
                     FpCastKind::FpToInt
                 } else {
@@ -305,15 +309,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if se == de || de == 0 {
             return ov;
         }
-        let psz = self.m.ptr_size() as i64;
-        let ptr_lk = self.m.ptr_load_kind();
-        let ptr_sk = self.m.ptr_store_kind();
         let saddr = self.as_addr(ov, src_ty);
-        let dst = self.alloc_temp_addr(dst_ty);
-        let ptr = self.b.load(saddr, ptr_lk);
-        self.b.store(dst, ptr, ptr_sk);
-        let laddr = self.b.binop_imm(BinOp::Add, saddr, psz);
-        let len = self.b.load(laddr, ptr_lk);
+        let ptr = self.load_slice_ptr(saddr);
+        let len = self.load_slice_len(saddr);
         let bytes = self.b.binop_imm(BinOp::Mul, len, se as i64);
         if checked {
             let rest = self.b.binop_imm(BinOp::Modu, bytes, de as i64);
@@ -329,8 +327,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             });
         }
         let new_len = self.b.binop_imm(BinOp::Divu, bytes, de as i64);
-        let dlen = self.b.binop_imm(BinOp::Add, dst, psz);
-        self.b.store(dlen, new_len, ptr_sk);
+        let dst = self.alloc_temp_addr(dst_ty);
+        self.store_slice(dst, ptr, new_len);
         IrVal::Addr(dst)
     }
 

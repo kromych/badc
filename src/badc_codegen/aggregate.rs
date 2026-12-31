@@ -1,7 +1,9 @@
 //! Aggregate argument and result layouts for the target calling convention.
 
-use super::abi_classify::{FlatField, HomogeneousAggregate, ScalarKind, sysv_array_eightbytes};
-use super::ir::AggDesc;
+use super::abi_classify::{
+    FlatField, HomogeneousAggregate, ScalarKind, is_abi_vector_width, sysv_array_eightbytes,
+};
+use super::ir::{AggDesc, AggKind};
 use super::target::Target;
 use super::types::{
     StructDef, Ty, is_long_double_scalar, is_pointer_ty, is_struct_ty, is_struct_value_ty,
@@ -75,14 +77,8 @@ fn flatten_leaves(
         && matches!(sd.fields.as_slice(),
             [f] if f.array_size == 1 && scalar_kind(f.ty, target).is_fp_scalar());
     // A GNU C vector at a width the calling conventions name is one ABI
-    // object, not its lanes: both classify it by its whole width (System
-    // V AMD64 psABI 3.2.3, AAPCS64 6.4.2 Stage C.1), so the traversal
-    // stops here. At any other width neither has a vector rule and the
-    // lanes are the members, but for System V's 32-byte vector: SSE and
-    // three SSEUP eightbytes, a ymm register.
-    let whole = crate::badc_codegen::abi_classify::is_abi_vector_width(sd.size as u32)
-        || (sd.size == 32 && target == Target::LinuxX64);
-    if sd.is_vector && whole {
+    // object, not its lanes, so the traversal stops here.
+    if sd.is_vector && is_abi_vector_width(sd.size as u32, target) {
         out.push(FlatField {
             offset: base_off,
             size: sd.size as u32,
@@ -146,7 +142,7 @@ fn flatten_leaves(
                 rest = out.len();
             }
         }
-        if count > 1 && target == Target::LinuxX64 {
+        if count > 1 && matches!(target, Target::ElfX64(_)) {
             let (start, len) = (base_off + elem_off, count * elem_size);
             sysv_array_eightbytes(out, (first, rest), start, len, elem_size);
         }
@@ -319,28 +315,33 @@ fn homogeneous_elements(
     (sd.size as u64 == u64::from(count) * u64::from(width)).then_some((base, count))
 }
 
-/// The host-ABI descriptor a `long double` crosses a call as where the
-/// convention moves it as a 16-byte object in the storage format: System
-/// V AMD64 classifies it X87 + X87UP, memory as an argument and `st(0)` as
-/// a return value (3.2.3); AAPCS64 gives it a whole vector register, as a
-/// one-member HFA of binary128 (6.8.2). `None` where the type is `double`.
-pub fn long_double_agg_desc(
+/// How a `long double` crosses a call.
+pub enum LongDoubleAbi {
+    /// As the `double` it is.
+    Double,
+    /// As a 16-byte object in the storage format: System V AMD64 classifies
+    /// it X87 + X87UP, memory as an argument and `st(0)` as a return value
+    /// (3.2.3); AAPCS64 gives it a whole vector register, as a one-member
+    /// HFA of binary128 (6.8.2).
+    Bytes(AggDesc),
+    /// By reference, and returned through the hidden pointer: Microsoft x64,
+    /// for a type of more than 8 bytes.
+    Reference,
+}
+
+/// How `conv` passes a `long double` of `target`.
+pub fn long_double_abi(
     target: Target,
     conv: crate::badc_codegen::target::CallConv,
-) -> Option<AggDesc> {
+) -> LongDoubleAbi {
+    use crate::badc_codegen::target::LongDoubleKind;
     let kind = match (target.abi_row(conv), target.long_double()) {
-        (Target::LinuxX64, crate::badc_codegen::target::LongDoubleKind::X87) => ScalarKind::F80,
-        (
-            Target::LinuxAarch64
-            | Target::Wasm32
-            | Target::Wasm32Wasi
-            | Target::Wasm64
-            | Target::Wasm64Wasi,
-            crate::badc_codegen::target::LongDoubleKind::Binary128,
-        ) => ScalarKind::F128,
-        _ => return None,
+        (_, LongDoubleKind::F64) => return LongDoubleAbi::Double,
+        (Target::PeX64(_), _) => return LongDoubleAbi::Reference,
+        (_, LongDoubleKind::X87) => ScalarKind::F80,
+        (_, LongDoubleKind::Binary128) => ScalarKind::F128,
     };
-    Some(AggDesc {
+    LongDoubleAbi::Bytes(AggDesc {
         size: 16,
         align: 16,
         member_align: 16,
@@ -352,7 +353,7 @@ pub fn long_double_agg_desc(
             no_class: false,
         }],
         homogeneous: HomogeneousAggregate::new(kind, 16, 1),
-        vector: false,
+        kind: AggKind::Composite,
     })
 }
 
@@ -392,7 +393,7 @@ fn abi_size(structs: &[StructDef], target: Target, id: usize) -> u32 {
     if matches!(
         target,
         Target::MacOSAarch64
-            | Target::WindowsAarch64
+            | Target::PeAarch64(_)
             | Target::Wasm32
             | Target::Wasm32Wasi
             | Target::Wasm64
@@ -405,6 +406,16 @@ fn abi_size(structs: &[StructDef], target: Target, id: usize) -> u32 {
     }
 }
 
+fn agg_kind(def: &StructDef) -> AggKind {
+    if def.is_vector {
+        AggKind::Vector
+    } else if def.is_int128() {
+        AggKind::Int128
+    } else {
+        AggKind::Composite
+    }
+}
+
 /// The single leaf value of aggregate `id` under WebAssembly Tool Conventions
 /// Basic C ABI, or `None` when `id` is empty, has more than one leaf, or carries
 /// trailing padding.
@@ -413,7 +424,7 @@ fn wasm_single_leaf(structs: &[StructDef], target: Target, id: usize) -> Option<
     if sd.sve.is_some() {
         return None;
     }
-    if sd.name == "__int128" && sd.size == 16 {
+    if sd.is_int128() {
         return Some(FlatField {
             offset: 0,
             size: 16,
@@ -500,7 +511,7 @@ fn wasm_agg_desc(structs: &[StructDef], target: Target, id: usize) -> Option<Agg
             member_align,
             fields: Vec::new(),
             homogeneous: None,
-            vector: false,
+            kind: AggKind::Composite,
         });
     }
     let leaf = wasm_single_leaf(structs, target, id)?;
@@ -510,7 +521,7 @@ fn wasm_agg_desc(structs: &[StructDef], target: Target, id: usize) -> Option<Agg
         member_align,
         fields: alloc::vec![leaf],
         homogeneous: None,
-        vector: sd.is_vector,
+        kind: agg_kind(sd),
     })
 }
 
@@ -527,7 +538,10 @@ pub fn host_abi_agg_desc_conv(
 ) -> Option<AggDesc> {
     let row = target.abi_row(conv);
     if is_long_double_scalar(ty) {
-        return long_double_agg_desc(target, conv);
+        return match long_double_abi(target, conv) {
+            LongDoubleAbi::Bytes(desc) => Some(desc),
+            LongDoubleAbi::Double | LongDoubleAbi::Reference => None,
+        };
     }
     if !is_struct_ty(ty) || struct_ptr_depth(ty) != 0 {
         return None;
@@ -542,10 +556,10 @@ pub fn host_abi_agg_desc_conv(
     if !matches!(
         target,
         Target::MacOSAarch64
-            | Target::LinuxAarch64
-            | Target::WindowsAarch64
-            | Target::LinuxX64
-            | Target::WindowsX64
+            | Target::ElfAarch64(_)
+            | Target::PeAarch64(_)
+            | Target::ElfX64(_)
+            | Target::PeX64(_)
     ) {
         return None;
     }
@@ -553,21 +567,23 @@ pub fn host_abi_agg_desc_conv(
     let align = (structs[id].align.max(1)) as u32;
     let member_align = (structs[id].member_align.max(1)) as u32;
     let mut fields = Vec::new();
-    flatten_struct_fields(structs, target, id, 0, &mut fields);
+    if size <= AggDesc::MAX_LISTED {
+        flatten_struct_fields(structs, target, id, 0, &mut fields);
+    }
     // AAPCS64 6.8.2: a homogeneous floating-point aggregate passes in the
     // FP argument bank, up to four registers -- a four-`double` HFA is 32
     // bytes, past the by-reference threshold. Admit it on AArch64 ahead of
     // the size / FP-class gates.
     let homogeneous = homogeneous_aggregate(structs, target, ty);
     if homogeneous.is_none() {
-        if matches!(row, Target::WindowsX64) {
+        if matches!(row, Target::PeX64(_)) {
             // Win64: only a 1-, 2-, 4-, or 8-byte aggregate is passed by
             // value in a register; any other goes by reference
             // (`passes_by_reference`), as its copy's address.
             if !matches!(size, 1 | 2 | 4 | 8) {
                 return None;
             }
-        } else if size > 16 && !matches!(row, Target::LinuxX64) {
+        } else if size > 16 && !matches!(row, Target::ElfX64(_)) {
             // AArch64 passes a larger non-HFA aggregate by reference, as its
             // copy's address. System V x86_64 passes it inline on the stack
             // (MEMORY class), handled by the marshal.
@@ -584,13 +600,18 @@ pub fn host_abi_agg_desc_conv(
         member_align,
         fields,
         homogeneous,
-        vector: structs[id].is_vector,
+        kind: agg_kind(&structs[id]),
     })
 }
 
-/// The alignment a variadic `ty` is placed and read at: 8 on 64-bit targets,
-/// natural alignment clamped to [4, 16] on wasm32.
-pub fn va_arg_align(structs: &[StructDef], target: Target, ty: i64) -> u32 {
+/// The alignment a variadic `ty` is placed and read at: its stack slot's on
+/// 64-bit targets, natural alignment clamped to [4, 16] on wasm32.
+pub fn va_arg_align(
+    structs: &[StructDef],
+    target: Target,
+    conv: crate::badc_codegen::target::CallConv,
+    ty: i64,
+) -> u32 {
     if target.is_wasm() {
         if let Some(d) = host_abi_agg_desc(structs, target, ty) {
             return d.align.clamp(4, 16);
@@ -601,9 +622,13 @@ pub fn va_arg_align(structs: &[StructDef], target: Target, ty: i64) -> u32 {
             flat_scalar_size(ty, target).clamp(4, 16)
         };
     }
-    host_abi_agg_desc(structs, target, ty).map_or(8, |d| {
-        crate::badc_codegen::abi_classify::arg_align(d.align, d.member_align, target.abi())
-            .clamp(8, 16)
+    host_abi_agg_desc_conv(structs, target, conv, ty).map_or(8, |d| {
+        let abi = target.abi_for(conv);
+        abi.stack_arg_align(crate::badc_codegen::abi_classify::arg_align(
+            d.align,
+            d.member_align,
+            abi,
+        ))
     })
 }
 
@@ -670,7 +695,7 @@ pub fn aggregate_arg(
 /// the caller makes and the callee owns: under AAPCS64 a composite over 16
 /// bytes other than a homogeneous aggregate (B.4), and on Windows AArch64 any
 /// variadic one over 16 bytes; under the Microsoft x64 convention an
-/// aggregate of any size but 1, 2, 4 or 8 bytes.
+/// aggregate of any size but 1, 2, 4 or 8 bytes, and a wider `long double`.
 pub fn passes_by_reference(
     structs: &[StructDef],
     target: Target,
@@ -678,6 +703,9 @@ pub fn passes_by_reference(
     ty: i64,
     variadic: bool,
 ) -> bool {
+    if is_long_double_scalar(ty) {
+        return matches!(long_double_abi(target, conv), LongDoubleAbi::Reference);
+    }
     if !is_struct_value_ty(ty) || struct_id_of(ty) >= structs.len() {
         return false;
     }
@@ -688,9 +716,9 @@ pub fn passes_by_reference(
     let size = structs[id].size;
     let homogeneous = || homogeneous_aggregate(structs, target, ty).is_some();
     match target.abi_row(conv) {
-        Target::LinuxAarch64 | Target::MacOSAarch64 => size > 16 && !homogeneous(),
-        Target::WindowsAarch64 => size > 16 && (variadic || !homogeneous()),
-        Target::WindowsX64 => !matches!(size, 1 | 2 | 4 | 8),
+        Target::ElfAarch64(_) | Target::MacOSAarch64 => size > 16 && !homogeneous(),
+        Target::PeAarch64(_) => size > 16 && (variadic || !homogeneous()),
+        Target::PeX64(_) => !matches!(size, 1 | 2 | 4 | 8),
         Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
             wasm_agg_desc(structs, target, id).is_none()
         }
@@ -740,11 +768,11 @@ pub fn struct_return_abi_conv(
 ) -> StructReturnAbi {
     let row = target.abi_row(conv);
     if is_long_double_scalar(ty) {
-        if target.is_wasm() {
-            return StructReturnAbi::OutPtr;
-        }
-        return long_double_agg_desc(target, conv)
-            .map_or(StructReturnAbi::NotStruct, StructReturnAbi::Regs);
+        return match long_double_abi(target, conv) {
+            LongDoubleAbi::Double => StructReturnAbi::NotStruct,
+            LongDoubleAbi::Bytes(desc) if !target.is_wasm() => StructReturnAbi::Regs(desc),
+            LongDoubleAbi::Bytes(_) | LongDoubleAbi::Reference => StructReturnAbi::OutPtr,
+        };
     }
     if !is_struct_ty(ty) || struct_ptr_depth(ty) != 0 {
         return StructReturnAbi::NotStruct;
@@ -771,10 +799,9 @@ pub fn struct_return_abi_conv(
     }
     let aarch64 = matches!(
         target,
-        Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_)
     );
-    let win64 = matches!(row, Target::WindowsX64);
-    if !aarch64 && !matches!(row, Target::LinuxX64 | Target::WindowsX64) {
+    if !aarch64 && !matches!(row, Target::ElfX64(_) | Target::PeX64(_)) {
         return StructReturnAbi::OutPtr;
     }
     let id = struct_id_of(ty);
@@ -785,7 +812,9 @@ pub fn struct_return_abi_conv(
     let align = (structs[id].align.max(1)) as u32;
     let member_align = (structs[id].member_align.max(1)) as u32;
     let mut fields = Vec::new();
-    flatten_struct_fields(structs, target, id, 0, &mut fields);
+    if size <= AggDesc::MAX_LISTED {
+        flatten_struct_fields(structs, target, id, 0, &mut fields);
+    }
     // AAPCS64 6.9: a homogeneous floating-point aggregate returns in up to
     // four consecutive FP registers (v0..v3), independent of the 16-byte
     // integer-register threshold -- a four-`double` HFA is 32 bytes.
@@ -796,25 +825,15 @@ pub fn struct_return_abi_conv(
         member_align,
         fields,
         homogeneous,
-        vector: structs[id].is_vector,
+        kind: agg_kind(&structs[id]),
     };
     if homogeneous.is_some() {
         return StructReturnAbi::Regs(desc);
     }
-    if win64 {
-        // Win64: a 1-, 2-, 4-, or 8-byte aggregate returns by value in
-        // rax; any other size returns through a caller-allocated buffer
-        // whose pointer is the hidden first integer argument (rcx),
-        // returned in rax -- the c5 out-pointer convention already
-        // matches that, so keep it.
-        if matches!(size, 1 | 2 | 4 | 8) {
-            StructReturnAbi::Regs(desc)
-        } else {
-            StructReturnAbi::OutPtr
-        }
-    } else if !aarch64 {
+    if !aarch64 {
         // System V AMD64 3.2.3: the eightbyte classes place the value in
-        // rax/rdx, xmm0/xmm1 or st(0). A MEMORY-class one returns through
+        // rax/rdx, xmm0/xmm1 or st(0). Win64 returns 1, 2, 4, or 8 bytes in
+        // rax and a vector or `__int128` in xmm0. Any other value returns through
         // the hidden pointer the caller passes as the first integer
         // argument, which the c5 out-pointer convention matches.
         match crate::badc_codegen::abi_classify::classify_aggregate(&desc, row.abi(), true) {

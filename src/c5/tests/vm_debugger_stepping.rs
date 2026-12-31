@@ -479,14 +479,14 @@ int main(void) {
 fn a_main_whose_frame_cannot_be_entered_faults_as_the_plain_run_fails() {
     let src = "\
 int main(void) {
-    char big[300000];
+    char big[9000000];
     big[0] = 1;
     return big[0];
 }
 ";
     for target in targets() {
         let (res, _) = run_c(src, target);
-        let err = res.expect_err("the stack holds 256 KiB");
+        let err = res.expect_err("the stack holds 8 MiB");
         assert!(err.contains("stack overflow"), "{err}");
         let mut dbg = debug_c(src, target);
         for mode in [StartPaused, Continue, StepOver] {
@@ -501,7 +501,7 @@ int main(void) {
 fn a_constructor_that_cannot_run_faults_before_main() {
     let enter = "\
 __attribute__((constructor)) static void init(void) {
-    char big[300000];
+    char big[9000000];
     big[0] = 1;
 }
 int main(void) {
@@ -975,6 +975,29 @@ int main(void) {
         let err = run(128 << 10).expect_err("the stack does not fit");
         assert!(err.contains("exceed the memory limit"), "{err}");
         assert_eq!(debug(128 << 10), Err(err));
+    }
+}
+
+/// A program has the stack that Linux and macOS give it. Under a low memory limit
+/// the stack is half of what the static storage leaves.
+#[test]
+fn a_program_has_a_stack_of_eight_mebibytes() {
+    let src = "\
+static int f(int n) {
+    char a[1 << 20];
+    a[n] = (char)n;
+    return n ? f(n - 1) + a[n] : 0;
+}
+int main(void) { return f(6); }
+";
+    for target in targets() {
+        let run = |limit: u64| {
+            let vm = Vm::with_host(compile(src, target), CaptureHost::default());
+            vm.with_memory_limit(limit).run().map_err(|e| e.to_string())
+        };
+        assert_eq!(run(1 << 30), Ok(21), "{target:?}");
+        let err = run(12 << 20).expect_err("6 MiB of stack");
+        assert!(err.contains("stack overflow"), "{target:?}: {err}");
     }
 }
 

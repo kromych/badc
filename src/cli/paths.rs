@@ -190,6 +190,7 @@ pub(crate) fn existing_dirs(root: &Path, dirs: &[String]) -> Vec<String> {
 /// | mode     | target            | extension |
 /// |----------|-------------------|-----------|
 /// | exe      | windows-*         | `.exe`    |
+/// | exe      | uefi-*            | `.efi`    |
 /// | exe      | macos / linux     | (drop ext) / `.bin` |
 /// | shared   | macos-aarch64     | `.dylib`  |
 /// | shared   | linux-*           | `.so`     |
@@ -218,6 +219,9 @@ pub(crate) fn default_output_path(source: &str, target: Target, mode: Mode) -> P
     if is_windows {
         return p.with_extension("exe");
     }
+    if target.is_uefi() {
+        return p.with_extension("efi");
+    }
     match p.extension() {
         Some(_) => p.with_extension(""),
         None => p.with_extension("bin"),
@@ -225,7 +229,8 @@ pub(crate) fn default_output_path(source: &str, target: Target, mode: Mode) -> P
 }
 
 /// Write every embedded header under `dir/include` and every embedded
-/// runtime source under `dir/lib`, recreating the source hierarchy
+/// runtime source under `dir/lib` (the Rust library's under `dir/lib/rust`),
+/// recreating the source hierarchy
 /// (e.g. `dir/include/sys/socket.h`). Returns the (headers, runtime)
 /// counts. Existing files are overwritten so a re-install refreshes a
 /// stale tree.
@@ -249,7 +254,10 @@ pub(crate) fn install_embedded(dir: &std::path::Path) -> std::io::Result<(usize,
         .iter()
         .map(|&(name, _, body)| (name, body));
     let headers = write_tree(&dir.join("include"), headers)?;
-    let runtime = write_tree(&dir.join("lib"), badc::embedded_runtime().iter().copied())?;
+    let lib = dir.join("lib");
+    let runtime = write_tree(&lib, badc::embedded_runtime().iter().copied())?;
+    #[cfg(feature = "rust")]
+    let runtime = runtime + write_tree(&lib.join("rust"), badc::rust::library_files())?;
     Ok((headers, runtime))
 }
 

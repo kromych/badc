@@ -39,9 +39,31 @@ Disassembly of section .text:
                	testq	%rcx, %rcx
                	je	<addr>
                	movl	$0x1, %eax
+               	retq
+               	leaq	0x4(%rax), %rcx
+               	movslq	0x4(%rax), %rdi
+               	addq	%rdi, %rcx
+               	subq	%rsi, %rcx
+               	testq	%rcx, %rcx
+               	je	<addr>
+               	movl	$0x2, %eax
+               	jmp	<addr>
+               	leaq	0x8(%rax), %rcx
+               	movslq	0x8(%rax), %rdi
+               	leaq	0x18(%rax), %r8
+               	addq	%rdi, %rcx
+               	subq	%r8, %rcx
+               	testq	%rcx, %rcx
+               	je	<addr>
+               	movl	$0x3, %eax
+               	jmp	<addr>
+               	addq	$0x10, %rax
+               	addq	(%rax), %rax
+               	subq	%rsi, %rax
                	testq	%rax, %rax
                	je	<addr>
-               	retq
+               	movl	$0x4, %eax
+               	jmp	<addr>
                	leaq	<rip>, %rax # <addr>
                	movslq	(%rax), %rcx
                	addq	%rax, %rcx
@@ -49,17 +71,7 @@ Disassembly of section .text:
                	testq	%rcx, %rcx
                	je	<addr>
                	movl	$0x1, %eax
-               	testq	%rax, %rax
-               	je	<addr>
                	addl	$0x4, %eax
-               	retq
-               	movl	<rip>, %eax # <addr>
-               	addl	$0x3, %eax
-               	xorl	%ecx, %ecx
-               	movl	$0x9, %edx
-               	cmpl	$0x7, %eax
-               	movq	%rdx, %rax
-               	cmoveq	%rcx, %rax
                	retq
                	leaq	0x4(%rax), %rcx
                	movslq	0x4(%rax), %rdi
@@ -85,46 +97,25 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x4, %eax
                	jmp	<addr>
-               	xorl	%eax, %eax
-               	jmp	<addr>
-               	leaq	0x4(%rax), %rcx
-               	movslq	0x4(%rax), %rdi
-               	addq	%rdi, %rcx
-               	subq	%rsi, %rcx
-               	testq	%rcx, %rcx
-               	je	<addr>
-               	movl	$0x2, %eax
-               	jmp	<addr>
-               	leaq	0x8(%rax), %rcx
-               	movslq	0x8(%rax), %rdi
-               	leaq	0x18(%rax), %r8
-               	addq	%rdi, %rcx
-               	subq	%r8, %rcx
-               	testq	%rcx, %rcx
-               	je	<addr>
-               	movl	$0x3, %eax
-               	jmp	<addr>
-               	addq	$0x10, %rax
-               	addq	(%rax), %rax
-               	subq	%rsi, %rax
-               	testq	%rax, %rax
-               	je	<addr>
-               	movl	$0x4, %eax
-               	jmp	<addr>
-               	xorl	%eax, %eax
-               	jmp	<addr>
+               	movl	<rip>, %eax # <addr>
+               	addl	$0x3, %eax
+               	xorl	%ecx, %ecx
+               	movl	$0x9, %edx
+               	cmpl	$0x7, %eax
+               	movq	%rdx, %rax
+               	cmoveq	%rcx, %rax
+               	retq
+               	addb	%al, (%rax)
 
 <text_tbl>:
-               	sarb	$0xff, %dh
-               	decl	(%rax)
-               	subb	(%rax), %al
-               	addb	%dl, (%rax)
+               	loopne	<addr>
+               	<unknown>
+               	enter	$0x2a, $0x0
+               	adcb	%al, (%rax)
                	addb	%al, (%rax)
                	addb	%al, (%rax)
                	addb	%al, (%rax)
-               	addb	%bh, %ah
-               	subl	%eax, (%rax)
-               	addb	%al, (%rax)
+               	movl	$0x2a, %esp
                	addb	%al, (%rax)
                	addb	%al, (%rax)
 

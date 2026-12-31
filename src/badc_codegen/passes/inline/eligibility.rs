@@ -200,7 +200,10 @@ fn shape_admits(
             // postfix merge for it. The multi-block splice preserves it
             // as-is (it has no successor and no block-id operands).
             Terminator::Unreachable => {}
-            Terminator::Jmp(_) | Terminator::Bz { .. } | Terminator::Bnz { .. } => {}
+            Terminator::Jmp(_)
+            | Terminator::Bz { .. }
+            | Terminator::Bnz { .. }
+            | Terminator::Invoke { .. } => {}
         }
     }
     // A call to a function that never returns ends the path it is on.
@@ -238,7 +241,7 @@ fn shape_admits(
     // body that fits under it needs no count.
     let bound = body_cap(func, cap);
     if func.insts.len() + func.blocks.len() > bound {
-        let n = emitted_after_cleanup(func, bound);
+        let n = emitted_after_cleanup(func, emitted_inst_count(func), bound);
         if n > bound {
             say(format_args!("{n} insts > cap {bound}"));
             return None;
@@ -394,6 +397,14 @@ pub(super) fn candidacy(
                 }
                 _ => {}
             }
+            if let Some(call) = inst.call_operands()
+                && call.ret_slot_local == rs
+                && let Some(ai) = call.ret_agg
+                && func.agg_descs[ai as usize].size as i64 > agg_size
+            {
+                say(format_args!("call whose result exceeds the result slot"));
+                return false;
+            }
             for (addr, disp, width) in stores.into_iter().flatten() {
                 if let Some(base) = slot_base_offset(func, addr, rs)
                     && (base + disp < 0 || base + disp + width > agg_size)
@@ -401,6 +412,15 @@ pub(super) fn candidacy(
                     say(format_args!("aggregate return slot write out of bounds"));
                     return false;
                 }
+            }
+            if let Inst::StoreLocal {
+                off, disp, kind, ..
+            } = inst
+                && *off == rs
+                && (*disp < 0 || i64::from(*disp) + i64::from(kind.object_bytes()) > agg_size)
+            {
+                say(format_args!("aggregate return slot write out of bounds"));
+                return false;
             }
         }
     }
@@ -423,6 +443,8 @@ pub(super) fn candidacy(
             | Inst::Binop { .. }
             | Inst::BinopI { .. }
             | Inst::Extend { .. }
+            | Inst::Copy { .. }
+            | Inst::NonZero(_)
             | Inst::Bswap { .. }
             | Inst::BitCount { .. }
             | Inst::Neg(_)
@@ -566,18 +588,21 @@ pub(super) fn candidacy(
                 // a volatile read is a side effect even when the value is
                 // unused).
                 let relocated = reloc && (*off < 0 || relocated_cells.contains(off));
-                if !relocated && !forwarded.contains(off) && (used[idx] || *volatile) {
+                let kept = relocated || Some(*off) == redirect_slot;
+                if !kept && !forwarded.contains(off) && (used[idx] || *volatile) {
                     say(format_args!("live or volatile LoadLocal at v{}", idx));
                     return false;
                 }
             }
             Inst::StoreLocal { off, volatile, .. } => {
-                // A relocated slot write is kept by the splice. Otherwise the
+                // A write to a relocated slot or to the redirected one is kept
+                // by the splice. Otherwise the
                 // store is dropped; a drop into a struct-parameter slot would
                 // leave the redirected read stale, and a dropped volatile
                 // store would elide a required access (C99 6.7.3p6).
                 let relocated = reloc && (*off < 0 || relocated_cells.contains(off));
-                if !relocated && (param_agg_slots.contains(off) || *volatile) {
+                let kept = relocated || Some(*off) == redirect_slot;
+                if !kept && (param_agg_slots.contains(off) || *volatile) {
                     say(format_args!(
                         "StoreLocal into a struct-parameter slot or volatile at v{}",
                         idx
@@ -601,10 +626,13 @@ pub(super) fn candidacy(
             // named by `ret_slot_local`, which the reloc path relocates with
             // the rest of the callee's locals -- the same shift its
             // `LocalAddr` readers take -- so the call reproduces there. The
-            // flat path allocates no region and keeps the rejection.
+            // flat path allocates no region: there the slot has to be the
+            // one that it redirects to the caller's return slot.
             Inst::Call { call: cop, .. }
             | Inst::CallIndirect { call: cop, .. }
-                if cop.ret_agg.is_none() || (reloc && cop.ret_slot_local < 0) =>
+                if cop.ret_agg.is_none()
+                    || cop.ret_slot_local < 0
+                        && (reloc || Some(cop.ret_slot_local) == result_slot) =>
             {
                 // A call through a function pointer differs only in that the
                 // target is one more value operand for the splice to remap;

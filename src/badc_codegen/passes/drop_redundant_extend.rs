@@ -46,6 +46,9 @@
 //! normalizations read its upper half and the back edges carry
 //! normalized values; the phi then fits and the fifth case applies.
 //!
+//! `unsigned_loads` makes a signed load an unsigned one where each reader
+//! masks off its sign.
+//!
 //! Finally, `drop_call_arg_reextends` removes the caller-side
 //! re-extension of an argument to a direct internal call whose callee
 //! re-derives the parameter from the low bits of the incoming register
@@ -64,6 +67,8 @@ use crate::badc_codegen::ir::{
 use alloc::vec::Vec;
 
 use super::value_range::Ranges;
+use crate::badc_codegen::ssa::mem2reg::DomOrder;
+use crate::hash::HashMap;
 
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
     crate::badc_codegen::ssa::pool::for_each_mut(funcs, |func| {
@@ -75,13 +80,10 @@ pub(crate) fn run(funcs: &mut [FunctionSsa]) {
         super::narrow::mark_narrow_divs(func);
         let mut assumed = super::value_range::iv::assumptions(func);
         run_one(func);
-        let after_one = func.body_key();
+        unsigned_loads(func, false);
         let ranges = normalize_loop_entries(func, &mut assumed);
         drop_fitting(func, &assumed, ranges);
-        if func.body_key() == after_one {
-            func.settled
-                .note("drop_redundant_extend_late", after_one, &[]);
-        }
+        narrow_constants(func);
     });
     drop_call_arg_reextends(funcs);
 }
@@ -100,12 +102,117 @@ pub(crate) fn run_late_one(func: &mut FunctionSsa) {
                 }
         )
     });
-    if !has_cand {
+    if has_cand {
+        super::narrow::mark_compares(func, true);
+        super::narrow::mark_narrow_divs(func);
+        run_one(func);
+    }
+    unsigned_loads(func, true);
+    narrow_constants(func);
+}
+
+/// The low word of the constant of an operation, where that of the result
+/// follows from those of the operands, if the constant has more than 32 bits,
+/// signed or not.
+fn low_word_of_wide_constant(inst: &Inst) -> Option<i64> {
+    let Inst::BinopI {
+        op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor,
+        rhs_imm,
+        ..
+    } = *inst
+    else {
+        return None;
+    };
+    let is_wide = i32::try_from(rhs_imm).is_err() && u32::try_from(rhs_imm).is_err();
+    is_wide.then_some(i64::from(rhs_imm as u32))
+}
+
+/// Reduce a constant to its low word where nothing reads the upper half of
+/// the result, as folding unsigned 32-bit sums at 64 bits leaves them: no
+/// instruction holds the wider one. A mark that a value fits its type is of
+/// the whole value, and so of all that it is computed from.
+fn narrow_constants(func: &mut FunctionSsa) {
+    if !(func.insts.iter()).any(|i| low_word_of_wide_constant(i).is_some()) {
         return;
     }
-    super::narrow::mark_compares(func, true);
-    super::narrow::mark_narrow_divs(func);
-    run_one(func);
+    let mut high = compute_high_observed(func);
+    let marked = |i: &Inst| match *i {
+        Inst::Extend {
+            value, nsw: true, ..
+        }
+        | Inst::StoreLocal {
+            value, nsw: true, ..
+        } => Some(value),
+        _ => None,
+    };
+    let mut whole: Vec<ValueId> = func.insts.iter().filter_map(marked).collect();
+    while let Some(v) = whole.pop() {
+        if !core::mem::replace(&mut high[v as usize], true) {
+            func.insts[v as usize].for_each_operand(|o| whole.push(o));
+        }
+    }
+    for v in (0..high.len()).filter(|&v| !high[v]) {
+        if let Some(low) = low_word_of_wide_constant(&func.insts[v])
+            && let Inst::BinopI { rhs_imm, .. } = &mut func.insts[v]
+        {
+            *rhs_imm = low;
+        }
+    }
+}
+
+/// A store or a lane of a vector takes the low bytes of its value. Where it
+/// is the only reader of an extension or a mask that keeps them, it reads the
+/// operand of that one.
+pub(crate) fn bypass_in_narrow_writes(func: &mut FunctionSsa) {
+    let mut reads = None;
+    for i in 0..func.insts.len() {
+        let (Inst::Store { value, kind, .. }
+        | Inst::StoreLocal { value, kind, .. }
+        | Inst::StoreIndexed { value, kind, .. }
+        | Inst::VecInsert { value, kind, .. }
+        | Inst::VecSplat { value, kind, .. }) = func.insts[i]
+        else {
+            continue;
+        };
+        let Some(bytes @ 1..=4) = kind.int_bytes() else {
+            continue;
+        };
+        let mut source = value;
+        while let Some(inner) = low_bytes_operand(&func.insts, source, bytes)
+            && reads
+                .get_or_insert_with(|| crate::badc_codegen::ssa::operands::compute_use_counts(func))
+                [source as usize]
+                == 1
+        {
+            source = inner;
+        }
+        if source != value
+            && let Inst::Store { value, .. }
+            | Inst::StoreLocal { value, .. }
+            | Inst::StoreIndexed { value, .. }
+            | Inst::VecInsert { value, .. }
+            | Inst::VecSplat { value, .. } = &mut func.insts[i]
+        {
+            *value = source;
+            if let Inst::StoreLocal { nsw, .. } = &mut func.insts[i] {
+                *nsw = false;
+            }
+        }
+    }
+}
+
+/// The operand of the extension or mask `v`, if its low `bytes` bytes are
+/// those of `v`.
+fn low_bytes_operand(insts: &[Inst], v: ValueId, bytes: u8) -> Option<ValueId> {
+    match *insts.get(v as usize)? {
+        Inst::Extend { value, kind, .. } if kind.bytes() >= bytes => Some(value),
+        Inst::BinopI {
+            op: BinOp::And,
+            lhs,
+            rhs_imm,
+        } if rhs_imm.trailing_ones() >= 8 * u32::from(bytes) => Some(lhs),
+        _ => None,
+    }
 }
 
 /// Mark `v`'s upper bits as observed and enqueue it for propagation.
@@ -198,7 +305,7 @@ fn compute_high_observed_through(
                 parts.iter().for_each(|&p| observe(&mut hi, &mut work, p))
             }
             // A split live range observes exactly the bits its readers need.
-            Inst::Copy { .. } => {}
+            Inst::Copy { .. } | Inst::NonZero(_) => {}
             Inst::ParentLocalAddr { establisher, .. } => {
                 observe_addr(&mut hi, &mut work, *establisher)
             }
@@ -472,7 +579,9 @@ fn compute_high_observed_through(
                 observe(&mut hi, &mut work, *lhs);
                 observe(&mut hi, &mut work, *rhs);
             }
-            Inst::Neg(v) | Inst::Copy { value: v, .. } => observe(&mut hi, &mut work, *v),
+            Inst::Neg(v) | Inst::Copy { value: v, .. } | Inst::NonZero(v) => {
+                observe(&mut hi, &mut work, *v)
+            }
             Inst::Binop {
                 op: BinOp::Shl,
                 lhs,
@@ -582,7 +691,6 @@ fn resolve(redirect: &[Option<ValueId>], mut v: ValueId) -> ValueId {
 /// the call, costing save/restore traffic that outweighs the one
 /// recomputed extend.
 fn dedup_dominated_extends(func: &FunctionSsa, redirect: &mut [Option<ValueId>]) {
-    use crate::hash::HashMap;
     let mut inst_block = alloc::vec![u32::MAX; func.insts.len()];
     for (bid, block) in func.blocks.iter().enumerate() {
         for idx in block.inst_range.clone() {
@@ -910,8 +1018,9 @@ fn drop_call_arg_reextends(funcs: &mut [FunctionSsa]) {
     }
 }
 
-/// If `v` is a narrow integer load, or an SVE reduction into a narrow lane
-/// ([`crate::badc_codegen::simd::sve_narrow_result`]), its width in bits and whether
+/// If `v` is a narrow integer load, an SVE reduction into a narrow lane
+/// ([`crate::badc_codegen::simd::sve_narrow_result`]), or an x86 row with a narrow
+/// result ([`crate::badc_codegen::simd::int_bits`]), its width in bits and whether
 /// it sign-extends. A signed load fills the bits above its width with the
 /// sign bit; an unsigned load fills them with zero.
 fn narrow_int_load(insts: &[Inst], v: ValueId) -> Option<(u32, bool)> {
@@ -919,7 +1028,10 @@ fn narrow_int_load(insts: &[Inst], v: ValueId) -> Option<(u32, bool)> {
         return None;
     }
     let kind = match insts.get(v as usize)? {
-        Inst::SimdVal { op, .. } => crate::badc_codegen::simd::sve_narrow_result(*op)?,
+        Inst::SimdVal { op, .. } => match crate::badc_codegen::simd::int_bits(*op) {
+            Some(bits) => return Some((bits, false)),
+            None => crate::badc_codegen::simd::sve_narrow_result(*op)?,
+        },
         Inst::Load { kind, .. } => *kind,
         Inst::LoadLocal { disp: 0, kind, .. } => *kind,
         Inst::LoadIndexed { kind, .. } => *kind,
@@ -1003,8 +1115,7 @@ fn run_one(func: &mut FunctionSsa) {
             .is_some_and(|(ibits, ebits)| ibits <= ebits);
     }
     let high = compute_high_observed_through(func, &collapsing, false);
-    let mut reads = None;
-    let mut unsigned = Vec::new();
+    let mut unread = alloc::vec![false; n];
     let mut redirect: Vec<Option<ValueId>> = alloc::vec![None; n];
     for (idx, inst) in func.insts.iter().enumerate() {
         // (2) for the unsigned renormalization: the mask changes bits
@@ -1013,39 +1124,10 @@ fn run_one(func: &mut FunctionSsa) {
             && !high[idx]
         {
             redirect[idx] = Some(operand);
+            unread[idx] = true;
             continue;
         }
-        // A signed word load whose only reader masks it to 32 bits becomes
-        // an unsigned load of the same access, volatility included.
-        if let Inst::BinopI {
-            op: BinOp::And,
-            lhs,
-            rhs_imm: 0xffff_ffff,
-        } = *inst
-            && matches!(
-                func.insts.get(lhs as usize),
-                Some(
-                    Inst::Load {
-                        kind: LoadKind::I32,
-                        ..
-                    } | Inst::LoadLocal {
-                        kind: LoadKind::I32,
-                        ..
-                    } | Inst::LoadIndexed {
-                        kind: LoadKind::I32,
-                        ..
-                    }
-                )
-            )
-            && reads.get_or_insert_with(|| crate::badc_codegen::ssa::operands::operand_reads(func))
-                [lhs as usize]
-                == 1
-        {
-            unsigned.push(lhs);
-            redirect[idx] = Some(lhs);
-            continue;
-        }
-        let Inst::Extend { value, kind, .. } = inst else {
+        let Inst::Extend { value, kind, nsw } = inst else {
             continue;
         };
         let load_covers = narrow_int_load(&func.insts, *value)
@@ -1057,9 +1139,10 @@ fn run_one(func: &mut FunctionSsa) {
                     lbits < ebits
                 }
             });
-        // A conversion to `int` is already the sign-extended value for
-        // every operand it is defined on (C17 6.3.1.4p1).
-        let converted = *kind == LoadKind::I32
+        // A marked extension of a conversion from floating point is one to
+        // `int`, whose 64-bit result fits (`SsaBuilder::fp_to_fitting_int`).
+        let converted = *nsw
+            && *kind == LoadKind::I32
             && matches!(
                 func.insts.get(*value as usize),
                 Some(Inst::FpCast {
@@ -1067,20 +1150,283 @@ fn run_one(func: &mut FunctionSsa) {
                     ..
                 })
             );
-        if load_covers || converted || collapsing[idx] || (*kind == LoadKind::I32 && !high[idx]) {
+        let same = load_covers || converted || collapsing[idx];
+        if same || (*kind == LoadKind::I32 && !high[idx]) {
             redirect[idx] = Some(*value);
-        }
-    }
-    for v in unsigned {
-        match &mut func.insts[v as usize] {
-            Inst::Load { kind, .. }
-            | Inst::LoadLocal { kind, .. }
-            | Inst::LoadIndexed { kind, .. } => *kind = LoadKind::U32,
-            _ => unreachable!(),
+            unread[idx] = !same;
         }
     }
     dedup_dominated_extends(func, &mut redirect);
+    settle_marks(func, &mut redirect, &unread, &high);
     apply_redirects(func, &redirect);
+}
+
+/// Make a signed load an unsigned one of the same access, volatile or not, if
+/// each reader masks off what lies above its width, and one of them only that:
+/// it then reads what is loaded. Before equal loads are merged only words are
+/// taken: a narrower load can have an equal one whose sign is read.
+fn unsigned_loads(func: &mut FunctionSsa, are_merged: bool) {
+    // The kind for a signed load, and the mask of its width.
+    let unsigned = |v: ValueId| match func.insts.get(v as usize)? {
+        Inst::Load { kind, .. } | Inst::LoadLocal { kind, .. } | Inst::LoadIndexed { kind, .. } => {
+            match kind {
+                LoadKind::I8 if are_merged => Some((LoadKind::U8, 0xff)),
+                LoadKind::I16 if are_merged => Some((LoadKind::U16, 0xffff)),
+                LoadKind::I32 => Some((LoadKind::U32, 0xffff_ffff)),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let mut masks: Vec<(ValueId, ValueId, i64)> = Vec::new();
+    for (v, inst) in func.insts.iter().enumerate() {
+        if let Inst::BinopI {
+            op: BinOp::And,
+            lhs,
+            rhs_imm,
+        } = *inst
+            && unsigned(lhs).is_some_and(|(_, width)| rhs_imm & !width == 0)
+        {
+            masks.push((lhs, v as ValueId, rhs_imm));
+        }
+    }
+    if masks.is_empty() {
+        return;
+    }
+    let uses = crate::badc_codegen::ssa::operands::compute_use_counts(func);
+    masks.retain(|&(_, mask, _)| uses[mask as usize] > 0);
+    masks.sort_unstable();
+    let mut redirect: Vec<Option<ValueId>> = alloc::vec![None; func.insts.len()];
+    let mut kinds = Vec::new();
+    for readers in masks.chunk_by(|a, b| a.0 == b.0) {
+        let load = readers[0].0;
+        let Some((kind, width)) = unsigned(load) else {
+            continue;
+        };
+        let is_whole = |r: &(ValueId, ValueId, i64)| r.2 == width;
+        if uses[load as usize] as usize == readers.len() && readers.iter().any(is_whole) {
+            kinds.push((load, kind));
+            for &(_, mask, _) in readers.iter().filter(|r| is_whole(r)) {
+                redirect[mask as usize] = Some(load);
+            }
+        }
+    }
+    for (load, to) in kinds {
+        if let Inst::Load { kind, .. }
+        | Inst::LoadLocal { kind, .. }
+        | Inst::LoadIndexed { kind, .. } = &mut func.insts[load as usize]
+        {
+            *kind = to;
+        }
+    }
+    apply_redirects(func, &redirect);
+}
+
+/// Keep the `nsw` marks true under `redirect`. A mark states that the value
+/// under it fits its kind in all 64 bits. The readers of an extension or a
+/// mask that goes, as its upper half is `unread`, can find other bits there,
+/// those of a signed 32-bit division find zeros, and an operation whose upper
+/// half is not `high`, observed, hands both on. The mark over one goes, but in
+/// a loop that can take the vector form, where the index has to be marked, the
+/// extension that it rests on ahead of the loop stays instead.
+fn settle_marks(
+    func: &mut FunctionSsa,
+    redirect: &mut [Option<ValueId>],
+    unread: &[bool],
+    high: &[bool],
+) {
+    let marked = |i: &Inst| match *i {
+        Inst::Extend {
+            value, nsw: true, ..
+        }
+        | Inst::StoreLocal {
+            value, nsw: true, ..
+        } => Some(value),
+        _ => None,
+    };
+    // The values that the upper half of a marked one comes from.
+    let comes_from = |redirect: &[Option<ValueId>], v: usize, visit: &mut dyn FnMut(ValueId)| {
+        match redirect[v] {
+            Some(t) => visit(t),
+            None if high[v] || takes_low_word(&func.insts[v]) => {}
+            None => func.insts[v].for_each_operand(visit),
+        }
+    };
+    let mut changed = changed_values(func, redirect, unread);
+    if changed.is_empty() {
+        return;
+    }
+    let mut is_under = alloc::vec![false; unread.len()];
+    let mut under: Vec<usize> = Vec::new();
+    let mut reach = |v: ValueId, under: &mut Vec<usize>| {
+        if (v as usize) < is_under.len() && !core::mem::replace(&mut is_under[v as usize], true) {
+            under.push(v as usize);
+        }
+    };
+    for v in func.insts.iter().filter_map(marked) {
+        reach(v, &mut under);
+    }
+    let mut next = 0;
+    while let Some(&v) = under.get(next) {
+        comes_from(redirect, v, &mut |o| reach(o, &mut under));
+        next += 1;
+    }
+    changed.retain(|&v| is_under[v]);
+    keep_misfits(func, redirect, unread, &mut changed);
+    if changed.is_empty() {
+        return;
+    }
+    let spread = |changed: &[usize], redirect: &[Option<ValueId>]| {
+        let mut readers: Vec<(usize, usize)> = Vec::new();
+        for &v in &under {
+            comes_from(redirect, v, &mut |o| readers.push((o as usize, v)));
+        }
+        readers.sort_unstable();
+        let mut other = alloc::vec![false; unread.len()];
+        changed.iter().for_each(|&v| other[v] = true);
+        let mut work = changed.to_vec();
+        while let Some(o) = work.pop() {
+            let first = readers.partition_point(|&(of, _)| of < o);
+            for &(_, v) in readers[first..].iter().take_while(|&&(of, _)| of == o) {
+                if !core::mem::replace(&mut other[v], true) {
+                    work.push(v);
+                }
+            }
+        }
+        other
+    };
+    let mut other = spread(&changed, redirect);
+    let marks = func.insts.iter().enumerate();
+    let untrue: Vec<(usize, ValueId)> = marks
+        .filter_map(|(m, i)| marked(i).map(|v| (m, v)))
+        .filter(|&(_, v)| other[v as usize])
+        .collect();
+    if untrue.is_empty() {
+        return;
+    }
+    let bodies = super::vectorize::loop_vec::candidate_bodies(func);
+    if !bodies.is_empty() {
+        let block_of = crate::badc_codegen::ssa::licm::block_of(func);
+        let mut is_looped = alloc::vec![false; func.blocks.len()];
+        (bodies.iter().flatten()).for_each(|&b| is_looped[b as usize] = true);
+        let in_loop = |v: usize| is_looped.get(block_of[v] as usize).is_none_or(|&l| l);
+        let mut work: Vec<ValueId> = (untrue.iter())
+            .filter(|&&(m, _)| in_loop(m))
+            .map(|&(_, v)| v)
+            .collect();
+        let mut seen = alloc::vec![false; unread.len()];
+        let mut stays = false;
+        while let Some(v) = work.pop().map(|v| v as usize) {
+            if !other.get(v).copied().unwrap_or(false) || core::mem::replace(&mut seen[v], true) {
+                continue;
+            }
+            let is_extension = matches!(func.insts[v], Inst::Extend { .. });
+            if is_extension && unread[v] && !in_loop(v) {
+                (redirect[v], stays) = (None, true);
+            } else {
+                comes_from(redirect, v, &mut |o| work.push(o));
+            }
+        }
+        if stays {
+            changed.retain(|&v| !unread[v] || redirect[v].is_some());
+            other = spread(&changed, redirect);
+        }
+    }
+    for inst in func.insts.iter_mut() {
+        if let Inst::Extend { value, nsw, .. } | Inst::StoreLocal { value, nsw, .. } = inst {
+            *nsw &= !other[*value as usize];
+        }
+    }
+}
+
+/// The values whose readers find other bits above the low word under
+/// `redirect`, by the shape of what they then read, or whose register holds
+/// zeros there in place of a sign.
+fn changed_values(func: &FunctionSsa, redirect: &[Option<ValueId>], unread: &[bool]) -> Vec<usize> {
+    use super::narrow::{ext32, is_signed_narrow_div};
+    let differs = |&v: &usize| match (redirect[v], &func.insts[v]) {
+        (Some(t), Inst::Extend { nsw, .. }) if unread[v] => !*nsw && !ext32(func, t).sign,
+        (Some(t), _) if unread[v] => !ext32(func, t).zero,
+        _ => is_signed_narrow_div(func, v as ValueId),
+    };
+    (0..unread.len()).filter(differs).collect()
+}
+
+/// Take out of `changed` the extensions of a value that fits as it is.
+fn keep_misfits(
+    func: &FunctionSsa,
+    redirect: &[Option<ValueId>],
+    unread: &[bool],
+    changed: &mut Vec<usize>,
+) {
+    use super::narrow::ext32;
+    if !changed.iter().any(|&v| unread[v]) {
+        return;
+    }
+    let block_of = crate::badc_codegen::ssa::licm::block_of(func);
+    let idom = crate::badc_codegen::ssa::mem2reg::dominators(func);
+    let dom = DomOrder::build(&idom);
+    let mut marks: HashMap<ValueId, Vec<usize>> = HashMap::default();
+    for (m, inst) in func.insts.iter().enumerate() {
+        if let Inst::Extend {
+            value, nsw: true, ..
+        } = *inst
+            && block_of[m] != BlockId::MAX
+        {
+            marks.entry(value).or_default().push(m);
+        }
+    }
+    // A value fits at `at` of `block` by its shape, where a marked extension
+    // ahead of the place states it, or where all that a phi merges does.
+    let fits = |value: ValueId, block: BlockId, at: usize| {
+        const MOST: usize = 32;
+        let (mut seen, mut next) = (alloc::vec![(value, block, at)], 0);
+        while let Some(&(v, block, at)) = seen.get(next) {
+            next += 1;
+            let is_ahead = |&m: &usize| match block_of[m] == block {
+                true => m < at,
+                false => dom.dominates(block_of[m], block, &idom),
+            };
+            if ext32(func, v).sign || marks.get(&v).is_some_and(|m| m.iter().any(is_ahead)) {
+                continue;
+            }
+            let Inst::Phi { incoming, .. } = &func.insts[v as usize] else {
+                return false;
+            };
+            for &(from, x) in incoming {
+                if !seen.iter().any(|&(y, b, _)| (y, b) == (x, from)) {
+                    seen.push((x, from, usize::MAX));
+                }
+            }
+            if seen.len() > MOST {
+                return false;
+            }
+        }
+        true
+    };
+    changed.retain(|&v| match (redirect[v], &func.insts[v]) {
+        (Some(t), Inst::Extend { .. }) if block_of[v] != BlockId::MAX => !fits(t, block_of[v], v),
+        _ => true,
+    });
+}
+
+/// Whether the upper half of the result follows from the low words of the
+/// operands: an extension, a comparison, or a mask of the low word.
+fn takes_low_word(inst: &Inst) -> bool {
+    match *inst {
+        Inst::Extend { .. } => true,
+        Inst::Binop { op, .. } | Inst::BinopI { op, .. }
+            if crate::badc_codegen::ir::is_comparison_op(op) =>
+        {
+            true
+        }
+        Inst::BinopI {
+            op: BinOp::And,
+            rhs_imm,
+            ..
+        } => rhs_imm as u64 >> 32 == 0,
+        _ => false,
+    }
 }
 
 /// Rewrite every operand, terminator value, and block accumulator. A
@@ -1271,8 +1617,7 @@ fn normalize_loop_entries(
     func: &mut FunctionSsa,
     assumed: &mut Vec<Option<LoadKind>>,
 ) -> Option<Ranges> {
-    use crate::badc_codegen::passes::layout::{natural_loops, rpo_numbers};
-    use crate::badc_codegen::ssa::mem2reg::{SuccGraph, dominators};
+    use crate::badc_codegen::passes::layout::natural_loops;
     use crate::badc_codegen::ssa::tape::{At, Insertion};
     let n = func.insts.len();
     let mut block_of = alloc::vec![BlockId::MAX; n];
@@ -1299,13 +1644,11 @@ fn normalize_loop_entries(
     if norm_of.iter().all(Option::is_none) {
         return None;
     }
-    let graph = SuccGraph::current(func);
-    let idom = dominators(func);
-    let loops = natural_loops(func, &idom, &graph.preds(), &rpo_numbers(func));
+    let loops = natural_loops(func);
     let high = compute_high_observed(func);
     let ranges = Ranges::compute(func, &[]);
     let mut plans: Vec<EntryPlan> = Vec::new();
-    for l in &loops {
+    for l in loops.iter() {
         for p in func.blocks[l.header as usize].inst_range.clone() {
             let (Some((norm, at)), Some(Inst::Phi { incoming, kind })) =
                 (&norm_of[p as usize], func.insts.get(p as usize))
@@ -1343,7 +1686,7 @@ fn normalize_loop_entries(
         if r.contains(&cond) && !matches!(func.insts[cond as usize], Inst::Phi { .. }) {
             return (!r.contains(&x) || x < cond).then_some(At::Before(cond));
         }
-        Some(At::After(r.end - 1))
+        Some(crate::badc_codegen::ssa::tape::at_end(func, pred))
     };
     plans.retain(|p| (p.entering.iter()).all(|&(pred, x)| end_of(func, pred, x).is_some()));
     for _ in 0..3 {
@@ -1418,10 +1761,10 @@ mod tests {
             use_counts: Default::default(),
             settled: Default::default(),
             cfg: Default::default(),
-            seh_scopes: Vec::new(),
-            block_seh: Vec::new(),
-            predicted: Vec::new(),
-            funclet_slots: Vec::new(),
+            seh_scopes: Default::default(),
+            block_seh: Default::default(),
+            predicted: Default::default(),
+            funclet_slots: Default::default(),
             name: alloc::string::String::new(),
             ent_pc: 0,
             end_pc: 0,
@@ -1433,6 +1776,7 @@ mod tests {
             is_always_inline: false,
             is_noinline: false,
             is_naked: false,
+            on_frames: Default::default(),
             is_noreturn: false,
             conv: crate::badc_codegen::target::CallConv::Target,
             general_regs_only: false,
@@ -1446,11 +1790,12 @@ mod tests {
             is_internal: false,
             const_params: 0,
             restrict_params: 0,
+            param_objects: Default::default(),
             inst_src: alloc::vec![crate::badc_codegen::ir::InstSrc::default(); insts.len()],
             f32_values: alloc::vec![false; insts.len()].into(),
             cmp32: Vec::new().into(),
             div32: Vec::new().into(),
-            low_word_tests: Vec::new(),
+            low_word_tests: Default::default(),
             param_fp_mask: crate::badc_codegen::ir::FpMask::EMPTY,
             param_widths: crate::badc_codegen::ir::ArgWidths::default(),
             agg_descs: alloc::vec::Vec::new(),
@@ -1462,30 +1807,32 @@ mod tests {
             ret_type_tag: None,
             indirect_result_slot: 0,
             computed_goto_targets: Default::default(),
-            label_data_relocs: Vec::new(),
+            label_data_relocs: Default::default(),
             jump_tables: Default::default(),
-            synthetic_base: 0,
             multi_cell_slots: Vec::new(),
-            array_slots: Vec::new(),
-            vector_objects: Vec::new(),
-            owned_params: Vec::new(),
+            array_slots: Default::default(),
+            vector_objects: Default::default(),
+            owned_params: Default::default(),
+            synthetic_base: 0,
+            unshared: Default::default(),
+            result_param: false,
             over_aligned: Default::default(),
             frame_align: 0,
             realign_region_bytes: 0,
             has_returns_twice_call: false,
-            did_unroll: false,
             did_inline: false,
             frees_rbp: false,
             edges_split: false,
             fenv_access: false,
             ret_low_word: false,
+            short_addresses: false,
             insts: insts.into(),
             blocks: blocks.into(),
-            extern_call_refs: Vec::new(),
-            extern_imm_code_refs: Vec::new(),
-            extern_imm_data_refs: Vec::new(),
-            extern_tls_refs: Vec::new(),
-            extra_param_widths: alloc::vec::Vec::new(),
+            extern_call_refs: Default::default(),
+            extern_imm_code_refs: Default::default(),
+            extern_imm_data_refs: Default::default(),
+            extern_tls_refs: Default::default(),
+            extra_param_widths: Default::default(),
         }
     }
 
@@ -1853,6 +2200,263 @@ mod tests {
         fresh(insts, vec![block])
     }
 
+    /// The 64-bit result of a conversion from floating point is an `int` where
+    /// the extension over it is marked. Another one drops the upper bits.
+    #[test]
+    fn a_marked_extension_of_a_conversion_from_a_float_goes() {
+        for (nsw, stored) in [(true, 1), (false, 2)] {
+            let insts = vec![
+                Inst::ParamRef {
+                    idx: 0,
+                    kind: LoadKind::F64,
+                },
+                Inst::FpCast {
+                    kind: FpCastKind::FpToInt,
+                    value: 0,
+                },
+                Inst::Extend {
+                    value: 1,
+                    kind: LoadKind::I32,
+                    nsw,
+                },
+                Inst::StoreLocal {
+                    off: -1,
+                    disp: 0,
+                    value: 2,
+                    kind: StoreKind::I64,
+                    volatile: false,
+                    nsw: false,
+                },
+            ];
+            let block = Block {
+                start_pc: 0,
+                term_src: Default::default(),
+                inst_range: 0..4,
+                terminator: Terminator::Return(None),
+            };
+            let mut f = fresh(insts, vec![block]);
+            run_one(&mut f);
+            assert!(matches!(f.insts[3], Inst::StoreLocal { value, .. } if value == stored));
+        }
+    }
+
+    /// The marks of the extensions of a block of `insts`, whose last value is
+    /// stored whole, once `run_one` has dropped the extensions. The binary
+    /// operations at `narrow` are 32-bit divisions.
+    fn marks_left(mut insts: Vec<Inst>, narrow: &[usize]) -> Vec<bool> {
+        let last = insts.len() as ValueId - 1;
+        insts.push(Inst::StoreLocal {
+            off: -1,
+            disp: 0,
+            value: last,
+            kind: StoreKind::I64,
+            volatile: false,
+            nsw: false,
+        });
+        let block = Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range: 0..insts.len() as u32,
+            terminator: Terminator::Return(None),
+        };
+        let mut f = fresh(insts, vec![block]);
+        f.div32 = (0..f.insts.len())
+            .map(|v| narrow.contains(&v))
+            .collect::<Vec<_>>()
+            .into();
+        run_one(&mut f);
+        (f.insts.iter())
+            .filter_map(|i| match i {
+                Inst::Extend { nsw, .. } => Some(*nsw),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `sext32(sext32(v0) op ..)`: the inner extension goes, as the operation
+    /// is read in its low word alone. The outer one is marked, and the mark
+    /// stays where the operand holds the extended value already.
+    #[test]
+    fn a_mark_goes_with_the_extension_that_it_rests_on() {
+        let load = |kind| Inst::LoadLocal {
+            off: -2,
+            disp: 0,
+            kind,
+            volatile: false,
+        };
+        let ext = |value, nsw| Inst::Extend {
+            value,
+            kind: LoadKind::I32,
+            nsw,
+        };
+        let op = |op, lhs, rhs_imm| Inst::BinopI { op, lhs, rhs_imm };
+        let sum = |first: Inst, inner: Inst| vec![first, inner, op(BinOp::Add, 1, 1), ext(2, true)];
+        let (wide, word, int) = (
+            load(LoadKind::I64),
+            load(LoadKind::U32),
+            load(LoadKind::I32),
+        );
+        // A truncated value, a word loaded as unsigned, and a masked word.
+        assert_eq!(
+            marks_left(sum(wide.clone(), ext(0, false)), &[]),
+            [false; 2]
+        );
+        assert_eq!(marks_left(sum(word, ext(0, false)), &[]), [false; 2]);
+        let mask = op(BinOp::And, 0, 0xffff_ffff);
+        assert_eq!(marks_left(sum(wide.clone(), mask), &[]), [false]);
+        // The operand is extended, or its own mark states that it fits.
+        assert_eq!(
+            marks_left(sum(int.clone(), ext(0, false)), &[]),
+            [false, true]
+        );
+        assert_eq!(marks_left(sum(wide.clone(), ext(0, true)), &[]), [true; 2]);
+        // The other bits pass through an operation, not through a mask.
+        let through = |second: Inst| {
+            let mut insts = sum(wide.clone(), ext(0, false));
+            insts.splice(2..3, [second, op(BinOp::Mul, 2, 3)]);
+            insts[4] = ext(3, true);
+            marks_left(insts, &[])
+        };
+        assert_eq!(through(op(BinOp::Add, 1, 1)), [false; 2]);
+        assert_eq!(through(op(BinOp::And, 1, 0xff)), [false, true]);
+        // A signed 32-bit quotient is zero-extended, under its own mark too.
+        let quotient = |op| {
+            let (lhs, rhs) = (0, 1);
+            let mut insts = vec![int.clone(), int.clone(), Inst::Binop { op, lhs, rhs }];
+            insts.extend([
+                ext(2, true),
+                Inst::BinopI {
+                    op: BinOp::Add,
+                    lhs: 3,
+                    rhs_imm: 1,
+                },
+            ]);
+            insts.push(ext(4, true));
+            insts
+        };
+        assert_eq!(marks_left(quotient(BinOp::Div), &[2]), [false; 2]);
+        assert_eq!(marks_left(quotient(BinOp::Div), &[]), [true; 2]);
+        assert_eq!(marks_left(quotient(BinOp::Divu), &[2]), [true; 2]);
+    }
+
+    /// `sext32(sext32(v0) + i)` in a loop: the inner extension is ahead of it
+    /// and stays, so that the sum fits its type as the mark in the loop says.
+    #[test]
+    fn an_extension_ahead_of_the_loop_of_a_mark_stays() {
+        let ext = |value, nsw| Inst::Extend {
+            value,
+            kind: LoadKind::I32,
+            nsw,
+        };
+        let store = |value| Inst::StoreLocal {
+            off: -2,
+            disp: 0,
+            value,
+            kind: StoreKind::I64,
+            volatile: false,
+            nsw: false,
+        };
+        let (op, incoming) = (BinOp::Add, vec![(0, 2), (1, 7)]);
+        let insts = vec![
+            Inst::LoadLocal {
+                off: -1,
+                disp: 0,
+                kind: LoadKind::I64,
+                volatile: false,
+            },
+            ext(0, false),
+            Inst::Imm(0),
+            Inst::Phi {
+                incoming,
+                kind: LoadKind::I64,
+            },
+            Inst::Binop { op, lhs: 1, rhs: 3 },
+            ext(4, true),
+            store(5),
+            Inst::BinopI {
+                op,
+                lhs: 3,
+                rhs_imm: 1,
+            },
+        ];
+        let block = |inst_range, terminator| Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range,
+            terminator,
+        };
+        let again = Terminator::Bnz {
+            cond: 7,
+            target: 1,
+            fall_through: 2,
+        };
+        let blocks = vec![
+            block(0..3, Terminator::Jmp(1)),
+            block(3..8, again),
+            block(8..8, Terminator::Return(None)),
+        ];
+        let mut f = fresh(insts, blocks);
+        run_one(&mut f);
+        assert!(matches!(f.insts[4], Inst::Binop { lhs: 1, .. }));
+        assert!(matches!(f.insts[5], Inst::Extend { nsw: true, .. }));
+    }
+
+    /// A counter that starts from an `int` and takes a marked step holds an
+    /// extended value in each iteration: its step stays marked.
+    #[test]
+    fn the_step_of_a_loop_counter_stays_marked() {
+        let ext = |value, nsw| Inst::Extend {
+            value,
+            kind: LoadKind::I32,
+            nsw,
+        };
+        let counter = |start: Inst| {
+            let insts = vec![
+                start,
+                Inst::Phi {
+                    incoming: vec![(0, 0), (1, 4)],
+                    kind: LoadKind::I64,
+                },
+                ext(1, false),
+                Inst::BinopI {
+                    op: BinOp::Add,
+                    lhs: 2,
+                    rhs_imm: 1,
+                },
+                ext(3, true),
+            ];
+            let block = |inst_range, terminator| Block {
+                start_pc: 0,
+                term_src: Default::default(),
+                inst_range,
+                terminator,
+            };
+            let exit = Terminator::Bnz {
+                cond: 4,
+                target: 1,
+                fall_through: 2,
+            };
+            let blocks = vec![
+                block(0..1, Terminator::Jmp(1)),
+                block(1..5, exit),
+                block(5..5, Terminator::Return(None)),
+            ];
+            let mut f = fresh(insts, blocks);
+            run_one(&mut f);
+            assert!(matches!(f.insts[3], Inst::BinopI { lhs: 1, .. }));
+            matches!(f.insts[4], Inst::Extend { nsw: true, .. })
+        };
+        let load = |kind| Inst::LoadLocal {
+            off: -1,
+            disp: 0,
+            kind,
+            volatile: false,
+        };
+        assert!(counter(Inst::Imm(0)));
+        assert!(counter(load(LoadKind::I32)));
+        assert!(!counter(load(LoadKind::I64)));
+    }
+
     #[test]
     fn a_split_live_range_propagates_only_the_bits_its_readers_need() {
         for (op, wide) in [(BinOp::And, false), (BinOp::Or, true)] {
@@ -1869,6 +2473,41 @@ mod tests {
             let high = compute_high_observed(&f);
             assert_eq!((high[1], high[2]), (wide, wide), "{op:?}");
         }
+    }
+
+    /// `(p ^ k1) + k2` with constants of 34 bits, stored through `p`.
+    fn wide_constants(kind: StoreKind) -> FunctionSsa {
+        let mut f = extend_over_add_feeding_store(kind);
+        let op = |op, lhs, rhs_imm| Inst::BinopI { op, lhs, rhs_imm };
+        f.insts[1] = op(BinOp::Xor, 0, 0x3_0000_0005);
+        f.insts[2] = op(BinOp::Add, 1, 0x2_f000_0000);
+        f.insts[3] = Inst::Imm(0);
+        if let Inst::Store { value, .. } = &mut f.insts[4] {
+            *value = 2;
+        }
+        f
+    }
+
+    #[test]
+    fn a_constant_is_as_wide_as_what_is_read_of_the_result() {
+        let constants = |mut f: FunctionSsa| {
+            narrow_constants(&mut f);
+            [1, 2].map(|v| match f.insts[v] {
+                Inst::BinopI { rhs_imm, .. } => rhs_imm,
+                _ => 0,
+            })
+        };
+        let (wide, low) = ([0x3_0000_0005, 0x2_f000_0000], [5, 0xf000_0000]);
+        assert_eq!(constants(wide_constants(StoreKind::I32)), low);
+        assert_eq!(constants(wide_constants(StoreKind::I64)), wide);
+        // Something states that the sum fits its type.
+        let mut f = wide_constants(StoreKind::I32);
+        f.insts[3] = Inst::Extend {
+            value: 2,
+            kind: LoadKind::I32,
+            nsw: true,
+        };
+        assert_eq!(constants(f), wide);
     }
 
     #[test]
@@ -1986,6 +2625,61 @@ mod tests {
         first
     }
 
+    /// A signed load whose readers all mask off its sign is an unsigned load,
+    /// and a mask of its width goes. It stays signed for any other reader, and
+    /// where no mask goes.
+    #[test]
+    fn a_signed_load_that_only_masks_read_is_unsigned() {
+        let load = |kind| Inst::Load {
+            addr: 0,
+            disp: 0,
+            kind,
+            volatile: false,
+            align: 0,
+            pc_rel: false,
+        };
+        let and = |rhs_imm| Inst::BinopI {
+            op: BinOp::And,
+            lhs: 1,
+            rhs_imm,
+        };
+        let sum = Inst::Binop {
+            op: BinOp::Add,
+            lhs: 2,
+            rhs: 3,
+        };
+        for (kind, masks, unsigned, result) in [
+            (LoadKind::I8, [0xff, 0x0f], Some(LoadKind::U8), 1),
+            (LoadKind::I16, [0xffff, 0xffff], Some(LoadKind::U16), 1),
+            (LoadKind::I32, [0xffff_ffff, 1], Some(LoadKind::U32), 1),
+            (LoadKind::I32, [1, 2], None, 2),
+            (LoadKind::I8, [0xff, 0x1ff], None, 2),
+            (LoadKind::I8, [0xff, -1], None, 2),
+        ] {
+            let mut f = fresh(
+                vec![
+                    Inst::Imm(0),
+                    load(kind),
+                    and(masks[0]),
+                    and(masks[1]),
+                    sum.clone(),
+                ],
+                vec![Block {
+                    start_pc: 0,
+                    term_src: Default::default(),
+                    inst_range: 0..5,
+                    terminator: Terminator::Return(Some(4)),
+                }],
+            );
+            unsigned_loads(&mut f, true);
+            let Inst::Load { kind: is, .. } = f.insts[1] else {
+                panic!("{:?}", f.insts[1]);
+            };
+            assert_eq!(is, unsigned.unwrap_or(kind), "{kind:?} {masks:x?}");
+            assert_eq!(first_operand(&f.insts[4]), result, "{kind:?} {masks:x?}");
+        }
+    }
+
     /// `(x & 0xffff_ffff) + k` masked again reads only the low word of the
     /// first mask, which therefore drops; the second one is stored at 8
     /// bytes and stays.
@@ -2078,7 +2772,7 @@ mod tests {
                     low_word_args: 0,
                     arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                     fp_return: false,
-                    arg_aggs: Vec::new(),
+                    arg_aggs: Default::default(),
                     ret_agg: None,
                     ret_slot_local: 0,
                     ..Default::default()
@@ -2152,6 +2846,38 @@ mod tests {
             run_one(&mut f);
             assert_eq!(first_operand(&f.insts[3]), 2, "{mask:#x}");
         }
+    }
+
+    /// A byte that is stored or splatted is the low byte of what an
+    /// extension or a mask of its width reads; a narrower one changes it, and
+    /// one with another reader stays for both.
+    #[test]
+    fn a_narrow_write_reads_before_an_extension_of_its_width() {
+        let written = |bits: i64, kind, other_reader: bool| {
+            let mut f = extend_over_add_feeding_store(kind);
+            f.insts[2] = Inst::BinopI {
+                op: BinOp::And,
+                lhs: 1,
+                rhs_imm: (1 << bits) - 1,
+            };
+            f.insts[3] = Inst::Extend {
+                value: 2,
+                kind: LoadKind::I16,
+                nsw: false,
+            };
+            if other_reader {
+                f.blocks[0].terminator = Terminator::Return(Some(3));
+            }
+            bypass_in_narrow_writes(&mut f);
+            match f.insts[4] {
+                Inst::Store { value, .. } => value,
+                _ => unreachable!(),
+            }
+        };
+        assert_eq!(written(8, StoreKind::I8, false), 1);
+        assert_eq!(written(8, StoreKind::I16, false), 2);
+        assert_eq!(written(16, StoreKind::I32, false), 3);
+        assert_eq!(written(8, StoreKind::I8, true), 3);
     }
 
     #[test]
@@ -2388,14 +3114,16 @@ mod tests {
                         low_word_args: 0,
                         arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                         callee_conv: crate::badc_codegen::target::CallConv::Target,
-                        arg_aggs: Vec::new(),
+                        arg_aggs: Default::default(),
                         ret_agg: None,
                         ret_slot_local: 0,
                         parts: Vec::new(),
                         pack: false,
-                        extra_arg_widths: alloc::vec::Vec::new(),
+                        extra_arg_widths: Default::default(),
                         ret_type_tag: None,
                         must_tail: false,
+                        on_panic: Default::default(),
+                        cells_around: 0,
                     }
                     .into(),
                 },
@@ -2465,14 +3193,16 @@ mod tests {
                             low_word_args: 0,
                             arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                             callee_conv: crate::badc_codegen::target::CallConv::Target,
-                            arg_aggs: Vec::new(),
+                            arg_aggs: Default::default(),
                             ret_agg: None,
                             ret_slot_local: 0,
                             parts: Vec::new(),
                             pack: false,
-                            extra_arg_widths: alloc::vec::Vec::new(),
+                            extra_arg_widths: Default::default(),
                             ret_type_tag: None,
                             must_tail: false,
+                            on_panic: Default::default(),
+                            cells_around: 0,
                         }
                         .into(),
                     },
@@ -2595,14 +3325,16 @@ mod tests {
                         low_word_args: 0,
                         arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                         callee_conv: crate::badc_codegen::target::CallConv::Target,
-                        arg_aggs: Vec::new(),
+                        arg_aggs: Default::default(),
                         ret_agg: None,
                         ret_slot_local: 0,
                         parts: Vec::new(),
                         pack: false,
-                        extra_arg_widths: alloc::vec::Vec::new(),
+                        extra_arg_widths: Default::default(),
                         ret_type_tag: None,
                         must_tail: false,
+                        on_panic: Default::default(),
+                        cells_around: 0,
                     }
                     .into(),
                 },
@@ -2693,7 +3425,7 @@ mod tests {
                         low_word_args: 0,
                         arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                         fp_return: false,
-                        arg_aggs: Vec::new(),
+                        arg_aggs: Default::default(),
                         ret_agg: None,
                         ret_slot_local: 0,
                         ..Default::default()
@@ -3206,5 +3938,102 @@ mod tests {
             f.insts,
             f.blocks[3].terminator
         );
+    }
+
+    /// The tests that time the pass against a larger input; the test
+    /// runner runs them apart from the rest, one at a time.
+    mod scaling {
+        use super::*;
+
+        /// Loops in sequence, each with the sum of the one before it as its step, which start from
+        /// an extension that goes: the change passes through the phi of each loop in turn. Eight
+        /// times the loops take under 24 times the pass's thread CPU time, where going over all
+        /// values once for each loop took 64.
+        #[test]
+        #[cfg_attr(debug_assertions, ignore = "release builds run it")]
+        fn marks_settle_in_time_linear_in_the_loops_a_change_passes_through() {
+            use crate::c5::tests::{cpu_growth, thread_cpu_time};
+            let ext = |value, nsw| Inst::Extend {
+                value,
+                kind: LoadKind::I32,
+                nsw,
+            };
+            let store = |value| Inst::StoreLocal {
+                off: -2,
+                disp: 0,
+                value,
+                kind: StoreKind::I64,
+                volatile: false,
+                nsw: false,
+            };
+            let block = |inst_range, terminator| Block {
+                start_pc: 0,
+                term_src: Default::default(),
+                inst_range,
+                terminator,
+            };
+            // The marks are in the loops or behind them.
+            let loops = |n: u32, in_loop: bool| {
+                let wide = Inst::LoadLocal {
+                    off: -1,
+                    disp: 0,
+                    kind: LoadKind::I64,
+                    volatile: false,
+                };
+                let mut insts = vec![wide, ext(0, false), Inst::Imm(0)];
+                let mut blocks = vec![block(0..3, Terminator::Jmp(1))];
+                let mut last = 1;
+                for b in 1..=n {
+                    let phi = insts.len() as ValueId;
+                    let sum = phi + 1;
+                    insts.push(Inst::Phi {
+                        incoming: vec![(b - 1, 2), (b, sum)],
+                        kind: LoadKind::I64,
+                    });
+                    insts.push(Inst::Binop {
+                        op: BinOp::Add,
+                        lhs: phi,
+                        rhs: last,
+                    });
+                    if in_loop {
+                        insts.extend([ext(sum, true), store(sum + 1)]);
+                    }
+                    // Nothing but the marks reads the sums.
+                    let again = Terminator::Bnz {
+                        cond: 2,
+                        target: b,
+                        fall_through: b + 1,
+                    };
+                    blocks.push(block(phi..insts.len() as u32, again));
+                    last = phi;
+                }
+                let first = insts.len() as u32;
+                if !in_loop {
+                    insts.extend([ext(last, true), store(first)]);
+                }
+                blocks.push(block(first..insts.len() as u32, Terminator::Return(None)));
+                fresh(insts, blocks)
+            };
+            for in_loop in [true, false] {
+                let (small, large) = (loops(1000, in_loop), loops(8000, in_loop));
+                let cost = |f: &FunctionSsa, reps: u32| {
+                    let mut total = core::time::Duration::ZERO;
+                    for _ in 0..reps {
+                        let mut g = f.clone();
+                        let start = thread_cpu_time();
+                        run_one(&mut g);
+                        total += thread_cpu_time() - start;
+                        let marked = |i: &Inst| matches!(i, Inst::Extend { nsw: true, .. });
+                        assert_eq!(g.insts.iter().any(marked), in_loop);
+                    }
+                    total
+                };
+                let growth = cpu_growth((8, 8), || cost(&small, 8), || cost(&large, 1));
+                assert!(
+                    growth < 24.0,
+                    "8x the loops took {growth:.1}x the CPU time (marks in them: {in_loop})"
+                );
+            }
+        }
     }
 }

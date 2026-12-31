@@ -31,35 +31,33 @@ Disassembly of section .text:
                	pushq	%rbx
                	xorl	%ebx, %ebx
                	leaq	<rip>, %rax # <addr>
-               	imulq	$0x18, %rbx, %rbp
-               	addq	%rbp, %rax
-               	movq	(%rax), %rdi
-               	movq	0x8(%rax), %rsi
-               	movl	0x10(%rax), %edx
+               	imulq	$0x18, %rbx, %rcx
+               	leaq	(%rax,%rcx), %rbp
+               	movq	(%rbp), %rdi
+               	movq	0x8(%rbp), %rsi
+               	movl	0x10(%rbp), %edx
                	callq	<addr>
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	sete	%al
                	movzbq	%al, %rax
-               	leaq	<rip>, %rcx # <addr>
-               	addq	%rbp, %rcx
-               	cmpl	0x14(%rcx), %eax
+               	cmpl	0x14(%rbp), %eax
                	jne	<addr>
                	incq	%rbx
                	cmpl	$0x37, %ebx
                	jl	<addr>
-               	xorl	%ebx, %ebx
+               	xorl	%ebp, %ebp
                	jmp	<addr>
                	leaq	0x20(%rsp), %rdi
                	callq	<addr>
-               	incq	%rbx
-               	cmpl	$0x2f, %ebx
+               	incq	%rbp
+               	cmpl	$0x2f, %ebp
                	jge	<addr>
                	leaq	<rip>, %rax # <addr>
-               	imulq	$0x30, %rbx, %rbp
-               	addq	%rbp, %rax
-               	movq	(%rax), %rsi
-               	movl	0x8(%rax), %edx
+               	imulq	$0x30, %rbp, %rcx
+               	leaq	(%rax,%rcx), %rbx
+               	movq	(%rbx), %rsi
+               	movl	0x8(%rbx), %edx
                	leaq	0x20(%rsp), %rdi
                	callq	<addr>
                	movslq	%eax, %rax
@@ -68,10 +66,8 @@ Disassembly of section .text:
                	movabsq	$-0x100000002, %rax     # imm = 0xFFFFFFFEFFFFFFFE
                	movq	%rax, 0x10(%rsp)
                	movq	%rax, 0x18(%rsp)
-               	leaq	<rip>, %rax # <addr>
-               	addq	%rbp, %rax
-               	movq	0x10(%rax), %rsi
-               	movl	0x18(%rax), %r8d
+               	movq	0x10(%rbx), %rsi
+               	movl	0x18(%rbx), %r8d
                	leaq	0x20(%rsp), %rdi
                	movl	$0x2, %edx
                	leaq	0x10(%rsp), %rcx
@@ -80,43 +76,39 @@ Disassembly of section .text:
                	xorl	%ecx, %ecx
                	movl	$0x1, %edx
                	testq	%rax, %rax
-               	cmovneq	%rdx, %rcx
-               	leaq	<rip>, %rax # <addr>
-               	imulq	$0x30, %rbx, %rdx
-               	addq	%rdx, %rax
-               	cmpl	0x1c(%rax), %ecx
+               	movq	%rcx, %rax
+               	cmovneq	%rdx, %rax
+               	cmpl	0x1c(%rbx), %eax
                	jne	<addr>
-               	testl	%ecx, %ecx
+               	testl	%eax, %eax
                	jne	<addr>
-               	movl	%cs:0x10(%rsp), %ecx
-               	cmpl	0x20(%rax), %ecx
+               	movl	%cs:0x10(%rsp), %eax
+               	cmpl	0x20(%rbx), %eax
                	jne	<addr>
-               	movl	0x14(%rsp), %ecx
-               	cmpl	0x24(%rax), %ecx
+               	movl	0x14(%rsp), %eax
+               	cmpl	0x24(%rbx), %eax
                	jne	<addr>
-               	movl	%cs:0x18(%rsp), %ecx
-               	leaq	<rip>, %rax # <addr>
-               	addq	%rdx, %rax
-               	cmpl	0x28(%rax), %ecx
+               	movl	0x18(%rsp), %eax
+               	cmpl	0x28(%rbx), %eax
                	jne	<addr>
-               	movl	0x1c(%rsp), %ecx
-               	cmpl	0x2c(%rax), %ecx
+               	movl	%cs:0x1c(%rsp), %eax
+               	cmpl	0x2c(%rbx), %eax
                	je	<addr>
                	leaq	0x20(%rsp), %rdi
                	callq	<addr>
-               	leal	0x38(%rbx), %eax
+               	leal	0x38(%rbp), %eax
                	popq	%rbx
                	popq	%rbp
                	addq	$0x58, %rsp
                	retq
                	leaq	0x20(%rsp), %rdi
                	callq	<addr>
-               	leal	0x38(%rbx), %eax
+               	leal	0x38(%rbp), %eax
                	popq	%rbx
                	popq	%rbp
                	addq	$0x58, %rsp
                	retq
-               	leal	0x38(%rbx), %eax
+               	leal	0x38(%rbp), %eax
                	popq	%rbx
                	popq	%rbp
                	addq	$0x58, %rsp

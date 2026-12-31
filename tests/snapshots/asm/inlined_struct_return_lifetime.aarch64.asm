@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -23,48 +23,29 @@ Disassembly of section .text:
 <one_of_two>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x40
-               	str	x8, [sp, #0x38]
-               	mov	x2, x0
-               	add	x0, sp, #0x8
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	ldp	x16, x17, [x1]
-               	stp	x16, x17, [x0]
-               	ldr	x16, [x1, #0x10]
-               	str	x16, [x0, #0x10]
-               	add	x1, sp, #0x20
-               	adrp	x3, <page>
-               	add	x3, x3, <lo12>
-               	ldp	x16, x17, [x3]
+               	sub	sp, sp, #0x10
+               	str	x8, [sp, #0x8]
+               	ldr	x1, [sp, #0x8]
+               	adrp	x2, <page>
+               	mov	x3, #0xa                // =10
+               	strh	w3, [x2, #0x20]
+               	cbz	w0, <addr>
+               	adrp	x0, <page>
+               	add	x0, x0, <lo12>
+               	ldp	x16, x17, [x0]
                	stp	x16, x17, [x1]
-               	ldr	x16, [x3, #0x10]
+               	ldr	x16, [x0, #0x10]
                	str	x16, [x1, #0x10]
-               	adrp	x3, <page>
-               	mov	x4, #0xa                // =10
-               	strh	w4, [x3, #0x20]
-               	adrp	x3, <page>
-               	add	x3, x3, <lo12>
-               	str	x3, [sp]
-               	cbz	w2, <addr>
-               	mov	x16, x1
-               	ldr	x17, [sp, #0x38]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldr	x0, [x16, #0x10]
-               	str	x0, [x17, #0x10]
-               	mov	x0, x17
-               	add	sp, sp, #0x40
+               	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x16, x0
-               	ldr	x17, [sp, #0x38]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldr	x0, [x16, #0x10]
-               	str	x0, [x17, #0x10]
-               	mov	x0, x17
-               	add	sp, sp, #0x40
+               	adrp	x0, <page>
+               	add	x0, x0, <lo12>
+               	ldp	x16, x17, [x0]
+               	stp	x16, x17, [x1]
+               	ldr	x16, [x0, #0x10]
+               	str	x16, [x1, #0x10]
+               	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
 
@@ -78,29 +59,26 @@ Disassembly of section .text:
                	ret
 
 <check_three>:
+               	adrp	x3, <page>
+               	add	x3, x3, <lo12>
                	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	mov	x5, #0x1                // =1
-               	mov	x6, #0x2                // =2
-               	mov	x7, #0x3                // =3
-               	mov	x4, #0x4                // =4
-               	mov	x2, #0x5                // =5
-               	mov	x3, #0x6                // =6
-               	adrp	x8, <page>
-               	mov	x9, #0xa                // =10
-               	strh	w9, [x8, #0x20]
+               	mov	x2, #0xa                // =10
+               	strh	w2, [x1, #0x20]
                	cbz	w0, <addr>
-               	stp	x4, x2, [x1]
-               	str	x3, [x1, #0x10]
-               	mov	x0, #0x64               // =100
-               	add	x1, x2, x2, lsl #2
-               	lsl	x1, x1, #1
-               	madd	x0, x4, x0, x1
-               	add	x0, x0, x3
+               	mov	x2, #0x4                // =4
+               	mov	x0, #0x5                // =5
+               	mov	x1, #0x6                // =6
+               	stp	x2, x0, [x3]
+               	str	x1, [x3, #0x10]
+               	mov	x3, #0x64               // =100
+               	add	x0, x0, x0, lsl #2
+               	lsl	x0, x0, #1
+               	madd	x0, x2, x3, x0
+               	add	x0, x0, x1
                	ret
-               	mov	x2, x6
-               	mov	x4, x5
-               	mov	x3, x7
+               	mov	x2, #0x1                // =1
+               	mov	x0, #0x2                // =2
+               	mov	x1, #0x3                // =3
                	b	<addr>
 
 <main>:

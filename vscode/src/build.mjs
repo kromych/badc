@@ -102,7 +102,8 @@ async function buildWithCli(ctx, req, opts) {
   const { project } = req;
   if (!project.virtualToFs.has(project.activeFile)) throw new Error("the CLI reads files from disk: save the file first");
   await saveProjectDocuments(ctx.vscode, project);
-  const inputs = [...project.virtualToFs.values()].filter(isUnitPath);
+  const isInput = (p) => isUnitPath(p) && (languageIdForPath(p) !== "rust" || p === project.crateRoot);
+  const inputs = [...project.virtualToFs.values()].filter(isInput);
   const cli = cliExecutable(req.settings.cliPath, inputs, opts.workspaceRoot);
   const argv = cliArgs({ ...opts, target: req.target, includePaths: req.includePaths, flags: composeFlags(opts.flags ?? req.settings.flags, ctx.session.optimize), inputs });
   opts.onOutput(`> ${[cli, ...argv].map(quoteFlag).join(" ")}\n`);

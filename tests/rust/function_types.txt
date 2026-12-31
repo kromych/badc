@@ -1,0 +1,1087 @@
+== function types that differ in how they are called are different types
+trait Kind { fn kind(self) -> &'static str; }
+impl<R> Kind for fn() -> R { fn kind(self) -> &'static str { "safe" } }
+impl<R> Kind for unsafe fn() -> R { fn kind(self) -> &'static str { "unsafe" } }
+impl<R> Kind for extern "C" fn() -> R { fn kind(self) -> &'static str { "C" } }
+impl<R> Kind for unsafe extern "C" fn() -> R { fn kind(self) -> &'static str { "unsafe C" } }
+impl<R> Kind for extern "C-unwind" fn() -> R { fn kind(self) -> &'static str { "C-unwind" } }
+impl<R> Kind for extern "system" fn() -> R { fn kind(self) -> &'static str { "system" } }
+fn a() -> u8 { 1 }
+unsafe fn b() -> u8 { 2 }
+extern "C" fn c() -> u8 { 3 }
+unsafe extern "C" fn d() -> u8 { 4 }
+extern "C-unwind" fn e() -> u8 { 5 }
+extern "system" fn f() -> u8 { 6 }
+fn main() {
+    let list = [
+        (a as fn() -> u8).kind(), (b as unsafe fn() -> u8).kind(), (c as extern "C" fn() -> u8).kind(),
+        (d as unsafe extern "C" fn() -> u8).kind(), (e as extern "C-unwind" fn() -> u8).kind(), (f as extern "system" fn() -> u8).kind(),
+    ];
+    println!("{list:?}");
+    use std::any::{TypeId, type_name};
+    println!("{} {}", TypeId::of::<fn()>() == TypeId::of::<unsafe fn()>(), TypeId::of::<extern "C" fn()>() == TypeId::of::<extern "system" fn()>());
+    println!("{} | {} | {}", type_name::<unsafe extern "C" fn(u8, ...) -> u8>(), type_name::<fn(u8, char)>(), type_name::<extern "C-unwind" fn()>());
+}
+-- prints
+["safe", "unsafe", "C", "unsafe C", "C-unwind", "system"]
+false false
+unsafe extern "C" fn(u8, ...) -> u8 | fn(u8, char) | extern "C-unwind" fn()
+== a safe function where an unsafe one is expected
+fn a(x: u8) -> u8 { x + 1 }
+struct Table { f: unsafe fn(u8) -> u8 }
+fn call(f: unsafe fn(u8) -> u8) -> u8 { unsafe { f(1) } }
+fn main() {
+    let p: fn(u8) -> u8 = a;
+    let t = Table { f: p };
+    let list: [unsafe fn(u8) -> u8; 3] = [a, p, |x| x + 2];
+    println!("{} {} {} {}", call(a), call(p), call(|x| x + 5), unsafe { (t.f)(7) });
+    println!("{:?}", list.iter().map(|f| unsafe { f(10) }).collect::<Vec<_>>());
+}
+-- prints
+2 2 6 8
+[11, 11, 12]
+== an unsafe function where a safe one is expected
+unsafe fn a() {}
+fn main() { let f: fn() = a; }
+-- error
+2:27 mismatched types
+== a pointer to an unsafe function where a safe one is expected
+fn main() { let f: unsafe fn() = || {}; let g: fn() = f; }
+-- error
+1:55 mismatched types
+== a function of C where one of the language is expected
+extern "C" fn a() {}
+fn main() { let f: fn() = a; }
+-- error
+2:27 mismatched types
+== a closure is no function of C
+fn main() { let f: extern "C" fn() = || {}; }
+-- error
+1:38 mismatched types
+== an unsafe function does not have the function traits
+unsafe fn a() {}
+fn call(f: impl Fn()) { f() }
+fn main() { call(a); }
+-- error
+3:18 expected an `Fn()` closure, found `unsafe fn() {a}`
+== an unsafe function of C does not have them either
+unsafe extern "C" fn a(x: u8) -> u8 { x }
+fn main() { let v: Vec<u8> = [1u8].into_iter().map(a).collect(); }
+-- error
+2:52 expected an `FnMut(u8)` closure, found `unsafe extern "C" fn(u8) -> u8 {a}`
+== safe functions of all calling conventions have the function traits
+extern "C" fn twice(x: i32) -> i32 { 2 * x }
+extern "system" fn half(x: i32) -> i32 { x / 2 }
+unsafe extern "C" { safe fn abs(x: i32) -> i32; }
+fn apply<F: Fn(i32) -> i32>(f: F, x: i32) -> i32 { f(x) }
+fn main() {
+    let p: extern "C" fn(i32) -> i32 = twice;
+    let d: &dyn Fn(i32) -> i32 = &p;
+    println!("{:?} {:?} {:?}", [-1, 2].map(twice), [-1, 2].map(p), [-1, 2].map(abs));
+    println!("{} {} {}", apply(twice, 5), apply(half, 9), d(6));
+}
+-- prints
+[-2, 4] [-2, 4] [1, 2]
+10 4 12
+== a calling convention that does not exist
+extern "D" fn a() {}
+fn main() {}
+-- error
+1:8 invalid ABI: found `D`
+== a method with another calling convention than that of C
+trait T { extern "C-unwind" fn f(); }
+impl T for u8 { extern "C" fn f() {} }
+fn main() {}
+-- error
+2:17 method `f` has an incompatible type for trait
+== which function pointers and objects are the same type
+use std::any::{Any, TypeId}; use std::borrow::Cow;
+trait Tr<'a> { fn t(&self, _: &'a str) {} } trait Tw<'a, 'b> {} trait Out { type O; }
+struct S<'a>(&'a u8); impl<'a> Out for S<'a> { type O = &'a u8; } impl Out for u8 { type O = u16; }
+type A<'x> = fn(&'x u8); type B<T> = fn(&T); type C<T> = fn(T); type D<'x> = &'x u8;
+fn of<T: 'static + ?Sized>() -> TypeId { TypeId::of::<T>() }
+fn of_val<T: 'static>(_: T) -> TypeId { TypeId::of::<T>() }
+trait Id { fn id(&self) -> TypeId; } impl<T: 'static> Id for T { fn id(&self) -> TypeId { TypeId::of::<T>() } }
+struct K<T>(T); impl<T: 'static> K<T> { const ID: TypeId = TypeId::of::<T>(); }
+fn stat(_: &'static u8) {} fn any(_: &u8) {} fn both<'a>(_: &'a u8, _: &'a u8) {} fn two(_: &u8, _: &u8) {} fn gen_<T>(_: T) {} fn early<'a: 'a>(_: &'a u8) {}
+fn main() {
+    let ids: Vec<(&str, TypeId)> = vec![
+        ("01", of::<fn(&'static u8)>()), ("02", of::<fn(&u8)>()), ("03", of::<for<'z> fn(&'z u8)>()),
+        ("04", of::<fn(&u8, &u8)>()), ("05", of::<for<'a> fn(&'a u8, &'a u8)>()), ("06", of::<for<'b, 'a> fn(&'a u8, &'b u8)>()), ("07", of::<for<'a> fn(&'a u8, &'static u8)>()), ("08", of::<for<'a> fn(&'static u8, &'a u8)>()),
+        ("09", of::<fn(&u8) -> &u8>()), ("10", of::<for<'a> fn(&'a u8) -> &'static u8>()), ("11", of::<fn(&'static u8) -> &'static u8>()),
+        ("12", of::<dyn Fn(&u8)>()), ("13", of::<dyn Fn(&'static u8)>()), ("14", of::<Box<dyn Fn(&u8)>>()), ("15", of::<Box<dyn Fn(&'static u8)>>()), ("16", of::<dyn Fn(&u8) + Send>()),
+        ("17", of::<dyn Tr<'static>>()), ("18", of::<dyn for<'a> Tr<'a>>()), ("19", of::<dyn for<'a> Tw<'a, 'a>>()), ("20", of::<dyn for<'a, 'b> Tw<'a, 'b>>()), ("21", of::<dyn for<'a> Tw<'a, 'static>>()),
+        ("22", of::<A<'static>>()), ("23", of::<B<u8>>()), ("24", of::<C<&'static u8>>()), ("25", of::<C<D<'static>>>()), ("26", of::<for<'q> fn(D<'q>)>()),
+        ("27", of::<fn(fn(&u8))>()), ("28", of::<fn(for<'b> fn(&'b u8))>()), ("29", of::<fn(fn(&'static u8))>()), ("30", of::<for<'a> fn(fn(&'a u8))>()),
+        ("32", of::<fn(<S<'static> as Out>::O)>()), ("33", of::<fn(<u8 as Out>::O)>()), ("34", of::<fn(u16)>()),
+        ("35", of::<fn(Cow<'_, str>)>()), ("36", of::<fn(Cow<'static, str>)>()), ("37", of::<fn(std::slice::Iter<'_, u8>)>()), ("38", of::<fn(std::slice::Iter<'static, u8>)>()),
+        ("39", of::<unsafe fn(&u8)>()), ("40", of::<unsafe fn(&'static u8)>()), ("41", of::<extern "C" fn(&u8)>()),
+        ("42", of::<Vec<fn(&u8)>>()), ("43", of::<Vec<fn(&'static u8)>>()), ("44", of::<(fn(&u8), u8)>()), ("45", of::<(fn(&'static u8), u8)>()), ("46", of::<[fn(&u8); 2]>()), ("47", of::<[fn(&'static u8); 2]>()), ("48", of::<&'static fn(&u8)>()), ("49", of::<Option<K<fn(&'static u8)>>>()), ("50", of::<Option<K<fn(&u8)>>>()),
+        ("51", of_val(stat as fn(&'static u8))), ("52", of_val(any as fn(&u8))), ("53", of_val(any as fn(&'static u8))), ("54", of_val(both as for<'a> fn(&'a u8, &'a u8))), ("55", of_val(two as fn(&u8, &u8))), ("56", of_val(two as for<'a> fn(&'a u8, &'a u8))),
+        ("57", (stat as fn(&'static u8)).id()), ("58", (any as fn(&u8)).id()), ("59", K::<fn(&u8)>::ID), ("60", K::<fn(&'static u8)>::ID),
+        ("61", { let f: fn(&u8) = any; of_val(f) }), ("62", { let f: fn(&'static u8) = any; of_val(f) }), ("63", { let f = any as fn(&u8); f.id() }), ("64", of_val(Box::new(|_: &u8| {}) as Box<dyn Fn(&u8)>)), ("65", of_val(Box::new(|_: &u8| {}) as Box<dyn Fn(&'static u8)>)),
+        ("66", of::<fn(&mut u8)>()), ("67", of::<fn(&'static mut u8)>()), ("68", of::<for<'a> fn(&'a mut Vec<&'a u8>)>()), ("69", of::<fn(&mut Vec<&u8>)>()), ("70", of::<for<'a> fn(&'a [&'a str]) -> Option<&'a str>>()),
+        ("71", of_val(gen_::<&'static u8> as fn(&'static u8))), ("72", of_val(early as fn(&'static u8))), ("73", of::<dyn Fn(&u8) -> Box<dyn Fn(&u8)>>()), ("74", of::<dyn Fn(&u8) -> Box<dyn Fn(&'static u8)>>()),
+    ];
+    for (n, a) in &ids { let same: Vec<&str> = ids.iter().filter(|(m, b)| a == b && m != n).map(|(m, _)| *m).collect(); println!("{n}: {}", same.join(" ")); }
+    let values: Vec<Box<dyn Any>> = vec![Box::new(stat as fn(&'static u8)), Box::new(any as fn(&u8)), Box::new(vec![any as fn(&u8)]), Box::new(Box::new(|_: &u8| {}) as Box<dyn Fn(&u8)>)];
+    for v in &values { println!("{} {} {} {}", v.is::<fn(&'static u8)>(), v.is::<fn(&u8)>(), v.is::<Vec<fn(&u8)>>(), v.is::<Box<dyn Fn(&u8)>>()); }
+    for v in values { match v.downcast::<fn(&u8)>() { Ok(f) => f(&5), Err(_) => print!("no ") } } println!();
+}
+-- prints
+01: 22 24 25 32 51 53 57 60 62 71 72
+02: 03 23 26 52 58 59 61 63
+03: 02 23 26 52 58 59 61 63
+04: 06 55
+05: 54 56
+06: 04 55
+07: 
+08: 
+09: 
+10: 
+11: 
+12: 
+13: 
+14: 64
+15: 65
+16: 
+17: 
+18: 
+19: 
+20: 
+21: 
+22: 01 24 25 32 51 53 57 60 62 71 72
+23: 02 03 26 52 58 59 61 63
+24: 01 22 25 32 51 53 57 60 62 71 72
+25: 01 22 24 32 51 53 57 60 62 71 72
+26: 02 03 23 52 58 59 61 63
+27: 28
+28: 27
+29: 
+30: 
+32: 01 22 24 25 51 53 57 60 62 71 72
+33: 34
+34: 33
+35: 
+36: 
+37: 
+38: 
+39: 
+40: 
+41: 
+42: 
+43: 
+44: 
+45: 
+46: 
+47: 
+48: 
+49: 
+50: 
+51: 01 22 24 25 32 53 57 60 62 71 72
+52: 02 03 23 26 58 59 61 63
+53: 01 22 24 25 32 51 57 60 62 71 72
+54: 05 56
+55: 04 06
+56: 05 54
+57: 01 22 24 25 32 51 53 60 62 71 72
+58: 02 03 23 26 52 59 61 63
+59: 02 03 23 26 52 58 61 63
+60: 01 22 24 25 32 51 53 57 62 71 72
+61: 02 03 23 26 52 58 59 63
+62: 01 22 24 25 32 51 53 57 60 71 72
+63: 02 03 23 26 52 58 59 61
+64: 14
+65: 15
+66: 
+67: 
+68: 
+69: 
+70: 
+71: 01 22 24 25 32 51 53 57 60 62 72
+72: 01 22 24 25 32 51 53 57 60 62 71
+73: 
+74: 
+true false false false
+false true false false
+false false true false
+false false false true
+no no no 
+== a function for one lifetime is not one for all
+use std::any::{Any, TypeId};
+use std::sync::Mutex;
+static KEPT: Mutex<Option<&'static str>> = Mutex::new(None);
+fn keep(x: &'static str) { *KEPT.lock().unwrap() = Some(x); }
+fn main() {
+    let any: Box<dyn Any> = Box::new(keep as fn(&'static str));
+    println!("{}", TypeId::of::<fn(&'static str)>() == TypeId::of::<for<'a> fn(&'a str)>());
+    match any.downcast_ref::<for<'a> fn(&'a str)>() {
+        Some(f) => {
+            f(&String::from("a string that is gone"));
+            println!("dangling: {}", KEPT.lock().unwrap().is_some());
+        }
+        None => println!("another type"),
+    }
+}
+-- prints
+false
+another type
+== impls for and conversions between types that bind lifetimes
+use std::any::{Any, TypeId}; use std::cell::{Cell, RefCell}; use std::collections::HashMap; use std::rc::Rc;
+trait T { fn m(&self) -> &'static str; const N: u8; type O: Default + std::fmt::Debug; }
+impl<A> T for fn(A) { fn m(&self) -> &'static str { "fn(A)" } const N: u8 = 1; type O = u8; }
+impl<A> T for fn(&A) { fn m(&self) -> &'static str { "fn(&A)" } const N: u8 = 2; type O = String; }
+impl<A> T for Box<dyn Fn(A)> { fn m(&self) -> &'static str { "Box<dyn Fn(A)>" } const N: u8 = 3; type O = (); }
+impl<A> T for Box<dyn Fn(&A)> { fn m(&self) -> &'static str { "Box<dyn Fn(&A)>" } const N: u8 = 4; type O = bool; }
+fn n<X: T>(_: &X) -> u8 { X::N } fn o<X: T>(_: &X) -> String { format!("{:?}", X::O::default()) }
+fn stat(x: &'static u8) {} fn any(x: &u8) {} fn len(x: &str) -> usize { x.len() } fn first<'a>(x: &'a str, _: &str) -> &'a str { &x[..1] }
+struct Holder { f: fn(&str) -> usize, b: Box<dyn Fn(&str) -> usize>, v: Vec<fn(&str) -> usize> }
+fn free(f: fn(&'static str) -> usize) -> usize { f("static") }
+fn free_all(v: Vec<fn(&'static str) -> usize>) -> usize { v.iter().map(|f| f("four")).sum() }
+fn free_box(b: Box<dyn Fn(&'static str) -> usize>) -> usize { b("box") }
+fn free_ref(r: &Vec<fn(&'static str) -> usize>) -> usize { r.len() + r[0]("x") }
+fn free_opt(o: Option<(fn(&'static str) -> usize, u8)>) -> usize { o.map_or(0, |(f, n)| f("opt") + n as usize) }
+trait Tr<'a> { fn t(&self, x: &'a str) -> &'a str; } struct P; impl<'a> Tr<'a> for P { fn t(&self, x: &'a str) -> &'a str { &x[1..] } }
+fn hr(t: &dyn for<'a> Tr<'a>) -> &dyn Tr<'static> { t }
+trait Sub: for<'a> Tr<'a> { fn s(&self) -> u8 { 9 } } impl Sub for P {}
+fn pick(b: bool) -> fn(&'static str) -> usize { if b { len as fn(&str) -> usize } else { |x| 77 } }
+static TABLE: [(&str, fn(&str) -> usize); 2] = [("len", len), ("two", |_| 2)];
+const F: fn(&str) -> usize = len; static G: &(dyn Fn(&str) -> usize + Sync) = &len;
+fn main() {
+    let (a, b): (fn(&'static u8), fn(&u8)) = (stat, any);
+    println!("{} {} {} {} {} {}", a.m(), b.m(), n(&a), n(&b), o(&a), o(&b));
+    let (c, d): (Box<dyn Fn(&'static u8)>, Box<dyn Fn(&u8)>) = (Box::new(stat), Box::new(any));
+    println!("{} {} {} {} {} {}", c.m(), d.m(), n(&c), n(&d), o(&c), o(&d));
+    let h = Holder { f: len, b: Box::new(len), v: vec![len, |x| x.len() * 2, F] };
+    println!("{} {} {} {}", free(h.f), free(F), free_ref(unsafe { std::mem::transmute::<&Vec<fn(&str) -> usize>, _>(&h.v) }), h.v[1]("abc"));
+    let v2: Vec<fn(&'static str) -> usize> = h.v; println!("{} {}", free_all(v2.clone()), free_ref(&v2));
+    println!("{} {}", free_box(h.b), free_opt(Some((len, 1))));
+    let o: Option<(fn(&str) -> usize, u8)> = Some((len, 3)); println!("{}", free_opt(o));
+    let p = P; let t: &dyn for<'a> Tr<'a> = &p; println!("{} {}", t.t("abc"), hr(t).t("xyz"));
+    let s: &dyn Sub = &p; let up: &dyn for<'a> Tr<'a> = s; let up2: &dyn Tr<'static> = s; println!("{} {} {}", up.t("sup"), up2.t("sup2"), s.s());
+    let b: Box<dyn Sub> = Box::new(P); let up: Box<dyn for<'a> Tr<'a>> = b; println!("{}", up.t("boxed"));
+    println!("{} {}", pick(true)("abc"), pick(false)("abc"));
+    let mut m: HashMap<TypeId, Box<dyn Any>> = HashMap::new();
+    m.insert(TypeId::of::<fn(&str) -> usize>(), Box::new(len as fn(&str) -> usize)); m.insert(TypeId::of::<fn(&'static str) -> usize>(), Box::new((|_| 5) as fn(&'static str) -> usize));
+    let get = m[&TypeId::of::<fn(&str) -> usize>()].downcast_ref::<fn(&str) -> usize>().unwrap(); let get2 = m[&TypeId::of::<fn(&'static str) -> usize>()].downcast_ref::<fn(&'static str) -> usize>().unwrap(); println!("{} {} {}", m.len(), get("hello"), get2("hello"));
+    println!("{} {} {}", TABLE[0].1("abcd"), TABLE[1].1("abcd"), G("abc"));
+    let cell: Cell<fn(&str) -> usize> = Cell::new(len); cell.set(|x| 1); println!("{}", cell.get()("abc"));
+    let r: Rc<RefCell<Vec<Box<dyn Fn(&str) -> String>>>> = Rc::default(); r.borrow_mut().push(Box::new(|x| x.to_uppercase())); r.borrow_mut().push(Box::new(|x| format!("<{x}>"))); println!("{:?}", r.borrow().iter().map(|f| f("q")).collect::<Vec<_>>());
+    let f: for<'a, 'b> fn(&'a str, &'b str) -> &'a str = first; let g: for<'a> fn(&'a str, &'a str) -> &'a str = f; let e: fn(&'static str, &'static str) -> &'static str = g; println!("{} {} {}", f("ab", "c"), g("cd", "e"), e("ef", "g"));
+    println!("{} {}", f as usize == e as usize, (g as *const ()) == (e as *const ()));
+    println!("{}", std::any::type_name::<fn(u8) -> u16>());
+    match Some(len as fn(&str) -> usize) { Some(f) if f("ab") == 2 => println!("two"), _ => println!("other") }
+}
+-- prints
+fn(A) fn(&A) 1 2 0 ""
+Box<dyn Fn(A)> Box<dyn Fn(&A)> 3 4 () false
+6 6 4 6
+16 4
+3 4
+6
+bc yz
+up up2 9
+oxed
+3 77
+2 5 5
+4 2 3
+1
+["Q", "<q>"]
+a c e
+true true
+fn(u8) -> u16
+two
+== associated types of impls for one lifetime and for all
+trait T { type O; fn o(&self) -> Self::O; }
+impl T for fn(&'static u8) { type O = u8; fn o(&self) -> u8 { 5 } }
+impl T for fn(&u8) { type O = String; fn o(&self) -> String { "all".into() } }
+fn a(_: &'static u8) {} fn b(_: &u8) {}
+fn both(x: fn(&'static u8), y: fn(&u8)) -> (<fn(&'static u8) as T>::O, <fn(&u8) as T>::O) { (x.o(), y.o()) }
+fn main() {
+    let n: <fn(&'static u8) as T>::O = 7;
+    let s: <fn(&u8) as T>::O = String::from("seven");
+    println!("{n} {s} {:?}", both(a, b));
+    let (x, y) = (a as fn(&'static u8), b as fn(&u8));
+    println!("{} {}", x.o() + 1, y.o() + "!");
+    println!("{}", std::mem::size_of::<<fn(&'static u8) as T>::O>() + std::mem::size_of::<<fn(&u8) as T>::O>());
+}
+-- prints
+7 seven (5, "all")
+6 all!
+25
+-- wasm prints
+7 seven (5, "all")
+6 all!
+13
+== function pointer types that inference finds
+use std::any::{Any, TypeId};
+use std::cell::{Cell, RefCell};
+type St = fn(&'static str);
+type Al = for<'a> fn(&'a str);
+fn st(_: &'static str) {}
+fn al(_: &str) {}
+fn id<T: 'static>(_: &T) -> &'static str {
+    let t = TypeId::of::<T>();
+    if t == TypeId::of::<St>() {
+        "st"
+    } else if t == TypeId::of::<Al>() {
+        "al"
+    } else if t == TypeId::of::<Vec<St>>() {
+        "vst"
+    } else if t == TypeId::of::<Vec<Al>>() {
+        "val"
+    } else if t == TypeId::of::<Option<St>>() {
+        "ost"
+    } else if t == TypeId::of::<Option<Al>>() {
+        "oal"
+    } else {
+        "other"
+    }
+}
+fn c() -> bool {
+    std::env::args().count() < 5
+}
+fn mut_sa() {
+    let mut x = st as St;
+    if c() {
+        x = al as Al;
+    }
+    println!("{}", id(&x));
+}
+fn late_sa() {
+    let x;
+    if c() {
+        x = st as St;
+    } else {
+        x = al as Al;
+    }
+    println!("{}", id(&x));
+}
+fn vec_sa() {
+    let mut v = Vec::new();
+    v.push(st as St);
+    v.push(al as Al);
+    println!("{}", id(&v));
+}
+fn none_s() {
+    let mut o = None;
+    let r: &Option<St> = &o;
+    let _ = r;
+    o = Some(al as Al);
+    println!("{}", id(&o));
+}
+fn none_t() {
+    let o = None;
+    let r: &Option<Al> = &o;
+    let _ = r;
+    let q: Option<St> = o;
+    println!("{} {}", id(&o), id(&q));
+}
+fn clos_ret2() {
+    let f = |b: bool| {
+        if b {
+            return st as St;
+        }
+        al as Al
+    };
+    println!("{}", id(&f(c())));
+}
+fn clos_arg2() {
+    let f = |x| {
+        println!("{}", id(&x));
+    };
+    f(st as St);
+    f(al as Al);
+}
+fn fold2() {
+    let x = [al as Al].into_iter().fold(st as St, |_, y| y);
+    println!("{}", id(&x));
+}
+fn iter_ann() {
+    let v = vec![al as Al];
+    let w: Vec<St> = v.into_iter().map(|x| x as _).collect();
+    println!("{}", id(&w));
+}
+fn ident() {
+    let x = std::convert::identity(al as Al);
+    let y: St = std::convert::identity(x);
+    println!("{} {}", id(&x), id(&y));
+}
+fn ident2() {
+    let y: St = std::convert::identity(al as Al);
+    println!("{}", id(&y));
+}
+fn cast() {
+    let y = al as Al as St;
+    println!("{}", id(&y));
+}
+fn item() {
+    let mut x = al as fn(&str);
+    x = al;
+    let y = x as fn(&'static str);
+    println!("{} {}", id(&x), id(&y));
+}
+fn infer() {
+    let x: fn(&_) = al;
+    println!("{}", id(&x));
+}
+fn infer2() {
+    let x: fn(_) = st;
+    println!("{}", id(&x));
+}
+fn infer3() {
+    let x: fn(_) = al;
+    println!("{}", id(&x));
+}
+fn infer4() {
+    let x: Vec<fn(_)> = vec![al];
+    println!("{}", id(&x));
+}
+fn infer5() {
+    let x = al as fn(_);
+    println!("{}", id(&x));
+}
+fn infer6() {
+    let x = al as fn(&_);
+    println!("{}", id(&x));
+}
+fn infer8() {
+    let x: Option<fn(_)> = None;
+    let y: &Option<St> = &x;
+    let _ = y;
+    println!("{}", id(&x));
+}
+fn elided() {
+    let x: fn(&'_ str) = al;
+    println!("{}", id(&x));
+}
+fn turbo() {
+    let v = Vec::<fn(_)>::from([st as St]);
+    println!("{}", id(&v));
+}
+fn main() {
+    print!("mut_sa: ");
+    mut_sa();
+    print!("late_sa: ");
+    late_sa();
+    print!("vec_sa: ");
+    vec_sa();
+    print!("none_s: ");
+    none_s();
+    print!("none_t: ");
+    none_t();
+    print!("clos_ret2: ");
+    clos_ret2();
+    print!("clos_arg2: ");
+    clos_arg2();
+    print!("fold2: ");
+    fold2();
+    print!("iter_ann: ");
+    iter_ann();
+    print!("ident: ");
+    ident();
+    print!("ident2: ");
+    ident2();
+    print!("cast: ");
+    cast();
+    print!("item: ");
+    item();
+    print!("infer: ");
+    infer();
+    print!("infer2: ");
+    infer2();
+    print!("infer3: ");
+    infer3();
+    print!("infer4: ");
+    infer4();
+    print!("infer5: ");
+    infer5();
+    print!("infer6: ");
+    infer6();
+    print!("infer8: ");
+    infer8();
+    print!("elided: ");
+    elided();
+    print!("turbo: ");
+    turbo();
+}
+-- prints
+mut_sa: st
+late_sa: st
+vec_sa: vst
+none_s: ost
+none_t: oal ost
+clos_ret2: st
+clos_arg2: st
+st
+fold2: st
+iter_ann: vst
+ident: al st
+ident2: st
+cast: st
+item: al st
+infer: al
+infer2: st
+infer3: st
+infer4: vst
+infer5: st
+infer6: al
+infer8: ost
+elided: al
+turbo: vst
+== the lifetimes that projections have in function pointers
+use std::any::TypeId;
+trait Out {
+    type O;
+}
+struct S<'a>(&'a ());
+impl<'a> Out for S<'a> {
+    type O = &'a u8;
+}
+struct P<'a, 'b>(&'a (), &'b ());
+impl<'a, 'b> Out for P<'a, 'b> {
+    type O = (&'b u8, &'a u8, &'static u8);
+}
+struct G<T>(T);
+impl<T: Out> Out for G<T> {
+    type O = (T::O, u8);
+}
+impl<'a, T> Out for &'a [T] {
+    type O = (&'a u8, T);
+}
+struct F<'a>(&'a ());
+impl<'a> Out for F<'a> {
+    type O = for<'b> fn(&'b u8, &'a u8);
+}
+struct D<'a>(&'a ());
+impl<'a> Out for D<'a> {
+    type O = Box<dyn for<'b> Fn(&'b u8) -> &'a u8 + 'a>;
+}
+struct N<'a>(&'a ());
+impl<'a> Out for N<'a> {
+    type O = u8;
+}
+struct Q<'a, 'b>(&'a (), &'b ());
+impl<'a, 'b> Out for Q<'a, 'b> {
+    type O = <P<'b, 'a> as Out>::O;
+}
+struct It<'a, T>(&'a T);
+impl<'a, T: 'a> Iterator for It<'a, T> {
+    type Item = &'a T;
+    fn next(&mut self) -> Option<&'a T> {
+        None
+    }
+}
+struct M<I>(I);
+impl<I: Iterator> Out for M<I> {
+    type O = Option<I::Item>;
+}
+struct W<I>(I);
+impl<T, I: Iterator<Item = T>> Out for W<I> {
+    type O = Vec<T>;
+}
+trait Tr<'x> {
+    type A;
+}
+impl<'x> Tr<'x> for u8 {
+    type A = &'x u8;
+}
+impl<'x> Tr<'x> for u16 {
+    type A = u8;
+}
+impl<'x, 'y> Tr<'x> for S<'y> {
+    type A = (&'x u8, &'y u8);
+}
+trait L {
+    type B<'x>
+    where
+        Self: 'x;
+    type C<'x, T: 'x>
+    where
+        Self: 'x;
+}
+impl L for u8 {
+    type B<'x> = &'x u8;
+    type C<'x, T: 'x> = (&'x T, T);
+}
+type Al<'a> = <S<'a> as Out>::O;
+struct Holder<'a, T: Out> {
+    a: &'a T::O,
+}
+fn gen_<T: for<'x> Tr<'x> + 'static>() -> TypeId {
+    TypeId::of::<for<'x> fn(<T as Tr<'x>>::A)>()
+}
+fn gen2<T: L + 'static>() -> TypeId {
+    TypeId::of::<for<'x> fn(T::B<'x>, &'x T) -> T::B<'x>>()
+}
+fn gen3<T: for<'x> Tr<'x, A = &'x u8> + 'static>() -> TypeId {
+    TypeId::of::<for<'x> fn(<T as Tr<'x>>::A)>()
+}
+fn gen4<T: Out>() -> TypeId
+where
+    T::O: 'static,
+{
+    TypeId::of::<for<'x> fn(&'x T::O)>()
+}
+fn of_val<T: 'static>(_: &T) -> TypeId {
+    TypeId::of::<T>()
+}
+fn item<'a>(x: <S<'a> as Out>::O) -> <S<'a> as Out>::O {
+    x
+}
+macro_rules! t { ($($n:literal: $a:ty ; $($b:ty),*;)*) => { $( print!("{} ", $n); $( print!("{}", (TypeId::of::<$a>() == TypeId::of::<$b>()) as u8); )* println!(); )* } }
+fn main() {
+    t! {
+        "s": for<'a> fn(<S<'a> as Out>::O) ; for<'a> fn(&'a u8), fn(&'static u8), for<'a> fn(Al<'a>);
+        "p": for<'a, 'b> fn(<P<'a, 'b> as Out>::O) ; for<'a, 'b> fn((&'a u8, &'b u8, &'static u8)), for<'a> fn((&'a u8, &'a u8, &'static u8)), for<'a, 'b, 'c> fn((&'a u8, &'b u8, &'c u8));
+        "p1": for<'a> fn(<P<'a, 'a> as Out>::O) ; for<'a, 'b> fn((&'a u8, &'b u8, &'static u8)), for<'a> fn((&'a u8, &'a u8, &'static u8));
+        "p2": for<'a> fn(<P<'a, 'static> as Out>::O) ; for<'a> fn((&'static u8, &'a u8, &'static u8)), for<'a> fn((&'a u8, &'static u8, &'static u8));
+        "g": for<'a> fn(<G<S<'a>> as Out>::O) ; for<'a> fn((&'a u8, u8)), fn((&'static u8, u8));
+        "gg": for<'a, 'b> fn(<G<G<P<'a, 'b>>> as Out>::O) ; for<'a, 'b> fn((((&'b u8, &'a u8, &'static u8), u8), u8));
+        "sl": for<'a> fn(<&'a [u16] as Out>::O) ; for<'a> fn((&'a u8, u16));
+        "sl2": for<'a, 'b> fn(<&'a [&'b u16] as Out>::O) ; for<'a, 'b> fn((&'a u8, &'b u16)), for<'a> fn((&'a u8, &'a u16));
+        "f": for<'a> fn(<F<'a> as Out>::O) ; for<'a> fn(for<'b> fn(&'b u8, &'a u8)), fn(for<'a, 'b> fn(&'b u8, &'a u8)), for<'a> fn(for<'b> fn(&'a u8, &'b u8));
+        "f0": <F<'static> as Out>::O ; for<'b> fn(&'b u8, &'static u8), for<'a, 'b> fn(&'b u8, &'a u8);
+        "d": for<'a> fn(<D<'a> as Out>::O) ; for<'a> fn(Box<dyn for<'b> Fn(&'b u8) -> &'a u8 + 'a>), fn(Box<dyn for<'b> Fn(&'b u8) -> &'static u8>), for<'a> fn(Box<dyn for<'b> Fn(&'a u8) -> &'a u8 + 'a>);
+        "n": for<'a> fn(<N<'a> as Out>::O) ; fn(u8);
+        "q": for<'a, 'b> fn(<Q<'a, 'b> as Out>::O, &'a u16) ; for<'a, 'b> fn((&'a u8, &'b u8, &'static u8), &'a u16), for<'a, 'b> fn((&'a u8, &'b u8, &'static u8), &'b u16);
+        "it": for<'a> fn(<It<'a, u8> as Iterator>::Item) ; for<'a> fn(&'a u8);
+        "m": for<'a> fn(<M<It<'a, u8>> as Out>::O) ; for<'a> fn(Option<&'a u8>), fn(Option<&'static u8>);
+        "std": for<'a> fn(<std::slice::Iter<'a, u8> as Iterator>::Item) ; for<'a> fn(&'a u8);
+        "std2": for<'a> fn(<std::collections::hash_map::Iter<'a, u8, u16> as Iterator>::Item) ; for<'a> fn((&'a u8, &'a u16)), for<'a, 'b> fn((&'a u8, &'b u16));
+        "std3": for<'a> fn(<std::iter::Zip<std::slice::Iter<'a, u8>, std::str::Chars<'a>> as Iterator>::Item) ; for<'a> fn((&'a u8, char));
+        "tr": for<'x> fn(<u8 as Tr<'x>>::A) ; for<'x> fn(&'x u8);
+        "tr2": for<'x, 'y> fn(<S<'y> as Tr<'x>>::A) ; for<'x, 'y> fn((&'x u8, &'y u8)), for<'x> fn((&'x u8, &'x u8));
+        "tr3": for<'x> fn(<S<'static> as Tr<'x>>::A) ; for<'x> fn((&'x u8, &'static u8)), for<'x> fn((&'static u8, &'x u8));
+        "l": for<'x> fn(<u8 as L>::B<'x>) ; for<'x> fn(&'x u8);
+        "l2": for<'x> fn(<u8 as L>::C<'x, u16>) ; for<'x> fn((&'x u16, u16));
+        "dyn": dyn for<'a> Fn(<S<'a> as Out>::O) ; dyn for<'a> Fn(&'a u8), dyn Fn(&'static u8);
+        "dyn2": dyn for<'a> Fn(&'a u16) -> <S<'a> as Out>::O ; dyn for<'a> Fn(&'a u16) -> &'a u8, dyn Fn(&u16) -> &'static u8;
+        "dyn3": dyn for<'a> Tr<'a, A = <S<'a> as Out>::O> ; dyn for<'a> Tr<'a, A = &'a u8>;
+        "ret": for<'a> fn(&'a u8) -> <S<'a> as Out>::O ; for<'a> fn(&'a u8) -> &'a u8, for<'a> fn(&'a u8) -> &'static u8;
+        "nest": for<'a> fn(for<'b> fn(<P<'a, 'b> as Out>::O)) ; for<'a> fn(for<'b> fn((&'b u8, &'a u8, &'static u8))), for<'a> fn(for<'b> fn((&'a u8, &'b u8, &'static u8)));
+        "arr": [for<'a> fn(<S<'a> as Out>::O); 2] ; [for<'a> fn(&'a u8); 2];
+        "opt": Option<Vec<for<'a> fn(<G<S<'a>> as Out>::O)>> ; Option<Vec<for<'a> fn((&'a u8, u8))>>;
+    }
+    println!(
+        "{} {}",
+        gen_::<u8>() == TypeId::of::<for<'x> fn(&'x u8)>(),
+        gen_::<u16>() == TypeId::of::<fn(u8)>()
+    );
+    println!(
+        "{} {}",
+        gen_::<S<'static>>() == TypeId::of::<for<'x> fn((&'x u8, &'static u8))>(),
+        gen3::<u8>() == TypeId::of::<for<'x> fn(&'x u8)>()
+    );
+    println!(
+        "{} {}",
+        gen2::<u8>() == TypeId::of::<for<'x> fn(&'x u8, &'x u8) -> &'x u8>(),
+        gen2::<u8>() == TypeId::of::<for<'x, 'y> fn(&'x u8, &'y u8) -> &'x u8>()
+    );
+    println!(
+        "{} {}",
+        gen4::<S<'static>>() == TypeId::of::<for<'x> fn(&'x &'static u8)>(),
+        gen4::<F<'static>>() == TypeId::of::<for<'x> fn(&'x for<'b> fn(&'b u8, &'static u8))>()
+    );
+    let f = [item, item][0];
+    let f = [f, item][0];
+    let g = item as fn(_) -> _;
+    println!(
+        "{} {}",
+        of_val(&f) == TypeId::of::<for<'a> fn(&'a u8) -> &'a u8>(),
+        of_val(&g) == TypeId::of::<fn(&'static u8) -> &'static u8>()
+    );
+}
+-- prints
+s 101
+p 100
+p1 01
+p2 10
+g 10
+gg 1
+sl 1
+sl2 10
+f 100
+f0 10
+d 100
+n 1
+q 10
+it 1
+m 10
+std 1
+std2 10
+std3 1
+tr 1
+tr2 10
+tr3 10
+l 1
+l2 1
+dyn 10
+dyn2 10
+dyn3 1
+ret 10
+nest 10
+arr 1
+opt 1
+true true
+true true
+true false
+true true
+false true
+== closures that become function pointers
+use std::any::TypeId;
+trait Tt {}
+struct S<'a>(&'a u8);
+struct T2<'a, 'b>(&'a u8, &'b u8);
+fn c() -> bool {
+    std::env::args().count() < 5
+}
+fn eq<T: 'static, U: 'static>(_: &T) -> u8 {
+    (TypeId::of::<T>() == TypeId::of::<U>()) as u8
+}
+fn show<T: 'static, U: 'static, V: 'static>(t: T) -> T {
+    print!("[{}{}]", eq::<T, U>(&t), eq::<T, V>(&t));
+    t
+}
+fn take<F: Fn(&u8) -> i32 + 'static>(f: F) {
+    print!(
+        "{}{} ",
+        eq::<F, fn(&u8) -> i32>(&f),
+        eq::<F, fn(&'static u8) -> i32>(&f)
+    );
+    print!("{} ", f(&3));
+}
+fn take2<F: 'static>(f: F)
+where
+    for<'a> F: Fn(&'a u8) -> &'a u8,
+{
+    print!(
+        "{}{} ",
+        eq::<F, fn(&u8) -> &u8>(&f),
+        eq::<F, fn(&'static u8) -> &'static u8>(&f)
+    );
+}
+fn take3<F: 'static>(f: F)
+where
+    F: for<'a> Fn(&'a u8, &u8) -> &'a u8,
+{
+    print!(
+        "{}{} ",
+        eq::<F, for<'a> fn(&'a u8, &u8) -> &'a u8>(&f),
+        eq::<F, for<'a> fn(&u8, &'a u8) -> &'a u8>(&f)
+    );
+}
+fn take4<F: Fn(&'static u8) -> i32 + 'static>(f: F) {
+    print!(
+        "{}{} ",
+        eq::<F, fn(&u8) -> i32>(&f),
+        eq::<F, fn(&'static u8) -> i32>(&f)
+    );
+}
+fn take5<F: FnMut(S) + 'static>(f: F) {
+    print!("{}{} ", eq::<F, fn(S)>(&f), eq::<F, fn(S<'static>)>(&f));
+}
+fn take6<F: Fn(fn(&u8)) + 'static>(f: F) {
+    print!(
+        "{}{} ",
+        eq::<F, fn(fn(&u8))>(&f),
+        eq::<F, fn(fn(&'static u8))>(&f)
+    );
+}
+fn main() {
+    let a = if c() { |x: &u8| 1i32 } else { |x: &u8| 2 };
+    println!(
+        "a {}{}",
+        eq::<_, fn(&u8) -> i32>(&a),
+        eq::<_, fn(&'static u8) -> i32>(&a)
+    );
+    let b = match c() {
+        true => |x: &u8, y: &u8| 1i32,
+        false => |x: &u8, y: &u8| 2,
+    };
+    println!(
+        "b {}{}",
+        eq::<_, fn(&u8, &u8) -> i32>(&b),
+        eq::<_, for<'a> fn(&'a u8, &'a u8) -> i32>(&b)
+    );
+    let d = [|x: S| (), |x: S| ()];
+    println!(
+        "d {}{}",
+        eq::<_, [fn(S); 2]>(&d),
+        eq::<_, [fn(S<'static>); 2]>(&d)
+    );
+    let e = [|x: T2<'_, '_>| (), |x: T2<'_, '_>| ()];
+    println!(
+        "e {}{}",
+        eq::<_, [fn(T2); 2]>(&e),
+        eq::<_, [for<'a> fn(T2<'a, 'a>); 2]>(&e)
+    );
+    let f = [|x: &dyn Tt| (), |x: &dyn Tt| ()];
+    println!(
+        "f {}{}",
+        eq::<_, [for<'a> fn(&'a (dyn Tt + 'a)); 2]>(&f),
+        eq::<_, [for<'a> fn(&'a (dyn Tt + 'static)); 2]>(&f)
+    );
+    let g = [|x: &'static u8| (), |x: &'static u8| ()];
+    println!(
+        "g {}{}",
+        eq::<_, [fn(&u8); 2]>(&g),
+        eq::<_, [fn(&'static u8); 2]>(&g)
+    );
+    let h = [|x: fn(&u8)| (), |x: fn(&u8)| ()];
+    println!(
+        "h {}{}",
+        eq::<_, [fn(fn(&u8)); 2]>(&h),
+        eq::<_, [fn(fn(&'static u8)); 2]>(&h)
+    );
+    let i = [|x: &fn(&u8) -> &u8| (), |x: &fn(&u8) -> &u8| ()];
+    println!(
+        "i {}{}",
+        eq::<_, [fn(&fn(&u8) -> &u8); 2]>(&i),
+        eq::<_, [fn(&'static fn(&u8) -> &u8); 2]>(&i)
+    );
+    let j = [
+        |x: Option<&u8>, y| {
+            let _: u16 = y;
+        },
+        |x: Option<&u8>, y| (),
+    ];
+    println!(
+        "j {}{}",
+        eq::<_, [fn(Option<&u8>, u16); 2]>(&j),
+        eq::<_, [fn(Option<&'static u8>, u16); 2]>(&j)
+    );
+    let k = [|x: Box<dyn Fn(&u8)>| (), |x: Box<dyn Fn(&u8)>| ()];
+    println!(
+        "k {}{}",
+        eq::<_, [fn(Box<dyn Fn(&u8)>); 2]>(&k),
+        eq::<_, [fn(Box<dyn Fn(&'static u8)>); 2]>(&k)
+    );
+    take(if c() { |x: &u8| 1 } else { |x: &u8| 2 });
+    take(match 3 {
+        3 => |x: &_| 5,
+        _ => |x: &_| 6,
+    });
+    println!();
+    take4(if c() { |x| 1 } else { |x| 2 });
+    take4(if c() {
+        |x: &'static u8| 1
+    } else {
+        |x: &'static u8| 2
+    });
+    println!();
+    take5(if c() { |x: S| () } else { |x: S| () });
+    take6(if c() {
+        |x: fn(&u8)| ()
+    } else {
+        |x: fn(&u8)| ()
+    });
+    println!();
+    let l: Box<dyn Fn(&u8) -> i32> =
+        Box::new(show::<_, fn(&u8) -> i32, fn(&'static u8) -> i32>(if c() {
+            |x: &u8| 1
+        } else {
+            |x: &u8| 2
+        }));
+    println!("{}", l(&1));
+    let m: fn(&u8) -> i32 = show::<_, fn(&u8) -> i32, fn(&'static u8) -> i32>(if c() {
+        |x: &u8| 1
+    } else {
+        |x: &u8| 2
+    });
+    println!("{}", m(&1));
+    let n: [fn(&u8) -> i32; 2] = [|x| 1, |x| 2];
+    let o = [n[0], |x| 3];
+    println!(
+        "{}{}",
+        eq::<_, [fn(&u8) -> i32; 2]>(&o),
+        eq::<_, [fn(&'static u8) -> i32; 2]>(&o)
+    );
+}
+-- prints
+a 10
+b 10
+d 10
+e 10
+f 10
+g 01
+h 10
+i 10
+j 10
+k 10
+10 1 10 5 
+01 01 
+10 10 
+[10]1
+[10]1
+10
+== the bounds of objects in function pointers
+use std::any::{Any, TypeId};
+trait P {}
+trait S: 'static {}
+trait A<'a>: 'a {}
+trait B<'a, 'b>: 'b {}
+trait Sub: S {}
+trait SubA<'x>: A<'x> {}
+trait SubS<'x>: A<'static> {}
+trait W where
+    Self: 'static,
+{
+}
+trait W2<'q>
+where
+    Self: 'q + P,
+{
+}
+trait Two<'a>: P + A<'a> {}
+trait G<T> {}
+trait GS<T>: G<T> + 'static {}
+struct R<'a, T: ?Sized + 'a>(&'a T);
+struct R2<'a, 'b, T: ?Sized + 'b>(&'a u8, &'b T);
+struct Bx<T: ?Sized>(Box<T>);
+macro_rules! t { ($($n:literal: $a:ty ; $($b:ty),*;)*) => { $( print!("{} ", $n); $( print!("{}", (TypeId::of::<$a>() == TypeId::of::<$b>()) as u8); )* println!(); )* } }
+fn main() {
+    t! {
+        "ref": fn(&dyn P) ; for<'a> fn(&'a (dyn P + 'a)), for<'a> fn(&'a (dyn P + 'static)), for<'a, 'b> fn(&'a (dyn P + 'b));
+        "mut": fn(&mut dyn P) ; for<'a> fn(&'a mut (dyn P + 'a)), for<'a> fn(&'a mut (dyn P + 'static));
+        "box": fn(Box<dyn P>) ; fn(Box<dyn P + 'static>), for<'a> fn(Box<dyn P + 'a>);
+        "refbox": fn(&Box<dyn P>) ; for<'a> fn(&'a Box<dyn P + 'static>), for<'a> fn(&'a Box<dyn P + 'a>);
+        "st": fn(&dyn S) ; for<'a> fn(&'a (dyn S + 'static));
+        "sub": fn(&dyn Sub) ; for<'a> fn(&'a (dyn Sub + 'static));
+        "w": fn(&dyn W) ; for<'a> fn(&'a (dyn W + 'static));
+        "any": fn(&dyn Any) ; for<'a> fn(&'a (dyn Any + 'static));
+        "gs": fn(&dyn GS<u8>) ; for<'a> fn(&'a (dyn GS<u8> + 'static));
+        "a": for<'x, 'y> fn(&'x dyn A<'y>) ; for<'x, 'y> fn(&'x (dyn A<'y> + 'y)), for<'x, 'y> fn(&'x (dyn A<'y> + 'x));
+        "suba": for<'x, 'y> fn(&'x dyn SubA<'y>) ; for<'x, 'y> fn(&'x (dyn SubA<'y> + 'y)), for<'x, 'y> fn(&'x (dyn SubA<'y> + 'x));
+        "subs": for<'x, 'y> fn(&'x dyn SubS<'y>) ; for<'x, 'y> fn(&'x (dyn SubS<'y> + 'static)), for<'x, 'y> fn(&'x (dyn SubS<'y> + 'y));
+        "w2": for<'x, 'y> fn(&'x dyn W2<'y>) ; for<'x, 'y> fn(&'x (dyn W2<'y> + 'y)), for<'x, 'y> fn(&'x (dyn W2<'y> + 'x));
+        "two": for<'x, 'y> fn(&'x dyn Two<'y>) ; for<'x, 'y> fn(&'x (dyn Two<'y> + 'y)), for<'x, 'y> fn(&'x (dyn Two<'y> + 'x));
+        "b": for<'x, 'y, 'z> fn(&'z dyn B<'x, 'y>) ; for<'x, 'y, 'z> fn(&'z (dyn B<'x, 'y> + 'y)), for<'x, 'y, 'z> fn(&'z (dyn B<'x, 'y> + 'x));
+        "r": for<'x> fn(R<'x, dyn P>) ; for<'x> fn(R<'x, dyn P + 'x>), for<'x> fn(R<'x, dyn P + 'static>);
+        "r2": for<'x, 'y> fn(R2<'x, 'y, dyn P>) ; for<'x, 'y> fn(R2<'x, 'y, dyn P + 'y>);
+        "bx": for<'x> fn(&'x Bx<dyn P>) ; for<'x> fn(&'x Bx<dyn P + 'static>), for<'x> fn(&'x Bx<dyn P + 'x>);
+        "vec": fn(Vec<&dyn P>) ; for<'x> fn(Vec<&'x (dyn P + 'x)>);
+        "ret": fn(&u8) -> &dyn P ; for<'x> fn(&'x u8) -> &'x (dyn P + 'x), for<'x> fn(&'x u8) -> &'x (dyn P + 'static);
+        "retbox": fn(&u8) -> Box<dyn P + '_> ; for<'x> fn(&'x u8) -> Box<dyn P + 'x>, for<'x> fn(&'x u8) -> Box<dyn P>;
+        "dynfn": dyn Fn(&dyn P) ; dyn for<'x> Fn(&'x (dyn P + 'x)), dyn for<'x> Fn(&'x (dyn P + 'static));
+        "inner": fn(&dyn Fn(&dyn P) -> &u8) ; for<'x> fn(&'x (dyn (for<'y> Fn(&'y (dyn P + 'y)) -> &'y u8) + 'x));
+        "send": fn(&(dyn P + Send)) ; for<'x> fn(&'x (dyn P + Send + 'x)), for<'x> fn(&'x (dyn P + Send));
+    }
+}
+-- prints
+ref 100
+mut 10
+box 10
+refbox 10
+st 1
+sub 1
+w 1
+any 1
+gs 1
+a 01
+suba 01
+subs 10
+w2 01
+two 01
+b 00
+r 10
+r2 1
+bx 10
+vec 1
+ret 10
+retbox 10
+dynfn 10
+inner 1
+send 11
+== a result with a lifetime that only an associated type of the parameters has
+struct S {}
+trait T<'a> { type A; }
+impl T<'_> for S { type A = u32; }
+fn a(x: impl Fn(<S as T<'_>>::A) -> <S as T<'_>>::A) {}
+fn b<F: for<'a> Fn(<S as T<'a>>::A) -> <S as T<'a>>::A>(x: F) {}
+fn c<F>(x: F) where F: for<'a> Fn(<S as T<'a>>::A) -> &'a u8 {}
+type P = for<'a> fn(<S as T<'a>>::A) -> <S as T<'a>>::A;
+fn d<F>(x: F) where F: for<'a> Fn(<S as T<'a>>::A, &'a u8) -> <S as T<'a>>::A {}
+fn main() {}
+-- errors
+4:37 binding for associated type `Output` references an anonymous lifetime, which does not appear in the trait input types
+5:40 binding for associated type `Output` references lifetime `'a`, which does not appear in the trait input types
+6:55 binding for associated type `Output` references lifetime `'a`, which does not appear in the trait input types
+7:41 return type references lifetime `'a`, which is not constrained by the fn input types
+== pointers to functions that track their callers
+use std::panic::Location;
+
+#[track_caller]
+fn line() -> u32 {
+    Location::caller().line()
+}
+#[track_caller]
+fn plus(n: u32) -> u32 {
+    Location::caller().line() + n
+}
+
+mod named {
+    #[unsafe(no_mangle)]
+    #[track_caller]
+    fn tracked_and_exported(n: u32) -> u32 {
+        std::panic::Location::caller().line() + n
+    }
+}
+unsafe extern "Rust" {
+    #[track_caller]
+    safe fn tracked_and_exported(n: u32) -> u32;
+}
+
+fn apply(f: impl Fn() -> u32) -> u32 {
+    f()
+}
+
+fn main() {
+    println!("{}", line());
+    // Calls through a pointer have the place of the definition.
+    let pointer: fn() -> u32 = line;
+    println!("{} {}", pointer(), (line as fn() -> u32)());
+    let list: Vec<u32> = [1, 2].into_iter().map(|n| plus(n)).collect();
+    println!("{list:?} {}", apply(|| line()));
+    let mapped: Vec<u32> = [100, 200].into_iter().map(plus as fn(u32) -> u32).collect();
+    println!("{mapped:?}");
+    let foreign: fn(u32) -> u32 = tracked_and_exported;
+    println!("{} {}", foreign(4), tracked_and_exported(5));
+}
+-- prints
+29
+4 4
+[34, 35] 34
+[108, 208]
+25 43
+== a function with the ABI of C cannot track its callers
+#[track_caller]
+extern "C" fn tracks() {}
+fn main() {}
+-- error
+1:1 `#[track_caller]` can only be used with the Rust ABI
+== a foreign function with the ABI of C cannot track its callers
+unsafe extern "C" {
+    #[track_caller]
+    fn foreign();
+}
+fn main() {}
+-- error
+2:5 `#[track_caller]` can only be used with the Rust ABI
+== a method with another ABI cannot track its callers
+struct S;
+impl S {
+    #[track_caller]
+    extern "system" fn method() {}
+}
+fn main() {}
+-- error
+3:5 `#[track_caller]` can only be used with the Rust ABI
+== a method of a trait with another ABI cannot track its callers
+trait T {
+    #[track_caller]
+    extern "C" fn provided() {}
+}
+fn main() {}
+-- error
+2:5 `#[track_caller]` can only be used with the Rust ABI

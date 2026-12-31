@@ -51,6 +51,10 @@ jobs:
         env:
           CHROME: /usr/bin/google-chrome
         run: node playground/check_ui.mjs
+      # The VS Code extension, also as its package, which holds the page's
+      # modules that it imports.
+      - name: check the VS Code extension
+        run: node vscode/test/run_tests.mjs
       - name: add DOOM
         uses: ./.github/actions/aynid
         with:

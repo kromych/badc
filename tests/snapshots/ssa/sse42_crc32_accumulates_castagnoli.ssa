@@ -1,7 +1,7 @@
 ; --- SSA dump (ok=true) ent_pc=491 ---
 ; name=main
-fn ent_pc=491 n_params=0 variadic=false locals=2
-  spill_count=0 gpr_used=[3] fp_used=[]
+fn ent_pc=491 n_params=0 variadic=false locals=0
+  spill_count=2 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   Imm(-1)                                          -> -
@@ -12,11 +12,11 @@ fn ent_pc=491 n_params=0 variadic=false locals=2
     v6   Imm(0)                                           -> -
     v7   Undef                                            -> -
     v8   Imm(0)                                           -> -
-    v9   LocalAddr(-2)                                    -> x2
-    v10  ImmData(1)                                       -> x1
-    v11  Mcpy { dst=v9, src=v10, size=8, align=1 }        -> -
-    v12  LocalAddr(-1)                                    -> x2
-    v13  Mcpy { dst=v12, src=v10, size=8, align=1 }       -> -
+    v9   Imm(0)                                           -> -
+    v10  Imm(0)                                           -> -
+    v11  Imm(0)                                           -> -
+    v12  Imm(0)                                           -> -
+    v13  Imm(0)                                           -> -
     v14  Imm(4050765991979987505)                         -> -
     v15  Imm(0)                                           -> -
     v16  Imm(0)                                           -> -
@@ -24,627 +24,957 @@ fn ent_pc=491 n_params=0 variadic=false locals=2
     v18  Imm(0)                                           -> -
     v19  Imm(1)                                           -> -
     v20  Imm(4294967295)                                  -> -
-    v21  ImmData(1)                                       -> -
+    v21  Imm(0)                                           -> -
     v22  Imm(0)                                           -> -
-    v23  Imm(49)                                          -> -
+    v23  Imm(0)                                           -> -
     v24  Imm(49)                                          -> -
     v25  Imm(49)                                          -> -
-    v26  Imm(4294967295)                                  -> -
-    v27  InlineAsm { template="crc32b %1, %0", ops=2, args=[v2, v25] } -> x1
-    v28  Imm(0)                                           -> -
+    v26  Imm(49)                                          -> -
+    v27  Imm(4294967295)                                  -> -
+    v28  InlineAsm { template="crc32b %1, %0", ops=2, args=[v2, v26] } -> x1
     v29  Imm(0)                                           -> -
-    v30  Imm(1)                                           -> -
+    v30  Imm(0)                                           -> -
     v31  Imm(1)                                           -> -
     v32  Imm(1)                                           -> -
     v33  Imm(1)                                           -> -
-    v34  ImmData(1)                                       -> -
-    v35  Imm(1)                                           -> -
-    v36  Imm(50)                                          -> -
-    v37  Imm(50)                                          -> -
+    v34  Imm(1)                                           -> -
+    v35  Imm(0)                                           -> -
+    v36  Imm(1)                                           -> -
+    v37  Imm(1)                                           -> -
     v38  Imm(50)                                          -> -
-    v39  BinopI { op=and, lhs=v27, rhs_imm=4294967295 }   -> x1
-    v40  InlineAsm { template="crc32b %1, %0", ops=2, args=[v39, v38] } -> x1
-    v41  Imm(0)                                           -> -
-    v42  Imm(1)                                           -> -
-    v43  Imm(2)                                           -> -
-    v44  Imm(2)                                           -> -
+    v39  Imm(50)                                          -> -
+    v40  Imm(50)                                          -> -
+    v41  BinopI { op=and, lhs=v28, rhs_imm=4294967295 }   -> x1
+    v42  InlineAsm { template="crc32b %1, %0", ops=2, args=[v41, v40] } -> x1
+    v43  Imm(0)                                           -> -
+    v44  Imm(1)                                           -> -
     v45  Imm(2)                                           -> -
-    v46  Imm(1)                                           -> -
-    v47  ImmData(1)                                       -> -
-    v48  Imm(2)                                           -> -
-    v49  Imm(51)                                          -> -
-    v50  Imm(51)                                          -> -
-    v51  Imm(51)                                          -> -
-    v52  BinopI { op=and, lhs=v40, rhs_imm=4294967295 }   -> x1
-    v53  InlineAsm { template="crc32b %1, %0", ops=2, args=[v52, v51] } -> x1
-    v54  Imm(0)                                           -> -
-    v55  Imm(2)                                           -> -
-    v56  Imm(3)                                           -> -
-    v57  Imm(3)                                           -> -
-    v58  Imm(3)                                           -> -
-    v59  Imm(1)                                           -> -
-    v60  ImmData(1)                                       -> -
+    v46  Imm(2)                                           -> -
+    v47  Imm(2)                                           -> -
+    v48  Imm(1)                                           -> -
+    v49  Imm(0)                                           -> -
+    v50  Imm(2)                                           -> -
+    v51  Imm(2)                                           -> -
+    v52  Imm(51)                                          -> -
+    v53  Imm(51)                                          -> -
+    v54  Imm(51)                                          -> -
+    v55  BinopI { op=and, lhs=v42, rhs_imm=4294967295 }   -> x1
+    v56  InlineAsm { template="crc32b %1, %0", ops=2, args=[v55, v54] } -> x1
+    v57  Imm(0)                                           -> -
+    v58  Imm(2)                                           -> -
+    v59  Imm(3)                                           -> -
+    v60  Imm(3)                                           -> -
     v61  Imm(3)                                           -> -
-    v62  Imm(52)                                          -> -
-    v63  Imm(52)                                          -> -
-    v64  Imm(52)                                          -> -
-    v65  BinopI { op=and, lhs=v53, rhs_imm=4294967295 }   -> x1
-    v66  InlineAsm { template="crc32b %1, %0", ops=2, args=[v65, v64] } -> x1
-    v67  Imm(0)                                           -> -
-    v68  Imm(3)                                           -> -
-    v69  Imm(4)                                           -> -
-    v70  Imm(4)                                           -> -
-    v71  Imm(4)                                           -> -
-    v72  Imm(1)                                           -> -
-    v73  ImmData(1)                                       -> -
+    v62  Imm(1)                                           -> -
+    v63  Imm(0)                                           -> -
+    v64  Imm(3)                                           -> -
+    v65  Imm(3)                                           -> -
+    v66  Imm(52)                                          -> -
+    v67  Imm(52)                                          -> -
+    v68  Imm(52)                                          -> -
+    v69  BinopI { op=and, lhs=v56, rhs_imm=4294967295 }   -> x1
+    v70  InlineAsm { template="crc32b %1, %0", ops=2, args=[v69, v68] } -> x1
+    v71  Imm(0)                                           -> -
+    v72  Imm(3)                                           -> -
+    v73  Imm(4)                                           -> -
     v74  Imm(4)                                           -> -
-    v75  Imm(53)                                          -> -
-    v76  Imm(53)                                          -> -
-    v77  Imm(53)                                          -> -
-    v78  BinopI { op=and, lhs=v66, rhs_imm=4294967295 }   -> x1
-    v79  InlineAsm { template="crc32b %1, %0", ops=2, args=[v78, v77] } -> x1
-    v80  Imm(0)                                           -> -
-    v81  Imm(4)                                           -> -
-    v82  Imm(5)                                           -> -
-    v83  Imm(5)                                           -> -
-    v84  Imm(5)                                           -> -
-    v85  Imm(1)                                           -> -
-    v86  ImmData(1)                                       -> -
+    v75  Imm(4)                                           -> -
+    v76  Imm(1)                                           -> -
+    v77  Imm(0)                                           -> -
+    v78  Imm(4)                                           -> -
+    v79  Imm(4)                                           -> -
+    v80  Imm(53)                                          -> -
+    v81  Imm(53)                                          -> -
+    v82  Imm(53)                                          -> -
+    v83  BinopI { op=and, lhs=v70, rhs_imm=4294967295 }   -> x1
+    v84  InlineAsm { template="crc32b %1, %0", ops=2, args=[v83, v82] } -> x1
+    v85  Imm(0)                                           -> -
+    v86  Imm(4)                                           -> -
     v87  Imm(5)                                           -> -
-    v88  Imm(54)                                          -> -
-    v89  Imm(54)                                          -> -
-    v90  Imm(54)                                          -> -
-    v91  BinopI { op=and, lhs=v79, rhs_imm=4294967295 }   -> x1
-    v92  InlineAsm { template="crc32b %1, %0", ops=2, args=[v91, v90] } -> x1
-    v93  Imm(0)                                           -> -
-    v94  Imm(5)                                           -> -
-    v95  Imm(6)                                           -> -
-    v96  Imm(6)                                           -> -
-    v97  Imm(6)                                           -> -
-    v98  Imm(1)                                           -> -
-    v99  ImmData(1)                                       -> -
-    v100 Imm(6)                                           -> -
-    v101 Imm(55)                                          -> -
-    v102 Imm(55)                                          -> -
-    v103 Imm(55)                                          -> -
-    v104 BinopI { op=and, lhs=v92, rhs_imm=4294967295 }   -> x1
-    v105 InlineAsm { template="crc32b %1, %0", ops=2, args=[v104, v103] } -> x1
-    v106 Imm(0)                                           -> -
+    v88  Imm(5)                                           -> -
+    v89  Imm(5)                                           -> -
+    v90  Imm(1)                                           -> -
+    v91  Imm(0)                                           -> -
+    v92  Imm(5)                                           -> -
+    v93  Imm(5)                                           -> -
+    v94  Imm(54)                                          -> -
+    v95  Imm(54)                                          -> -
+    v96  Imm(54)                                          -> -
+    v97  BinopI { op=and, lhs=v84, rhs_imm=4294967295 }   -> x1
+    v98  InlineAsm { template="crc32b %1, %0", ops=2, args=[v97, v96] } -> x1
+    v99  Imm(0)                                           -> -
+    v100 Imm(5)                                           -> -
+    v101 Imm(6)                                           -> -
+    v102 Imm(6)                                           -> -
+    v103 Imm(6)                                           -> -
+    v104 Imm(1)                                           -> -
+    v105 Imm(0)                                           -> -
+    v106 Imm(6)                                           -> -
     v107 Imm(6)                                           -> -
-    v108 Imm(7)                                           -> -
-    v109 Imm(7)                                           -> -
-    v110 Imm(7)                                           -> -
-    v111 Imm(1)                                           -> -
-    v112 ImmData(1)                                       -> -
-    v113 Imm(7)                                           -> -
-    v114 Imm(56)                                          -> -
-    v115 Imm(56)                                          -> -
-    v116 Imm(56)                                          -> -
-    v117 BinopI { op=and, lhs=v105, rhs_imm=4294967295 }  -> x1
-    v118 InlineAsm { template="crc32b %1, %0", ops=2, args=[v117, v116] } -> x1
+    v108 Imm(55)                                          -> -
+    v109 Imm(55)                                          -> -
+    v110 Imm(55)                                          -> -
+    v111 BinopI { op=and, lhs=v98, rhs_imm=4294967295 }   -> x1
+    v112 InlineAsm { template="crc32b %1, %0", ops=2, args=[v111, v110] } -> x1
+    v113 Imm(0)                                           -> -
+    v114 Imm(6)                                           -> -
+    v115 Imm(7)                                           -> -
+    v116 Imm(7)                                           -> -
+    v117 Imm(7)                                           -> -
+    v118 Imm(1)                                           -> -
     v119 Imm(0)                                           -> -
     v120 Imm(7)                                           -> -
-    v121 Imm(8)                                           -> -
-    v122 Imm(8)                                           -> -
-    v123 Imm(8)                                           -> -
-    v124 Imm(1)                                           -> -
-    v125 ImmData(1)                                       -> -
-    v126 Imm(8)                                           -> -
-    v127 Imm(57)                                          -> -
-    v128 Imm(57)                                          -> -
-    v129 Imm(57)                                          -> -
-    v130 BinopI { op=and, lhs=v118, rhs_imm=4294967295 }  -> x1
-    v131 InlineAsm { template="crc32b %1, %0", ops=2, args=[v130, v129] } -> x1
-    v132 Imm(0)                                           -> -
-    v133 Imm(8)                                           -> -
-    v134 Imm(9)                                           -> -
-    v135 Imm(9)                                           -> -
-    v136 Imm(9)                                           -> -
-    v137 Imm(0)                                           -> -
-    v138 Imm(0)                                           -> -
-    v139 Imm(0)                                           -> -
-    v140 Imm(0)                                           -> -
-    v141 Imm(1)                                           -> -
-    v142 Imm(4294967295)                                  -> -
-    v143 LocalAddr(-2)                                    -> -
-    v144 Imm(0)                                           -> -
-    v145 Imm(0)                                           -> -
-    v146 LoadLocal { off=-2, kind=U16 }                   -> x2
-    v147 Imm(4294967295)                                  -> -
-    v148 InlineAsm { template="crc32w %1, %0", ops=2, args=[v2, v146] } -> x6
+    v121 Imm(7)                                           -> -
+    v122 Imm(56)                                          -> -
+    v123 Imm(56)                                          -> -
+    v124 Imm(56)                                          -> -
+    v125 BinopI { op=and, lhs=v112, rhs_imm=4294967295 }  -> x1
+    v126 InlineAsm { template="crc32b %1, %0", ops=2, args=[v125, v124] } -> x1
+    v127 Imm(0)                                           -> -
+    v128 Imm(7)                                           -> -
+    v129 Imm(8)                                           -> -
+    v130 Imm(8)                                           -> -
+    v131 Imm(8)                                           -> -
+    v132 Imm(1)                                           -> -
+    v133 Imm(0)                                           -> -
+    v134 Imm(8)                                           -> -
+    v135 Imm(8)                                           -> -
+    v136 Imm(57)                                          -> -
+    v137 Imm(57)                                          -> -
+    v138 Imm(57)                                          -> -
+    v139 BinopI { op=and, lhs=v126, rhs_imm=4294967295 }  -> x1
+    v140 InlineAsm { template="crc32b %1, %0", ops=2, args=[v139, v138] } -> x1
+    v141 Imm(0)                                           -> -
+    v142 Imm(8)                                           -> -
+    v143 Imm(9)                                           -> -
+    v144 Imm(9)                                           -> -
+    v145 Imm(9)                                           -> -
+    v146 Imm(0)                                           -> -
+    v147 Imm(0)                                           -> -
+    v148 Imm(0)                                           -> -
     v149 Imm(0)                                           -> -
-    v150 Imm(0)                                           -> -
-    v151 Imm(1)                                           -> -
-    v152 Imm(1)                                           -> -
-    v153 Imm(1)                                           -> -
-    v154 Imm(1)                                           -> -
-    v155 LocalAddr(-2)                                    -> -
-    v156 Imm(1)                                           -> -
-    v157 Imm(2)                                           -> -
-    v158 LoadLocal { off=-2, disp=2, kind=U16 }           -> x2
-    v159 BinopI { op=and, lhs=v148, rhs_imm=4294967295 }  -> x6
-    v160 InlineAsm { template="crc32w %1, %0", ops=2, args=[v159, v158] } -> x6
+    v150 Imm(1)                                           -> -
+    v151 Imm(4294967295)                                  -> -
+    v152 Imm(0)                                           -> -
+    v153 Imm(0)                                           -> -
+    v154 Imm(0)                                           -> -
+    v155 Imm(0)                                           -> -
+    v156 Imm(12849)                                       -> -
+    v157 Imm(12849)                                       -> -
+    v158 Imm(4294967295)                                  -> -
+    v159 InlineAsm { template="crc32w %1, %0", ops=2, args=[v2, v157] } -> x2
+    v160 Imm(0)                                           -> -
     v161 Imm(0)                                           -> -
     v162 Imm(1)                                           -> -
-    v163 Imm(2)                                           -> -
-    v164 Imm(2)                                           -> -
-    v165 Imm(2)                                           -> -
-    v166 Imm(1)                                           -> -
-    v167 LocalAddr(-2)                                    -> -
+    v163 Imm(1)                                           -> -
+    v164 Imm(1)                                           -> -
+    v165 Imm(1)                                           -> -
+    v166 Imm(0)                                           -> -
+    v167 Imm(1)                                           -> -
     v168 Imm(2)                                           -> -
-    v169 Imm(4)                                           -> -
-    v170 LoadLocal { off=-2, disp=4, kind=U16 }           -> x2
-    v171 BinopI { op=and, lhs=v160, rhs_imm=4294967295 }  -> x6
-    v172 InlineAsm { template="crc32w %1, %0", ops=2, args=[v171, v170] } -> x6
-    v173 Imm(0)                                           -> -
-    v174 Imm(2)                                           -> -
-    v175 Imm(3)                                           -> -
-    v176 Imm(3)                                           -> -
-    v177 Imm(3)                                           -> -
-    v178 Imm(1)                                           -> -
-    v179 LocalAddr(-2)                                    -> -
-    v180 Imm(3)                                           -> -
-    v181 Imm(6)                                           -> -
-    v182 LoadLocal { off=-2, disp=6, kind=U16 }           -> x2
-    v183 BinopI { op=and, lhs=v172, rhs_imm=4294967295 }  -> x6
-    v184 InlineAsm { template="crc32w %1, %0", ops=2, args=[v183, v182] } -> x6
-    v185 Imm(0)                                           -> -
-    v186 Imm(3)                                           -> -
-    v187 Imm(4)                                           -> -
-    v188 Imm(4)                                           -> -
-    v189 Imm(4)                                           -> -
-    v190 Imm(0)                                           -> -
-    v191 Imm(0)                                           -> -
-    v192 Imm(0)                                           -> -
-    v193 Imm(0)                                           -> -
-    v194 Imm(1)                                           -> -
-    v195 Imm(4294967295)                                  -> -
-    v196 LocalAddr(-1)                                    -> -
-    v197 Imm(0)                                           -> -
-    v198 Imm(0)                                           -> -
-    v199 LoadLocal { off=-1, kind=U32 }                   -> x2
-    v200 Imm(4294967295)                                  -> x7
-    v201 InlineAsm { template="crc32l %1, %0", ops=2, args=[v200, v199] } -> x7
+    v169 Imm(2)                                           -> -
+    v170 Imm(13363)                                       -> -
+    v171 Imm(13363)                                       -> -
+    v172 BinopI { op=and, lhs=v159, rhs_imm=4294967295 }  -> x2
+    v173 InlineAsm { template="crc32w %1, %0", ops=2, args=[v172, v171] } -> x2
+    v174 Imm(0)                                           -> -
+    v175 Imm(1)                                           -> -
+    v176 Imm(2)                                           -> -
+    v177 Imm(2)                                           -> -
+    v178 Imm(2)                                           -> -
+    v179 Imm(1)                                           -> -
+    v180 Imm(0)                                           -> -
+    v181 Imm(2)                                           -> -
+    v182 Imm(4)                                           -> -
+    v183 Imm(4)                                           -> -
+    v184 Imm(13877)                                       -> -
+    v185 Imm(13877)                                       -> -
+    v186 BinopI { op=and, lhs=v173, rhs_imm=4294967295 }  -> x2
+    v187 InlineAsm { template="crc32w %1, %0", ops=2, args=[v186, v185] } -> x2
+    v188 Imm(0)                                           -> -
+    v189 Imm(2)                                           -> -
+    v190 Imm(3)                                           -> -
+    v191 Imm(3)                                           -> -
+    v192 Imm(3)                                           -> -
+    v193 Imm(1)                                           -> -
+    v194 Imm(0)                                           -> -
+    v195 Imm(3)                                           -> -
+    v196 Imm(6)                                           -> -
+    v197 Imm(6)                                           -> -
+    v198 Imm(14391)                                       -> -
+    v199 Imm(14391)                                       -> -
+    v200 BinopI { op=and, lhs=v187, rhs_imm=4294967295 }  -> x2
+    v201 InlineAsm { template="crc32w %1, %0", ops=2, args=[v200, v199] } -> x2
     v202 Imm(0)                                           -> -
-    v203 Imm(0)                                           -> -
-    v204 Imm(1)                                           -> -
-    v205 Imm(1)                                           -> -
-    v206 Imm(1)                                           -> -
-    v207 Imm(1)                                           -> -
-    v208 LocalAddr(-1)                                    -> -
-    v209 Imm(1)                                           -> -
-    v210 Imm(4)                                           -> -
-    v211 LoadLocal { off=-1, disp=4, kind=U32 }           -> x2
-    v212 BinopI { op=and, lhs=v201, rhs_imm=4294967295 }  -> x7
-    v213 InlineAsm { template="crc32l %1, %0", ops=2, args=[v212, v211] } -> x7
+    v203 Imm(3)                                           -> -
+    v204 Imm(4)                                           -> -
+    v205 Imm(4)                                           -> -
+    v206 Imm(4)                                           -> -
+    v207 Imm(0)                                           -> -
+    v208 Imm(0)                                           -> -
+    v209 Imm(0)                                           -> -
+    v210 Imm(0)                                           -> -
+    v211 Imm(1)                                           -> -
+    v212 Imm(4294967295)                                  -> -
+    v213 Imm(0)                                           -> -
     v214 Imm(0)                                           -> -
-    v215 Imm(1)                                           -> -
-    v216 Imm(2)                                           -> -
-    v217 Imm(2)                                           -> -
-    v218 Imm(2)                                           -> -
-    v219 Imm(0)                                           -> -
-    v220 Imm(0)                                           -> -
+    v215 Imm(0)                                           -> -
+    v216 Imm(0)                                           -> -
+    v217 Imm(875770417)                                   -> -
+    v218 Imm(875770417)                                   -> -
+    v219 Imm(4294967295)                                  -> -
+    v220 InlineAsm { template="crc32l %1, %0", ops=2, args=[v2, v218] } -> x6
     v221 Imm(0)                                           -> -
-    v222 InlineAsm { template="crc32q %1, %0", ops=2, args=[v2, v14] } -> x2
-    v223 Imm(0)                                           -> -
-    v224 ImmData(1)                                       -> -
-    v225 Imm(8)                                           -> -
-    v226 Imm(57)                                          -> -
-    v227 Imm(57)                                          -> -
-    v228 Imm(57)                                          -> -
-    v229 BinopI { op=and, lhs=v184, rhs_imm=4294967295 }  -> x0
-    v230 InlineAsm { template="crc32b %1, %0", ops=2, args=[v229, v129] } -> x0
-    v231 Imm(0)                                           -> -
-    v232 ImmData(1)                                       -> -
-    v233 Imm(8)                                           -> -
-    v234 Imm(57)                                          -> -
-    v235 Imm(57)                                          -> -
-    v236 Imm(57)                                          -> -
-    v237 BinopI { op=and, lhs=v213, rhs_imm=4294967295 }  -> x6
-    v238 InlineAsm { template="crc32b %1, %0", ops=2, args=[v237, v236] } -> x6
-    v239 Imm(0)                                           -> -
+    v222 Imm(0)                                           -> -
+    v223 Imm(1)                                           -> -
+    v224 Imm(1)                                           -> -
+    v225 Imm(1)                                           -> -
+    v226 Imm(1)                                           -> -
+    v227 Imm(0)                                           -> -
+    v228 Imm(1)                                           -> -
+    v229 Imm(4)                                           -> -
+    v230 Imm(4)                                           -> -
+    v231 Imm(943142453)                                   -> -
+    v232 Imm(943142453)                                   -> -
+    v233 BinopI { op=and, lhs=v220, rhs_imm=4294967295 }  -> x6
+    v234 InlineAsm { template="crc32l %1, %0", ops=2, args=[v233, v232] } -> x6
+    v235 Imm(0)                                           -> -
+    v236 Imm(1)                                           -> -
+    v237 Imm(2)                                           -> -
+    v238 Imm(2)                                           -> -
+    v239 Imm(2)                                           -> -
     v240 Imm(0)                                           -> -
-    v241 ImmData(1)                                       -> -
-    v242 Imm(8)                                           -> -
-    v243 Imm(57)                                          -> -
-    v244 Imm(57)                                          -> -
-    v245 Imm(57)                                          -> -
-    v246 BinopI { op=and, lhs=v222, rhs_imm=4294967295 }  -> x2
-    v247 InlineAsm { template="crc32b %1, %0", ops=2, args=[v246, v236] } -> x2
-    v248 Imm(0)                                           -> -
-    v249 BinopI { op=xor, lhs=v131, rhs_imm=-1 }          -> x1
-    v250 BinopI { op=eq, lhs=v249, rhs_imm=3808858755 }   -> x1 [cmp32]
-    v251 Imm(0)                                           -> -
-    v252 Imm(0)                                           -> -
-    terminator Bz { cond=v250, target=b3, fall=b1 }
-  block 1  start_pc=0
-    v259 BinopI { op=and, lhs=v230, rhs_imm=4294967295 }  -> -
-    v260 BinopI { op=xor, lhs=v230, rhs_imm=-1 }          -> x0
-    v261 BinopI { op=and, lhs=v260, rhs_imm=4294967295 }  -> -
-    v262 BinopI { op=eq, lhs=v260, rhs_imm=3808858755 }   -> x0 [cmp32]
-    v263 BinopI { op=ne, lhs=v262, rhs_imm=0 }            -> - [cmp32]
-    v264 Imm(0)                                           -> -
-    v265 Imm(0)                                           -> -
-    v266 Imm(0)                                           -> -
-    v267 Imm(0)                                           -> -
-    v268 Imm(0)                                           -> -
-    terminator Bz { cond=v262, target=b3, fall=b2 }
-  block 2  start_pc=0
-    v269 BinopI { op=xor, lhs=v238, rhs_imm=-1 }          -> x6
-    v270 BinopI { op=eq, lhs=v269, rhs_imm=3808858755 }   -> x0 [cmp32]
-    v271 Imm(0)                                           -> -
-    v272 Imm(0)                                           -> -
-    v273 Imm(0)                                           -> -
-    terminator Bnz { cond=v270, target=b4, fall=b3 }   (low word)
-  block 3  start_pc=0
-    v274 Imm(47)                                          -> x0
-    v275 LifetimeEnd(0)                                   -> -
-    v276 LifetimeEnd(-1)                                  -> -
-    v277 LifetimeEnd(-2)                                  -> -
-    terminator Return(v274)
-  block 4  start_pc=0
+    v241 Imm(0)                                           -> -
+    v242 Imm(0)                                           -> -
+    v243 InlineAsm { template="crc32q %1, %0", ops=2, args=[v2, v14] } -> x7
+    v244 Imm(0)                                           -> -
+    v245 Imm(0)                                           -> -
+    v246 Imm(8)                                           -> -
+    v247 Imm(8)                                           -> -
+    v248 Imm(57)                                          -> -
+    v249 Imm(57)                                          -> -
+    v250 Imm(57)                                          -> -
+    v251 BinopI { op=and, lhs=v201, rhs_imm=4294967295 }  -> x0
+    v252 InlineAsm { template="crc32b %1, %0", ops=2, args=[v251, v138] } -> x0
     v253 Imm(0)                                           -> -
     v254 Imm(0)                                           -> -
-    v255 BinopI { op=xor, lhs=v247, rhs_imm=-1 }          -> x0
-    v256 BinopI { op=and, lhs=v255, rhs_imm=4294967295 }  -> -
-    v257 BinopI { op=eq, lhs=v255, rhs_imm=3808858755 }   -> x0 [cmp32]
-    v258 BinopI { op=eq, lhs=v257, rhs_imm=0 }            -> - [cmp32]
-    terminator Bnz { cond=v257, target=b6, fall=b5 }   (low word)
-  block 5  start_pc=0
-    v284 Imm(48)                                          -> x0
-    v285 LifetimeEnd(0)                                   -> -
-    v286 LifetimeEnd(-1)                                  -> -
-    v287 LifetimeEnd(-2)                                  -> -
-    terminator Return(v284)
-  block 6  start_pc=0
-    v278 Imm(0)                                           -> -
-    v279 Imm(-7046029254386353131)                        -> x6
-    v280 Imm(0)                                           -> -
-    v281 Imm(0)                                           -> x9
+    v255 Imm(8)                                           -> -
+    v256 Imm(8)                                           -> -
+    v257 Imm(57)                                          -> -
+    v258 Imm(57)                                          -> -
+    v259 Imm(57)                                          -> -
+    v260 BinopI { op=and, lhs=v234, rhs_imm=4294967295 }  -> x2
+    v261 InlineAsm { template="crc32b %1, %0", ops=2, args=[v260, v138] } -> x6
+    v262 Imm(0)                                           -> -
+    v263 Imm(0)                                           -> -
+    v264 Imm(0)                                           -> -
+    v265 Imm(8)                                           -> -
+    v266 Imm(8)                                           -> -
+    v267 Imm(57)                                          -> -
+    v268 Imm(57)                                          -> -
+    v269 Imm(57)                                          -> -
+    v270 BinopI { op=and, lhs=v243, rhs_imm=4294967295 }  -> x2
+    v271 InlineAsm { template="crc32b %1, %0", ops=2, args=[v270, v138] } -> x2
+    v272 Imm(0)                                           -> -
+    v273 BinopI { op=xor, lhs=v140, rhs_imm=-1 }          -> x1
+    v274 BinopI { op=eq, lhs=v273, rhs_imm=3808858755 }   -> x1 [cmp32]
+    v275 Imm(0)                                           -> -
+    v276 Imm(0)                                           -> -
+    terminator Bz { cond=v274, target=b3, fall=b1 }
+  block 1  start_pc=0
+    v277 BinopI { op=and, lhs=v252, rhs_imm=4294967295 }  -> -
+    v278 BinopI { op=xor, lhs=v252, rhs_imm=-1 }          -> x0
+    v279 BinopI { op=and, lhs=v278, rhs_imm=4294967295 }  -> -
+    v280 BinopI { op=eq, lhs=v278, rhs_imm=3808858755 }   -> x0 [cmp32]
+    v281 BinopI { op=ne, lhs=v280, rhs_imm=0 }            -> - [cmp32]
     v282 Imm(0)                                           -> -
     v283 Imm(0)                                           -> -
-    terminator Jmp(b24)
-  block 7  start_pc=0
+    v284 Imm(0)                                           -> -
+    v285 Imm(0)                                           -> -
+    v286 Imm(0)                                           -> -
+    terminator Bz { cond=v280, target=b3, fall=b2 }
+  block 2  start_pc=0
+    v287 BinopI { op=xor, lhs=v261, rhs_imm=-1 }          -> x6
+    v288 BinopI { op=eq, lhs=v287, rhs_imm=3808858755 }   -> x0 [cmp32]
+    v289 Imm(0)                                           -> -
+    v290 Imm(0)                                           -> -
+    v291 Imm(0)                                           -> -
+    terminator Bnz { cond=v288, target=b4, fall=b3 }   (low word)
+  block 3  start_pc=0
+    v292 Imm(47)                                          -> x0
     v293 Imm(0)                                           -> -
-    v294 BinopI { op=mul, lhs=v290, rhs_imm=6364136223846793005 } -> x1
-    v295 BinopI { op=add, lhs=v294, rhs_imm=1442695040888963407 } -> x6
+    v294 Imm(0)                                           -> -
+    v295 Imm(0)                                           -> -
+    terminator Return(v292)
+  block 4  start_pc=0
     v296 Imm(0)                                           -> -
-    v297 BinopI { op=and, lhs=v289, rhs_imm=4294967295 }  -> -
-    v298 Imm(0)                                           -> -
-    v299 InlineAsm { template="crc32q %1, %0", ops=2, args=[v289, v295] } -> x3
-    v300 BinopI { op=and, lhs=v289, rhs_imm=4294967295 }  -> -
-    v301 Imm(0)                                           -> -
-    v302 Imm(8)                                           -> -
-    v303 Imm(8)                                           -> -
-    v304 Imm(0)                                           -> x1
-    terminator Jmp(b9)
-  block 8  start_pc=0
-    v361 Extend { value=v357, kind=I32 }                  -> -
-    v362 BinopI { op=shl, lhs=v357, rhs_imm=3 }           -> x2
-    v363 Extend { value=v362, kind=I32, nsw }             -> -
-    v364 Binop { op=shru, lhs=v295, rhs=v362 }            -> x2
-    v365 BinopI { op=and, lhs=v364, rhs_imm=255 }         -> x2
-    v366 Binop { op=xor, lhs=v358, rhs=v365 }             -> x2
-    v367 BinopI { op=shru, lhs=v366, rhs_imm=1 }          -> x7
-    v368 BinopI { op=and, lhs=v366, rhs_imm=1 }           -> x2
-    v369 Neg(v368)                                        -> x2
-    v370 BinopI { op=and, lhs=v369, rhs_imm=2197175160 }  -> x2
-    v371 Binop { op=xor, lhs=v367, rhs=v370 }             -> x7
-    v372 BinopI { op=shru, lhs=v371, rhs_imm=1 }          -> x2
-    v373 BinopI { op=and, lhs=v371, rhs_imm=1 }           -> x7
-    v374 Neg(v373)                                        -> x7
-    v375 BinopI { op=and, lhs=v374, rhs_imm=2197175160 }  -> x7
-    v376 Binop { op=xor, lhs=v372, rhs=v375 }             -> x2
-    v377 BinopI { op=shru, lhs=v376, rhs_imm=1 }          -> x7
-    v378 BinopI { op=and, lhs=v376, rhs_imm=1 }           -> x2
-    v379 Neg(v378)                                        -> x2
-    v380 BinopI { op=and, lhs=v379, rhs_imm=2197175160 }  -> x2
-    v381 Binop { op=xor, lhs=v377, rhs=v380 }             -> x7
-    v382 BinopI { op=shru, lhs=v381, rhs_imm=1 }          -> x2
-    v383 BinopI { op=and, lhs=v381, rhs_imm=1 }           -> x7
-    v384 Neg(v383)                                        -> x7
-    v385 BinopI { op=and, lhs=v384, rhs_imm=2197175160 }  -> x7
-    v386 Binop { op=xor, lhs=v382, rhs=v385 }             -> x2
-    v387 BinopI { op=shru, lhs=v386, rhs_imm=1 }          -> x7
-    v388 BinopI { op=and, lhs=v386, rhs_imm=1 }           -> x2
-    v389 Neg(v388)                                        -> x2
-    v390 BinopI { op=and, lhs=v389, rhs_imm=2197175160 }  -> x2
-    v391 Binop { op=xor, lhs=v387, rhs=v390 }             -> x7
-    v392 BinopI { op=shru, lhs=v391, rhs_imm=1 }          -> x2
-    v393 BinopI { op=and, lhs=v391, rhs_imm=1 }           -> x7
-    v394 Neg(v393)                                        -> x7
-    v395 BinopI { op=and, lhs=v394, rhs_imm=2197175160 }  -> x7
-    v396 Binop { op=xor, lhs=v392, rhs=v395 }             -> x2
-    v397 BinopI { op=shru, lhs=v396, rhs_imm=1 }          -> x7
-    v398 BinopI { op=and, lhs=v396, rhs_imm=1 }           -> x2
-    v399 Neg(v398)                                        -> x2
-    v400 BinopI { op=and, lhs=v399, rhs_imm=2197175160 }  -> x2
-    v401 Binop { op=xor, lhs=v397, rhs=v400 }             -> x7
-    v402 BinopI { op=shru, lhs=v401, rhs_imm=1 }          -> x8
-    v403 BinopI { op=and, lhs=v401, rhs_imm=1 }           -> x7
-    v404 Neg(v403)                                        -> x2
-    v405 BinopI { op=and, lhs=v404, rhs_imm=2197175160 }  -> x2
-    v406 Binop { op=xor, lhs=v402, rhs=v405 }             -> x8
-    v407 Extend { value=v357, kind=I32 }                  -> -
-    v408 BinopI { op=add, lhs=v357, rhs_imm=1 }           -> x1
-    v409 Extend { value=v408, kind=I32, nsw }             -> -
-    terminator Jmp(b9)
-  block 9  start_pc=0
-    v357 Phi { incoming=[b7:v304, b8:v408], kind=I64 }    -> x1
-    v358 Phi { incoming=[b7:v289, b8:v406], kind=I64 }    -> x8
-    v359 Extend { value=v357, kind=I32 }                  -> -
-    v360 BinopI { op=lt, lhs=v357, rhs_imm=8 }            -> x2 [cmp32]
-    terminator Bz { cond=v360, target=b10, fall=b8 }
-  block 10  start_pc=0
-    v410 BinopI { op=and, lhs=v358, rhs_imm=4294967295 }  -> -
-    v411 BinopI { op=and, lhs=v358, rhs_imm=4294967295 }  -> -
-    v412 Binop { op=eq, lhs=v299, rhs=v358 }              -> x1
-    v413 BinopI { op=eq, lhs=v412, rhs_imm=0 }            -> - [cmp32]
-    terminator Bnz { cond=v412, target=b11, fall=b29 }   (low word)
-  block 11  start_pc=0
-    v309 Imm(0)                                           -> -
+    v297 Imm(0)                                           -> -
+    v298 BinopI { op=xor, lhs=v271, rhs_imm=-1 }          -> x2
+    v299 BinopI { op=and, lhs=v298, rhs_imm=4294967295 }  -> -
+    v300 BinopI { op=eq, lhs=v298, rhs_imm=3808858755 }   -> x0 [cmp32]
+    v301 BinopI { op=eq, lhs=v300, rhs_imm=0 }            -> - [cmp32]
+    terminator Bnz { cond=v300, target=b6, fall=b5 }   (low word)
+  block 5  start_pc=0
+    v302 Imm(48)                                          -> x0
+    v303 Imm(0)                                           -> -
+    v304 Imm(0)                                           -> -
+    v305 Imm(0)                                           -> -
+    terminator Return(v302)
+  block 6  start_pc=0
+    v306 Imm(0)                                           -> -
+    v307 Imm(-7046029254386353131)                        -> x0
+    v308 Imm(0)                                           -> -
+    v309 Imm(0)                                           -> x2
     v310 Imm(0)                                           -> -
-    v311 BinopI { op=and, lhs=v295, rhs_imm=4294967295 }  -> x1
-    v312 InlineAsm { template="crc32l %1, %0", ops=2, args=[v289, v311] } -> x3
-    v313 Imm(0)                                           -> -
-    v314 Imm(4)                                           -> -
-    v315 Imm(4)                                           -> -
-    v316 Imm(0)                                           -> x1
-    terminator Jmp(b13)
-  block 12  start_pc=0
-    v418 Extend { value=v414, kind=I32 }                  -> -
-    v419 BinopI { op=shl, lhs=v414, rhs_imm=3 }           -> x2
-    v420 Extend { value=v419, kind=I32, nsw }             -> -
-    v421 Binop { op=shru, lhs=v295, rhs=v419 }            -> x2
-    v422 BinopI { op=and, lhs=v421, rhs_imm=255 }         -> x2
-    v423 Binop { op=xor, lhs=v415, rhs=v422 }             -> x2
-    v424 BinopI { op=shru, lhs=v423, rhs_imm=1 }          -> x7
-    v425 BinopI { op=and, lhs=v423, rhs_imm=1 }           -> x2
-    v426 Neg(v425)                                        -> x2
-    v427 BinopI { op=and, lhs=v426, rhs_imm=2197175160 }  -> x2
-    v428 Binop { op=xor, lhs=v424, rhs=v427 }             -> x7
-    v429 BinopI { op=shru, lhs=v428, rhs_imm=1 }          -> x2
-    v430 BinopI { op=and, lhs=v428, rhs_imm=1 }           -> x7
-    v431 Neg(v430)                                        -> x7
-    v432 BinopI { op=and, lhs=v431, rhs_imm=2197175160 }  -> x7
-    v433 Binop { op=xor, lhs=v429, rhs=v432 }             -> x2
-    v434 BinopI { op=shru, lhs=v433, rhs_imm=1 }          -> x7
-    v435 BinopI { op=and, lhs=v433, rhs_imm=1 }           -> x2
-    v436 Neg(v435)                                        -> x2
-    v437 BinopI { op=and, lhs=v436, rhs_imm=2197175160 }  -> x2
-    v438 Binop { op=xor, lhs=v434, rhs=v437 }             -> x7
-    v439 BinopI { op=shru, lhs=v438, rhs_imm=1 }          -> x2
-    v440 BinopI { op=and, lhs=v438, rhs_imm=1 }           -> x7
-    v441 Neg(v440)                                        -> x7
-    v442 BinopI { op=and, lhs=v441, rhs_imm=2197175160 }  -> x7
-    v443 Binop { op=xor, lhs=v439, rhs=v442 }             -> x2
-    v444 BinopI { op=shru, lhs=v443, rhs_imm=1 }          -> x7
-    v445 BinopI { op=and, lhs=v443, rhs_imm=1 }           -> x2
-    v446 Neg(v445)                                        -> x2
-    v447 BinopI { op=and, lhs=v446, rhs_imm=2197175160 }  -> x2
-    v448 Binop { op=xor, lhs=v444, rhs=v447 }             -> x7
-    v449 BinopI { op=shru, lhs=v448, rhs_imm=1 }          -> x2
-    v450 BinopI { op=and, lhs=v448, rhs_imm=1 }           -> x7
-    v451 Neg(v450)                                        -> x7
-    v452 BinopI { op=and, lhs=v451, rhs_imm=2197175160 }  -> x7
-    v453 Binop { op=xor, lhs=v449, rhs=v452 }             -> x2
-    v454 BinopI { op=shru, lhs=v453, rhs_imm=1 }          -> x7
-    v455 BinopI { op=and, lhs=v453, rhs_imm=1 }           -> x2
-    v456 Neg(v455)                                        -> x2
-    v457 BinopI { op=and, lhs=v456, rhs_imm=2197175160 }  -> x2
-    v458 Binop { op=xor, lhs=v454, rhs=v457 }             -> x7
-    v459 BinopI { op=shru, lhs=v458, rhs_imm=1 }          -> x8
-    v460 BinopI { op=and, lhs=v458, rhs_imm=1 }           -> x7
-    v461 Neg(v460)                                        -> x2
-    v462 BinopI { op=and, lhs=v461, rhs_imm=2197175160 }  -> x2
-    v463 Binop { op=xor, lhs=v459, rhs=v462 }             -> x8
-    v464 Extend { value=v414, kind=I32 }                  -> -
-    v465 BinopI { op=add, lhs=v414, rhs_imm=1 }           -> x1
-    v466 Extend { value=v465, kind=I32, nsw }             -> -
-    terminator Jmp(b13)
-  block 13  start_pc=0
-    v414 Phi { incoming=[b11:v316, b12:v465], kind=I64 }  -> x1
-    v415 Phi { incoming=[b11:v289, b12:v463], kind=I64 }  -> x8
-    v416 Extend { value=v414, kind=I32 }                  -> -
-    v417 BinopI { op=lt, lhs=v414, rhs_imm=4 }            -> x2 [cmp32]
-    terminator Bz { cond=v417, target=b14, fall=b12 }
-  block 14  start_pc=0
-    v467 BinopI { op=and, lhs=v415, rhs_imm=4294967295 }  -> -
-    v468 BinopI { op=and, lhs=v415, rhs_imm=4294967295 }  -> -
-    v469 Binop { op=eq, lhs=v312, rhs=v415 }              -> x1 [cmp32]
-    v470 BinopI { op=eq, lhs=v469, rhs_imm=0 }            -> - [cmp32]
-    terminator Bnz { cond=v469, target=b15, fall=b28 }   (low word)
-  block 15  start_pc=0
+    v311 Imm(0)                                           -> -
+    terminator Jmp(b12)
+  block 7  start_pc=0
+    v317 Imm(0)                                           -> -
+    v318 BinopI { op=mul, lhs=v314, rhs_imm=6364136223846793005 } -> x0
+    v319 BinopI { op=add, lhs=v318, rhs_imm=1442695040888963407 } -> x0
+    v320 Imm(0)                                           -> -
     v321 Imm(0)                                           -> -
-    v322 Imm(0)                                           -> -
-    v323 BinopI { op=and, lhs=v295, rhs_imm=65535 }       -> x1
-    v324 InlineAsm { template="crc32w %1, %0", ops=2, args=[v289, v323] } -> x3
-    v325 Imm(0)                                           -> -
-    v326 Imm(2)                                           -> -
-    v327 Imm(2)                                           -> -
-    v328 Imm(0)                                           -> x1
-    terminator Jmp(b17)
+    v322 InlineAsm { template="crc32q %1, %0", ops=2, args=[v313, v319] } -> [spill 0]
+    v323 Imm(0)                                           -> -
+    v324 Imm(8)                                           -> -
+    v325 Imm(8)                                           -> -
+    v326 Imm(0)                                           -> -
+    v327 Imm(0)                                           -> -
+    v328 Imm(1)                                           -> -
+    v329 Imm(0)                                           -> -
+    v330 Imm(0)                                           -> -
+    v331 Imm(0)                                           -> -
+    v332 BinopI { op=and, lhs=v319, rhs_imm=255 }         -> x6
+    v333 Binop { op=xor, lhs=v313, rhs=v332 }             -> x6
+    v334 BinopI { op=shru, lhs=v333, rhs_imm=1 }          -> x7
+    v335 BinopI { op=and, lhs=v333, rhs_imm=1 }           -> x6
+    v336 Neg(v335)                                        -> x6
+    v337 BinopI { op=and, lhs=v336, rhs_imm=2197175160 }  -> x6
+    v338 Binop { op=xor, lhs=v334, rhs=v337 }             -> x7
+    v339 BinopI { op=shru, lhs=v338, rhs_imm=1 }          -> x6
+    v340 BinopI { op=and, lhs=v338, rhs_imm=1 }           -> x7
+    v341 Neg(v340)                                        -> x7
+    v342 BinopI { op=and, lhs=v341, rhs_imm=2197175160 }  -> x7
+    v343 Binop { op=xor, lhs=v339, rhs=v342 }             -> x6
+    v344 BinopI { op=shru, lhs=v343, rhs_imm=1 }          -> x7
+    v345 BinopI { op=and, lhs=v343, rhs_imm=1 }           -> x6
+    v346 Neg(v345)                                        -> x6
+    v347 BinopI { op=and, lhs=v346, rhs_imm=2197175160 }  -> x6
+    v348 Binop { op=xor, lhs=v344, rhs=v347 }             -> x7
+    v349 BinopI { op=shru, lhs=v348, rhs_imm=1 }          -> x6
+    v350 BinopI { op=and, lhs=v348, rhs_imm=1 }           -> x7
+    v351 Neg(v350)                                        -> x7
+    v352 BinopI { op=and, lhs=v351, rhs_imm=2197175160 }  -> x7
+    v353 Binop { op=xor, lhs=v349, rhs=v352 }             -> x6
+    v354 BinopI { op=shru, lhs=v353, rhs_imm=1 }          -> x7
+    v355 BinopI { op=and, lhs=v353, rhs_imm=1 }           -> x6
+    v356 Neg(v355)                                        -> x6
+    v357 BinopI { op=and, lhs=v356, rhs_imm=2197175160 }  -> x6
+    v358 Binop { op=xor, lhs=v354, rhs=v357 }             -> x7
+    v359 BinopI { op=shru, lhs=v358, rhs_imm=1 }          -> x6
+    v360 BinopI { op=and, lhs=v358, rhs_imm=1 }           -> x7
+    v361 Neg(v360)                                        -> x7
+    v362 BinopI { op=and, lhs=v361, rhs_imm=2197175160 }  -> x7
+    v363 Binop { op=xor, lhs=v359, rhs=v362 }             -> x6
+    v364 BinopI { op=shru, lhs=v363, rhs_imm=1 }          -> x7
+    v365 BinopI { op=and, lhs=v363, rhs_imm=1 }           -> x6
+    v366 Neg(v365)                                        -> x6
+    v367 BinopI { op=and, lhs=v366, rhs_imm=2197175160 }  -> x6
+    v368 Binop { op=xor, lhs=v364, rhs=v367 }             -> x7
+    v369 BinopI { op=shru, lhs=v368, rhs_imm=1 }          -> x6
+    v370 BinopI { op=and, lhs=v368, rhs_imm=1 }           -> x7
+    v371 Neg(v370)                                        -> x7
+    v372 BinopI { op=and, lhs=v371, rhs_imm=2197175160 }  -> x7
+    v373 Binop { op=xor, lhs=v369, rhs=v372 }             -> x6
+    v374 Imm(0)                                           -> -
+    v375 Imm(1)                                           -> -
+    v376 Imm(1)                                           -> -
+    v377 Imm(1)                                           -> -
+    v378 Imm(1)                                           -> -
+    v379 Imm(1)                                           -> -
+    v380 Imm(8)                                           -> -
+    v381 Imm(8)                                           -> -
+    v382 BinopI { op=shru, lhs=v319, rhs_imm=8 }          -> x7
+    v383 BinopI { op=and, lhs=v382, rhs_imm=255 }         -> x7
+    v384 Binop { op=xor, lhs=v373, rhs=v383 }             -> x6
+    v385 BinopI { op=shru, lhs=v384, rhs_imm=1 }          -> x7
+    v386 BinopI { op=and, lhs=v384, rhs_imm=1 }           -> x6
+    v387 Neg(v386)                                        -> x6
+    v388 BinopI { op=and, lhs=v387, rhs_imm=2197175160 }  -> x6
+    v389 Binop { op=xor, lhs=v385, rhs=v388 }             -> x7
+    v390 BinopI { op=shru, lhs=v389, rhs_imm=1 }          -> x6
+    v391 BinopI { op=and, lhs=v389, rhs_imm=1 }           -> x7
+    v392 Neg(v391)                                        -> x7
+    v393 BinopI { op=and, lhs=v392, rhs_imm=2197175160 }  -> x7
+    v394 Binop { op=xor, lhs=v390, rhs=v393 }             -> x6
+    v395 BinopI { op=shru, lhs=v394, rhs_imm=1 }          -> x7
+    v396 BinopI { op=and, lhs=v394, rhs_imm=1 }           -> x6
+    v397 Neg(v396)                                        -> x6
+    v398 BinopI { op=and, lhs=v397, rhs_imm=2197175160 }  -> x6
+    v399 Binop { op=xor, lhs=v395, rhs=v398 }             -> x7
+    v400 BinopI { op=shru, lhs=v399, rhs_imm=1 }          -> x6
+    v401 BinopI { op=and, lhs=v399, rhs_imm=1 }           -> x7
+    v402 Neg(v401)                                        -> x7
+    v403 BinopI { op=and, lhs=v402, rhs_imm=2197175160 }  -> x7
+    v404 Binop { op=xor, lhs=v400, rhs=v403 }             -> x6
+    v405 BinopI { op=shru, lhs=v404, rhs_imm=1 }          -> x7
+    v406 BinopI { op=and, lhs=v404, rhs_imm=1 }           -> x6
+    v407 Neg(v406)                                        -> x6
+    v408 BinopI { op=and, lhs=v407, rhs_imm=2197175160 }  -> x6
+    v409 Binop { op=xor, lhs=v405, rhs=v408 }             -> x7
+    v410 BinopI { op=shru, lhs=v409, rhs_imm=1 }          -> x6
+    v411 BinopI { op=and, lhs=v409, rhs_imm=1 }           -> x7
+    v412 Neg(v411)                                        -> x7
+    v413 BinopI { op=and, lhs=v412, rhs_imm=2197175160 }  -> x7
+    v414 Binop { op=xor, lhs=v410, rhs=v413 }             -> x6
+    v415 BinopI { op=shru, lhs=v414, rhs_imm=1 }          -> x7
+    v416 BinopI { op=and, lhs=v414, rhs_imm=1 }           -> x6
+    v417 Neg(v416)                                        -> x6
+    v418 BinopI { op=and, lhs=v417, rhs_imm=2197175160 }  -> x6
+    v419 Binop { op=xor, lhs=v415, rhs=v418 }             -> x7
+    v420 BinopI { op=shru, lhs=v419, rhs_imm=1 }          -> x6
+    v421 BinopI { op=and, lhs=v419, rhs_imm=1 }           -> x7
+    v422 Neg(v421)                                        -> x7
+    v423 BinopI { op=and, lhs=v422, rhs_imm=2197175160 }  -> x7
+    v424 Binop { op=xor, lhs=v420, rhs=v423 }             -> x6
+    v425 Imm(1)                                           -> -
+    v426 Imm(2)                                           -> -
+    v427 Imm(2)                                           -> -
+    v428 Imm(2)                                           -> -
+    v429 Imm(1)                                           -> -
+    v430 Imm(2)                                           -> -
+    v431 Imm(16)                                          -> -
+    v432 Imm(16)                                          -> -
+    v433 BinopI { op=shru, lhs=v319, rhs_imm=16 }         -> x7
+    v434 BinopI { op=and, lhs=v433, rhs_imm=255 }         -> x7
+    v435 Binop { op=xor, lhs=v424, rhs=v434 }             -> x6
+    v436 BinopI { op=shru, lhs=v435, rhs_imm=1 }          -> x7
+    v437 BinopI { op=and, lhs=v435, rhs_imm=1 }           -> x6
+    v438 Neg(v437)                                        -> x6
+    v439 BinopI { op=and, lhs=v438, rhs_imm=2197175160 }  -> x6
+    v440 Binop { op=xor, lhs=v436, rhs=v439 }             -> x7
+    v441 BinopI { op=shru, lhs=v440, rhs_imm=1 }          -> x6
+    v442 BinopI { op=and, lhs=v440, rhs_imm=1 }           -> x7
+    v443 Neg(v442)                                        -> x7
+    v444 BinopI { op=and, lhs=v443, rhs_imm=2197175160 }  -> x7
+    v445 Binop { op=xor, lhs=v441, rhs=v444 }             -> x6
+    v446 BinopI { op=shru, lhs=v445, rhs_imm=1 }          -> x7
+    v447 BinopI { op=and, lhs=v445, rhs_imm=1 }           -> x6
+    v448 Neg(v447)                                        -> x6
+    v449 BinopI { op=and, lhs=v448, rhs_imm=2197175160 }  -> x6
+    v450 Binop { op=xor, lhs=v446, rhs=v449 }             -> x7
+    v451 BinopI { op=shru, lhs=v450, rhs_imm=1 }          -> x6
+    v452 BinopI { op=and, lhs=v450, rhs_imm=1 }           -> x7
+    v453 Neg(v452)                                        -> x7
+    v454 BinopI { op=and, lhs=v453, rhs_imm=2197175160 }  -> x7
+    v455 Binop { op=xor, lhs=v451, rhs=v454 }             -> x6
+    v456 BinopI { op=shru, lhs=v455, rhs_imm=1 }          -> x7
+    v457 BinopI { op=and, lhs=v455, rhs_imm=1 }           -> x6
+    v458 Neg(v457)                                        -> x6
+    v459 BinopI { op=and, lhs=v458, rhs_imm=2197175160 }  -> x6
+    v460 Binop { op=xor, lhs=v456, rhs=v459 }             -> x7
+    v461 BinopI { op=shru, lhs=v460, rhs_imm=1 }          -> x6
+    v462 BinopI { op=and, lhs=v460, rhs_imm=1 }           -> x7
+    v463 Neg(v462)                                        -> x7
+    v464 BinopI { op=and, lhs=v463, rhs_imm=2197175160 }  -> x7
+    v465 Binop { op=xor, lhs=v461, rhs=v464 }             -> x6
+    v466 BinopI { op=shru, lhs=v465, rhs_imm=1 }          -> x7
+    v467 BinopI { op=and, lhs=v465, rhs_imm=1 }           -> x6
+    v468 Neg(v467)                                        -> x6
+    v469 BinopI { op=and, lhs=v468, rhs_imm=2197175160 }  -> x6
+    v470 Binop { op=xor, lhs=v466, rhs=v469 }             -> x7
+    v471 BinopI { op=shru, lhs=v470, rhs_imm=1 }          -> x6
+    v472 BinopI { op=and, lhs=v470, rhs_imm=1 }           -> x7
+    v473 Neg(v472)                                        -> x7
+    v474 BinopI { op=and, lhs=v473, rhs_imm=2197175160 }  -> x7
+    v475 Binop { op=xor, lhs=v471, rhs=v474 }             -> x6
+    v476 Imm(2)                                           -> -
+    v477 Imm(3)                                           -> -
+    v478 Imm(3)                                           -> -
+    v479 Imm(3)                                           -> -
+    v480 Imm(1)                                           -> -
+    v481 Imm(3)                                           -> -
+    v482 Imm(24)                                          -> -
+    v483 Imm(24)                                          -> -
+    v484 BinopI { op=shru, lhs=v319, rhs_imm=24 }         -> x7
+    v485 BinopI { op=and, lhs=v484, rhs_imm=255 }         -> x7
+    v486 Binop { op=xor, lhs=v475, rhs=v485 }             -> x6
+    v487 BinopI { op=shru, lhs=v486, rhs_imm=1 }          -> x7
+    v488 BinopI { op=and, lhs=v486, rhs_imm=1 }           -> x6
+    v489 Neg(v488)                                        -> x6
+    v490 BinopI { op=and, lhs=v489, rhs_imm=2197175160 }  -> x6
+    v491 Binop { op=xor, lhs=v487, rhs=v490 }             -> x7
+    v492 BinopI { op=shru, lhs=v491, rhs_imm=1 }          -> x6
+    v493 BinopI { op=and, lhs=v491, rhs_imm=1 }           -> x7
+    v494 Neg(v493)                                        -> x7
+    v495 BinopI { op=and, lhs=v494, rhs_imm=2197175160 }  -> x7
+    v496 Binop { op=xor, lhs=v492, rhs=v495 }             -> x6
+    v497 BinopI { op=shru, lhs=v496, rhs_imm=1 }          -> x7
+    v498 BinopI { op=and, lhs=v496, rhs_imm=1 }           -> x6
+    v499 Neg(v498)                                        -> x6
+    v500 BinopI { op=and, lhs=v499, rhs_imm=2197175160 }  -> x6
+    v501 Binop { op=xor, lhs=v497, rhs=v500 }             -> x7
+    v502 BinopI { op=shru, lhs=v501, rhs_imm=1 }          -> x6
+    v503 BinopI { op=and, lhs=v501, rhs_imm=1 }           -> x7
+    v504 Neg(v503)                                        -> x7
+    v505 BinopI { op=and, lhs=v504, rhs_imm=2197175160 }  -> x7
+    v506 Binop { op=xor, lhs=v502, rhs=v505 }             -> x6
+    v507 BinopI { op=shru, lhs=v506, rhs_imm=1 }          -> x7
+    v508 BinopI { op=and, lhs=v506, rhs_imm=1 }           -> x6
+    v509 Neg(v508)                                        -> x6
+    v510 BinopI { op=and, lhs=v509, rhs_imm=2197175160 }  -> x6
+    v511 Binop { op=xor, lhs=v507, rhs=v510 }             -> x7
+    v512 BinopI { op=shru, lhs=v511, rhs_imm=1 }          -> x6
+    v513 BinopI { op=and, lhs=v511, rhs_imm=1 }           -> x7
+    v514 Neg(v513)                                        -> x7
+    v515 BinopI { op=and, lhs=v514, rhs_imm=2197175160 }  -> x7
+    v516 Binop { op=xor, lhs=v512, rhs=v515 }             -> x6
+    v517 BinopI { op=shru, lhs=v516, rhs_imm=1 }          -> x7
+    v518 BinopI { op=and, lhs=v516, rhs_imm=1 }           -> x6
+    v519 Neg(v518)                                        -> x6
+    v520 BinopI { op=and, lhs=v519, rhs_imm=2197175160 }  -> x6
+    v521 Binop { op=xor, lhs=v517, rhs=v520 }             -> x7
+    v522 BinopI { op=shru, lhs=v521, rhs_imm=1 }          -> x8
+    v523 BinopI { op=and, lhs=v521, rhs_imm=1 }           -> x7
+    v524 Neg(v523)                                        -> x6
+    v525 BinopI { op=and, lhs=v524, rhs_imm=2197175160 }  -> x6
+    v526 Binop { op=xor, lhs=v522, rhs=v525 }             -> x8
+    v527 Imm(3)                                           -> -
+    v528 Imm(4)                                           -> -
+    v529 Imm(4)                                           -> -
+    v530 Imm(4)                                           -> -
+    v531 Imm(1)                                           -> -
+    v532 Imm(4)                                           -> -
+    v533 Imm(32)                                          -> -
+    v534 Imm(32)                                          -> -
+    v535 BinopI { op=shru, lhs=v319, rhs_imm=32 }         -> x9
+    v536 BinopI { op=and, lhs=v535, rhs_imm=255 }         -> x6
+    v537 Binop { op=xor, lhs=v526, rhs=v536 }             -> x6
+    v538 BinopI { op=shru, lhs=v537, rhs_imm=1 }          -> x7
+    v539 BinopI { op=and, lhs=v537, rhs_imm=1 }           -> x6
+    v540 Neg(v539)                                        -> x6
+    v541 BinopI { op=and, lhs=v540, rhs_imm=2197175160 }  -> x6
+    v542 Binop { op=xor, lhs=v538, rhs=v541 }             -> x7
+    v543 BinopI { op=shru, lhs=v542, rhs_imm=1 }          -> x6
+    v544 BinopI { op=and, lhs=v542, rhs_imm=1 }           -> x7
+    v545 Neg(v544)                                        -> x7
+    v546 BinopI { op=and, lhs=v545, rhs_imm=2197175160 }  -> x7
+    v547 Binop { op=xor, lhs=v543, rhs=v546 }             -> x6
+    v548 BinopI { op=shru, lhs=v547, rhs_imm=1 }          -> x7
+    v549 BinopI { op=and, lhs=v547, rhs_imm=1 }           -> x6
+    v550 Neg(v549)                                        -> x6
+    v551 BinopI { op=and, lhs=v550, rhs_imm=2197175160 }  -> x6
+    v552 Binop { op=xor, lhs=v548, rhs=v551 }             -> x7
+    v553 BinopI { op=shru, lhs=v552, rhs_imm=1 }          -> x6
+    v554 BinopI { op=and, lhs=v552, rhs_imm=1 }           -> x7
+    v555 Neg(v554)                                        -> x7
+    v556 BinopI { op=and, lhs=v555, rhs_imm=2197175160 }  -> x7
+    v557 Binop { op=xor, lhs=v553, rhs=v556 }             -> x6
+    v558 BinopI { op=shru, lhs=v557, rhs_imm=1 }          -> x7
+    v559 BinopI { op=and, lhs=v557, rhs_imm=1 }           -> x6
+    v560 Neg(v559)                                        -> x6
+    v561 BinopI { op=and, lhs=v560, rhs_imm=2197175160 }  -> x6
+    v562 Binop { op=xor, lhs=v558, rhs=v561 }             -> x7
+    v563 BinopI { op=shru, lhs=v562, rhs_imm=1 }          -> x6
+    v564 BinopI { op=and, lhs=v562, rhs_imm=1 }           -> x7
+    v565 Neg(v564)                                        -> x7
+    v566 BinopI { op=and, lhs=v565, rhs_imm=2197175160 }  -> x7
+    v567 Binop { op=xor, lhs=v563, rhs=v566 }             -> x6
+    v568 BinopI { op=shru, lhs=v567, rhs_imm=1 }          -> x7
+    v569 BinopI { op=and, lhs=v567, rhs_imm=1 }           -> x6
+    v570 Neg(v569)                                        -> x6
+    v571 BinopI { op=and, lhs=v570, rhs_imm=2197175160 }  -> x6
+    v572 Binop { op=xor, lhs=v568, rhs=v571 }             -> x7
+    v573 BinopI { op=shru, lhs=v572, rhs_imm=1 }          -> x6
+    v574 BinopI { op=and, lhs=v572, rhs_imm=1 }           -> x7
+    v575 Neg(v574)                                        -> x7
+    v576 BinopI { op=and, lhs=v575, rhs_imm=2197175160 }  -> x7
+    v577 Binop { op=xor, lhs=v573, rhs=v576 }             -> x6
+    v578 Imm(4)                                           -> -
+    v579 Imm(5)                                           -> -
+    v580 Imm(5)                                           -> -
+    v581 Imm(5)                                           -> -
+    v582 Imm(1)                                           -> -
+    v583 Imm(5)                                           -> -
+    v584 Imm(40)                                          -> -
+    v585 Imm(40)                                          -> -
+    v586 BinopI { op=shru, lhs=v319, rhs_imm=40 }         -> x7
+    v587 BinopI { op=and, lhs=v586, rhs_imm=255 }         -> x7
+    v588 Binop { op=xor, lhs=v577, rhs=v587 }             -> x6
+    v589 BinopI { op=shru, lhs=v588, rhs_imm=1 }          -> x7
+    v590 BinopI { op=and, lhs=v588, rhs_imm=1 }           -> x6
+    v591 Neg(v590)                                        -> x6
+    v592 BinopI { op=and, lhs=v591, rhs_imm=2197175160 }  -> x6
+    v593 Binop { op=xor, lhs=v589, rhs=v592 }             -> x7
+    v594 BinopI { op=shru, lhs=v593, rhs_imm=1 }          -> x6
+    v595 BinopI { op=and, lhs=v593, rhs_imm=1 }           -> x7
+    v596 Neg(v595)                                        -> x7
+    v597 BinopI { op=and, lhs=v596, rhs_imm=2197175160 }  -> x7
+    v598 Binop { op=xor, lhs=v594, rhs=v597 }             -> x6
+    v599 BinopI { op=shru, lhs=v598, rhs_imm=1 }          -> x7
+    v600 BinopI { op=and, lhs=v598, rhs_imm=1 }           -> x6
+    v601 Neg(v600)                                        -> x6
+    v602 BinopI { op=and, lhs=v601, rhs_imm=2197175160 }  -> x6
+    v603 Binop { op=xor, lhs=v599, rhs=v602 }             -> x7
+    v604 BinopI { op=shru, lhs=v603, rhs_imm=1 }          -> x6
+    v605 BinopI { op=and, lhs=v603, rhs_imm=1 }           -> x7
+    v606 Neg(v605)                                        -> x7
+    v607 BinopI { op=and, lhs=v606, rhs_imm=2197175160 }  -> x7
+    v608 Binop { op=xor, lhs=v604, rhs=v607 }             -> x6
+    v609 BinopI { op=shru, lhs=v608, rhs_imm=1 }          -> x7
+    v610 BinopI { op=and, lhs=v608, rhs_imm=1 }           -> x6
+    v611 Neg(v610)                                        -> x6
+    v612 BinopI { op=and, lhs=v611, rhs_imm=2197175160 }  -> x6
+    v613 Binop { op=xor, lhs=v609, rhs=v612 }             -> x7
+    v614 BinopI { op=shru, lhs=v613, rhs_imm=1 }          -> x6
+    v615 BinopI { op=and, lhs=v613, rhs_imm=1 }           -> x7
+    v616 Neg(v615)                                        -> x7
+    v617 BinopI { op=and, lhs=v616, rhs_imm=2197175160 }  -> x7
+    v618 Binop { op=xor, lhs=v614, rhs=v617 }             -> x6
+    v619 BinopI { op=shru, lhs=v618, rhs_imm=1 }          -> x7
+    v620 BinopI { op=and, lhs=v618, rhs_imm=1 }           -> x6
+    v621 Neg(v620)                                        -> x6
+    v622 BinopI { op=and, lhs=v621, rhs_imm=2197175160 }  -> x6
+    v623 Binop { op=xor, lhs=v619, rhs=v622 }             -> x7
+    v624 BinopI { op=shru, lhs=v623, rhs_imm=1 }          -> x6
+    v625 BinopI { op=and, lhs=v623, rhs_imm=1 }           -> x7
+    v626 Neg(v625)                                        -> x7
+    v627 BinopI { op=and, lhs=v626, rhs_imm=2197175160 }  -> x7
+    v628 Binop { op=xor, lhs=v624, rhs=v627 }             -> x6
+    v629 Imm(5)                                           -> -
+    v630 Imm(6)                                           -> -
+    v631 Imm(6)                                           -> -
+    v632 Imm(6)                                           -> -
+    v633 Imm(1)                                           -> -
+    v634 Imm(6)                                           -> -
+    v635 Imm(48)                                          -> -
+    v636 Imm(48)                                          -> -
+    v637 BinopI { op=shru, lhs=v319, rhs_imm=48 }         -> x7
+    v638 BinopI { op=and, lhs=v637, rhs_imm=255 }         -> x7
+    v639 Binop { op=xor, lhs=v628, rhs=v638 }             -> x6
+    v640 BinopI { op=shru, lhs=v639, rhs_imm=1 }          -> x7
+    v641 BinopI { op=and, lhs=v639, rhs_imm=1 }           -> x6
+    v642 Neg(v641)                                        -> x6
+    v643 BinopI { op=and, lhs=v642, rhs_imm=2197175160 }  -> x6
+    v644 Binop { op=xor, lhs=v640, rhs=v643 }             -> x7
+    v645 BinopI { op=shru, lhs=v644, rhs_imm=1 }          -> x6
+    v646 BinopI { op=and, lhs=v644, rhs_imm=1 }           -> x7
+    v647 Neg(v646)                                        -> x7
+    v648 BinopI { op=and, lhs=v647, rhs_imm=2197175160 }  -> x7
+    v649 Binop { op=xor, lhs=v645, rhs=v648 }             -> x6
+    v650 BinopI { op=shru, lhs=v649, rhs_imm=1 }          -> x7
+    v651 BinopI { op=and, lhs=v649, rhs_imm=1 }           -> x6
+    v652 Neg(v651)                                        -> x6
+    v653 BinopI { op=and, lhs=v652, rhs_imm=2197175160 }  -> x6
+    v654 Binop { op=xor, lhs=v650, rhs=v653 }             -> x7
+    v655 BinopI { op=shru, lhs=v654, rhs_imm=1 }          -> x6
+    v656 BinopI { op=and, lhs=v654, rhs_imm=1 }           -> x7
+    v657 Neg(v656)                                        -> x7
+    v658 BinopI { op=and, lhs=v657, rhs_imm=2197175160 }  -> x7
+    v659 Binop { op=xor, lhs=v655, rhs=v658 }             -> x6
+    v660 BinopI { op=shru, lhs=v659, rhs_imm=1 }          -> x7
+    v661 BinopI { op=and, lhs=v659, rhs_imm=1 }           -> x6
+    v662 Neg(v661)                                        -> x6
+    v663 BinopI { op=and, lhs=v662, rhs_imm=2197175160 }  -> x6
+    v664 Binop { op=xor, lhs=v660, rhs=v663 }             -> x7
+    v665 BinopI { op=shru, lhs=v664, rhs_imm=1 }          -> x6
+    v666 BinopI { op=and, lhs=v664, rhs_imm=1 }           -> x7
+    v667 Neg(v666)                                        -> x7
+    v668 BinopI { op=and, lhs=v667, rhs_imm=2197175160 }  -> x7
+    v669 Binop { op=xor, lhs=v665, rhs=v668 }             -> x6
+    v670 BinopI { op=shru, lhs=v669, rhs_imm=1 }          -> x7
+    v671 BinopI { op=and, lhs=v669, rhs_imm=1 }           -> x6
+    v672 Neg(v671)                                        -> x6
+    v673 BinopI { op=and, lhs=v672, rhs_imm=2197175160 }  -> x6
+    v674 Binop { op=xor, lhs=v670, rhs=v673 }             -> x7
+    v675 BinopI { op=shru, lhs=v674, rhs_imm=1 }          -> x6
+    v676 BinopI { op=and, lhs=v674, rhs_imm=1 }           -> x7
+    v677 Neg(v676)                                        -> x7
+    v678 BinopI { op=and, lhs=v677, rhs_imm=2197175160 }  -> x7
+    v679 Binop { op=xor, lhs=v675, rhs=v678 }             -> x6
+    v680 Imm(6)                                           -> -
+    v681 Imm(7)                                           -> -
+    v682 Imm(7)                                           -> -
+    v683 Imm(7)                                           -> -
+    v684 Imm(1)                                           -> -
+    v685 Imm(7)                                           -> -
+    v686 Imm(56)                                          -> -
+    v687 Imm(56)                                          -> -
+    v688 BinopI { op=shru, lhs=v319, rhs_imm=56 }         -> x7
+    v689 Binop { op=xor, lhs=v679, rhs=v688 }             -> x6
+    v690 BinopI { op=shru, lhs=v689, rhs_imm=1 }          -> x7
+    v691 BinopI { op=and, lhs=v689, rhs_imm=1 }           -> x6
+    v692 Neg(v691)                                        -> x6
+    v693 BinopI { op=and, lhs=v692, rhs_imm=2197175160 }  -> x6
+    v694 Binop { op=xor, lhs=v690, rhs=v693 }             -> x7
+    v695 BinopI { op=shru, lhs=v694, rhs_imm=1 }          -> x6
+    v696 BinopI { op=and, lhs=v694, rhs_imm=1 }           -> x7
+    v697 Neg(v696)                                        -> x7
+    v698 BinopI { op=and, lhs=v697, rhs_imm=2197175160 }  -> x7
+    v699 Binop { op=xor, lhs=v695, rhs=v698 }             -> x6
+    v700 BinopI { op=shru, lhs=v699, rhs_imm=1 }          -> x7
+    v701 BinopI { op=and, lhs=v699, rhs_imm=1 }           -> x6
+    v702 Neg(v701)                                        -> x6
+    v703 BinopI { op=and, lhs=v702, rhs_imm=2197175160 }  -> x6
+    v704 Binop { op=xor, lhs=v700, rhs=v703 }             -> x7
+    v705 BinopI { op=shru, lhs=v704, rhs_imm=1 }          -> x6
+    v706 BinopI { op=and, lhs=v704, rhs_imm=1 }           -> x7
+    v707 Neg(v706)                                        -> x7
+    v708 BinopI { op=and, lhs=v707, rhs_imm=2197175160 }  -> x7
+    v709 Binop { op=xor, lhs=v705, rhs=v708 }             -> x6
+    v710 BinopI { op=shru, lhs=v709, rhs_imm=1 }          -> x7
+    v711 BinopI { op=and, lhs=v709, rhs_imm=1 }           -> x6
+    v712 Neg(v711)                                        -> x6
+    v713 BinopI { op=and, lhs=v712, rhs_imm=2197175160 }  -> x6
+    v714 Binop { op=xor, lhs=v710, rhs=v713 }             -> x7
+    v715 BinopI { op=shru, lhs=v714, rhs_imm=1 }          -> x6
+    v716 BinopI { op=and, lhs=v714, rhs_imm=1 }           -> x7
+    v717 Neg(v716)                                        -> x7
+    v718 BinopI { op=and, lhs=v717, rhs_imm=2197175160 }  -> x7
+    v719 Binop { op=xor, lhs=v715, rhs=v718 }             -> x6
+    v720 BinopI { op=shru, lhs=v719, rhs_imm=1 }          -> x7
+    v721 BinopI { op=and, lhs=v719, rhs_imm=1 }           -> x6
+    v722 Neg(v721)                                        -> x6
+    v723 BinopI { op=and, lhs=v722, rhs_imm=2197175160 }  -> x6
+    v724 Binop { op=xor, lhs=v720, rhs=v723 }             -> x7
+    v725 BinopI { op=shru, lhs=v724, rhs_imm=1 }          -> x6
+    v726 BinopI { op=and, lhs=v724, rhs_imm=1 }           -> x7
+    v727 Neg(v726)                                        -> x7
+    v728 BinopI { op=and, lhs=v727, rhs_imm=2197175160 }  -> x7
+    v729 Binop { op=xor, lhs=v725, rhs=v728 }             -> x6
+    v730 Imm(7)                                           -> -
+    v731 Imm(8)                                           -> -
+    v732 Imm(8)                                           -> -
+    v733 Imm(8)                                           -> -
+    v734 Imm(0)                                           -> -
+    v735 Copy { value=v535, fp=false }                    -> [spill 1]
+    v736 Binop { op=eq, lhs=v322, rhs=v729 }              -> x6
+    terminator Bnz { cond=v736, target=b8, fall=b17 }   (low word)
+  block 8  start_pc=0
+    v745 Imm(0)                                           -> -
+    v746 Imm(0)                                           -> -
+    v747 BinopI { op=and, lhs=v319, rhs_imm=4294967295 }  -> x6
+    v748 InlineAsm { template="crc32l %1, %0", ops=2, args=[v313, v747] } -> [spill 0]
+    v749 Imm(0)                                           -> -
+    v750 Imm(4)                                           -> -
+    v751 Imm(4)                                           -> -
+    v752 Imm(0)                                           -> -
+    v753 Imm(0)                                           -> -
+    v754 Imm(1)                                           -> -
+    v755 Imm(0)                                           -> -
+    v756 Imm(0)                                           -> -
+    v757 Imm(0)                                           -> -
+    v758 BinopI { op=and, lhs=v319, rhs_imm=255 }         -> x10
+    v759 Binop { op=xor, lhs=v313, rhs=v758 }             -> x7
+    v760 BinopI { op=shru, lhs=v759, rhs_imm=1 }          -> x6
+    v761 BinopI { op=and, lhs=v759, rhs_imm=1 }           -> x7
+    v762 Neg(v761)                                        -> x7
+    v763 BinopI { op=and, lhs=v762, rhs_imm=2197175160 }  -> x7
+    v764 Binop { op=xor, lhs=v760, rhs=v763 }             -> x6
+    v765 BinopI { op=shru, lhs=v764, rhs_imm=1 }          -> x7
+    v766 BinopI { op=and, lhs=v764, rhs_imm=1 }           -> x6
+    v767 Neg(v766)                                        -> x6
+    v768 BinopI { op=and, lhs=v767, rhs_imm=2197175160 }  -> x6
+    v769 Binop { op=xor, lhs=v765, rhs=v768 }             -> x7
+    v770 BinopI { op=shru, lhs=v769, rhs_imm=1 }          -> x6
+    v771 BinopI { op=and, lhs=v769, rhs_imm=1 }           -> x7
+    v772 Neg(v771)                                        -> x7
+    v773 BinopI { op=and, lhs=v772, rhs_imm=2197175160 }  -> x7
+    v774 Binop { op=xor, lhs=v770, rhs=v773 }             -> x6
+    v775 BinopI { op=shru, lhs=v774, rhs_imm=1 }          -> x7
+    v776 BinopI { op=and, lhs=v774, rhs_imm=1 }           -> x6
+    v777 Neg(v776)                                        -> x6
+    v778 BinopI { op=and, lhs=v777, rhs_imm=2197175160 }  -> x6
+    v779 Binop { op=xor, lhs=v775, rhs=v778 }             -> x7
+    v780 BinopI { op=shru, lhs=v779, rhs_imm=1 }          -> x6
+    v781 BinopI { op=and, lhs=v779, rhs_imm=1 }           -> x7
+    v782 Neg(v781)                                        -> x7
+    v783 BinopI { op=and, lhs=v782, rhs_imm=2197175160 }  -> x7
+    v784 Binop { op=xor, lhs=v780, rhs=v783 }             -> x6
+    v785 BinopI { op=shru, lhs=v784, rhs_imm=1 }          -> x7
+    v786 BinopI { op=and, lhs=v784, rhs_imm=1 }           -> x6
+    v787 Neg(v786)                                        -> x6
+    v788 BinopI { op=and, lhs=v787, rhs_imm=2197175160 }  -> x6
+    v789 Binop { op=xor, lhs=v785, rhs=v788 }             -> x7
+    v790 BinopI { op=shru, lhs=v789, rhs_imm=1 }          -> x6
+    v791 BinopI { op=and, lhs=v789, rhs_imm=1 }           -> x7
+    v792 Neg(v791)                                        -> x7
+    v793 BinopI { op=and, lhs=v792, rhs_imm=2197175160 }  -> x7
+    v794 Binop { op=xor, lhs=v790, rhs=v793 }             -> x6
+    v795 BinopI { op=shru, lhs=v794, rhs_imm=1 }          -> x9
+    v796 BinopI { op=and, lhs=v794, rhs_imm=1 }           -> x6
+    v797 Neg(v796)                                        -> x6
+    v798 BinopI { op=and, lhs=v797, rhs_imm=2197175160 }  -> x6
+    v799 Binop { op=xor, lhs=v795, rhs=v798 }             -> x9
+    v800 Imm(0)                                           -> -
+    v801 Imm(1)                                           -> -
+    v802 Imm(1)                                           -> -
+    v803 Imm(1)                                           -> -
+    v804 Imm(1)                                           -> -
+    v805 Imm(1)                                           -> -
+    v806 Imm(8)                                           -> -
+    v807 Imm(8)                                           -> -
+    v808 BinopI { op=shru, lhs=v319, rhs_imm=8 }          -> x6
+    v809 BinopI { op=and, lhs=v808, rhs_imm=255 }         -> x6
+    v810 Binop { op=xor, lhs=v799, rhs=v809 }             -> x6
+    v811 BinopI { op=shru, lhs=v810, rhs_imm=1 }          -> x7
+    v812 BinopI { op=and, lhs=v810, rhs_imm=1 }           -> x6
+    v813 Neg(v812)                                        -> x6
+    v814 BinopI { op=and, lhs=v813, rhs_imm=2197175160 }  -> x6
+    v815 Binop { op=xor, lhs=v811, rhs=v814 }             -> x7
+    v816 BinopI { op=shru, lhs=v815, rhs_imm=1 }          -> x6
+    v817 BinopI { op=and, lhs=v815, rhs_imm=1 }           -> x7
+    v818 Neg(v817)                                        -> x7
+    v819 BinopI { op=and, lhs=v818, rhs_imm=2197175160 }  -> x7
+    v820 Binop { op=xor, lhs=v816, rhs=v819 }             -> x6
+    v821 BinopI { op=shru, lhs=v820, rhs_imm=1 }          -> x7
+    v822 BinopI { op=and, lhs=v820, rhs_imm=1 }           -> x6
+    v823 Neg(v822)                                        -> x6
+    v824 BinopI { op=and, lhs=v823, rhs_imm=2197175160 }  -> x6
+    v825 Binop { op=xor, lhs=v821, rhs=v824 }             -> x7
+    v826 BinopI { op=shru, lhs=v825, rhs_imm=1 }          -> x6
+    v827 BinopI { op=and, lhs=v825, rhs_imm=1 }           -> x7
+    v828 Neg(v827)                                        -> x7
+    v829 BinopI { op=and, lhs=v828, rhs_imm=2197175160 }  -> x7
+    v830 Binop { op=xor, lhs=v826, rhs=v829 }             -> x6
+    v831 BinopI { op=shru, lhs=v830, rhs_imm=1 }          -> x7
+    v832 BinopI { op=and, lhs=v830, rhs_imm=1 }           -> x6
+    v833 Neg(v832)                                        -> x6
+    v834 BinopI { op=and, lhs=v833, rhs_imm=2197175160 }  -> x6
+    v835 Binop { op=xor, lhs=v831, rhs=v834 }             -> x7
+    v836 BinopI { op=shru, lhs=v835, rhs_imm=1 }          -> x6
+    v837 BinopI { op=and, lhs=v835, rhs_imm=1 }           -> x7
+    v838 Neg(v837)                                        -> x7
+    v839 BinopI { op=and, lhs=v838, rhs_imm=2197175160 }  -> x7
+    v840 Binop { op=xor, lhs=v836, rhs=v839 }             -> x6
+    v841 BinopI { op=shru, lhs=v840, rhs_imm=1 }          -> x7
+    v842 BinopI { op=and, lhs=v840, rhs_imm=1 }           -> x6
+    v843 Neg(v842)                                        -> x6
+    v844 BinopI { op=and, lhs=v843, rhs_imm=2197175160 }  -> x6
+    v845 Binop { op=xor, lhs=v841, rhs=v844 }             -> x7
+    v846 BinopI { op=shru, lhs=v845, rhs_imm=1 }          -> x6
+    v847 BinopI { op=and, lhs=v845, rhs_imm=1 }           -> x7
+    v848 Neg(v847)                                        -> x7
+    v849 BinopI { op=and, lhs=v848, rhs_imm=2197175160 }  -> x7
+    v850 Binop { op=xor, lhs=v846, rhs=v849 }             -> x6
+    v851 Imm(1)                                           -> -
+    v852 Imm(2)                                           -> -
+    v853 Imm(2)                                           -> -
+    v854 Imm(2)                                           -> -
+    v855 Imm(1)                                           -> -
+    v856 Imm(2)                                           -> -
+    v857 Imm(16)                                          -> -
+    v858 Imm(16)                                          -> -
+    v859 Imm(2)                                           -> -
+    v860 Imm(3)                                           -> -
+    v861 Imm(3)                                           -> -
+    v862 Imm(3)                                           -> -
+    v863 Imm(1)                                           -> -
+    v864 Imm(3)                                           -> -
+    v865 Imm(24)                                          -> -
+    v866 Imm(24)                                          -> -
+    v867 Imm(3)                                           -> -
+    v868 Imm(4)                                           -> -
+    v869 Imm(4)                                           -> -
+    v870 Imm(4)                                           -> -
+    v871 Imm(0)                                           -> -
+    v872 Copy { value=v758, fp=false }                    -> x7
+    v873 Binop { op=eq, lhs=v748, rhs=v526 }              -> x8 [cmp32]
+    terminator Bnz { cond=v873, target=b9, fall=b16 }   (low word)
+  block 9  start_pc=0
+    v878 Imm(0)                                           -> -
+    v879 Imm(0)                                           -> -
+    v880 BinopI { op=and, lhs=v319, rhs_imm=65535 }       -> x8
+    v881 InlineAsm { template="crc32w %1, %0", ops=2, args=[v313, v880] } -> x8
+    v882 Imm(0)                                           -> -
+    v883 Imm(2)                                           -> -
+    v884 Imm(2)                                           -> -
+    v885 Imm(0)                                           -> -
+    v886 Imm(0)                                           -> -
+    v887 Imm(1)                                           -> -
+    v888 Imm(0)                                           -> -
+    v889 Imm(0)                                           -> -
+    v890 Imm(0)                                           -> -
+    v891 Imm(0)                                           -> -
+    v892 Imm(1)                                           -> -
+    v893 Imm(1)                                           -> -
+    v894 Imm(1)                                           -> -
+    v895 Imm(1)                                           -> -
+    v896 Imm(1)                                           -> -
+    v897 Imm(8)                                           -> -
+    v898 Imm(8)                                           -> -
+    v899 Imm(1)                                           -> -
+    v900 Imm(2)                                           -> -
+    v901 Imm(2)                                           -> -
+    v902 Imm(2)                                           -> -
+    v903 Imm(0)                                           -> -
+    v904 Binop { op=eq, lhs=v881, rhs=v850 }              -> x6 [cmp32]
+    terminator Bnz { cond=v904, target=b10, fall=b15 }   (low word)
+  block 10  start_pc=0
+    v909 Imm(0)                                           -> -
+    v910 Imm(0)                                           -> -
+    v911 InlineAsm { template="crc32b %1, %0", ops=2, args=[v313, v872] } -> x1
+    v912 Imm(0)                                           -> -
+    v913 Imm(1)                                           -> -
+    v914 Imm(1)                                           -> -
+    v915 Imm(0)                                           -> -
+    v916 Imm(0)                                           -> -
+    v917 Imm(0)                                           -> -
+    v918 Imm(0)                                           -> -
+    v919 Imm(0)                                           -> -
+    v920 Imm(0)                                           -> -
+    v921 Imm(0)                                           -> -
+    v922 Imm(1)                                           -> -
+    v923 Imm(1)                                           -> -
+    v924 Binop { op=eq, lhs=v911, rhs=v799 }              -> x1 [cmp32]
+    terminator Bnz { cond=v924, target=b11, fall=b14 }   (low word)
+  block 11  start_pc=0
+    v929 Imm(0)                                           -> -
+    v930 Imm(0)                                           -> -
+    v931 BinopI { op=shru, lhs=v319, rhs_imm=32 }         -> -
+    v932 BinopI { op=and, lhs=v735, rhs_imm=4294967295 }  -> -
+    v933 Imm(0)                                           -> -
+    v934 Extend { value=v312, kind=I32 }                  -> -
+    v935 BinopI { op=add, lhs=v312, rhs_imm=1 }           -> x2
+    v936 Extend { value=v935, kind=I32, nsw }             -> -
+    terminator Jmp(b12)
+  block 12  start_pc=0
+    v312 Phi { incoming=[b6:v309, b11:v935], kind=I64 }   -> x2
+    v313 Phi { incoming=[b6:v309, b11:v735], kind=I64 }   -> x1
+    v314 Phi { incoming=[b6:v307, b11:v319], kind=I64 }   -> x0
+    v315 Extend { value=v312, kind=I32 }                  -> -
+    v316 BinopI { op=lt, lhs=v312, rhs_imm=200 }          -> x6 [cmp32]
+    terminator Bz { cond=v316, target=b13, fall=b7 }
+  block 13  start_pc=0
+    v737 Imm(0)                                           -> x0
+    v738 Imm(0)                                           -> -
+    v739 Imm(0)                                           -> -
+    v740 Imm(0)                                           -> -
+    terminator Return(v737)
+  block 14  start_pc=0
+    v925 Imm(56)                                          -> x0
+    v926 Imm(0)                                           -> -
+    v927 Imm(0)                                           -> -
+    v928 Imm(0)                                           -> -
+    terminator Return(v925)
+  block 15  start_pc=0
+    v905 Imm(55)                                          -> x0
+    v906 Imm(0)                                           -> -
+    v907 Imm(0)                                           -> -
+    v908 Imm(0)                                           -> -
+    terminator Return(v905)
   block 16  start_pc=0
-    v475 Extend { value=v471, kind=I32 }                  -> -
-    v476 BinopI { op=shl, lhs=v471, rhs_imm=3 }           -> x2
-    v477 Extend { value=v476, kind=I32, nsw }             -> -
-    v478 Binop { op=shru, lhs=v295, rhs=v476 }            -> x2
-    v479 BinopI { op=and, lhs=v478, rhs_imm=255 }         -> x2
-    v480 Binop { op=xor, lhs=v472, rhs=v479 }             -> x2
-    v481 BinopI { op=shru, lhs=v480, rhs_imm=1 }          -> x7
-    v482 BinopI { op=and, lhs=v480, rhs_imm=1 }           -> x2
-    v483 Neg(v482)                                        -> x2
-    v484 BinopI { op=and, lhs=v483, rhs_imm=2197175160 }  -> x2
-    v485 Binop { op=xor, lhs=v481, rhs=v484 }             -> x7
-    v486 BinopI { op=shru, lhs=v485, rhs_imm=1 }          -> x2
-    v487 BinopI { op=and, lhs=v485, rhs_imm=1 }           -> x7
-    v488 Neg(v487)                                        -> x7
-    v489 BinopI { op=and, lhs=v488, rhs_imm=2197175160 }  -> x7
-    v490 Binop { op=xor, lhs=v486, rhs=v489 }             -> x2
-    v491 BinopI { op=shru, lhs=v490, rhs_imm=1 }          -> x7
-    v492 BinopI { op=and, lhs=v490, rhs_imm=1 }           -> x2
-    v493 Neg(v492)                                        -> x2
-    v494 BinopI { op=and, lhs=v493, rhs_imm=2197175160 }  -> x2
-    v495 Binop { op=xor, lhs=v491, rhs=v494 }             -> x7
-    v496 BinopI { op=shru, lhs=v495, rhs_imm=1 }          -> x2
-    v497 BinopI { op=and, lhs=v495, rhs_imm=1 }           -> x7
-    v498 Neg(v497)                                        -> x7
-    v499 BinopI { op=and, lhs=v498, rhs_imm=2197175160 }  -> x7
-    v500 Binop { op=xor, lhs=v496, rhs=v499 }             -> x2
-    v501 BinopI { op=shru, lhs=v500, rhs_imm=1 }          -> x7
-    v502 BinopI { op=and, lhs=v500, rhs_imm=1 }           -> x2
-    v503 Neg(v502)                                        -> x2
-    v504 BinopI { op=and, lhs=v503, rhs_imm=2197175160 }  -> x2
-    v505 Binop { op=xor, lhs=v501, rhs=v504 }             -> x7
-    v506 BinopI { op=shru, lhs=v505, rhs_imm=1 }          -> x2
-    v507 BinopI { op=and, lhs=v505, rhs_imm=1 }           -> x7
-    v508 Neg(v507)                                        -> x7
-    v509 BinopI { op=and, lhs=v508, rhs_imm=2197175160 }  -> x7
-    v510 Binop { op=xor, lhs=v506, rhs=v509 }             -> x2
-    v511 BinopI { op=shru, lhs=v510, rhs_imm=1 }          -> x7
-    v512 BinopI { op=and, lhs=v510, rhs_imm=1 }           -> x2
-    v513 Neg(v512)                                        -> x2
-    v514 BinopI { op=and, lhs=v513, rhs_imm=2197175160 }  -> x2
-    v515 Binop { op=xor, lhs=v511, rhs=v514 }             -> x7
-    v516 BinopI { op=shru, lhs=v515, rhs_imm=1 }          -> x8
-    v517 BinopI { op=and, lhs=v515, rhs_imm=1 }           -> x7
-    v518 Neg(v517)                                        -> x2
-    v519 BinopI { op=and, lhs=v518, rhs_imm=2197175160 }  -> x2
-    v520 Binop { op=xor, lhs=v516, rhs=v519 }             -> x8
-    v521 Extend { value=v471, kind=I32 }                  -> -
-    v522 BinopI { op=add, lhs=v471, rhs_imm=1 }           -> x1
-    v523 Extend { value=v522, kind=I32, nsw }             -> -
-    terminator Jmp(b17)
+    v874 Imm(54)                                          -> x0
+    v875 Imm(0)                                           -> -
+    v876 Imm(0)                                           -> -
+    v877 Imm(0)                                           -> -
+    terminator Return(v874)
   block 17  start_pc=0
-    v471 Phi { incoming=[b15:v328, b16:v522], kind=I64 }  -> x1
-    v472 Phi { incoming=[b15:v289, b16:v520], kind=I64 }  -> x8
-    v473 Extend { value=v471, kind=I32 }                  -> -
-    v474 BinopI { op=lt, lhs=v471, rhs_imm=2 }            -> x2 [cmp32]
-    terminator Bz { cond=v474, target=b18, fall=b16 }
-  block 18  start_pc=0
-    v524 BinopI { op=and, lhs=v472, rhs_imm=4294967295 }  -> -
-    v525 BinopI { op=and, lhs=v472, rhs_imm=4294967295 }  -> -
-    v526 Binop { op=eq, lhs=v324, rhs=v472 }              -> x1 [cmp32]
-    v527 BinopI { op=eq, lhs=v526, rhs_imm=0 }            -> - [cmp32]
-    terminator Bnz { cond=v526, target=b19, fall=b27 }   (low word)
-  block 19  start_pc=0
-    v333 Imm(0)                                           -> -
-    v334 Imm(0)                                           -> -
-    v335 BinopI { op=and, lhs=v295, rhs_imm=255 }         -> x7
-    v336 InlineAsm { template="crc32b %1, %0", ops=2, args=[v289, v335] } -> x8
-    v337 Imm(0)                                           -> -
-    v338 Imm(1)                                           -> -
-    v339 Imm(1)                                           -> -
-    v340 Imm(0)                                           -> x1
-    terminator Jmp(b21)
-  block 20  start_pc=0
-    v532 Extend { value=v528, kind=I32 }                  -> -
-    v533 Imm(0)                                           -> -
-    v534 Imm(0)                                           -> -
-    v535 Binop { op=xor, lhs=v529, rhs=v335 }             -> x1
-    v536 BinopI { op=shru, lhs=v535, rhs_imm=1 }          -> x0
-    v537 BinopI { op=and, lhs=v535, rhs_imm=1 }           -> x1
-    v538 Neg(v537)                                        -> x1
-    v539 BinopI { op=and, lhs=v538, rhs_imm=2197175160 }  -> x1
-    v540 Binop { op=xor, lhs=v536, rhs=v539 }             -> x0
-    v541 BinopI { op=shru, lhs=v540, rhs_imm=1 }          -> x1
-    v542 BinopI { op=and, lhs=v540, rhs_imm=1 }           -> x0
-    v543 Neg(v542)                                        -> x0
-    v544 BinopI { op=and, lhs=v543, rhs_imm=2197175160 }  -> x0
-    v545 Binop { op=xor, lhs=v541, rhs=v544 }             -> x1
-    v546 BinopI { op=shru, lhs=v545, rhs_imm=1 }          -> x0
-    v547 BinopI { op=and, lhs=v545, rhs_imm=1 }           -> x1
-    v548 Neg(v547)                                        -> x1
-    v549 BinopI { op=and, lhs=v548, rhs_imm=2197175160 }  -> x1
-    v550 Binop { op=xor, lhs=v546, rhs=v549 }             -> x0
-    v551 BinopI { op=shru, lhs=v550, rhs_imm=1 }          -> x1
-    v552 BinopI { op=and, lhs=v550, rhs_imm=1 }           -> x0
-    v553 Neg(v552)                                        -> x0
-    v554 BinopI { op=and, lhs=v553, rhs_imm=2197175160 }  -> x0
-    v555 Binop { op=xor, lhs=v551, rhs=v554 }             -> x1
-    v556 BinopI { op=shru, lhs=v555, rhs_imm=1 }          -> x0
-    v557 BinopI { op=and, lhs=v555, rhs_imm=1 }           -> x1
-    v558 Neg(v557)                                        -> x1
-    v559 BinopI { op=and, lhs=v558, rhs_imm=2197175160 }  -> x1
-    v560 Binop { op=xor, lhs=v556, rhs=v559 }             -> x0
-    v561 BinopI { op=shru, lhs=v560, rhs_imm=1 }          -> x1
-    v562 BinopI { op=and, lhs=v560, rhs_imm=1 }           -> x0
-    v563 Neg(v562)                                        -> x0
-    v564 BinopI { op=and, lhs=v563, rhs_imm=2197175160 }  -> x0
-    v565 Binop { op=xor, lhs=v561, rhs=v564 }             -> x1
-    v566 BinopI { op=shru, lhs=v565, rhs_imm=1 }          -> x2
-    v567 BinopI { op=and, lhs=v565, rhs_imm=1 }           -> x1
-    v568 Neg(v567)                                        -> x0
-    v569 BinopI { op=and, lhs=v568, rhs_imm=2197175160 }  -> x0
-    v570 Binop { op=xor, lhs=v566, rhs=v569 }             -> x2
-    v571 BinopI { op=shru, lhs=v570, rhs_imm=1 }          -> x0
-    v572 BinopI { op=and, lhs=v570, rhs_imm=1 }           -> x2
-    v573 Neg(v572)                                        -> x1
-    v574 BinopI { op=and, lhs=v573, rhs_imm=2197175160 }  -> x1
-    v575 Binop { op=xor, lhs=v571, rhs=v574 }             -> x0
-    v576 Extend { value=v528, kind=I32 }                  -> -
-    v577 Imm(1)                                           -> -
-    v578 Imm(1)                                           -> x1
-    terminator Jmp(b21)
-  block 21  start_pc=0
-    v528 Phi { incoming=[b19:v340, b20:v578], kind=I64 }  -> x1
-    v529 Phi { incoming=[b19:v289, b20:v575], kind=I64 }  -> x0
-    v530 Extend { value=v528, kind=I32 }                  -> -
-    v531 BinopI { op=lt, lhs=v528, rhs_imm=1 }            -> x1 [cmp32]
-    terminator Bz { cond=v531, target=b22, fall=b20 }
-  block 22  start_pc=0
-    v579 BinopI { op=and, lhs=v529, rhs_imm=4294967295 }  -> -
-    v580 BinopI { op=and, lhs=v529, rhs_imm=4294967295 }  -> -
-    v581 Binop { op=eq, lhs=v336, rhs=v529 }              -> x0 [cmp32]
-    v582 BinopI { op=eq, lhs=v581, rhs_imm=0 }            -> - [cmp32]
-    terminator Bnz { cond=v581, target=b23, fall=b26 }   (low word)
-  block 23  start_pc=0
-    v345 Imm(0)                                           -> -
-    v346 Imm(0)                                           -> -
-    v347 BinopI { op=shru, lhs=v295, rhs_imm=32 }         -> x0
-    v348 BinopI { op=and, lhs=v347, rhs_imm=4294967295 }  -> -
-    v349 Imm(0)                                           -> -
-    v350 Extend { value=v288, kind=I32 }                  -> -
-    v351 BinopI { op=add, lhs=v288, rhs_imm=1 }           -> x9
-    v352 Extend { value=v351, kind=I32, nsw }             -> -
-    terminator Jmp(b24)
-  block 24  start_pc=0
-    v288 Phi { incoming=[b6:v281, b23:v351], kind=I64 }   -> x9
-    v289 Phi { incoming=[b6:v281, b23:v347], kind=I64 }   -> x0
-    v290 Phi { incoming=[b6:v279, b23:v295], kind=I64 }   -> x6
-    v291 Extend { value=v288, kind=I32 }                  -> -
-    v292 BinopI { op=lt, lhs=v288, rhs_imm=200 }          -> x1 [cmp32]
-    terminator Bz { cond=v292, target=b25, fall=b7 }
-  block 25  start_pc=0
-    v305 Imm(0)                                           -> x0
-    v306 LifetimeEnd(0)                                   -> -
-    v307 LifetimeEnd(-1)                                  -> -
-    v308 LifetimeEnd(-2)                                  -> -
-    terminator Return(v305)
-  block 26  start_pc=0
-    v353 Imm(56)                                          -> x0
-    v354 LifetimeEnd(0)                                   -> -
-    v355 LifetimeEnd(-1)                                  -> -
-    v356 LifetimeEnd(-2)                                  -> -
-    terminator Return(v353)
-  block 27  start_pc=0
-    v341 Imm(55)                                          -> x0
-    v342 LifetimeEnd(0)                                   -> -
-    v343 LifetimeEnd(-1)                                  -> -
-    v344 LifetimeEnd(-2)                                  -> -
-    terminator Return(v341)
-  block 28  start_pc=0
-    v329 Imm(54)                                          -> x0
-    v330 LifetimeEnd(0)                                   -> -
-    v331 LifetimeEnd(-1)                                  -> -
-    v332 LifetimeEnd(-2)                                  -> -
-    terminator Return(v329)
-  block 29  start_pc=0
-    v317 Imm(53)                                          -> x0
-    v318 LifetimeEnd(0)                                   -> -
-    v319 LifetimeEnd(-1)                                  -> -
-    v320 LifetimeEnd(-2)                                  -> -
-    terminator Return(v317)
+    v741 Imm(53)                                          -> x0
+    v742 Imm(0)                                           -> -
+    v743 Imm(0)                                           -> -
+    v744 Imm(0)                                           -> -
+    terminator Return(v741)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0
@@ -656,124 +986,70 @@ fn ent_pc=0 n_params=1 variadic=false locals=0
     v3   Imm(0)                                           -> -
     v4   CallExt { binding_idx=0, args=[v1], fp_arg_mask=0x0 } -> x0
     terminator Return
-; --- SSA dump (ok=true) ent_pc=2 ---
-; name=__c5_fini_trampoline
-fn ent_pc=2 n_params=1 variadic=false locals=0
-  spill_count=0 gpr_used=[3] fp_used=[]
-  block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(0, kind=I64)                            -> x7
-    v2   Imm(0)                                           -> -
-    v3   Imm(0)                                           -> -
-    v4   ImmData(0)                                       -> x3
-    terminator Jmp(b2)
-  block 1  start_pc=0
-    v8   BinopI { op=add, lhs=v5, rhs_imm=-8 }            -> x3
-    v9   Load { addr=v8, disp=0, kind=I64 }               -> x0
-    v10  CallIndirect { target=v9, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
-    terminator Jmp(b2)
-  block 2  start_pc=0
-    v5   Phi { incoming=[b0:v4, b1:v8], kind=I64 }        -> x3
-    v6   ImmData(0)                                       -> x0
-    v7   Binop { op=ne, lhs=v5, rhs=v6 }                  -> x0
-    terminator Bz { cond=v7, target=b3, fall=b1 }
-  block 3  start_pc=0
-    terminator Return
-; --- SSA dump (ok=true) ent_pc=4 ---
+; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=__c5_run_init_array
-fn ent_pc=4 n_params=0 variadic=false locals=0
+fn ent_pc=1 n_params=0 variadic=false locals=0
   spill_count=0 gpr_used=[3] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
-    v1   ImmData(0)                                       -> x0
-    v2   ImmData(0)                                       -> x1
-    v3   Binop { op=ne, lhs=v1, rhs=v2 }                  -> x0
-    terminator Bz { cond=v3, target=b2, fall=b1 }
+    v1   Undef                                            -> -
+    v2   Imm(0)                                           -> -
+    v3   ImmData(0)                                       -> x3
+    v4   Imm(0)                                           -> -
+    terminator Jmp(b2)
   block 1  start_pc=0
-    v4   ImmCode(ent_pc=2)                                -> -
-    v5   Imm(0)                                           -> -
-    v6   CallExt { binding_idx=1, args=[v4, v5, v5], fp_arg_mask=0x0 } -> x0
+    v9   Imm(0)                                           -> -
+    v10  Load { addr=v5, disp=0, kind=I64 }               -> x0
+    v11  CallIndirect { target=v10, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v12  Imm(0)                                           -> -
+    v13  BinopI { op=add, lhs=v5, rhs_imm=8 }             -> x3
+    v14  Imm(0)                                           -> -
     terminator Jmp(b2)
   block 2  start_pc=0
-    v7   Undef                                            -> -
-    v8   Imm(0)                                           -> -
-    v9   ImmData(0)                                       -> x3
-    v10  Imm(0)                                           -> -
-    terminator Jmp(b4)
+    v5   Phi { incoming=[b0:v3, b1:v13], kind=I64 }       -> x3
+    v6   Imm(0)                                           -> -
+    v7   ImmData(0)                                       -> x0
+    v8   Binop { op=ne, lhs=v5, rhs=v7 }                  -> x0
+    terminator Bz { cond=v8, target=b3, fall=b1 }
   block 3  start_pc=0
-    v15  Imm(0)                                           -> -
-    v16  Load { addr=v11, disp=0, kind=I64 }              -> x0
-    v17  CallIndirect { target=v16, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v18  Imm(0)                                           -> -
-    v19  BinopI { op=add, lhs=v11, rhs_imm=8 }            -> x3
-    v20  Imm(0)                                           -> -
-    terminator Jmp(b4)
-  block 4  start_pc=0
-    v11  Phi { incoming=[b2:v9, b3:v19], kind=I64 }       -> x3
-    v12  Imm(0)                                           -> -
-    v13  ImmData(0)                                       -> x0
-    v14  Binop { op=ne, lhs=v11, rhs=v13 }                -> x0
-    terminator Bz { cond=v14, target=b5, fall=b3 }
-  block 5  start_pc=0
     terminator Return
-; --- SSA dump (ok=true) ent_pc=5 ---
+; --- SSA dump (ok=true) ent_pc=2 ---
 ; name=__c5_entry
-fn ent_pc=5 n_params=2 variadic=false locals=0
-  spill_count=0 gpr_used=[3, 5, 14, 15] fp_used=[]
+fn ent_pc=2 n_params=3 variadic=false locals=0
+  spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   ParamRef(0, kind=I64)                            -> x7
     v2   Imm(0)                                           -> -
     v3   ParamRef(1, kind=I64)                            -> x6
     v4   Imm(0)                                           -> -
-    v5   Imm(0)                                           -> -
+    v5   ParamRef(2, kind=I64)                            -> x9
     v6   Imm(0)                                           -> -
     v7   Imm(0)                                           -> -
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
-    v10  Load { addr=v1, disp=0, kind=I64 }               -> x0
-    v11  Extend { value=v10, kind=I32 }                   -> x5
-    v12  Imm(0)                                           -> -
-    v13  Imm(8)                                           -> -
-    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x14
-    v15  Imm(0)                                           -> -
-    v16  Imm(0)                                           -> -
+    v10  Imm(0)                                           -> -
+    v11  Imm(0)                                           -> -
+    v12  Load { addr=v1, disp=0, kind=I64 }               -> x0
+    v13  Extend { value=v12, kind=I32 }                   -> x6
+    v14  Imm(0)                                           -> -
+    v15  Imm(8)                                           -> -
+    v16  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x2
     v17  Imm(0)                                           -> -
-    v18  BinopI { op=shl, lhs=v11, rhs_imm=3 }            -> x0
-    v19  Binop { op=add, lhs=v14, rhs=v18 }               -> x0
-    v20  BinopI { op=add, lhs=v19, rhs_imm=8 }            -> x15
-    v21  Imm(0)                                           -> -
-    v22  ImmData(0)                                       -> x0
+    v18  Imm(0)                                           -> -
+    v19  Imm(0)                                           -> -
+    v20  BinopI { op=shl, lhs=v13, rhs_imm=3 }            -> x0
+    v21  Binop { op=add, lhs=v16, rhs=v20 }               -> x0
+    v22  BinopI { op=add, lhs=v21, rhs_imm=8 }            -> x0
     v23  Imm(0)                                           -> -
-    v24  Store { addr=v22, disp=0, value=v20, kind=I64 }  -> -
-    v25  ImmData(0)                                       -> x0
-    v26  ImmData(0)                                       -> x1
-    v27  Binop { op=ne, lhs=v25, rhs=v26 }                -> x0
-    terminator Bz { cond=v27, target=b2, fall=b1 }
-  block 1  start_pc=0
-    v35  ImmCode(ent_pc=2)                                -> -
-    v36  Imm(0)                                           -> -
-    v37  CallExt { binding_idx=1, args=[v35, v36, v36], fp_arg_mask=0x0 } -> x0
-    terminator Jmp(b2)
-  block 2  start_pc=0
-    v38  ImmData(0)                                       -> x3
-    terminator Jmp(b4)
-  block 3  start_pc=0
-    v42  Load { addr=v39, disp=0, kind=I64 }              -> x0
-    v43  CallIndirect { target=v42, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v44  BinopI { op=add, lhs=v39, rhs_imm=8 }            -> x3
-    terminator Jmp(b4)
-  block 4  start_pc=0
-    v39  Phi { incoming=[b2:v38, b3:v44], kind=I64 }      -> x3
-    v40  ImmData(0)                                       -> x0
-    v41  Binop { op=ne, lhs=v39, rhs=v40 }                -> x0
-    terminator Bz { cond=v41, target=b5, fall=b3 }
-  block 5  start_pc=0
+    v24  ImmData(0)                                       -> x1
+    v25  Imm(0)                                           -> -
+    v26  Store { addr=v24, disp=0, value=v22, kind=I64 }  -> -
+    v27  ImmCode(ent_pc=4)                                -> -
     v28  Imm(0)                                           -> -
     v29  Imm(0)                                           -> -
-    v30  Imm(0)                                           -> -
-    v31  Call { target_pc=7, args=[v11, v14, v20], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x7
-    v32  Extend { value=v31, kind=I32 }                   -> -
-    v33  Extend { value=v31, kind=I32 }                   -> -
-    v34  CallExt { binding_idx=0, args=[v31], fp_arg_mask=0x0 } -> x0
+    v30  ImmCode(ent_pc=1)                                -> -
+    v31  Imm(0)                                           -> -
+    v32  Imm(0)                                           -> -
+    v33  CallExt { binding_idx=1, args=[v27, v13, v16, v30, v11, v5, v1], fp_arg_mask=0x0 } -> x0
     terminator Return

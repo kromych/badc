@@ -17,6 +17,15 @@ use super::types::is_primitive_name;
 const MAX_DEPTH: usize = 256;
 
 pub fn parse(source: &str) -> Result<AstFile, Vec<ZigError>> {
+    let mut ast = parse_own_module(source)?;
+    let mut errors = super::locals::check(&ast);
+    ast.astgen_errors.append(&mut errors);
+    Ok(ast)
+}
+
+/// Parses a module of the compiler's own, whose locals and labels its unit
+/// tests check, and not each program that imports it.
+pub(super) fn parse_own_module(source: &str) -> Result<AstFile, Vec<ZigError>> {
     let tokens = lex(source)?;
     let mut p = Parser::new(tokens);
     p.parse_file()
@@ -44,6 +53,13 @@ struct Parser {
     ast: AstFile,
     errors: Vec<ZigError>,
     depth: usize,
+}
+
+/// Whether an `if` or a loop is a statement or a part of an expression.
+#[derive(Clone, Copy)]
+enum Position {
+    Statement,
+    Expression,
 }
 
 impl Parser {
@@ -269,8 +285,6 @@ impl Parser {
         self.check_member_names(&members);
         self.ast.root_members = members;
         if self.errors.is_empty() {
-            let mut errors = super::locals::check(&self.ast);
-            self.ast.astgen_errors.append(&mut errors);
             Ok(core::mem::take(&mut self.ast))
         } else {
             Err(core::mem::take(&mut self.errors))
@@ -970,7 +984,54 @@ impl Parser {
         }
     }
 
+    /// A block, an `if`, a loop, or a `switch` as a statement, which ends at
+    /// its last brace or its `;`: what follows is no operator on it.
+    fn parse_block_stmt(&mut self) -> Option<ExprId> {
+        let start = self.span();
+        if let TokenKind::Ident(name) = self.peek().clone()
+            && *self.peek_at(1) == TokenKind::Colon
+        {
+            self.bump();
+            self.bump();
+            return Some(self.parse_labeled_expr(start, name, Position::Statement));
+        }
+        let position = Position::Statement;
+        Some(match (self.peek(), self.peek_at(1)) {
+            (TokenKind::LBrace, _) => self.parse_block(None),
+            (TokenKind::KwIf, _) => self.parse_if(start, true, position),
+            (TokenKind::KwWhile, _) => self.parse_while(start, None, false, position),
+            (TokenKind::KwFor, _) => self.parse_for(start, None, false, position),
+            (TokenKind::KwInline, TokenKind::KwWhile) => {
+                self.bump();
+                self.parse_while(start, None, true, position)
+            }
+            (TokenKind::KwInline, TokenKind::KwFor) => {
+                self.bump();
+                self.parse_for(start, None, true, position)
+            }
+            (TokenKind::KwSwitch, _) => self.parse_switch(start, None),
+            _ => return None,
+        })
+    }
+
+    /// The body of an `else`: as a statement's, it is a statement.
+    fn parse_else(&mut self, position: Position) -> ExprId {
+        let block = match position {
+            Position::Statement => self.parse_block_stmt(),
+            Position::Expression => None,
+        };
+        block.unwrap_or_else(|| self.parse_expr_or_assign())
+    }
+
     fn parse_stmt_expr_or_assign(&mut self, start: Span, is_comptime: bool) -> StmtId {
+        if !is_comptime && let Some(e) = self.parse_block_stmt() {
+            if self.expr_needs_semi(e) {
+                self.expect(&TokenKind::Semi, "';' after statement");
+            } else {
+                let _ = self.eat(&TokenKind::Semi);
+            }
+            return self.alloc_stmt(StmtKind::Expr(e), start.merge(self.prev_span()));
+        }
         let lhs = self.parse_expr(true);
         if *self.peek() == TokenKind::Comma {
             let mut targets = vec![DestructureTarget::Expr(lhs)];
@@ -1476,7 +1537,11 @@ impl Parser {
     }
 
     fn parse_suffix(&mut self, allow_init: bool) -> ExprId {
+        let is_block = self.at_block();
         let mut base = self.parse_primary(allow_init);
+        if is_block {
+            return base;
+        }
         loop {
             match self.peek() {
                 TokenKind::Dot => {
@@ -1553,16 +1618,12 @@ impl Parser {
                     };
                     base = self.alloc_expr(call, span);
                 }
+                // The grammar's `CurlySuffixExpr` ends at the `}`.
                 TokenKind::LBrace if allow_init && self.can_start_init_on(base) => {
                     let fields = self.parse_init_list();
                     let span = self.ast.expr(base).span.merge(self.prev_span());
-                    base = self.alloc_expr(
-                        ExprKind::Init {
-                            ty: Some(base),
-                            fields,
-                        },
-                        span,
-                    );
+                    let ty = Some(base);
+                    return self.alloc_expr(ExprKind::Init { ty, fields }, span);
                 }
                 _ => break,
             }
@@ -1722,6 +1783,24 @@ impl Parser {
         )
     }
 
+    /// Whether a block, an `if`, or a loop is next, which take no suffix.
+    fn at_block(&self) -> bool {
+        let labeled =
+            matches!(self.peek(), TokenKind::Ident(_)) && *self.peek_at(1) == TokenKind::Colon;
+        let first = match labeled {
+            true => self.peek_at(2),
+            false => self.peek(),
+        };
+        matches!(
+            first,
+            TokenKind::LBrace
+                | TokenKind::KwIf
+                | TokenKind::KwWhile
+                | TokenKind::KwFor
+                | TokenKind::KwInline
+        )
+    }
+
     fn parse_primary(&mut self, allow_init: bool) -> ExprId {
         let start = self.span();
         match self.peek().clone() {
@@ -1805,7 +1884,7 @@ impl Parser {
                     ) {
                         self.bump(); // ident
                         self.bump(); // ':'
-                        return self.parse_labeled_expr(start, s);
+                        return self.parse_labeled_expr(start, s, Position::Expression);
                     }
                 }
                 let quoted = self.bump().quoted;
@@ -1815,14 +1894,14 @@ impl Parser {
                 }
                 id
             }
-            TokenKind::KwIf => self.parse_if(start, allow_init),
-            TokenKind::KwWhile => self.parse_while(start, None, false),
-            TokenKind::KwFor => self.parse_for(start, None, false),
+            TokenKind::KwIf => self.parse_if(start, allow_init, Position::Expression),
+            TokenKind::KwWhile => self.parse_while(start, None, false, Position::Expression),
+            TokenKind::KwFor => self.parse_for(start, None, false, Position::Expression),
             TokenKind::KwInline => {
                 self.bump();
                 match self.peek() {
-                    TokenKind::KwWhile => self.parse_while(start, None, true),
-                    TokenKind::KwFor => self.parse_for(start, None, true),
+                    TokenKind::KwWhile => self.parse_while(start, None, true, Position::Expression),
+                    TokenKind::KwFor => self.parse_for(start, None, true, Position::Expression),
                     _ => {
                         self.err_here("expected 'while' or 'for' after 'inline'");
                         self.alloc_expr(ExprKind::Unreachable, start)
@@ -1949,18 +2028,18 @@ impl Parser {
         }
     }
 
-    fn parse_labeled_expr(&mut self, start: Span, name: String) -> ExprId {
+    fn parse_labeled_expr(&mut self, start: Span, name: String, position: Position) -> ExprId {
         let label = Label { name, span: start };
         match self.peek() {
             TokenKind::LBrace => self.parse_block(Some(label)),
-            TokenKind::KwWhile => self.parse_while(start, Some(label), false),
-            TokenKind::KwFor => self.parse_for(start, Some(label), false),
+            TokenKind::KwWhile => self.parse_while(start, Some(label), false, position),
+            TokenKind::KwFor => self.parse_for(start, Some(label), false, position),
             TokenKind::KwSwitch => self.parse_switch(start, Some(label)),
             TokenKind::KwInline => {
                 self.bump();
                 match self.peek() {
-                    TokenKind::KwWhile => self.parse_while(start, Some(label), true),
-                    TokenKind::KwFor => self.parse_for(start, Some(label), true),
+                    TokenKind::KwWhile => self.parse_while(start, Some(label), true, position),
+                    TokenKind::KwFor => self.parse_for(start, Some(label), true, position),
                     _ => {
                         self.err_here("expected 'while' or 'for' after 'inline'");
                         self.alloc_expr(ExprKind::Unreachable, start)
@@ -1986,11 +2065,7 @@ impl Parser {
     /// An `if` and the `else if` arms after it. An arm's `if` ends its
     /// expression, so the arms are parsed in a loop and a chain does not
     /// count toward the parser's depth; each arm's `else` holds the next.
-    fn parse_if(&mut self, start: Span, allow_init: bool) -> ExprId {
-        let branch = |p: &mut Self| match allow_init {
-            true => p.parse_expr_or_assign(),
-            false => p.parse_expr(false),
-        };
+    fn parse_if(&mut self, start: Span, allow_init: bool, position: Position) -> ExprId {
         let mut arms = Vec::new();
         let mut start = start;
         let mut else_expr = loop {
@@ -1999,7 +2074,10 @@ impl Parser {
             let cond = self.parse_expr(true);
             self.expect(&TokenKind::RParen, "')' after 'if' condition");
             let capture = self.parse_capture();
-            let then_expr = branch(self);
+            let then_expr = match allow_init {
+                true => self.parse_expr_or_assign(),
+                false => self.parse_expr(false),
+            };
             let else_capture = match self.eat(&TokenKind::KwElse) {
                 true => self.parse_capture(),
                 false => {
@@ -2009,7 +2087,10 @@ impl Parser {
             };
             arms.push((start, cond, capture, then_expr, else_capture));
             if *self.peek() != TokenKind::KwIf {
-                break Some(branch(self));
+                break Some(match allow_init {
+                    true => self.parse_else(position),
+                    false => self.parse_expr(false),
+                });
             }
             start = self.span();
         };
@@ -2027,7 +2108,13 @@ impl Parser {
         else_expr.expect("an `if` arm")
     }
 
-    fn parse_while(&mut self, start: Span, label: Option<Label>, is_inline: bool) -> ExprId {
+    fn parse_while(
+        &mut self,
+        start: Span,
+        label: Option<Label>,
+        is_inline: bool,
+        position: Position,
+    ) -> ExprId {
         self.bump(); // 'while'
         self.expect(&TokenKind::LParen, "'(' after 'while'");
         let cond = self.parse_expr(true);
@@ -2044,7 +2131,7 @@ impl Parser {
         let body = self.parse_expr_or_assign();
         let (else_capture, else_expr) = if self.eat(&TokenKind::KwElse) {
             let ec = self.parse_capture();
-            let ee = self.parse_expr_or_assign();
+            let ee = self.parse_else(position);
             (ec, Some(ee))
         } else {
             (None, None)
@@ -2163,7 +2250,13 @@ impl Parser {
         false
     }
 
-    fn parse_for(&mut self, start: Span, label: Option<Label>, is_inline: bool) -> ExprId {
+    fn parse_for(
+        &mut self,
+        start: Span,
+        label: Option<Label>,
+        is_inline: bool,
+        position: Position,
+    ) -> ExprId {
         self.bump(); // 'for'
         self.expect(&TokenKind::LParen, "'(' after 'for'");
         let mut inputs = Vec::new();
@@ -2196,7 +2289,7 @@ impl Parser {
         }
         let body = self.parse_expr_or_assign();
         let else_expr = if self.eat(&TokenKind::KwElse) {
-            Some(self.parse_expr_or_assign())
+            Some(self.parse_else(position))
         } else {
             None
         };

@@ -83,7 +83,9 @@ Output mode -- pick at most one (defaults to a native binary):
                            the installed copies: <dir>/include is
                            searched before the embedded headers,
                            <dir>/lib/runtime.c replaces the embedded
-                           runtime and <dir>/lib joins the -l search, so
+                           runtime, the files in <dir>/lib/rust replace
+                           the bundled Rust library's, and <dir>/lib
+                           joins the -l search, so
                            editing an installed file changes the build
                            without rebuilding badc.
   --badc-home=<dir>        Read the installed tree under <dir> (see
@@ -164,6 +166,23 @@ Multi-TU knobs:
                            Library/Frameworks under --sysroot.
   -framework <name>        Link the Mach-O framework `<name>`: its
                            `.tbd` stub, else its library.
+  -dead_strip_dylibs       ld64's: a Mach-O image loads only the
+                           libraries that a reference needs, not each
+                           one that the command names.
+  -weak-l<name>, -weak_library <path>, -weak_framework <name>
+                           ld64's: as -l, the path of a library, and
+                           -framework, for a library that may be
+                           missing when the program starts. The
+                           addresses of what it has are null then.
+  -Wl,-ObjC                ld64's: take each archive member with an
+                           Objective-C class or category, or with
+                           Swift metadata, whether or not a reference
+                           asks for it.
+  -rpath <dir>, -rpath=<dir>
+                           Name <dir> to the loader of the image, which
+                           looks there for its libraries: DT_RUNPATH in
+                           an ELF image, and LC_RPATH, which stands for
+                           `@rpath`, in a Mach-O one. Repeatable.
   -u <symbol>, -u<symbol>, --undefined=<symbol>
                            Treat <symbol> as referenced, so the archive
                            member defining it joins the link.
@@ -217,6 +236,10 @@ Multi-TU knobs:
                            one the link implements (this list, -O<n>,
                            --as-needed) and is refused by name
                            otherwise; any other argument is an input.
+                           For PE images, link.exe's /STACK:, /ENTRY:,
+                           /SUBSYSTEM:, /DEF:, /DELAYLOAD:, /IMPLIB:,
+                           /INCLUDE:, /LIBPATH:, /OPT:, /GUARD:,
+                           /INTEGRITYCHECK, and /WX are such options.
                            An option's operand may come from the next
                            group, as in -Xlinker -z -Xlinker now.
   -pie, -no-pie            Link an ELF executable position-independent
@@ -242,7 +265,8 @@ Multi-TU knobs:
                            -Bsymbolic, -Bsymbolic-functions and
                            --fatal-warnings; one without
                            -T also -z relro and, for --shared, -z
-                           undefs; one with -T --orphan-handling=, -z
+                           undefs; one with -T --no-dynamic-linker,
+                           --orphan-handling=, -z
                            norelro, -z muldefs, -z common-page-size=,
                            -z noseparate-code, the DT_FLAGS_1 keywords
                            (-z nodelete, -z origin, ...) and, for
@@ -323,8 +347,12 @@ Compile knobs:
   --target=<spec>, -target <spec>
                            Pick the binary format (one of
                            macos-aarch64, linux-aarch64, linux-x64,
-                           windows-x64, windows-arm64). Defaults to
-                           the host. --interp compiles for the target
+                           windows-x64, windows-arm64, corgos-aarch64,
+                           corgos-x64, uefi-aarch64, uefi-x64, wasm32,
+                           wasm32-wasi, wasm64, wasm64-wasi). Defaults
+                           to the host. The corgos and uefi targets
+                           imply --freestanding.
+                           --interp compiles for the target
                            (its data model, predefined macros and
                            headers) and interprets that program; its
                            C library calls go to the interpreter's
@@ -645,10 +673,17 @@ Compile knobs:
   -mno-outline-atomics     AArch64: accepted; every atomic operation is
                            emitted inline, never as a call to the
                            __aarch64_* helpers.
+  -ffunction-sections, -fdata-sections
+                           Put each function of an ELF object into a
+                           section .text.<name>, and each object into
+                           .data.<name>, .rodata.<name>, or .bss.<name>. A
+                           link with --gc-sections drops those that
+                           nothing refers to.
   -mstrict-align, -mno-strict-align
                            Keep every compiler-generated memory access
                            naturally aligned for its width, as memory
-                           that faults on an unaligned access needs.
+                           that faults on an unaligned access needs. With
+                           --interp, report an access that is not aligned.
   -msimd128, -mno-simd128  WebAssembly: enable or disable 128-bit Wasm SIMD
                            (defines __wasm_simd128__ and enables vectorization).
   -mtail-call, -mno-tail-call
@@ -919,7 +954,8 @@ Zig options (the `zig` feature; `.zig` inputs are Zig sources):
                            --zig-module, or of the root module before any,
                            is the module rooted at <path>. A `.h` <path>
                            is a C header, translated as --zig-translate-c
-                           does under the C options.
+                           does under the C options. `@embedFile(\"<name>\")`
+                           takes the file at <path> as bytes.
   --zig-translate-c        Print each C source's declarations and macros as
                            a Zig module, as `zig translate-c` does; the C
                            options apply.
@@ -995,11 +1031,62 @@ macro_rules! hare_usage {
     };
 }
 
+#[cfg(feature = "rust")]
+macro_rules! rust_usage {
+    () => {
+        "
+
+Rust options (the `rust` feature; `.rs` inputs are Rust sources):
+  -x rust | rs             Take the inputs after it as Rust sources.
+  --rust-checks            Runtime bounds and division checks (default).
+  --rust-no-checks         No runtime bounds or division checks.
+  --rust-[no-]debug-assertions
+                           Set `debug_assertions` and check integer overflow
+                           (default: unless -O).
+  --rust-panic=<unwind|abort>
+                           Whether a panic runs the destructors on its way to
+                           `catch_unwind` (default) or ends the program.
+  --rust-optimize-macros   Build procedural macros with -O. They take longer
+                           to build, once, and less time to run.
+  --rust-runs-macros-of <crate>
+                           The program calls the functions of a procedural
+                           macro crate (for the programs that badc builds).
+  --rust-test              Synthesize a `main` that runs every `#[test]`
+                           function.
+  --cfg <flag|k=v>         Set a custom `#[cfg(...)]` / `cfg!(...)` predicate
+                           for the crate itself, not for those of --extern.
+  --edition <year>         The edition of the crate: 2015, 2018, 2021, or 2024
+                           (default).
+  --extern <name>=<file>   Another crate by its root file.
+  --extern-crate-name <crate>:<name>
+  --extern-edition <crate>:<year>
+  --extern-cfg <crate>:<flag|k=v>
+  --extern-env <crate>:<name>=<value>
+                           The name of that crate for itself, its edition,
+                           predicates, and variables.
+  --extern-deps <crate>:<name>,..
+                           The crates that it can name (default: all of them).
+  --extern-dep <crate>:<name>=<other>
+                           The crate that it calls <name>.
+  --extern-link <crate>:[<kind>[:<modifiers>]=]<library>
+                           A native library to link if the program uses the
+                           crate. The kinds are static, dylib, and framework."
+    };
+}
+
+#[cfg(not(feature = "rust"))]
+macro_rules! rust_usage {
+    () => {
+        ""
+    };
+}
+
 pub(crate) const USAGE: &str = concat!(
     base_usage!(),
     m2_usage!(),
     hare_usage!(),
     c3_usage!(),
     zig_usage!(),
-    fortran_usage!()
+    fortran_usage!(),
+    rust_usage!()
 );

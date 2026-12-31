@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -30,44 +30,34 @@ Disassembly of section .text:
                	fmov	d8, d0
                	fmov	d9, d1
                	adrp	x0, <page>
-               	ldr	x20, [x0, #0x10]
+               	ldr	x21, [x0, #0x10]
                	adrp	x0, <page>
                	ldr	d10, [x0, #0x50]
                	adrp	x0, <page>
-               	ldr	x21, [x0, #0x80]
+               	ldr	x20, [x0, #0x80]
                	fmov	d0, d8
                	fmov	d1, d9
-               	blr	x21
+               	blr	x20
                	fmov	d1, #2.00000000
                	fmul	d1, d10, d1
                	fcvtzs	x0, d1
-               	add	x0, x20, x0
-               	scvtf	d1, x0
-               	fadd	d11, d0, d1
+               	add	x0, x21, x0
+               	scvtf	d10, x0
+               	fadd	d11, d0, d10
                	fmov	d0, d8
                	fmov	d1, d9
-               	blr	x21
-               	fmov	d1, #2.00000000
-               	fmul	d1, d10, d1
-               	fcvtzs	x0, d1
-               	add	x0, x20, x0
-               	scvtf	d1, x0
-               	fadd	d0, d0, d1
-               	fadd	d2, d11, d0
+               	blr	x20
+               	fadd	d0, d0, d10
+               	fadd	d1, d11, d0
                	fmul	d0, d8, d9
-               	fadd	d0, d0, d1
-               	fadd	d1, d2, d0
+               	fadd	d0, d0, d10
+               	fadd	d1, d1, d0
                	fadd	d11, d1, d0
                	fmov	d0, d8
                	fmov	d1, d9
-               	blr	x21
+               	blr	x20
                	fadd	d0, d11, d0
-               	fmov	d1, #2.00000000
-               	fmul	d1, d10, d1
-               	fcvtzs	x0, d1
-               	add	x0, x20, x0
-               	scvtf	d1, x0
-               	fadd	d0, d0, d1
+               	fadd	d0, d0, d10
                	ldp	x29, x30, [sp, #0x30]
                	ldp	x20, x21, [sp, #0x20]
                	ldp	d10, d11, [sp, #0x10]
@@ -177,24 +167,20 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #0x30]
                	add	x29, sp, #0x30
                	adrp	x0, <page>
-               	ldr	x20, [x0, #0x10]
+               	ldr	x21, [x0, #0x10]
                	adrp	x0, <page>
                	ldr	d8, [x0, #0x50]
                	adrp	x0, <page>
-               	ldr	x21, [x0, #0x88]
-               	blr	x21
+               	ldr	x20, [x0, #0x88]
+               	blr	x20
                	fmov	d0, #2.00000000
                	fmul	d0, d8, d0
                	fcvtzs	x1, d0
-               	add	x1, x20, x1
-               	add	x22, x0, x1
-               	blr	x21
+               	add	x21, x21, x1
+               	add	x22, x0, x21
+               	blr	x20
                	add	x0, x22, x0
-               	fmov	d0, #2.00000000
-               	fmul	d0, d8, d0
-               	fcvtzs	x1, d0
-               	add	x1, x20, x1
-               	add	x0, x0, x1
+               	add	x0, x0, x21
                	ldp	x29, x30, [sp, #0x30]
                	ldr	x22, [sp, #0x20]
                	ldp	x20, x21, [sp, #0x10]

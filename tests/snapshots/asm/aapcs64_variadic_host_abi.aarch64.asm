@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -488,8 +488,7 @@ Disassembly of section .text:
                	mov	x5, #0x5                // =5
                	bl	<addr>
                	cmp	w0, #0xf
-               	mov	x16, #0x1               // =1
-               	csel	x20, x16, xzr, ne
+               	cset	x20, ne
                	mov	x16, #0x8               // =8
                	str	x16, [sp]
                	mov	x16, #0x9               // =9

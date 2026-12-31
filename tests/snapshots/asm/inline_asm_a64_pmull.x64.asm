@@ -26,52 +26,5 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	movl	$0x3, %eax
-               	xorl	%ecx, %ecx
-               	movq	%rax, %rdx
-               	movq	%rcx, %rsi
-               	xorq	%rax, %rsi
-               	testb	$0x1, %dl
-               	cmovneq	%rsi, %rcx
-               	shlq	%rax
-               	shrq	%rdx
-               	testq	%rdx, %rdx
-               	jne	<addr>
-               	andl	$0xffff, %ecx           # imm = 0xFFFF
-               	cmpl	$0x5, %ecx
-               	je	<addr>
-               	movl	$0x1, %eax
-               	retq
-               	movl	$0x7, %edx
-               	movl	$0x6, %eax
-               	xorl	%ecx, %ecx
-               	movq	%rcx, %rsi
-               	xorq	%rdx, %rsi
-               	testb	$0x1, %al
-               	cmovneq	%rsi, %rcx
-               	shlq	%rdx
-               	shrq	%rax
-               	testq	%rax, %rax
-               	jne	<addr>
-               	andl	$0xffff, %ecx           # imm = 0xFFFF
-               	cmpl	$0x12, %ecx
-               	je	<addr>
-               	movl	$0x2, %eax
-               	retq
-               	movl	$0x3, %eax
-               	xorl	%ecx, %ecx
-               	movq	%rax, %rdx
-               	movq	%rcx, %rsi
-               	xorq	%rax, %rsi
-               	testb	$0x1, %dl
-               	cmovneq	%rsi, %rcx
-               	shlq	%rax
-               	shrq	%rdx
-               	testq	%rdx, %rdx
-               	jne	<addr>
-               	cmpl	$0x5, %ecx
-               	je	<addr>
-               	movl	$0x3, %eax
-               	retq
                	movl	$0x2a, %eax
                	retq

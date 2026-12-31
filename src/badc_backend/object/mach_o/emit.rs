@@ -176,7 +176,7 @@ impl<'a> MachOWriter<'a> {
         if !c.dylinker.is_empty() {
             lcs.push(c.dylinker.clone());
         }
-        lcs.extend(c.dylib_lcs.iter().cloned());
+        lcs.extend(c.dylib_lcs.iter().chain(&c.rpath_lcs).cloned());
         lcs.push(c.build_version.clone());
         lcs.push(c.uuid.clone());
         match &c.id_dylib {

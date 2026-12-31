@@ -21,7 +21,8 @@ pub use inline_asm::*;
 
 pub mod eval;
 mod stamped;
-pub(crate) use stamped::{Derived, Stamped};
+pub(crate) use stamped::Stamped;
+pub use stamped::{Derived, Rare};
 
 /// Index into a function's instruction list.
 pub type ValueId = u32;
@@ -30,10 +31,39 @@ pub const NO_VALUE: ValueId = u32::MAX;
 /// Index into a function's block list.
 pub type BlockId = u32;
 
+/// What a naked function does with the frames of the program. The interpreter, whose frames are
+/// its own, does this itself in place of the body.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum OnFrames {
+    #[default]
+    Nothing,
+    /// It leaves the frame of its caller, and those behind it up to one with a cleanup for the
+    /// call in it. Its argument is the address of two frame addresses: that in which the cleanup
+    /// runs, which it stores, and that which it must not leave.
+    Leaves,
+    /// It stores the registers that its caller finds unchanged, from which the frames can be
+    /// found. The interpreter stores nothing.
+    Finds,
+}
+
+/// What a panic does at a call.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum OnPanic {
+    /// None leaves the call for this function or its caller.
+    #[default]
+    Never,
+    /// It leaves the call for the caller.
+    Leaves,
+    /// It leaves the call for the cleanup in the terminator of the block, whose last call this is.
+    CleansUp,
+    /// The call is the end of a cleanup and goes on with the panic in the caller.
+    GoesOn,
+}
+
 /// The operands of a call, which few instructions carry: boxed in
 /// [`Inst::Call`], [`Inst::CallIndirect`] and [`Inst::CallExt`] so every
 /// instruction stays small.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct CallOperands {
     pub args: Vec<ValueId>,
     /// Count of named (fixed) parameters the callee declares.
@@ -78,7 +108,7 @@ pub struct CallOperands {
     /// parameter's type, past the prototype the promoted argument's.
     pub arg_widths: ArgWidths,
     /// The byte widths of the arguments past the 64 `arg_widths` holds.
-    pub extra_arg_widths: Vec<u8>,
+    pub extra_arg_widths: Rare<u8>,
     /// The callee's declared return type tag, when known; a typed call
     /// signature (WebAssembly) states it.
     pub ret_type_tag: Option<i64>,
@@ -89,7 +119,7 @@ pub struct CallOperands {
     /// an aggregate laid out by the function's `agg_descs[i]`,
     /// passed by value per the host ABI; `None` is a scalar arg.
     /// Empty (treated as all-`None`) for a scalar-only call.
-    pub arg_aggs: Vec<Option<u32>>,
+    pub arg_aggs: Rare<Option<u32>>,
     /// `Some(i)` when the callee returns the aggregate
     /// `agg_descs[i]` by value; `None` for scalar / void.
     pub ret_agg: Option<u32>,
@@ -116,6 +146,10 @@ pub struct CallOperands {
     /// cannot. The frontend checks that the signatures match, so incoming
     /// argument slots can hold the callee's arguments.
     pub must_tail: bool,
+    pub on_panic: OnPanic,
+    /// Cells of the frame that the bodies spliced around the call hold while
+    /// it runs, as the inliner counts them: 0 for a call of the function's own.
+    pub cells_around: i64,
 }
 
 impl CallOperands {
@@ -157,7 +191,7 @@ impl CallOperands {
 /// A single SSA instruction. Each variant carries enough operand
 /// metadata for the per-arch lowering to emit native code
 /// directly.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Inst {
     /// Plain integer immediate with no data / code segment
     /// provenance. Lowering uses `load_imm64`.
@@ -473,6 +507,14 @@ pub enum Inst {
     /// allocator can place independently; the copy is bit-exact, so a
     /// single-precision operand keeps its pattern.
     Copy { value: ValueId, is_fp: bool },
+    /// The operand as a value of a type that has no zero, such as a
+    /// reference made of a raw pointer, where a zero is undefined. The fact
+    /// is about this value: nothing may be decided by it for the operand,
+    /// whose own tests and other readers may see a zero and be on a path
+    /// that never gets here. The passes that decide branches read it;
+    /// [`crate::badc_codegen::passes::nonzero`] then hands each reader the
+    /// operand, ahead of the passes over memory and loops.
+    NonZero(ValueId),
     /// Floating-point <-> integer cast.
     FpCast { kind: FpCastKind, value: ValueId },
     /// Direct call to a c5 user function at ent_pc `target_pc`.
@@ -639,15 +681,8 @@ pub enum Inst {
         kind: StoreKind,
         bytes: u8,
     },
-    /// The `bytes`-byte vector with every lane `imm` stored as the integer
-    /// `kind`: a splat of a constant, which needs no general register --
-    /// `pxor` / `movi #0` for zero, `pcmpeqd` / `movi` of 0xff bytes for
-    /// all ones.
-    VecConst {
-        imm: i64,
-        kind: StoreKind,
-        bytes: u8,
-    },
+    /// The constant vector of `bytes` bytes that repeats `bits`.
+    VecConst { bits: VecBits, bytes: u8 },
     /// `a` when `cond` is nonzero, else `b`, both computed, of an integer
     /// kind, `F32` or `F64`: `csel`, `fcsel` or `cmov`.
     Select {
@@ -793,17 +828,32 @@ impl Inst {
 
     /// Whether the instruction raises a floating-point exception flag or
     /// reads a floating-point control mode (C17 7.6, F.9.1): floating
-    /// arithmetic and comparisons, scalar or vector, a fused multiply-add,
-    /// and every conversion but a bit move. A SIMD row is taken as one.
+    /// arithmetic and comparisons, scalar or vector, a fused multiply-add, a
+    /// square root or a rounding, and every conversion but a bit move. A SIMD
+    /// row is taken as one.
     pub(crate) fn touches_fenv(&self) -> bool {
+        use crate::badc_codegen::op::Intrinsic;
         match self {
             Inst::Binop { op, .. } | Inst::BinopI { op, .. } | Inst::VecBinop { op, .. } => {
                 is_fp_op(*op)
             }
             Inst::FpCast { kind, .. } => !matches!(kind, FpCastKind::FpBits | FpCastKind::BitsFp),
             Inst::Fma { .. } | Inst::SimdVal { .. } => true,
+            Inst::Intrinsic { kind, .. } => {
+                let kind = Intrinsic::from_i64(*kind);
+                kind.is_some_and(Intrinsic::is_fp_unary)
+                    && !matches!(kind, Some(Intrinsic::Fabs | Intrinsic::Fabsf))
+            }
             _ => false,
         }
+    }
+
+    /// A floating-point operation on one operand for which the targets have an
+    /// instruction. It accesses no memory.
+    pub(crate) fn is_fp_unary(&self) -> bool {
+        use crate::badc_codegen::op::Intrinsic;
+        matches!(self, Inst::Intrinsic { kind, .. }
+            if Intrinsic::from_i64(*kind).is_some_and(Intrinsic::is_fp_unary))
     }
 
     /// Whether the inst's only effect is defining its result, so it can be
@@ -854,6 +904,7 @@ impl Inst {
                 | Inst::Bswap { .. }
                 | Inst::BitCount { .. }
                 | Inst::Copy { .. }
+                | Inst::NonZero(_)
                 | Inst::ParamPart { .. }
                 | Inst::RetPart { .. }
                 | Inst::AsmOut { .. }
@@ -864,7 +915,8 @@ impl Inst {
                 | Inst::VecConst { .. }
                 | Inst::VecExtract { .. }
                 | Inst::Select { .. }
-        ) || matches!(self, Inst::InlineAsm { asm, .. } if asm.is_pure_value())
+        ) || self.is_fp_unary()
+            || matches!(self, Inst::InlineAsm { asm, .. } if asm.is_pure_value())
     }
 
     /// Whether the inst may write memory, or transfer control to code that
@@ -895,7 +947,7 @@ impl Inst {
                 | Inst::InlineAsm { .. }
                 | Inst::AllocaInit(_)
                 | Inst::LifetimeEnd(_)
-        )
+        ) && !self.is_fp_unary()
     }
 
     /// True for the end-of-lifetime marker, which states a fact about
@@ -906,13 +958,36 @@ impl Inst {
     }
 
     /// A call's operands.
-    pub(crate) fn call_operands(&self) -> Option<&CallOperands> {
+    pub fn call_operands(&self) -> Option<&CallOperands> {
         match self {
             Inst::Call { call, .. }
             | Inst::CallIndirect { call, .. }
             | Inst::CallExt { call, .. } => Some(call),
             _ => None,
         }
+    }
+
+    pub(crate) fn call_operands_mut(&mut self) -> Option<&mut CallOperands> {
+        match self {
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => Some(call),
+            _ => None,
+        }
+    }
+
+    /// The local slot (a negative offset) that the instruction names: one it
+    /// loads, stores, or takes the address of, the alloca-top slot of a
+    /// non-zero `AllocaInit`, or the one that a call writes its result to.
+    pub(crate) fn named_local(&self) -> Option<i64> {
+        let off = match *self {
+            Inst::LoadLocal { off, .. }
+            | Inst::StoreLocal { off, .. }
+            | Inst::LocalAddr(off)
+            | Inst::AllocaInit(off) => off,
+            _ => self.call_operands()?.ret_slot_local,
+        };
+        (off < 0).then_some(off)
     }
 
     /// The convention a call's callee follows, the target's own for a
@@ -963,6 +1038,7 @@ impl Inst {
             Inst::Bswap { .. } => "Bswap",
             Inst::BitCount { .. } => "BitCount",
             Inst::Copy { .. } => "Copy",
+            Inst::NonZero(_) => "NonZero",
             Inst::FpCast { .. } => "FpCast",
             Inst::Call { .. } => "Call",
             Inst::CallIndirect { .. } => "CallIndirect",
@@ -1076,7 +1152,7 @@ impl Inst {
             }
             Inst::Extend { value, .. } => f(*value),
             Inst::Bswap { value, .. } | Inst::BitCount { value, .. } => f(*value),
-            Inst::Copy { value, .. } => f(*value),
+            Inst::Copy { value, .. } | Inst::NonZero(value) => f(*value),
             Inst::FpCast { value, .. } => f(*value),
             Inst::Call { call, .. } => {
                 let CallOperands { args, parts, .. } = &**call;
@@ -1221,7 +1297,7 @@ impl Inst {
             }
             Inst::Extend { value, .. } => f(value),
             Inst::Bswap { value, .. } | Inst::BitCount { value, .. } => f(value),
-            Inst::Copy { value, .. } => f(value),
+            Inst::Copy { value, .. } | Inst::NonZero(value) => f(value),
             Inst::FpCast { value, .. } => f(value),
             Inst::Call { call, .. } => {
                 let CallOperands { args, parts, .. } = &mut **call;
@@ -1284,6 +1360,45 @@ impl Inst {
                 }
             }
         }
+    }
+}
+
+/// The 16 bytes that a constant vector repeats, as its two 64-bit halves. An
+/// 8-byte vector has two equal ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VecBits([u64; 2]);
+
+impl VecBits {
+    pub const ZERO: Self = Self([0; 2]);
+    pub const ONES: Self = Self([u64::MAX; 2]);
+
+    /// The low `width` bytes of `lane` in every lane.
+    pub fn splat(lane: i64, width: u8) -> Self {
+        let bits = 8 * u32::from(width);
+        let lane = lane as u64 & (u64::MAX >> (64 - bits));
+        Self([(0..64 / bits).fold(0, |half, k| half | lane << (k * bits)); 2])
+    }
+
+    pub fn from_le_bytes(bytes: [u8; 16]) -> Self {
+        let bits = u128::from_le_bytes(bytes);
+        Self([bits as u64, (bits >> 64) as u64])
+    }
+
+    pub fn to_le_bytes(self) -> [u8; 16] {
+        (u128::from(self.0[1]) << 64 | u128::from(self.0[0])).to_le_bytes()
+    }
+
+    pub fn halves(self) -> [u64; 2] {
+        self.0
+    }
+
+    /// The narrowest lane that fills the vector, and its width in bytes.
+    pub fn lane(self) -> Option<(u64, u8)> {
+        let half = self.0[0];
+        [1, 2, 4, 8]
+            .into_iter()
+            .find(|&width| Self::splat(half as i64, width) == self)
+            .map(|width| (half & (u64::MAX >> (64 - 8 * u32::from(width))), width))
     }
 }
 
@@ -1520,7 +1635,7 @@ pub enum IndexExt {
     Uxtw,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StoreKind {
     /// 8-byte integer.
     I64,
@@ -2039,7 +2154,7 @@ pub fn fp_to_int_sat(x: f64, signed: bool) -> i64 {
 
 /// A basic block's terminator. Drives the block's control-flow
 /// successor edges.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Terminator {
     /// Unconditional branch to `target_block`.
     Jmp(BlockId),
@@ -2086,6 +2201,9 @@ pub enum Terminator {
     /// `Terminator` is `Copy`; every edge is opaque to the branch
     /// folds (the asm decides at runtime).
     AsmGoto { table: u32 },
+    /// The block's last instruction is a call. Control goes on at `normal` when it returns, and
+    /// at `cleanup` when a panic leaves it. There the result of the call has no value.
+    Invoke { normal: BlockId, cleanup: BlockId },
     /// Control cannot reach here: the block's last real instruction
     /// diverges (a call to a `_Noreturn` function, C11 6.7.4p8). The
     /// block has no successor and yields no value; the per-arch
@@ -2118,6 +2236,7 @@ impl Terminator {
             Terminator::Jmp(_)
             | Terminator::TailExt(_)
             | Terminator::AsmGoto { .. }
+            | Terminator::Invoke { .. }
             | Terminator::Unreachable => None,
         }
     }
@@ -2137,13 +2256,14 @@ impl Terminator {
             Terminator::Jmp(_)
             | Terminator::TailExt(_)
             | Terminator::AsmGoto { .. }
+            | Terminator::Invoke { .. }
             | Terminator::Unreachable => {}
         }
     }
 }
 
 /// A single basic block of SSA instructions plus its terminator.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Block {
     /// PC identifier of the block's first instruction. Useful
     /// for debug output and for the `pc_to_native` map the
@@ -2166,7 +2286,7 @@ pub struct Block {
 /// `target` with the exception code ([`Inst::ExceptionCode`]) and the
 /// frame's registers restored, sp aside; one that unwinds the region runs
 /// its `__finally` funclet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SehScope {
     pub parent: Option<u32>,
     /// The `__except` body's entry, `None` for a `__finally`.
@@ -2175,7 +2295,7 @@ pub struct SehScope {
 }
 
 /// What a region's scope-table row names as its HandlerAddress.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScopeHandler {
     /// The constant filter `EXCEPTION_EXECUTE_HANDLER`: every exception.
     ExecuteHandler,
@@ -2201,7 +2321,7 @@ impl ScopeHandler {
 /// bytes: where a convention places stack arguments at their own size and
 /// alignment (Apple arm64), this is the size. Two bits per position below
 /// 64, 0 for 8 bytes and 1, 2, 3 for 1, 2, 4.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct ArgWidths(u128);
 
 impl ArgWidths {
@@ -2231,16 +2351,16 @@ impl ArgWidths {
 /// hold a floating-point scalar, for any argument count: positions below 64
 /// in `low`, the rest by 64-bit word in `high`, which ends at the word of the
 /// highest position set.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct FpMask {
     low: u64,
-    high: Vec<u64>,
+    high: Rare<u64>,
 }
 
 impl FpMask {
     pub const EMPTY: FpMask = FpMask {
         low: 0,
-        high: Vec::new(),
+        high: Rare::new(),
     };
 
     pub fn set(&mut self, i: usize) {
@@ -2287,7 +2407,7 @@ impl FpMask {
     pub(crate) fn from_bits(bits: u64) -> FpMask {
         FpMask {
             low: bits,
-            high: Vec::new(),
+            high: Rare::new(),
         }
     }
 }
@@ -2307,6 +2427,17 @@ impl core::fmt::LowerHex for FpMask {
     }
 }
 
+/// What the value of an [`AggDesc`] is, where a calling convention tells a
+/// scalar or a vector of that size from a composite holding one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AggKind {
+    Composite,
+    /// A GNU vector.
+    Vector,
+    /// A 128-bit integer.
+    Int128,
+}
+
 /// Layout of an aggregate (struct / union) value for host-ABI
 /// argument / return classification. Interned per function in
 /// [`FunctionSsa::agg_descs`] and referenced by index from the call
@@ -2314,25 +2445,50 @@ impl core::fmt::LowerHex for FpMask {
 /// `param_aggs` / `ret_agg`. The layout records how the calling
 /// convention classifies the aggregate.
 /// Each target passes it to `abi_classify::classify_aggregate`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AggDesc {
     pub size: u32,
     pub align: u32,
     /// `StructDef::member_align`: `align` without the aggregate's own attribute.
     pub member_align: u32,
+    /// The scalars and vectors in it, or none for more than [`Self::MAX_CLASSIFIED`] bytes.
     pub fields: Vec<crate::badc_codegen::abi_classify::FlatField>,
     /// The AAPCS64 homogeneous aggregate the members form; `None` on the
     /// other ABIs.
     pub homogeneous: Option<crate::badc_codegen::abi_classify::HomogeneousAggregate>,
-    /// The value is a GNU vector itself, not a composite holding one.
-    pub vector: bool,
+    pub kind: AggKind,
+}
+
+impl AggDesc {
+    /// The size of the largest aggregate that a calling convention passes or returns in
+    /// registers: four vectors of 16 bytes.
+    pub const MAX_CLASSIFIED: u32 = 64;
+
+    /// The size up to which it is of use to list the fields: the inliner copies a larger result
+    /// as a whole.
+    pub const MAX_LISTED: u32 = 256;
+
+    /// Whether the value is a GNU vector itself, not a composite holding one.
+    pub fn is_vector(&self) -> bool {
+        self.kind == AggKind::Vector
+    }
+
+    /// The index of this layout in `table`, which holds each one once.
+    pub(crate) fn intern(&self, table: &mut Vec<AggDesc>) -> u32 {
+        let known = table.iter().position(|d| d == self);
+        let index = known.unwrap_or_else(|| {
+            table.push(self.clone());
+            table.len() - 1
+        });
+        index as u32
+    }
 }
 
 /// A static-initializer data slot holding the address of a labeled
 /// code location in this function (GNU C `&&label`). The label's address
 /// is a link-time constant, so the slot is filled by a relocation
 /// rather than by stores at the declaration point.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LabelDataReloc {
     /// Byte offset in the program's data image of the 8-byte slot.
     pub data_offset: u64,
@@ -2344,7 +2500,7 @@ pub struct LabelDataReloc {
 /// column (0 where the frontend records none), the index of its file in
 /// `Program::source_files`, and the unit offset the diagnostic pragmas
 /// resolve at.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct InstSrc {
     pub line: u32,
     pub col: u32,
@@ -2355,7 +2511,7 @@ pub struct InstSrc {
 /// A parameter object at the address argument cell `cell` holds, copied on
 /// entry into the `cells` frame slots from `base`; `align` is its
 /// [`Inst::Load`] alignment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OwnedParam {
     pub base: i64,
     pub cells: i64,
@@ -2364,7 +2520,7 @@ pub struct OwnedParam {
 }
 
 /// An arm of a conditional branch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Arm {
     Target,
     FallThrough,
@@ -2437,6 +2593,7 @@ pub struct FunctionSsa {
     /// prologue/epilogue and no implicit return; the body (inline asm) is the
     /// function's entire machine code. Used for interrupt service routines.
     pub is_naked: bool,
+    pub on_frames: OnFrames,
     /// True if any declaration of the function carried `_Noreturn` /
     /// `noreturn` (C11 6.7.4): a call to it ends the path it is on. The
     /// inliner keeps such a call out of line unless the request is
@@ -2459,10 +2616,13 @@ pub struct FunctionSsa {
     /// time, so the body this unit sees is not necessarily the one that runs
     /// and every call has to reach it through the symbol.
     pub is_weak: bool,
-    /// True when the definition has internal linkage (C99 6.2.2): a
-    /// file-scope `static` function. Every call reaching it is in this
-    /// translation unit, so the whole-program facts a pass can derive
-    /// from the call sites it sees are complete.
+    /// True when the definition has internal linkage (C99 6.2.2), which a
+    /// lowering reads off its symbol: a file-scope `static` function, or one
+    /// that its language does not export. Every call reaching it by name is in
+    /// this unit, so the facts a pass can derive from the call sites it sees
+    /// are complete, once [`escaping_functions`] rules out the other ways in.
+    ///
+    /// [`escaping_functions`]: crate::badc_codegen::passes::ipa_const_param::escaping_functions
     pub is_internal: bool,
     /// Explicit placement from `__attribute__((section(...)))`, `None`
     /// for the default text section. Placement is a contract consumers
@@ -2488,6 +2648,9 @@ pub struct FunctionSsa {
     /// Bit `i` set when SSA parameter `i` (`Inst::ParamRef { idx: i }`, 0..64)
     /// was declared `restrict` (C99 6.7.3.1).
     pub restrict_params: u64,
+    /// By parameter, the size of the object whose address each call passes for
+    /// it, where the source language has one there; 0 or no entry elsewhere.
+    pub param_objects: Rare<u64>,
     /// Flat list of all SSA instructions in the function, indexed
     /// by [`ValueId`]. Each [`Block::inst_range`] is a contiguous
     /// slice of this list.
@@ -2501,12 +2664,18 @@ pub struct FunctionSsa {
     /// entry block.
     pub blocks: Stamped<Block>,
     /// Operand counts keyed by the body revision they were measured on.
-    pub use_counts: crate::badc_codegen::ssa::operands::HeldCounts,
+    pub use_counts: Derived<
+        crate::badc_codegen::ssa::operands::CountsKey,
+        crate::badc_codegen::ssa::operands::UseCounts,
+    >,
     /// The states at which passes found nothing to change.
     pub settled: crate::badc_codegen::ssa::settled::Settled,
     /// The successor graph and dominator tree, held with the state of
     /// `blocks`, `jump_tables` and `computed_goto_targets` they were derived at.
-    pub cfg: crate::badc_codegen::ssa::mem2reg::HeldCfg,
+    pub cfg: Derived<
+        crate::badc_codegen::ssa::mem2reg::CfgKey,
+        crate::badc_codegen::ssa::mem2reg::CfgTables,
+    >,
     /// Per-Inst extern symbol references: `(inst_idx, sym_idx)`
     /// pairs where `sym_idx` indexes the unit's
     /// [`crate::badc_codegen::program::Program::symbols`] for an `Inst::Call::target_pc`
@@ -2514,20 +2683,20 @@ pub struct FunctionSsa {
     /// records the symbol; the linker binds each pair by the symbol's
     /// name so `Inst::Call::target_pc` lands on the defining unit's
     /// `ent_pc`. Empty for functions built outside the walker.
-    pub extern_call_refs: Vec<(u32, u32)>,
+    pub extern_call_refs: Rare<(u32, u32)>,
     /// Per-Inst extern symbol references for `Inst::ImmCode(pc)`.
     /// Same shape as `extern_call_refs`; the linker resolves the
     /// referenced symbol to its function's merged ent_pc.
-    pub extern_imm_code_refs: Vec<(u32, u32)>,
+    pub extern_imm_code_refs: Rare<(u32, u32)>,
     /// Per-Inst extern symbol references for `Inst::ImmData(off)`.
     /// Same shape as `extern_call_refs`; the linker resolves the
     /// referenced symbol to its object's merged data offset.
-    pub extern_imm_data_refs: Vec<(u32, u32)>,
+    pub extern_imm_data_refs: Rare<(u32, u32)>,
     /// Per-Inst extern symbol references for `Inst::TlsAddr(off)`.
     /// Same shape as `extern_call_refs`; the linker resolves the
     /// referenced symbol to its thread-local object's merged TLS
     /// offset.
-    pub extern_tls_refs: Vec<(u32, u32)>,
+    pub extern_tls_refs: Rare<(u32, u32)>,
     /// Per-Inst single-precision marker, parallel to `insts`. `true`
     /// when the value's FP register holds an `f32` (single) pattern in
     /// its low 32 bits rather than an `f64` (double). C99 6.3.1.8 does
@@ -2553,7 +2722,7 @@ pub struct FunctionSsa {
     /// bits of its condition, which `constfold_branch::strip_zero_test_conds`
     /// took from a compare `narrow` marked 32-bit. Set immediately before
     /// allocation; a shorter table is read as all-false.
-    pub low_word_tests: Vec<bool>,
+    pub low_word_tests: Rare<bool>,
     /// Per-parameter floating-point mask: bit `i` set when declared
     /// parameter `i` is a floating-point scalar passed in an FP
     /// argument register (C99 6.2.5p10). The callee resolves each
@@ -2567,7 +2736,7 @@ pub struct FunctionSsa {
     /// `Inst::Call::arg_widths` gives it.
     pub param_widths: ArgWidths,
     /// The byte widths of the parameters past the 64 `param_widths` holds.
-    pub extra_param_widths: Vec<u8>,
+    pub extra_param_widths: Rare<u8>,
     /// Interned aggregate layouts referenced by the call
     /// instructions' `arg_aggs` / `ret_agg` and this function's
     /// `param_aggs` / `ret_agg`. Empty for SSA built outside the
@@ -2616,12 +2785,19 @@ pub struct FunctionSsa {
     /// (`codegen::return_rides_low_word` at the target): no reader of the
     /// returned value sees bits 32..63.
     pub ret_low_word: bool,
+    /// The target has 32-bit addresses (`Target::is_ilp32`): the value of one
+    /// has its upper half clear.
+    pub short_addresses: bool,
     /// Negative frame slot holding the caller-supplied indirect-result
     /// address (AAPCS64 x8) for a function returning an aggregate
     /// larger than 16 bytes. The prologue stores x8 here; the callee
     /// writes the result through it. `0` when the function does not
     /// return through x8.
     pub indirect_result_slot: i64,
+    /// The first parameter is the address of the caller's memory for the
+    /// result (System V AMD64 3.2.3, the Microsoft x64 convention), which
+    /// the function reaches in no other way.
+    pub result_param: bool,
     /// Successor blocks of every `Terminator::GotoIndirect` in this
     /// function: each block whose address is taken via `&&label`
     /// (GNU C computed goto). The CFG, liveness, and the allocator
@@ -2635,7 +2811,7 @@ pub struct FunctionSsa {
     /// tagged block index. Every listed block is also a computed-goto
     /// target, so the CFG keeps it reachable and its id stable through
     /// the block-remapping passes. Empty for the common case.
-    pub label_data_relocs: Vec<LabelDataReloc>,
+    pub label_data_relocs: Rare<LabelDataReloc>,
     /// Target-block lists for the function's `Terminator::JumpTable`
     /// terminators, keyed by the terminator's `table` index. Entry
     /// `i` is the successor for a runtime index of `i`; blocks may
@@ -2655,8 +2831,9 @@ pub struct FunctionSsa {
     /// address). Declared groups may overlap a reused slot across disjoint
     /// scopes. `slot_coalesce` reserves these so a coalesced scalar never
     /// lands on an interior cell, which is referenced by no instruction, and
-    /// `passes::sroa` reads them as its candidate set. Empty for SSA built
-    /// outside the walker.
+    /// `passes::sroa` reads them as its candidate set. Once the coalescer has
+    /// packed the frame it lists the storage that several objects share. Empty
+    /// for SSA built outside the walker.
     pub multi_cell_slots: Vec<(i64, i64)>,
     /// Base (lowest-address) slot of each automatic object that is
     /// an array, or an aggregate with an array member at any depth --
@@ -2665,14 +2842,18 @@ pub struct FunctionSsa {
     /// every other local in a protected frame, so a linear overflow of an
     /// array reaches the canary before it reaches another object. Empty for
     /// a function that holds none.
-    pub array_slots: Vec<i64>,
-    /// Base slot of each automatic object of a GNU vector type, which
+    pub array_slots: Rare<i64>,
+    /// Base slot of each automatic object of a vector type that a register
+    /// of the target holds (`Target::vector_register_bytes`), which
     /// `vector_slots` takes as a vector whether or not a SIMD operand
     /// meets it.
-    pub vector_objects: Vec<i64>,
+    pub vector_objects: Rare<i64>,
     /// Aggregate parameters the caller passes as the address of a copy the
     /// callee owns, copied into their slot groups on entry.
-    pub owned_params: Vec<OwnedParam>,
+    pub owned_params: Rare<OwnedParam>,
+    /// The slots of variables that share no storage without -O, where a
+    /// debugger shows them. The other movable slots share it in any case.
+    pub unshared: Rare<i64>,
     /// Automatic objects whose required alignment exceeds the 8-byte frame
     /// slot (C11 6.7.5 `_Alignas` / GNU `aligned`, or a type whose natural
     /// alignment is 16). The prologue reserves a `frame_align`-aligned
@@ -2680,7 +2861,7 @@ pub struct FunctionSsa {
     /// to `region_base + off` rather than the fp-relative slot, and slot
     /// coalescing keys the member outside the locals so it holds no storage
     /// there. Empty for the common case.
-    pub over_aligned: Vec<RegionMember>,
+    pub over_aligned: Rare<RegionMember>,
     /// Alignment of the over-aligned region (max over `over_aligned`, a power
     /// of two >= 16), or 0 when no automatic object needs it. Exactly 16 keeps
     /// a static frame: the frame base is 16-aligned and every frame region a
@@ -2699,10 +2880,6 @@ pub struct FunctionSsa {
     /// coalescing are disabled when set, and the inliner keeps such a
     /// body out of line.
     pub has_returns_twice_call: bool,
-    /// True once `passes::unroll` fully expanded at least one loop in this
-    /// function. Set by the unroll pass; read by the inliner's candidate
-    /// pool. False for every function the unroll pass left unchanged.
-    pub did_unroll: bool,
     /// Stack-protector classification of the declared automatic objects;
     /// see [`SspFacts`]. Recorded by the front end, applied against the
     /// selected `-fstack-protector*` mode by the per-arch lowering.
@@ -2727,22 +2904,22 @@ pub struct FunctionSsa {
     /// removed, speculated or moved (`Inst::touches_fenv`).
     pub fenv_access: bool,
     /// The `__try` regions.
-    pub seh_scopes: Vec<SehScope>,
+    pub seh_scopes: Rare<SehScope>,
     /// Per block, the innermost region its code lies in; empty when
     /// `seh_scopes` is, and a block past its end lies in none.
-    pub block_seh: Vec<Option<u32>>,
+    pub block_seh: Rare<Option<u32>>,
     /// Per block, the arm of its `Bz` / `Bnz` its controlling expression's
     /// `__builtin_expect` predicts; read through [`Self::predicted_arm`].
-    pub predicted: Vec<Option<Arm>>,
+    pub predicted: Rare<Option<Arm>>,
     /// The slots the function's filter funclets reach, by the index of an
     /// [`Inst::ParentLocalAddr`]: they stay in the frame for the whole body.
-    pub funclet_slots: Vec<i64>,
+    pub funclet_slots: Rare<i64>,
 }
 
 /// An automatic object of the over-aligned region (`FunctionSsa::over_aligned`):
 /// the frame slot that names it, its byte offset in the region, and the
 /// alignment and size its placement needs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RegionMember {
     pub slot: i64,
     pub off: i64,
@@ -2755,10 +2932,10 @@ pub struct RegionMember {
 /// alignment first and otherwise in the given order. Returns the members
 /// with their offsets in placement order, the region's alignment (at least
 /// 16), and its size rounded to that alignment.
-pub(crate) fn place_region(mut blocks: Vec<Vec<RegionMember>>) -> (Vec<RegionMember>, i64, i64) {
+pub(crate) fn place_region(mut blocks: Vec<Vec<RegionMember>>) -> (Rare<RegionMember>, i64, i64) {
     let align_of = |b: &[RegionMember]| b.iter().map(|m| m.align).max().unwrap_or(1);
     blocks.sort_by_key(|b| core::cmp::Reverse(align_of(b)));
-    let (mut placed, mut region_align, mut cursor) = (Vec::new(), 16, 0);
+    let (mut placed, mut region_align, mut cursor) = (Rare::new(), 16, 0);
     for block in blocks {
         let align = align_of(&block);
         region_align = region_align.max(align);
@@ -2775,7 +2952,7 @@ pub(crate) fn place_region(mut blocks: Vec<Vec<RegionMember>>) -> (Vec<RegionMem
 /// a stack buffer overflow. The facts are source-level, so a function keeps
 /// the protection its declarations ask for whatever the optimizer later
 /// does with the storage.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct SspFacts {
     /// Bytes in the largest character array reachable from a declared
     /// automatic object, directly or through an aggregate member.
@@ -2817,6 +2994,41 @@ pub(crate) struct Marks {
 }
 
 impl FunctionSsa {
+    /// Gives back what the body can do without: the tables that can be derived
+    /// from it again, and the room for more.
+    pub(crate) fn shrink(&mut self) {
+        self.use_counts = Derived::default();
+        self.cfg = Derived::default();
+        self.insts.shrink();
+        self.blocks.shrink();
+        self.f32_values.shrink();
+        self.inst_src.shrink_to_fit();
+        self.agg_descs.shrink_to_fit();
+        self.multi_cell_slots.shrink_to_fit();
+    }
+
+    /// The local slots in use: those that an instruction of a block names,
+    /// where an address or a loaded value counts only if `uses` has a read
+    /// of it, and those that the prologue or a handler reaches.
+    pub(crate) fn slots_in_use(&self, uses: &[u32]) -> alloc::collections::BTreeSet<i64> {
+        let ids = self.blocks.iter().flat_map(|b| b.inst_range.clone());
+        let named = ids.filter_map(|v| {
+            let inst = &self.insts[v as usize];
+            let unread = uses[v as usize] == 0
+                && match inst {
+                    Inst::LoadLocal { volatile, .. } => !volatile,
+                    _ => matches!(inst, Inst::LocalAddr(_)),
+                };
+            inst.named_local().filter(|_| !unread)
+        });
+        let fields = self.param_local_slots.iter().chain(&self.funclet_slots);
+        named
+            .chain(fields.copied())
+            .chain([self.indirect_result_slot])
+            .filter(|&s| s < 0)
+            .collect()
+    }
+
     /// [`Inst::is_pure`] in this function: under `FENV_ACCESS` on, an
     /// instruction that [touches the floating-point environment](Inst::touches_fenv)
     /// has that as an effect, so it is not removed, merged or moved.
@@ -3119,7 +3331,7 @@ pub(crate) fn sp_asm_reachers(funcs: &[FunctionSsa]) -> alloc::collections::BTre
 /// name and an `asm` label alike. The AArch64 inline setjmp an in-process
 /// image takes is an intrinsic, recognized structurally by
 /// `codegen::ssa::reg_alloc::is_setjmp_barrier`.
-pub(crate) fn returns_twice_fn_name(name: &str) -> bool {
+pub fn returns_twice_fn_name(name: &str) -> bool {
     matches!(
         name,
         "setjmp"
@@ -3178,6 +3390,7 @@ impl crate::badc_codegen::layout::DataOffsets for Inst {
             | Inst::Bswap { .. }
             | Inst::BitCount { .. }
             | Inst::Copy { .. }
+            | Inst::NonZero(_)
             | Inst::FpCast { .. }
             | Inst::Call { .. }
             | Inst::CallIndirect { .. }
@@ -3229,6 +3442,7 @@ impl crate::badc_codegen::layout::DataOffsets for FunctionSsa {
             is_always_inline: _,
             is_noinline: _,
             is_naked: _,
+            on_frames: _,
             is_noreturn: _,
             conv: _,
             general_regs_only: _,
@@ -3242,6 +3456,7 @@ impl crate::badc_codegen::layout::DataOffsets for FunctionSsa {
             no_stack_protector: _,
             const_params: _,
             restrict_params: _,
+            param_objects: _,
             insts,
             inst_src: _,
             blocks: _,
@@ -3270,21 +3485,23 @@ impl crate::badc_codegen::layout::DataOffsets for FunctionSsa {
             computed_goto_targets: _,
             label_data_relocs,
             jump_tables: _,
-            synthetic_base: _,
             multi_cell_slots: _,
             array_slots: _,
             vector_objects: _,
             owned_params: _,
+            unshared: _,
+            synthetic_base: _,
+            result_param: _,
             over_aligned: _,
             frame_align: _,
             realign_region_bytes: _,
             has_returns_twice_call: _,
-            did_unroll: _,
             did_inline: _,
             frees_rbp: _,
             edges_split: _,
             fenv_access: _,
             ret_low_word: _,
+            short_addresses: _,
         } = self;
         for i in insts.iter_mut() {
             i.remap_data_offsets(r);
@@ -3316,6 +3533,25 @@ pub fn object_size_fallback(kind: i64, target: crate::badc_codegen::target::Targ
 
 #[cfg(test)]
 mod tests {
+    /// The narrowest lane names a constant vector, and its bytes give it back.
+    #[test]
+    fn a_constant_vector_is_its_bytes() {
+        for (lane, width, narrowest) in [
+            (0x2020, 2, (0x20, 1)),
+            (-2, 4, (0xFFFF_FFFE, 4)),
+            (0x0001_0001, 8, (0x0001_0001, 8)),
+            (0, 8, (0, 1)),
+        ] {
+            let bits = VecBits::splat(lane, width);
+            assert_eq!(bits.lane(), Some(narrowest));
+            assert_eq!(VecBits::from_le_bytes(bits.to_le_bytes()), bits);
+        }
+        let any = VecBits::from_le_bytes(core::array::from_fn(|i| i as u8));
+        assert_eq!(any.lane(), None);
+        assert_eq!(any.halves(), [0x0706_0504_0302_0100, 0x0F0E_0D0C_0B0A_0908]);
+        assert_eq!(VecBits::splat(-1, 1), VecBits::ONES);
+    }
+
     /// A cell belongs to the first listed object that holds it: found by
     /// a search where no two objects overlap, and down the list where two
     /// do. A cell of no object stands alone.
@@ -3384,6 +3620,14 @@ mod tests {
     fn an_instruction_is_five_words() {
         assert_eq!(core::mem::size_of::<Inst>(), 40);
         assert_eq!(core::mem::align_of::<Inst>(), 8);
+    }
+
+    /// A unit has hundreds of thousands of functions, so a list that few of
+    /// them fill is [`Rare`].
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_function_is_under_a_hundred_words() {
+        assert!(core::mem::size_of::<FunctionSsa>() < 800);
     }
 
     /// Positions below 64 are held inline and allocate nothing; a mask is

@@ -61,11 +61,9 @@ Disassembly of section .text:
 <low_words>:
                	shrq	$0x1f, %rdi
                	andl	$0x7, %esi
-               	movabsq	$0x100000000, %rcx      # imm = 0x100000000
-               	addq	%rsi, %rcx
                	movl	%edi, %eax
                	xorl	%edx, %edx
-               	divl	%ecx
+               	divl	%esi
                	movl	$0xaaaaaaab, %ecx       # imm = 0xAAAAAAAB
                	imulq	%rax, %rcx
                	shrq	$0x21, %rcx
@@ -83,6 +81,11 @@ Disassembly of section .text:
                	sarq	$0x3, %rax
                	shll	$0x3, %eax
                	subl	%eax, %edi
+               	cmpl	$0x7, %edi
+               	jg	<addr>
+               	cmpl	$-0x7, %edi
+               	jge	<addr>
+               	movl	$0x3e8, %edi            # imm = 0x3E8
                	movq	%rdi, %rax
                	retq
 

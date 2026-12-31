@@ -124,7 +124,8 @@ export class DapSession {
     }
     this.worker = worker;
     this.worker.onStream = (fd, text) => this.#output(fd === 2 ? "stderr" : "stdout", text);
-    const ready = await this.worker.compile({ target: args.target || "linux-x64", flags, files: project.files });
+    const { files, activeFile } = project;
+    const ready = await this.worker.compile({ target: args.target || "linux-x64", flags, files, activeFile });
     for (const d of ready.diagnostics || []) this.#output(d.severity === "error" ? "stderr" : "console", `${d.rendered || d.text}\n`);
     if (!ready.ok) {
       this.#finish(null);

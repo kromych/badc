@@ -11,6 +11,7 @@ fn split_objects(func: &mut FunctionSsa, budget: usize) -> Vec<Split> {
         &FootprintMap::new(),
         &BTreeSet::new(),
         &BTreeMap::new(),
+        &mut None,
     )
     .splits
 }
@@ -22,7 +23,9 @@ fn run(func: &mut FunctionSsa, budget: usize) -> Vec<i64> {
 fn regs(usable: usize) -> Budget {
     Budget {
         usable,
+        fields: usable,
         caller: usable,
+        unaligned: false,
     }
 }
 
@@ -71,7 +74,7 @@ fn passed_object(extra: Vec<Inst>) -> FunctionSsa {
             low_word_args: 0,
             arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
             fp_return: false,
-            arg_aggs: alloc::vec![Some(0)],
+            arg_aggs: alloc::vec![Some(0)].into(),
             ret_agg: None,
             ret_slot_local: 0,
             ..Default::default()
@@ -85,7 +88,7 @@ fn passed_object(extra: Vec<Inst>) -> FunctionSsa {
         member_align: 8,
         fields: Vec::new(),
         homogeneous: None,
-        vector: false,
+        kind: crate::badc_codegen::ir::AggKind::Composite,
     }];
     f
 }
@@ -173,6 +176,138 @@ fn const_index_array_splits_and_promotes() {
         )),
         "promoted stores are neutralized"
     );
+}
+
+/// An array of four words and a count behind it, `a[p & mask] = p` and then
+/// the count and the first element read back; `extra` follows.
+fn array_and_count(mask: i64, extra: Vec<Inst>) -> FunctionSsa {
+    let binop_i = |op, lhs, rhs_imm| Inst::BinopI { op, lhs, rhs_imm };
+    let binop = |op, lhs, rhs| Inst::Binop { op, lhs, rhs };
+    let mut insts = alloc::vec![
+        Inst::ParamRef {
+            idx: 0,
+            kind: LoadKind::I64,
+        }, // v0
+        Inst::LocalAddr(-5),          // v1
+        add_imm(1, 32),               // v2  &count
+        store(2, 0),                  // v3  count = p
+        binop_i(BinOp::And, 0, mask), // v4
+        binop_i(BinOp::Shl, 4, 3),    // v5
+        binop(BinOp::Add, 1, 5),      // v6  &a[p & mask]
+        store(6, 0),                  // v7
+        load(2),                      // v8
+        load(1),                      // v9
+        binop(BinOp::Add, 8, 9),      // v10
+    ];
+    insts.extend(extra);
+    let mut f = func(insts, Terminator::Return(Some(10)), alloc::vec![(-5, 5)]);
+    f.n_params = 1;
+    f.locals = 5;
+    f
+}
+
+/// A store at a variable offset keeps the bytes that it can reach in memory,
+/// not a member beside them. It keeps the object whole if the member is in
+/// its reach, if the reach goes past the object, and if the address goes on.
+#[test]
+fn an_index_with_a_bound_keeps_only_its_array() {
+    let mut f = array_and_count(3, Vec::new());
+    let split = split_objects(&mut f, 64);
+    assert_eq!(split.len(), 1);
+    assert_eq!(
+        (split[0].keys.clone(), split[0].address_live),
+        (alloc::vec![(32, 8)], true)
+    );
+    assert!(matches!(f.insts[8], Inst::LoadLocal { .. }));
+    assert!(matches!(f.insts[9], Inst::Load { addr: 1, .. }));
+    assert!(matches!(f.insts[7], Inst::Store { addr: 6, .. }));
+
+    for (mask, extra) in [
+        (7, Vec::new()),
+        (i64::MAX, Vec::new()),
+        (3, alloc::vec![store(0, 6)]),
+        (3, alloc::vec![add_imm(6, 8), store(11, 0)]),
+    ] {
+        let mut f = array_and_count(mask, extra.clone());
+        assert!(split_objects(&mut f, 64).is_empty(), "{mask} {extra:?}");
+    }
+}
+
+/// A read at an offset that nothing bounds can be of any byte of the object and changes
+/// none: a member beside the elements becomes a value, and its stores go to the object as
+/// well. A write at such an offset can change the member.
+#[test]
+fn an_index_without_a_bound_may_read_beside_a_member() {
+    let add = |lhs, rhs| Inst::Binop {
+        op: BinOp::Add,
+        lhs,
+        rhs,
+    };
+    for (access, splits) in [(load(6), 1), (store(6, 0), 0)] {
+        let insts = alloc::vec![
+            Inst::ParamRef {
+                idx: 0,
+                kind: LoadKind::I64
+            },
+            Inst::LocalAddr(-5),
+            add_imm(1, 24), // v2: the address of the position
+            store(2, 0),
+            load(2), // v4: the position
+            Inst::BinopI {
+                op: BinOp::Shl,
+                lhs: 4,
+                rhs_imm: 3,
+            },
+            add(1, 5), // v6: the address of the element there
+            access,
+            add_imm(4, 1),
+            store(2, 8),
+            load(2),
+            add(4, 10),
+        ];
+        let mut f = func(insts, Terminator::Return(Some(11)), alloc::vec![(-5, 5)]);
+        f.n_params = 1;
+        f.locals = 5;
+        let split = split_objects(&mut f, 64);
+        assert_eq!(split.len(), splits);
+        let count = |is: fn(&Inst) -> bool| f.insts.iter().filter(|i| is(i)).count();
+        let stores = count(|i| matches!(i, Inst::Store { .. }));
+        let loads = count(|i| matches!(i, Inst::Load { .. }));
+        let values = count(|i| matches!(i, Inst::StoreLocal { .. } | Inst::LoadLocal { .. }));
+        if splits == 0 {
+            assert_eq!((stores, loads, values), (3, 2, 0));
+            continue;
+        }
+        assert_eq!(
+            (split[0].keys.clone(), split[0].address_live),
+            (alloc::vec![(24, 8)], true)
+        );
+        assert_eq!((stores, loads, values), (2, 1, 4));
+    }
+}
+
+/// A merge or a comparison of the object's address that nothing reads, as a
+/// fold leaves behind, is no use of the address. One that is read is.
+#[test]
+fn an_unread_value_does_not_keep_an_object() {
+    let phi = Inst::Phi {
+        incoming: alloc::vec![(0, 1), (0, 4)],
+        kind: LoadKind::I64,
+    };
+    let test = Inst::BinopI {
+        op: BinOp::Eq,
+        lhs: 1,
+        rhs_imm: 0,
+    };
+    for user in [phi, test] {
+        for (returned, splits) in [(12, 1), (13, 0)] {
+            let mut insts = two_elem_array().insts.to_vec();
+            insts.push(user.clone());
+            let end = Terminator::Return(Some(returned));
+            let mut f = func(insts, end, alloc::vec![(-2, 2)]);
+            assert_eq!(split_objects(&mut f, 64).len(), splits, "{user:?}");
+        }
+    }
 }
 
 #[test]
@@ -1069,6 +1204,98 @@ fn block_copy_out_of_object_stores_its_fields() {
     assert!(!f.insts.iter().any(|i| matches!(i, Inst::Mcpy { .. })));
 }
 
+/// A copy that starts inside an object fills the members from there on. Two
+/// objects that both split move the members slot to slot.
+#[test]
+fn a_copy_into_the_middle_of_an_object_fills_its_members() {
+    let copy = |dst, src| Inst::Mcpy {
+        dst,
+        src,
+        size: 16,
+        align: 8,
+    };
+    let insts = alloc::vec![
+        Inst::ImmData(64),   // v0
+        Inst::LocalAddr(-2), // v1  a, two cells
+        copy(1, 0),          // v2
+        load(1),             // v3
+        Inst::LocalAddr(-5), // v4  b, three cells
+        store(4, 3),         // v5
+        add_imm(4, 8),       // v6
+        copy(6, 1),          // v7  b[1..] = a
+        add_imm(4, 16),      // v8
+        load(8),             // v9
+        load(6),             // v10
+        Inst::Binop {
+            op: BinOp::Add,
+            lhs: 9,
+            rhs: 10,
+        }, // v11
+        load(4),             // v12
+        Inst::Binop {
+            op: BinOp::Add,
+            lhs: 11,
+            rhs: 12,
+        }, // v13
+    ];
+    let objects = alloc::vec![(-2, 2), (-5, 3)];
+    let mut f = func(insts, Terminator::Return(Some(13)), objects);
+    f.locals = 5;
+    let mut promoted = run(&mut f, 64);
+    promoted.sort_unstable();
+    assert_eq!(promoted, [-5, -2]);
+    assert!(!f.insts.iter().any(|i| matches!(i, Inst::Mcpy { .. })));
+    // One past the end of the object is no part of it.
+    let past = alloc::vec![
+        Inst::ImmData(64),
+        Inst::LocalAddr(-2),
+        add_imm(1, 8),
+        copy(2, 0),
+        load(2)
+    ];
+    let mut f = func(past, Terminator::Return(Some(4)), alloc::vec![(-2, 2)]);
+    assert!(split_objects(&mut f, 64).is_empty());
+}
+
+/// A copy of bytes that may lie anywhere is taken apart where the target
+/// reads a word at any address, and the reads say what they know.
+#[test]
+fn an_unaligned_copy_splits_where_the_target_allows_it() {
+    let insts = alloc::vec![
+        Inst::ImmData(65),   // v0
+        Inst::LocalAddr(-2), // v1
+        Inst::Mcpy {
+            dst: 1,
+            src: 0,
+            size: 16,
+            align: 1
+        }, // v2
+        load(1),             // v3
+    ];
+    for unaligned in [false, true] {
+        let object = alloc::vec![(-2, 2)];
+        let mut f = func(insts.clone(), Terminator::Return(Some(3)), object);
+        let regs = Budget {
+            unaligned,
+            ..regs(64)
+        };
+        let none = (&FootprintMap::new(), &BTreeSet::new(), &BTreeMap::new());
+        let round = super::split_objects(&mut f, regs, none.0, none.1, none.2, &mut None);
+        assert_eq!(round.splits.len(), usize::from(unaligned));
+        let marked = (f.insts.iter()).filter(|i| {
+            matches!(
+                i,
+                Inst::Load {
+                    addr: 0,
+                    align: 1,
+                    ..
+                }
+            )
+        });
+        assert_eq!(marked.count(), usize::from(unaligned));
+    }
+}
+
 /// Bytes a block initializer defines and no access names take fields
 /// of their own when a copy reads them out.
 #[test]
@@ -1447,13 +1674,19 @@ fn copy_out_moving_more_values_than_scratch_registers_keeps_its_block_copy() {
     };
     let split = |caller: usize| {
         let mut f = shape();
-        let regs = Budget { usable: 64, caller };
+        let regs = Budget {
+            usable: 64,
+            fields: 64,
+            caller,
+            unaligned: false,
+        };
         let n = super::split_objects(
             &mut f,
             regs,
             &FootprintMap::new(),
             &BTreeSet::new(),
             &BTreeMap::new(),
+            &mut None,
         )
         .splits
         .len();
@@ -1479,6 +1712,7 @@ fn round_reports_work_left_for_the_next_round() {
             &FootprintMap::new(),
             &BTreeSet::new(),
             &BTreeMap::new(),
+            &mut None,
         )
         .more
     };
@@ -1572,7 +1806,7 @@ fn copied_out(cells: i64) -> FunctionSsa {
 #[test]
 fn array_bearing_object_keeps_its_block_copy() {
     let mut f = copied_out(2);
-    f.array_slots = alloc::vec![-2];
+    f.array_slots = alloc::vec![-2].into();
     let before = alloc::format!("{:?}", f.insts);
     assert!(
         split_objects(&mut f, 64).is_empty(),
@@ -1742,14 +1976,16 @@ fn aggregate_return_temp_not_split() {
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                 callee_conv: crate::badc_codegen::target::CallConv::Target,
-                arg_aggs: Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: Some(0),
                 ret_slot_local: -2,
                 parts: Vec::new(),
                 pack: false,
-                extra_arg_widths: alloc::vec::Vec::new(),
+                extra_arg_widths: Default::default(),
                 ret_type_tag: None,
                 must_tail: false,
+                on_panic: Default::default(),
+                cells_around: 0,
             }
             .into()
         }, // v0
@@ -1814,6 +2050,117 @@ fn volatile_access_not_split() {
     let split = split_objects(&mut f, 64);
     assert!(split.is_empty(), "volatile access must not split");
     assert_eq!(before, alloc::format!("{:?}", f.insts), "tape unchanged");
+}
+
+fn load_as(addr: ValueId, disp: i32, kind: LoadKind) -> Inst {
+    Inst::Load {
+        addr,
+        disp,
+        kind,
+        volatile: false,
+        align: 0,
+        pc_rel: false,
+    }
+}
+
+/// A vector member moves to a slot with the cells that it takes, and a copy
+/// between two such objects moves it whole.
+#[test]
+fn vector_fields_take_slots_of_their_width() {
+    let store_as = |addr, disp, value, kind| Inst::Store {
+        addr,
+        disp,
+        value,
+        kind,
+        volatile: false,
+        align: 0,
+        pc_rel: false,
+    };
+    let insts = alloc::vec![
+        Inst::ImmData(0),                    // v0
+        load_as(0, 0, LoadKind::V256),       // v1
+        load_as(0, 32, LoadKind::V128),      // v2
+        Inst::Imm(7),                        // v3
+        Inst::LocalAddr(-7),                 // v4
+        store_as(4, 0, 1, StoreKind::V256),  // v5
+        store_as(4, 32, 2, StoreKind::V128), // v6
+        store_as(4, 48, 3, StoreKind::I8),   // v7
+        Inst::LocalAddr(-14),                // v8
+        Inst::Mcpy {
+            dst: 8,
+            src: 4,
+            size: 56,
+            align: 32
+        }, // v9
+        load_as(8, 32, LoadKind::V128),      // v10
+        store_as(0, 64, 10, StoreKind::V128), // v11
+        load_as(8, 0, LoadKind::V256),       // v12
+        store_as(0, 96, 12, StoreKind::V256), // v13
+        load_as(8, 48, LoadKind::U8),        // v14
+    ];
+    let objects = || alloc::vec![(-7, 7), (-14, 7)];
+    let mut f = func(insts.clone(), Terminator::Return(Some(14)), objects());
+    assert_eq!(split_objects(&mut f, 64).len(), 2, "both objects split");
+    let moved: Vec<LoadKind> = (f.insts.iter())
+        .filter_map(|i| match i {
+            Inst::LoadLocal { kind, .. } => Some(*kind),
+            _ => None,
+        })
+        .collect();
+    let (wide, half, byte) = (LoadKind::V256, LoadKind::V128, LoadKind::U8);
+    assert_eq!(moved, [wide, half, byte, half, wide, byte], "{:?}", f.insts);
+    let mut f = func(insts, Terminator::Return(Some(14)), objects());
+    assert_eq!(run(&mut f, 64).len(), 2, "both promote");
+    let stored = |kind| {
+        (f.insts.iter()).find_map(|i| match i {
+            Inst::Store { value, kind: k, .. } if *k == kind => Some(*value),
+            _ => None,
+        })
+    };
+    let loaded = [stored(StoreKind::V256), stored(StoreKind::V128)];
+    assert_eq!(loaded, [Some(1), Some(2)], "{:?}", f.insts);
+}
+
+/// A vector under a zero fill is a vector constant.
+#[test]
+fn a_filled_vector_field_is_a_constant() {
+    let insts = alloc::vec![
+        Inst::ImmData(0),    // v0
+        Inst::LocalAddr(-6), // v1
+        Inst::Mzero {
+            dst: 1,
+            size: 48,
+            align: 32
+        }, // v2
+        load_as(1, 0, LoadKind::V256), // v3
+        Inst::Store {
+            addr: 0,
+            disp: 0,
+            value: 3,
+            kind: StoreKind::V256,
+            volatile: false,
+            align: 0,
+            pc_rel: false,
+        }, // v4
+        load_as(1, 32, LoadKind::I64), // v5
+    ];
+    let mut f = func(insts, Terminator::Return(Some(5)), alloc::vec![(-6, 6)]);
+    assert_eq!(run(&mut f, 64), alloc::vec![-6]);
+    let stored = (f.insts.iter()).find_map(|i| match i {
+        Inst::Store { value, .. } => Some(&f.insts[*value as usize]),
+        _ => None,
+    });
+    assert!(
+        matches!(
+            stored,
+            Some(Inst::VecConst {
+                bits: VecBits::ZERO,
+                bytes: 32,
+            })
+        ),
+        "{:?}",
+        f.insts
+    );
 }
 
 /// A long double member is read and written 16 bytes wide, and a
@@ -1906,14 +2253,16 @@ fn call_to(target_pc: usize, args: Vec<ValueId>) -> Inst {
             low_word_args: 0,
             arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
             callee_conv: crate::badc_codegen::target::CallConv::Target,
-            arg_aggs: Vec::new(),
+            arg_aggs: Default::default(),
             ret_agg: None,
             ret_slot_local: 0,
             parts: Vec::new(),
             pack: false,
-            extra_arg_widths: alloc::vec::Vec::new(),
+            extra_arg_widths: Default::default(),
             ret_type_tag: None,
             must_tail: false,
+            on_panic: Default::default(),
+            cells_around: 0,
         }
         .into(),
     }
@@ -1976,6 +2325,7 @@ fn param_footprint_absent_when_the_pointer_escapes() {
     };
     let naked = FunctionSsa {
         is_naked: true,
+        on_frames: Default::default(),
         ..callee(300, alloc::vec![Inst::Imm(0)], Terminator::Return(Some(0)))
     };
     let fps = param_footprints(&[escaping, variadic, naked]);
@@ -2033,8 +2383,15 @@ fn call_argument_object_splits_the_fields_the_callee_cannot_write() {
     );
     let fps = param_footprints(&[writer]);
     let mut f = caller_passing_object(100);
-    let split =
-        super::split_objects(&mut f, regs(64), &fps, &BTreeSet::new(), &BTreeMap::new()).splits;
+    let split = super::split_objects(
+        &mut f,
+        regs(64),
+        &fps,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &mut None,
+    )
+    .splits;
     assert_eq!(split.len(), 1, "the object splits partially");
     assert!(split[0].address_live, "its storage stays for the callee");
     assert!(
@@ -2076,8 +2433,15 @@ fn a_field_the_callee_reads_keeps_its_memory_write() {
     );
     let fps = param_footprints(&[reader]);
     let mut f = caller_passing_object(100);
-    let split =
-        super::split_objects(&mut f, regs(64), &fps, &BTreeSet::new(), &BTreeMap::new()).splits;
+    let split = super::split_objects(
+        &mut f,
+        regs(64),
+        &fps,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &mut None,
+    )
+    .splits;
     assert_eq!(split.len(), 1);
     assert!(split[0].address_live);
     let stores = f
@@ -2124,8 +2488,15 @@ fn a_read_field_with_no_reuse_stays_in_the_object() {
     let mut f = caller_passing_object(100);
     // Drop the second read of the field, leaving one of each.
     f.insts[17] = Inst::Imm(0);
-    let split =
-        super::split_objects(&mut f, regs(64), &fps, &BTreeSet::new(), &BTreeMap::new()).splits;
+    let split = super::split_objects(
+        &mut f,
+        regs(64),
+        &fps,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &mut None,
+    )
+    .splits;
     assert_eq!(split.len(), 1);
     assert!(
         matches!(f.insts[13], Inst::Load { .. }),
@@ -2149,6 +2520,7 @@ fn call_with_an_opaque_parameter_declines_the_object() {
         &FootprintMap::new(),
         &BTreeSet::new(),
         &BTreeMap::new(),
+        &mut None,
     )
     .splits;
     assert!(split.is_empty(), "an unsummarised callee declines");
@@ -2167,7 +2539,7 @@ fn over_aligned_object_splits_and_drops_its_region_record() {
         size: 16,
     };
     let mut f = two_elem_array();
-    f.over_aligned = alloc::vec![member(-2)];
+    f.over_aligned = alloc::vec![member(-2)].into();
     f.frame_align = 16;
     f.realign_region_bytes = 16;
     let split = split_objects(&mut f, 64);
@@ -2197,11 +2569,18 @@ fn over_aligned_object_splits_and_drops_its_region_record() {
     let fps = param_footprints(&[reader]);
     let mut f = caller_passing_object(100);
     let base = f.multi_cell_slots[0].0;
-    f.over_aligned = alloc::vec![member(base)];
+    f.over_aligned = alloc::vec![member(base)].into();
     f.frame_align = 16;
     f.realign_region_bytes = 16;
-    let split =
-        super::split_objects(&mut f, regs(64), &fps, &BTreeSet::new(), &BTreeMap::new()).splits;
+    let split = super::split_objects(
+        &mut f,
+        regs(64),
+        &fps,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &mut None,
+    )
+    .splits;
     assert_eq!(split.len(), 1);
     assert!(split[0].address_live);
     assert_eq!(

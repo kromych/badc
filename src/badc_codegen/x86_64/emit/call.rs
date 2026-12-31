@@ -304,20 +304,18 @@ impl Marshal<'_> {
         Ok(())
     }
 
-    /// FP register placements: the xmm-to-xmm moves as a parallel copy first,
-    /// so every xmm source is consumed before a spilled or integer source
-    /// lands in its target xmm; a cycle goes through a free operand scratch,
-    /// else the GPR scratch 0.
+    /// FP register placements: the moves between registers as a parallel copy
+    /// first, so every source is consumed before a spilled or integer source
+    /// lands in its target; a cycle goes through a free operand scratch, else
+    /// the GPR scratch 0. A function with vectors has both operand scratches.
     fn fp_args(&self, code: &mut CodeBuf) -> Emit {
-        let mut fp_moves: Vec<(u8, u8)> = Vec::new();
+        let mut fp_moves: Vec<(Place, Place, VecWidth)> = Vec::new();
         let mut targets = 0u32;
         for (i, &placement) in self.plan.placements.iter().enumerate() {
             if let super::ArgPlacement::FpReg(r) = placement {
                 targets |= 1 << r;
-                if let Place::FpReg(s) = self.arg_place(i)
-                    && s != r
-                {
-                    fp_moves.push((s, r));
+                if let from @ Place::FpReg(_) = self.arg_place(i) {
+                    fp_moves.push((from, Place::FpReg(r), self.alloc.width(self.args[i])));
                 }
             }
         }
@@ -326,12 +324,31 @@ impl Marshal<'_> {
             .into_iter()
             .find(|&r| r != super::ssa::reg_alloc::NO_FP_SCRATCH && targets & (1 << r) == 0);
         match fp_free {
-            Some(r) => schedule_xmm_reg_moves(code, &mut fp_moves, Reg(r)),
+            Some(r) => {
+                let b = super::ssa::emit_common::X64Backend {
+                    wide_regs: self.frame.wide_regs,
+                };
+                super::ssa::emit_common::schedule_fp_place_moves(
+                    &b,
+                    code,
+                    &mut fp_moves,
+                    self.frame,
+                    r,
+                    r,
+                );
+            }
             None => {
+                let mut scalars = Vec::new();
+                for m in fp_moves {
+                    let (Place::FpReg(s), Place::FpReg(t), VecWidth::Scalar) = m else {
+                        return self.fail("vector arg without an operand scratch");
+                    };
+                    scalars.push((s, t));
+                }
                 let g = scratch(code, S0);
                 super::ssa::emit_common::schedule_reg_moves_via_scratch(
                     code,
-                    &mut fp_moves,
+                    &mut scalars,
                     g.0 | GPR_SCRATCH_MARK,
                     |code, t, s| match (t & GPR_SCRATCH_MARK != 0, s & GPR_SCRATCH_MARK != 0) {
                         (true, _) => super::encode::emit_movq_r_xmm(code, g, Reg(s)),
@@ -343,23 +360,18 @@ impl Marshal<'_> {
         }
         for (i, &placement) in self.plan.placements.iter().enumerate() {
             if let super::ArgPlacement::FpReg(r) = placement {
-                match self.arg_place(i) {
-                    Place::FpReg(_) => {}
-                    ap @ (Place::Spill(_) | Place::IntReg(_)) => {
-                        let Some(src) = materialize_fp_shifted(
-                            code,
-                            ap,
-                            Reg(r),
-                            self.frame,
-                            self.plan.scratch_bytes,
-                        ) else {
-                            return self.fail("fp arg not in fp reg / spill / int reg");
-                        };
-                        if src.0 != r {
-                            emit_movapd_xmm_xmm(code, Reg(r), src);
-                        }
+                let (from, to) = (self.arg_place(i), Reg(r));
+                let (frame, shift) = (self.frame, self.plan.scratch_bytes);
+                let loaded = match (from, self.alloc.width(self.args[i])) {
+                    (Place::FpReg(_), _) => Some(to),
+                    (_, VecWidth::V128) => materialize_v128_shifted(code, from, to, frame, shift),
+                    (_, w @ (VecWidth::V256 | VecWidth::V512)) => {
+                        materialize_wide_shifted(code, w, from, to, frame, shift)
                     }
-                    Place::None => return self.fail("fp arg not in fp reg / spill / int reg"),
+                    _ => materialize_fp_shifted(code, from, to, frame, shift),
+                };
+                if loaded.is_none() {
+                    return self.fail("fp arg not in fp reg / spill / int reg");
                 }
             }
         }
@@ -532,7 +544,8 @@ impl Marshal<'_> {
 #[allow(clippy::too_many_arguments)]
 /// Store a register-classed <= 16-byte aggregate return into the caller's
 /// result temp at `[base + disp]`: INTEGER eightbytes from rax:rdx, SSE from
-/// xmm0:xmm1 (System V AMD64 3.2.3); Win64 returns one INTEGER eightbyte.
+/// xmm0:xmm1 (System V AMD64 3.2.3); Win64 returns one INTEGER eightbyte or
+/// a 16-byte vector.
 fn store_agg_return(
     code: &mut CodeBuf,
     desc: &super::super::ir::AggDesc,
@@ -815,6 +828,7 @@ pub(super) fn emit_call(
         None => {
             clear_upper(code, frame, wide_args(args, &aggs, &plan, alloc));
             emit_call_to(code, fixups, target_pc);
+            code.end_call(plan.scratch_bytes > 0);
         }
     }
     if ends_path {
@@ -919,6 +933,7 @@ pub(super) fn emit_call_ext(
     });
     super::encode::emit_call_rel32(code, 0);
     code.name_last(|| t::Operand::Import(import_index));
+    code.end_call(plan.scratch_bytes > 0);
     if ends_path {
         return Ok(());
     }
@@ -1048,7 +1063,7 @@ pub(super) fn emit_call_indirect(
     dst: Place,
     target: u32,
     args: &[u32],
-    callee_variadic: bool,
+    (callee_variadic, fixed_args): (bool, usize),
     abi: super::Abi,
     fp_return: bool,
     fp_arg_mask: &crate::badc_codegen::ir::FpMask,
@@ -1065,16 +1080,16 @@ pub(super) fn emit_call_indirect(
     let target_folded = alloc.int_mem_operand(target);
     let target_place = place_of(alloc, target);
     // A Win64 indirect call to a variadic or unprototyped callee places every
-    // argument by position, a floating-point one in both banks; every other
-    // dialect treats all arguments as fixed. A tagged by-value aggregate
-    // rides `plan_call_args_aggs`; with none the plan is the scalar placement.
+    // argument by position, a floating-point one in both banks. A tagged
+    // by-value aggregate rides `plan_call_args_aggs`; with none the plan is
+    // the scalar placement.
     let aggs = build_arg_aggs(arg_aggs, agg_descs, abi);
     let plan = if callee_variadic && abi.position_indexed_args {
         super::plan_mirrored_call(args.len(), fp_arg_mask, abi, &aggs)
     } else {
         super::plan_call_args_aggs(
             args.len(),
-            args.len(),
+            super::named_args(abi, callee_variadic, fixed_args, args.len()),
             fp_arg_mask,
             abi,
             &aggs,
@@ -1134,6 +1149,7 @@ pub(super) fn emit_call_indirect(
             pad_group(out.cx.code, 0, super::encode::call_mem_len(mem), Ends::Call);
             let field = super::encode::emit_call_mem(out.cx.code, mem);
             super::inst::record_folded_pc_rel(out, field, target, fcx);
+            out.cx.code.end_call(wplan.scratch_bytes > 0);
             if ends_path {
                 return Ok(());
             }
@@ -1267,6 +1283,7 @@ pub(super) fn emit_call_indirect(
         }
         clear_upper(code, frame, wide_args(args, &aggs, &plan, alloc));
         emit_indirect_call(code, call_r, guarded, extern_sites, extern_data_refs);
+        code.end_call(plan.scratch_bytes > 0);
         if ends_path {
             return Ok(());
         }
@@ -1275,7 +1292,7 @@ pub(super) fn emit_call_indirect(
         }
     } else {
         // No register survives the marshal: the target spills to a keep or
-        // 16-byte stack slot above the scratch window and reloads into S0.
+        // stack slot above the scratch window and reloads into S0.
         let target_r = if target_folded {
             let Some((mem, _)) = super::inst::folded_int_operand(out.cx.code, target, fcx, S0, S1)
             else {
@@ -1316,11 +1333,12 @@ pub(super) fn emit_call_indirect(
             }
             clear_upper(code, frame, wide_args(args, &aggs, &plan, alloc));
             emit_indirect_call(code, t, guarded, extern_sites, extern_data_refs);
+            code.end_call(false);
             if ends_path {
                 return Ok(());
             }
         } else {
-            let slot_bytes = 16u32;
+            let slot_bytes = frame.sp_align;
             emit_sub_rsp(code, slot_bytes);
             emit_mov_mem_r(code, Reg::RSP, 0, target_r);
             if plan.scratch_bytes > 0 {
@@ -1350,6 +1368,7 @@ pub(super) fn emit_call_indirect(
             }
             clear_upper(code, frame, wide_args(args, &aggs, &plan, alloc));
             emit_indirect_call(code, t, guarded, extern_sites, extern_data_refs);
+            code.end_call(true);
             if ends_path {
                 return Ok(());
             }
@@ -1376,8 +1395,8 @@ pub(super) fn emit_call_indirect(
     Ok(())
 }
 
-/// System V AMD64 `va_arg` (ABI 3.5.7). `args[0]` is the `__va_list_tag`
-/// pointer, `args[1]` the packed `VaArgDesc`. Returns the address of the
+/// System V AMD64 `va_arg` (ABI 3.5.7) of the type `desc`. `args[0]` is the
+/// `__va_list_tag` pointer. Returns the address of the
 /// slot holding the next argument and advances the matching field: an
 /// integer class comes from the register save area at `gp_offset` (< 48,
 /// step 8), a floating-point one at `fp_offset` (< 176, step 16), else from
@@ -1388,22 +1407,12 @@ pub(super) fn emit_call_indirect(
 pub(super) fn emit_va_arg_sysv(
     code: &mut CodeBuf,
     args: &[u32],
+    desc: crate::badc_codegen::op::VaArgDesc,
     dst: Place,
-    func: &FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
     use crate::badc_codegen::op::VaArgDesc;
-    // Recover the packed descriptor from the `Inst::Imm` the parser
-    // folded for the type operand.
-    let descriptor = match func
-        .insts
-        .get(args.get(1).copied().unwrap_or(u32::MAX) as usize)
-    {
-        Some(Inst::Imm(d)) => *d,
-        _ => return fail("VaArg: descriptor operand is not a constant"),
-    };
-    let desc = VaArgDesc::unpack(descriptor);
     let composed = desc.kind == VaArgDesc::EIGHTBYTES;
     if args.len() != 2 + usize::from(composed) {
         return fail("VaArg: expected (ap, descriptor) and a composed aggregate's temporary");
@@ -1467,7 +1476,7 @@ pub(super) fn emit_va_arg_sysv(
     // The overflow slot, advanced by the argument's eightbyte span (System V
     // AMD64 3.5.7 rounds each overflow argument up to an eightbyte).
     emit_mov_r_mem(code, s0, ap, 8);
-    // 3.5.7: a type aligned above 8 reads the overflow area 16-aligned.
+    // 3.5.7, step 7: the overflow area goes up to the type's alignment.
     if desc.align > 8 {
         let align = desc.align as i32;
         super::encode::emit_ri(code, Mnem::Add, 8, s0, align - 1);
@@ -1647,7 +1656,7 @@ pub(super) fn detect_tail_call<'a>(
                 target: fn_val,
                 jmp_reg,
                 stage,
-                win64: target.is_windows(),
+                win64: target.is_pe(),
             }
         }
     };
@@ -1660,7 +1669,6 @@ pub(super) fn detect_tail_call<'a>(
     };
     let (plan, _) = tail.plan(func, abi);
     tail_call::incoming_area_holds(func, abi, &plan, site.required)?;
-    tail_call::frame_released(func, site.required)?;
     Ok(tail)
 }
 

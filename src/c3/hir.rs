@@ -425,7 +425,6 @@ pub enum TypedExprKind {
     Local(LocalId),
     Global(GlobalId),
     FnRef(FnId),
-    ExternFnRef(FnId),
     Deref(Box<TypedExpr>),
     AddrOf(Box<TypedExpr>),
     /// A member: `member` indexes the flattened fields of the struct or
@@ -561,7 +560,7 @@ impl TypedExprKind {
         match self {
             K::Local(..) => "a run-time variable",
             K::Global(..) => "a global variable",
-            K::FnRef(..) | K::ExternFnRef(..) => "a function",
+            K::FnRef(..) => "a function",
             K::Deref(..) => "a dereference",
             K::AddrOf(..) => "an address",
             K::Field { .. } => "a member",
@@ -605,8 +604,7 @@ impl TypedExpr {
             | E::BytesLit(_)
             | E::Local(_)
             | E::Global(_)
-            | E::FnRef(_)
-            | E::ExternFnRef(_) => {}
+            | E::FnRef(_) => {}
             E::Deref(e)
             | E::AddrOf(e)
             | E::Field { base: e, .. }

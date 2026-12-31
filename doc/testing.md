@@ -51,11 +51,13 @@ backend tests. With the default features, `cargo test` skips the suites that
 need the driver, linker, or image writers.
 
 The [other languages](languages.md) have their own features. These commands
-test the Zig driver and WebAssembly output from all five opt-in frontends.
+test the Zig driver, the Rust programs with their expected output, and the
+WebAssembly output of the opt-in frontends.
 
 ```sh
 cargo test --features "full zig" --test cli_zig
-cargo test --features "full modula2 hare c3 zig fortran" --test cli_wasm_frontends
+cargo test --release --features "full rust" --test rust_programs
+cargo test --features "full modula2 hare c3 zig fortran rust" --test cli_wasm_frontends
 ```
 
 [`scripts/frontend_checks.py`](../scripts/frontend_checks.py) runs the
@@ -63,6 +65,8 @@ same frontend suites in a checkout, on the validation hosts, and in the
 workflows. `unit` selects the frontend, debugger, and WebAssembly library
 tests. `cli` selects the integration tests. Both use the release profile.
 The debug variants use the same test selections with assertions enabled.
+`--group rust` and `--group others` select the tests of the Rust frontend and
+those of all others.
 
 ```sh
 python3 scripts/frontend_checks.py unit
@@ -80,10 +84,10 @@ which `cargo test` lets pass. A test still running 30 minutes after libtest
 names it as slow stops the run's process group and fails it, naming the test.
 CI and the local gate run the tests this way.
 
-A release build, `cargo test --release --features full`, runs a few tests that a
+A release build, `cargo test --release --features full`, runs the tests that a
 debug build compiles and ignores as too slow there: calls with large
-stack-argument areas, and the checks that the front end's cost grows linearly
-with input size. A debug build
+stack-argument areas, and the checks that the cost of a compilation grows
+linearly with the size of its input. A debug build
 checks the `debug_assert!` invariants and the register allocation of every
 function it compiles (`check_allocation`), which a release build skips, so run
 both. A release build with the `codegen_test` feature runs the allocation check
@@ -181,6 +185,10 @@ with it; GNU objdump's text differs. The `post-commit` hook regenerates the
 snapshots after each commit, and CI's `snapshots clean` job fails on any
 difference.
 
+`wat/` in the same directory has the WebAssembly text of a few fixtures. The library
+test `wasm32_wat_golden_snapshots` compares it, and writes it with
+`UPDATE_WAT_SNAPSHOTS=1`.
+
 ## Coverage
 
 ```sh
@@ -198,6 +206,11 @@ and `--clean` deletes the profiles and the instrumented build. The tools come
 from `rustup component add llvm-tools`.
 
 ## Fuzzing
+
+Random programs are compared with the reference compiler of their language while
+a change is written, and by daily jobs in CI. These compare csmith's programs at
+`-O` with `-O0` and with the reference compilers, and the assembler's encodings
+with clang's.
 
 ### csmith
 
@@ -236,12 +249,13 @@ message, or the verdict and the build. Each badc run keeps its
 | option | effect |
 |---|---|
 | `--case <seed>` | rerun one case |
-| `--leg <leg>` | `default`; `inline-cap-4096`, badc with `--inline-cap=4096`; `pressure`, two registers per bank, which needs a `codegen_test` build; `gnu`, csmith 2.4.0's GNU C extensions |
+| `--leg <leg>` | `default`; `inline-cap-4096`, badc with `--inline-cap=4096`; `pressure`, two registers per bank, which needs a `codegen_test` build; `gnu`, csmith 2.4.0's GNU C extensions; `simd128`, WebAssembly's vectors |
+| `--target <target>` | build for another target; a WebAssembly module runs under Node.js |
 | `--reduce-minutes N` | spend up to N minutes shrinking new findings with `cvise` or `creduce` from `PATH`, else with `scripts/c_reduce.py` |
 | `--publish` | file the findings; without it the script prints what it would file |
 
-`.github/workflows/csmith-fuzz.yml` runs all four legs, five minutes each,
-daily at 03:41 UTC on Linux x86-64 and then on Linux ARM64. Each new finding
+`.github/workflows/csmith-fuzz.yml` runs the legs for native code, five minutes
+each, daily at 03:41 UTC on Linux x86-64 and then on Linux ARM64. Each new finding
 becomes a comment on the issue `compiler fuzzing, <Monday>...<Sunday>` for
 the ISO week, which the run opens if needed. The comment links the source,
 kept as an asset of the `fuzz-cases-v1` release with its reduction beside it,
@@ -261,9 +275,35 @@ boundary. `scripts/shape_fuzz.py` has a generator for each: a program is a
 function of the generator's name and a seed, the reference compiler and
 `badc -O0` and `badc -O` build it, and what the three print is compared. The
 `calls` generator builds a callee and a caller with each compiler in turn and
-links every pairing with badc. Where a generator cannot rule out undefined
-behavior by construction, the reference build traps on it and the program is
-skipped.
+links every pairing with badc, and so does `vector_calls`, whose functions pass
+vectors of 8 to 32 bytes next to numbers and structures. Where a generator
+cannot rule out undefined behavior by construction, the reference build traps
+on it and the program is skipped.
+
+Fifteen generators aim at what an optimizer takes for granted. `offsets` makes
+an `int` with each kind of operation, load, call, and parameter that leaves
+other bits above the low word of its register, and uses it as the offset, the
+start, or the bound of a loop over arrays. `lanes` writes and copies vectors by
+lanes, often with writes that nothing reads. `alignment` puts packed structures
+and objects of types with a lowered alignment at addresses that are no better
+aligned than they ask for. Its programs also run in the interpreter with
+`-mstrict-align`, which reports an access that is wider than that. `names` gives
+a function further declarations with the same asm label, and calls it by each of
+them. `counts` has loops over integers of each width, some of which leave the
+range of the type at their last step. `arguments` has internal functions that
+take pointers to read, test, or write what they lead to. `blocks` allocates heap
+blocks of a constant size, most of which stay in their function. `copies` copies
+structures that have no value yet, or only a part of one, and `filled` prints of
+such copies what has a value on the path taken. `arms` has functions of each
+scalar type whose arms end in calls of one another. `repeats` calls functions
+again with equal arguments: some only give a value, others also write, print,
+read what changes, or leave by `longjmp` on one path. `orders` tests
+`(x > y) - (x < y)`, also of numbers without an order, and `memcmp` of a
+constant size, at one byte that differs. `positions` walks over the elements of
+an object that also has the positions of the walk, in loops with small counts
+and checks that end in `longjmp`. `tables` has local objects with constant
+initializers, some of which are written, or compared with those of the caller.
+`truths` has comparisons of each scalar type that are conditions and numbers.
 
 The `mutated` generator takes another generator's program and cuts it short
 or drops, repeats, swaps and replaces tokens. Nothing is compared: `badc -c`
@@ -287,6 +327,102 @@ runs on ELF hosts.
 
 The local gate runs 20 seeds of each on the Linux and macOS lanes, and the
 daily fuzz workflow 200 from a seed that follows the run number.
+
+### Rust programs
+
+```sh
+python3 scripts/rust_fuzz.py --badc target/release/badc --count 50 moves futures
+```
+
+`scripts/rust_fuzz.py` has the generators of Rust programs, by topics; `--help`
+lists them. rustc builds each program, `badc -O0` and `badc -O` do the same, and
+what the programs print is compared. For topics about rules, such as borrowing,
+the tool compares which functions the two compilers reject. What rustc rejects is
+left out of a program that is to run.
+
+| option | effect |
+|---|---|
+| `<topic>...` | the topics to run; without one, all |
+| `--start N`, `--count N` | the first seed and the seeds per topic |
+| `--rustc <command>` | the reference; by default `BADC_RUST_REFERENCE`, else `rustc` |
+| `--reduce` | leave out statements while the programs still differ |
+| `--keep <dir>` | where the programs that differ are saved |
+
+The differences that badc has on purpose are in the tool, each with its reason. badc's
+borrow checker accepts some correct functions that rustc rejects; `--precise "rustc
++nightly -Zpolonius=next"` reports those that this one rejects, too. The local gate runs
+five programs of each topic on the Linux and macOS lanes, and the daily fuzz workflow 20
+from a seed that follows the run number.
+
+### The Rust library
+
+```sh
+python3 scripts/rust_library.py --badc target/release/badc --rustc "rustc +1.100.1"
+```
+
+`scripts/rust_library.py` compares the interface of the bundled library with that of
+std. `impls` makes a function for each impl in std's documentation, whose body needs
+that impl as it is stated, and others that lack one of its bounds: badc has to
+accept and to reject what rustc does. `traits` and `params` make tables of which
+types have which traits, so that impls that std does not have show as well. Both
+compilers only check the programs, so `--target` compares the library of another
+system, for which the reference needs its std (`rustup target add`). `fields` reads
+the sources of the library: a public field that the documentation does not have lets
+a program break what the type promises. `unstable` imports the items that rustc has
+only with a feature, which badc has to refuse as well, by the attribute
+`#[unstable]`. `signatures` calls each function of std in a wrapper that has the
+documented signature, and in others that lack a bound, a lifetime, or `unsafe` that
+the function demands: a function that asks for less than that of std can make safe
+code unsound. `variance` does the same for the lifetimes in the parameters of types.
+The script needs the component `rust-docs`, and takes about five minutes. Run it
+when the library or the version that it follows changes. The test
+`the_whole_library_passes_the_checks_for_each_target` has every function of the
+library checked, used or not.
+
+### The tests and the examples of std
+
+```sh
+python3 scripts/rust_std_tests.py --badc target/release/badc --rustc "rustc +1.100.1"
+```
+
+`scripts/rust_std_tests.py` runs what std has to test itself with the bundled library.
+`tests` makes a program of each file of the crates `alloctests` and `coretests`, which are
+in the sources of std. Many of these tests need a nightly compiler, so an item with an error
+is taken out, until the rest compiles. `examples` compiles the examples in std's
+documentation that need no feature, and runs those that std runs. The tool reports a
+test that fails, an example that does not do what the documentation says, and an item
+that was taken out though std has what it lacks without a feature. `KNOWN` in the tool
+has what fails for another reason than an error of badc. The script needs the components
+`rust-src` and `rust-docs`, and takes about six minutes. Run it when the library changes.
+
+### Zig programs
+
+```sh
+python3 scripts/zig_fuzz.py --zig <zig 0.17.1> --badc target/release/badc --count 50 --keep cases
+```
+
+`scripts/zig_fuzz.py` has the generators of Zig programs, by topics; `--help`
+lists them. A program is a list of functions, each of which returns the bytes
+of its state. The official compiler and badc are compared by what every
+function does at run time and at comptime, with badc at `-O0` and at `-O`, and
+by which functions they reject. The interpreter runs the programs, too, with
+`-mstrict-align`, which reports an access at an address that is less aligned
+than the access states.
+
+| option | effect |
+|---|---|
+| `<topic>...` | the topics to run; without one, all |
+| `--start N`, `--count N` | the first seed and the seeds per topic |
+| `--zig <path>` | the official Zig 0.17.1; by default `BADC_ZIG_REFERENCE`, else `zig` |
+| `--reduce` | leave out functions and statements while the programs still differ |
+| `--keep <dir>` | save the programs that differ |
+
+badc compiles the programs with the reference's standard library. The archives
+`zig-aarch64-macos-0.17.1.tar.xz`, `zig-aarch64-linux-0.17.1.tar.xz`, and
+`zig-x86_64-linux-0.17.1.tar.xz` on the vendor-deps release hold the reference.
+A difference that badc has on purpose is in the tool's list, with its issue.
+The lanes of the local gate have no official Zig, so they run the tool's
+self-test alone.
 
 ### Reducing a case
 
@@ -348,9 +484,17 @@ JSON. The script exits 1 if any build or run fails.
 CI runs the benchmarks on Linux x86-64 and ARM64 and on Windows x64 and ARM64,
 and publishes each run to
 [badc-perf-data](https://github.com/kromych/badc-perf-data).
-[badc.dev/performance](https://badc.dev/performance/) charts the latest runs
+[badc.dev/performance](https://badc.dev/performance/) shows the latest runs
 and compares any two. The CI job summary also carries the CPython and QuickJS
 build comparisons from the Linux runners.
+
+The page starts with the kernels in all seven languages against each
+language's own compiler, which
+[`tests/perf/frontend_bench.py`](../tests/perf/frontends/README.md) measures
+on two Linux machines. Its data file is `.github/pages/performance/frontends.json`,
+and `findings.json` beside it holds the causes of the differences.
+`node .github/pages/check_performance.mjs` checks the page in a headless
+Chromium-based browser.
 
 ### Fortran loops and their C counterparts
 
@@ -449,12 +593,13 @@ freestanding WebAssembly.
 |---|---|---|
 | `fmt + clippy` | Linux x86-64 | rustfmt, clippy with and without `full`, the documentation links (`cargo doc`), the scripts' self-tests, the ASCII-only check |
 | `build badc` | all five, and `ubuntu-24.04` | the release binary that later jobs use |
-| `test` | all five | the test suites in a debug build, the `--no-default-features` build, and most demo smokes |
+| `test` | all five | the test suites in a debug build, and the `--no-default-features` build |
+| `demos` | all five | SQLite, miniz, kissfft, bzip2, TweetNaCl, Monocypher, BearSSL, curl, raylib (Windows), QuickJS, Lua, chibicc, TinyCC, stb, Nuklear, gui_hello, nt_loader, SimpleVisor |
 | `pressure` | Linux x86-64 and ARM64 | the library tests and twelve demos with the register allocator limited to N registers per bank, N in 2, 3, 5, 7, 8, 9 and 16, and on x86-64 N = 4 with the x86-64 scratch pair first in the bank and every allocation checked |
 | `feature combos` | Linux x86-64 | Checks all feature combinations in `scripts/feature_combos.py`, code generation and backend builds without frontends, the all-features package builds and their compressed sizes against the 10 MiB upload limit, and the playground crate for `wasm32-unknown-unknown`. |
-| `frontends` | all five | Runs unit and CLI tests with all five opt-in frontends, including shared debugger and WebAssembly checks. Repeats unit tests in debug on Linux x86-64 and CLI tests in debug on macOS. Also runs the Modula-2 suites, the Hare toolchain (Linux), the C3 compiler and suites (Linux and macOS), and Clippy and documentation checks (Linux x86-64). |
+| `frontends`, `Rust frontend` | all five | Runs unit and CLI tests of the opt-in frontends, including shared debugger and WebAssembly checks. Those of Rust are jobs of their own. Repeats unit tests in debug on Linux x86-64 and, except for Rust, CLI tests in debug on macOS. Also runs the Modula-2 suites, the Hare toolchain (Linux), the C3 compiler and suites (Linux and macOS), a Rust program over popular crates and their suites, and, on Linux x86-64, Clippy, the documentation checks, and the times of the Fortran loops. |
 | `snapshots clean` | Linux x86-64 | `scripts/snapshots.py --check` |
-| `perf comparison` | Linux x86-64 and ARM64, Windows x64 and ARM64 | the benchmarks and the compile-throughput check |
+| `perf comparison` | Linux x86-64 and ARM64, Windows x64 and ARM64 | the benchmarks, the compile-throughput check, and `scripts/thread_parity.py`, which compares the objects of one compiler thread with those of several |
 | demo suites | per demo | Tcl, OpenSSL (C and assembly), SymCrypt, System Informer, libmill, libdill, coroutines, uemacs, picocom, GNU Screen, Vim, CPython, nasm, yasm, edk2 |
 | `ovmf` | Linux x86-64 and ARM64 | OVMF and AAVMF firmware built with badc |
 | `qemu` | Linux x86-64 and ARM64, at `-O0` and `-O` | QEMU built and linked by badc, booting Linux through that firmware |
@@ -476,6 +621,9 @@ last run gives another tree, and the full run follows.
 x86-64 on demand and on a pull request labeled `zig-fixpoint`: Zig 0.17.1
 bootstrapped through badc and through the system `cc` must build
 byte-identical compilers. Its header gives the measured times and sizes.
+`.github/workflows/rust-fixpoint.yml` runs `scripts/rust_fixpoint.py` on all five
+runners, on demand and on a pull request labeled `rust-fixpoint`: badc compiled by
+its own Rust frontend must reproduce itself, and then runs badc's tests.
 
 ## Before a push
 
@@ -484,14 +632,17 @@ byte-identical compilers. Its header gives the measured times and sizes.
 `python3 scripts/install_hooks.py` links the hooks in `scripts/git-hooks/`
 into `.git/hooks/`:
 
-* `pre-push` rejects non-ASCII bytes in source files, then runs
-  `cargo fmt --check`, clippy with `-D warnings` with and without
-  `--features full` and for each other Rust target installed,
+* `pre-push` rejects non-ASCII bytes, MAC addresses, and private IPv4 addresses
+  in source files, and a tree with more functions over 500 lines than
+  `scripts/long_functions.py` allows. It then runs
+  `cargo fmt --check`, the check of `doc/diagnostics.md`
+  (`scripts/diagnostics_doc.py`), clippy with `-D warnings` with and without
+  `--features full`, for each other Rust target installed, and for the playground,
   `cargo doc --no-deps --features full --document-private-items` with
   warnings denied, `cargo build --no-default-features --lib`, and
   `cargo clippy --all-features --all-targets -- -D warnings`.
-* `post-commit` checks for snapshot drift. If it reports differences, run
-  `python3 scripts/snapshots.py` and review the changes before committing them.
+* `post-commit` regenerates the snapshots. If it reports differences, review
+  them in the working tree and add them to the commit.
 
 ### The local gate
 
@@ -513,27 +664,30 @@ the committed `HEAD` and refuses a tree with uncommitted changes;
 
 | step | Linux | Windows | macOS |
 |---|---|---|---|
-| `cargo clippy --all-targets --features full -- -D warnings` | yes | | |
-| `cargo doc --no-deps --features full --document-private-items` with `-D warnings`, `scripts/harness_self_tests.py`, as CI's `fmt + clippy` | yes | | |
+| `cargo fmt --check`, `scripts/harness_self_tests.py`, as CI's `fmt + clippy` | yes | | |
+| `cargo clippy --all-targets -- -D warnings`, and `cargo doc --no-deps --document-private-items` with `-D warnings`, each with `--features full` and with all frontends | yes | | |
 | `scripts/feature_combos.py` and `scripts/backend_layers.py`, as in CI's `feature combos` | yes | | |
 | release build, then `scripts/cargo_test.py` in release and in debug | yes | yes | yes |
 | frontend build, unit tests, and CLI tests in release | yes | yes | yes |
 | frontend unit tests in debug | yes | | |
 | frontend CLI tests in debug | | | yes |
 | `scripts/shape_fuzz.py --count 20` | yes | | yes |
+| `scripts/rust_fuzz.py --count 5` with the release build of the frontends | yes | | yes |
 | the library tests in release with `--features "codegen_test full"` under `BADC_MAX_GPR=2 BADC_MAX_FPR=2`, and under N = 4 with the x86-64 scratch pair first and every allocation checked, as CI's `pressure` jobs | yes | | |
 | the gating demos, run concurrently by `scripts/run_demos.py` | yes | yes | yes |
-| `scripts/compile_throughput.py --check` | yes | | yes |
+| `scripts/compile_throughput.py --check`, `scripts/thread_parity.py` | yes | | yes |
 | `scripts/snapshot_drift.py`, as CI's `snapshots clean`; needs `llvm-objdump` | yes | | |
 | `demos/linux/verify.py --linker badc` over the pinned `defconfig` kernel: compile, link and boot | yes | | |
 
-For each generated input pair, `scripts/compile_throughput.py` reports
-`peak RSS/input byte` alongside the timing ratio. Each number comes from
+For each generated input pair, `scripts/compile_throughput.py` compares the
+instructions that the compiler runs for twice the input with those for the
+input, where `perf` or macOS counts them, and else the wall times. It reports
+`peak RSS/input byte` alongside the ratio. Each number comes from
 the compiler process for the fastest repetition at that input size.
 It excludes the separate linker. Compare the same size on the same host
 to spot memory regressions. The compiler's startup cost matters most on
 small inputs, and allocators differ in how quickly they release pages.
-Only the timing ratios have pass/fail thresholds.
+Only the ratios have pass/fail thresholds.
 
 The [C frontend memory study](https://github.com/kromych/badc/issues/3097)
 measured a different quantity, the heap bytes still owned by a completed
@@ -586,9 +740,10 @@ build with `-j1 --target=linux-aarch64 -O -Istage1 -c` peaked at
 The gating demos are `GATING_DEMOS` in the script, with the reason for each.
 At this commit they are OpenSSL on Linux, one configuration per
 architecture alternating between runs (`OPENSSL_ASSIGNMENTS`), the
-Modula-2, Hare, C3, Zig, and Fortran frontends' suites, Tcl, edk2, SymCrypt,
+Modula-2, Hare, C3, Zig, Fortran, and Rust frontends' suites, Ghostty's terminal core,
+Tcl, edk2, SymCrypt,
 QEMU at `-O0` and at `-O`, BearSSL, SQLite, Lua, miniz, Monocypher, stb, TweetNaCl,
-QuickJS, raylib, curl, libmill, libdill, coroutines, nasm, bzip2, kissfft,
+QuickJS, raylib, curl, libmill, libdill, coroutines, nasm, DOOM, bzip2, kissfft,
 gui_hello, nt_loader, System Informer, the demo kernel, TinyCC, chibicc,
 uemacs, and picocom; each runs on the
 systems it supports. A machine without `qemu-system-<arch>` compiles and links

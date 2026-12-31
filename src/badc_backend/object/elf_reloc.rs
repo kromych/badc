@@ -838,7 +838,8 @@ fn plan_data_layout(
     // marks dropped padding).
     let mut named_home: alloc::collections::BTreeMap<u64, (usize, u64)> =
         alloc::collections::BTreeMap::new();
-    let mut removals: Vec<(u64, u64, usize)> = Vec::new();
+    // The first and the last offset, the section, and whether its object has no bytes.
+    let mut removals: Vec<(u64, u64, usize, bool)> = Vec::new();
     for o in named_objs {
         if sizes.len() <= o.entry {
             sizes.resize(o.entry + 1, 0);
@@ -846,16 +847,20 @@ fn plan_data_layout(
         let base = congruent_at(sizes[o.entry], o.val, o.align);
         sizes[o.entry] = base + o.copy;
         named_home.insert(o.val, (o.entry, base));
-        removals.push((o.val, o.val + o.copy, o.entry));
+        if o.copy == 0 {
+            removals.push((o.val, o.val + o.extent, o.entry, true));
+            continue;
+        }
+        removals.push((o.val, o.val + o.copy, o.entry, false));
         if o.extent > o.copy {
-            removals.push((o.val + o.copy, o.val + o.extent, usize::MAX));
+            removals.push((o.val + o.copy, o.val + o.extent, usize::MAX, false));
         }
     }
     for &(lo, hi) in &program.data_pad_ranges {
         let lo = (lo.max(0) as u64).min(unified_len);
         let hi = (hi.max(0) as u64).min(unified_len);
         if lo < hi {
-            removals.push((lo, hi, usize::MAX));
+            removals.push((lo, hi, usize::MAX, false));
         }
     }
     removals.sort_by_key(|&(lo, ..)| lo);
@@ -880,7 +885,7 @@ fn plan_data_layout(
     let mut ri = 0usize;
     while pos < unified_len {
         if ri < removals.len() && removals[ri].0 == pos {
-            let (lo, hi, e) = removals[ri];
+            let (lo, hi, e, is_empty) = removals[ri];
             ri += 1;
             if e == usize::MAX {
                 spans.push(DataSpan {
@@ -897,9 +902,10 @@ fn plan_data_layout(
                     old_lo: lo,
                     old_hi: hi,
                     home: DataHome::Named(entry, base),
-                    pad: false,
+                    pad: is_empty,
                 });
-                last_end = DataHome::Named(entry, base + (hi - lo));
+                let size = if is_empty { 0 } else { hi - lo };
+                last_end = DataHome::Named(entry, base + size);
             }
             pos = hi;
             continue;
@@ -1012,6 +1018,22 @@ struct AsmTextLabelSym<'a> {
     st_size: u64,
 }
 
+/// Where a range of the switch tables in the read-only blob lands.
+struct TablePlacement {
+    range: core::ops::Range<u64>,
+    entry: usize,
+    base: u64,
+}
+
+impl TablePlacement {
+    /// The entry of a byte of the blob, and its offset there.
+    fn of(all: &[Self], at: u64) -> Option<(usize, u64)> {
+        let i = all.partition_point(|p| p.range.end <= at);
+        let p = all.get(i).filter(|p| p.range.contains(&at))?;
+        Some((p.entry, p.base + (at - p.range.start)))
+    }
+}
+
 /// Where the object's content lands: the named-section carve, the data
 /// plan, and the placement of every payload the writer appends to a table
 /// entry.
@@ -1024,9 +1046,9 @@ struct Layout {
     asm_placements: Vec<(usize, u64)>,
     /// Bodies the writer builds: `.note.gnu.property`, `.deplibs`.
     writer_bodies: Vec<(usize, u64, Vec<u8>)>,
-    jt_placement: Option<(usize, u64)>,
+    jt_placements: Vec<TablePlacement>,
     /// The entry and base of the 8-byte, then the 4-byte literal run.
-    literal_placements: [Option<(usize, u64)>; 3],
+    literal_placements: [Option<(usize, u64)>; crate::badc_codegen::LiteralPool::WIDTHS.len()],
     /// A default section the unit leaves empty while a named entry claims
     /// its name is dropped, so the name is carried once.
     text_shadowed: bool,
@@ -1299,8 +1321,8 @@ fn own_eh_frame(
     use crate::badc_codegen::ssa::cfi::{self, CfiArch, CfiTarget};
     let arch = match target {
         _ if !build.unwind_tables => return Ok(Vec::new()),
-        super::Target::LinuxX64 if build.elf_class == ElfClass::Elf64 => CfiArch::X86_64,
-        super::Target::LinuxAarch64 => CfiArch::Aarch64,
+        super::Target::ElfX64(_) if build.elf_class == ElfClass::Elf64 => CfiArch::X86_64,
+        super::Target::ElfAarch64(_) => CfiArch::Aarch64,
         _ => return Ok(Vec::new()),
     };
     let funcs: Vec<_> = match arch {
@@ -1456,7 +1478,7 @@ impl<'a> RelocWriter<'a> {
             has_tls,
             elf_tls_interop: matches!(
                 target,
-                super::Target::LinuxX64 | super::Target::LinuxAarch64
+                super::Target::ElfX64(_) | super::Target::ElfAarch64(_)
             ),
             base_sections: FIXED_SECTION_COUNT
                 + if has_tls { 2 } else { 0 }

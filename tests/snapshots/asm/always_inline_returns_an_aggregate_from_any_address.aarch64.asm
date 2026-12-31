@@ -5,15 +5,16 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
                	brk	#0x1
                	brk	#0x1
-               	brk	#0x1
 
 <via_param>:
+               	mov	x0, #0x3                // =3
                	ret
 
 <via_global>:
@@ -30,6 +31,7 @@ Disassembly of section .text:
                	ret
 
 <store_through>:
+               	mov	x1, #0x3                // =3
                	str	x1, [x0]
                	ret
 
@@ -53,12 +55,6 @@ Disassembly of section .text:
                	bl	<addr>
                	mov	x0, #0x3                // =3
                	bl	<addr>
-               	cmp	x0, #0x3
-               	b.eq	<addr>
-               	mov	x0, #0x1                // =1
-               	add	sp, sp, #0x20
-               	ldp	x29, x30, [sp], #0x10
-               	ret
                	bl	<addr>
                	cmp	x0, #0x7
                	b.eq	<addr>

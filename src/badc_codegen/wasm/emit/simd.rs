@@ -2,7 +2,7 @@
 
 use super::FuncEmitter;
 use crate::badc_codegen::error::C5Error;
-use crate::badc_codegen::ir::{BinOp, LoadKind, StoreKind, ValueId, VecLane};
+use crate::badc_codegen::ir::{BinOp, LoadKind, StoreKind, ValueId, VecBits, VecLane};
 use crate::badc_codegen::simd::{self, Cvt, Sem};
 use crate::badc_codegen::wasm::encode::{MemArg, ValType, op, simd_op};
 
@@ -10,42 +10,13 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
     pub(crate) fn emit_vec_const(
         &mut self,
         v: ValueId,
-        imm: i64,
-        kind: StoreKind,
+        bits: VecBits,
         bytes: u8,
     ) -> Result<(), C5Error> {
-        if bytes != 8 && bytes != 16 {
-            return Err(self.unsupported("unsupported vector constant width"));
-        }
-        let mut raw = [0u8; 16];
-        match kind {
-            StoreKind::I8 => raw.fill(imm as u8),
-            StoreKind::I16 => {
-                let le = (imm as u16).to_le_bytes();
-                for chunk in raw.as_chunks_mut::<2>().0 {
-                    *chunk = le;
-                }
-            }
-            StoreKind::I32 | StoreKind::F32 => {
-                let le = (imm as u32).to_le_bytes();
-                for chunk in raw.as_chunks_mut::<4>().0 {
-                    *chunk = le;
-                }
-            }
-            StoreKind::I64 | StoreKind::F64 => {
-                let le = (imm as u64).to_le_bytes();
-                for chunk in raw.as_chunks_mut::<8>().0 {
-                    *chunk = le;
-                }
-            }
-            _ => return Err(self.unsupported("unsupported vector constant lane kind")),
-        }
-        if bytes == 8 {
-            let mut lo = [0u8; 8];
-            lo.copy_from_slice(&raw[..8]);
-            self.enc.f64_const_bits(u64::from_le_bytes(lo));
-        } else {
-            self.enc.v128_const(raw);
+        match bytes {
+            8 => self.enc.f64_const_bits(bits.halves()[0]),
+            16 => self.enc.v128_const(bits.to_le_bytes()),
+            _ => return Err(self.unsupported("unsupported vector constant width")),
         }
         self.store_dst(v);
         Ok(())

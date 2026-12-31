@@ -1,0 +1,899 @@
+== traits after a function trait
+fn is_clone<T: Clone>(t: &T) -> T { t.clone() }
+fn make(n: u8) -> impl Fn() -> u8 + Clone { move || n }
+fn twice(f: impl Fn() -> u8 + Clone) -> u8 { let g = f.clone(); f() + g() }
+fn both<F: Fn(u8) -> u8 + Clone>(f: F) -> u8 { is_clone(&f)(3) }
+fn main() { let f = make(4); println!("{} {} {}", is_clone(&f)(), twice(|| 5), both(|x| x + 1)); }
+-- prints
+4 10 4
+== a trait object with auto traits before its trait
+use std::panic::{RefUnwindSafe, UnwindSafe};
+trait Name { fn name(&self) -> String; }
+impl Name for u8 { fn name(&self) -> String { format!("u8 {self}") } }
+fn a(x: &(dyn UnwindSafe + Name)) -> String { x.name() }
+fn b(x: Box<dyn RefUnwindSafe + Send + Name + Sync>) -> String { x.name() }
+fn main() { println!("{} {}", a(&5u8), b(Box::new(6u8))); }
+-- prints
+u8 5 u8 6
+== bounds of associated types
+trait Sup { type Item; fn get(&self) -> Self::Item; }
+trait Sub: Sup<Item: std::fmt::Debug + Clone> { fn show(&self) -> String { format!("{:?}", self.get().clone()) } }
+impl Sup for u8 { type Item = [u8; 2]; fn get(&self) -> [u8; 2] { [*self, 1] } }
+impl Sub for u8 {}
+fn show<T: Sub>(t: &T) -> String { let x = t.get(); let y = x.clone(); format!("{y:?} {}", t.show()) }
+fn lens(v: &[u8]) -> impl Iterator<Item: Into<u32> + Copy> + Clone + '_ { v.iter().copied() }
+struct W<I: Iterator<Item: Copy>>(I);
+impl<I: Iterator<Item: Copy>> W<I> { fn twice(&mut self) -> Option<(I::Item, I::Item)> { self.0.next().map(|x| (x, x)) } }
+fn main() {
+    println!("{}", show(&7u8)); let l = lens(&[1, 2]); let s: u32 = l.clone().map(|x| { let y = x; x.into() + y.into() }).sum(); println!("{s}");
+    println!("{:?}", W([1u8, 2].into_iter()).twice());
+}
+-- prints
+[7, 1] [7, 1]
+6
+Some((1, 1))
+== a trait object with two traits
+trait A { fn a(&self) -> u8 { 1 } } trait B { fn b(&self) -> u8 { 2 } }
+impl A for u8 {} impl B for u8 {}
+fn f(x: &(dyn A + B)) -> u8 { x.a() }
+fn main() { f(&1u8); }
+-- error
+3:19 only auto traits can be used as additional traits in a trait object
+== bounds in where clauses
+fn g(x: &dyn Send) -> usize { std::mem::size_of_val(x) }
+fn h<F>(f: F) -> u8 where F: FnOnce(u8) -> u8, F: Copy { f(1) + f(2) }
+fn two<F>(f: F) -> u16 where F: Fn(u8) -> u16 + Send, for<'a> &'a F: Send { let g = &f; g(1) + f(2) }
+fn main() { println!("{} {} {}", g(&5u32), h(|x| x), two(|x| x as u16)); }
+-- prints
+4 3 3
+== one trait twice with other arguments
+use std::ops::Index;
+struct A;
+impl Index<usize> for A { type Output = u8; fn index(&self, _: usize) -> &u8 { &1 } }
+impl Index<char> for A { type Output = u16; fn index(&self, _: char) -> &u16 { &1000 } }
+fn f<T: Index<usize, Output = u8> + Index<char, Output = u16>>(t: &T) -> u32 { t[0usize] as u32 + t['a'] as u32 }
+fn g<T>(t: &T) -> u32 where T: Index<usize, Output = u8>, T: Index<char, Output = u16> { t[0usize] as u32 + t['a'] as u32 }
+fn main() { println!("{} {}", f(&A), g(&A)); }
+-- prints
+1001 1001
+== a supertrait whose argument another one declares
+use std::ops::Add;
+trait Out { type X: Copy + std::fmt::Debug; type Y; fn x(&self) -> Self::X; }
+trait With<T> { fn with(&self, t: T) -> T; }
+trait Mid: Out {}
+trait Both: With<Self::X> + Mid + Add<Self::Y, Output = Self::X> { fn go(&self) -> Self::X { self.with(self.x()) } }
+impl Out for u8 { type X = u16; type Y = u8; fn x(&self) -> u16 { 7 } }
+impl With<u16> for u8 { fn with(&self, t: u16) -> u16 { t + *self as u16 } }
+impl Mid for u8 {}
+struct N(u8); impl Out for N { type X = u32; type Y = N; fn x(&self) -> u32 { self.0 as u32 } } impl Mid for N {}
+impl With<u32> for N { fn with(&self, t: u32) -> u32 { t * 2 } } impl Add<N> for N { type Output = u32; fn add(self, o: N) -> u32 { (self.0 + o.0) as u32 } }
+impl Both for N {}
+fn f<T: Both<Y = T>>(a: T, b: T) -> (T::X, T::X) { let g = a.go(); (g, a + b) }
+fn main() { println!("{:?} {}", f(N(4), N(5)), 3u8.with(2)); }
+-- prints
+(8, 9) 5
+== a supertrait that needs its own type
+trait B<T> { type X; }
+trait A: B<Self::X> {}
+fn main() {}
+-- error
+2:1 cycle detected when computing the super traits of `A` with associated type name `X`
+== traits that are each other's supertrait
+trait A: B {}
+trait B: A {}
+fn main() {}
+-- error
+1:10 cycle detected when computing the super clauses of `A`
+== an associated type of two bounds
+trait A { type X; } trait B { type X; }
+fn f<T: A + B>(x: <T as A>::X) -> T::X { loop {} }
+fn main() {}
+-- error
+2:35 ambiguous associated type `X` in bounds of `T`
+== a constraint that no supertrait declares
+trait A { type X; } trait B: A {}
+fn f<T: B<X = u8>>(x: T::X) -> u8 { x }
+fn g<T: B<Y = u8>>(x: T::X) {}
+fn main() {}
+-- error
+3:11 associated type `Y` not found for `B`
+== an associated type without a bound
+fn f<T: Clone>(x: T::X) {}
+fn main() {}
+-- error
+1:22 associated type `X` not found for `T`
+== an unknown trait in a where clause
+fn f<T>(x: T) where T: Clone, Vec<T>: Missing {}
+fn main() {}
+-- error
+1:39 cannot find trait `Missing` in this scope
+== a modifier for another trait than Sized
+fn f<T: ?Clone>(x: T) {}
+fn main() {}
+-- error
+1:9 bound modifier `?` can only be applied to `Sized`
+== an impl type without a trait
+fn f(x: &impl 'static) {}
+fn main() {}
+-- error
+1:10 at least one trait must be specified
+== an impl type that can be unsized
+fn f(x: &(impl ?Sized + std::fmt::Debug)) -> String { format!("{x:?}") }
+fn main() { println!("{} {}", f("a"), f(&[1, 2][..])); }
+-- prints
+"a" [1, 2]
+== a method or a constant of a supertrait through its subtrait
+trait Sup { fn a(&self) -> u8 { 1 } const K: u8 = 2; } trait Sub: Sup { fn b(&self) -> u8 { 3 } }
+impl Sup for u8 {} impl Sub for u8 {}
+fn main() { println!("{}", <u8 as Sub>::a(&1)); }
+-- error
+3:41 cannot find method or associated constant `a` in trait `Sub`
+== an associated function of a type to infer
+struct Map<K, V, S = std::hash::RandomState> { v: Vec<(K, V)>, s: S }
+impl<K, V> Map<K, V> {
+    fn new() -> Self { Self::with_capacity(0) }
+    fn with_capacity(n: usize) -> Self { Self::with_hasher(n, <_>::default()) }
+}
+impl<K, V, S> Map<K, V, S> { fn with_hasher(n: usize, s: S) -> Self { Map { v: Vec::with_capacity(n), s } } }
+fn main() {
+    let mut m = Map::<u8, u8>::with_capacity(3); m.v.push((1, 2)); println!("{} {}", m.v.len(), Map::<u8, u8>::new().v.len());
+    let x: u8 = <_>::default(); let y: Vec<u8> = <_>::from([1, 2]); println!("{x} {y:?}");
+}
+-- prints
+1 0
+0 [1, 2]
+== an associated function that two traits declare for a type to infer
+trait A { fn mk() -> Self; } trait B { fn mk() -> Self; }
+impl A for u8 { fn mk() -> u8 { 1 } } impl B for u16 { fn mk() -> u16 { 2 } }
+fn main() { let x: u8 = <_>::mk(); println!("{x}"); }
+-- error
+3:30 multiple applicable items in scope
+== an associated function that no trait declares for a type to infer
+struct S; impl S { fn only() -> u8 { 1 } }
+fn main() { let x: u8 = <_>::only(); println!("{x}"); }
+-- error
+2:30 no associated function or constant named `only` found for type `_` in the current scope
+== a method that a type does not have
+struct S; enum E { A }
+fn main() { let s = S; s.missing(); }
+-- error
+2:26 no method named `missing` found for struct `S` in the current scope
+== an associated function that an enum does not have
+enum E { A }
+fn main() { E::missing(); }
+-- error
+2:16 no variant, associated function, or constant named `missing` found for enum `E` in the current scope
+== conversions of lengths that a supertrait bounds
+mod sealed {
+    use std::fmt::Debug;
+    pub trait Sealed: Copy + TryInto<usize, Error: Debug> + TryFrom<usize, Error: Debug> {
+        const ZERO: Self;
+        fn into_usize(self) -> usize { self.try_into().unwrap() }
+        fn from_usize(v: usize) -> Self { v.try_into().unwrap() }
+    }
+}
+trait Len: sealed::Sealed {}
+impl sealed::Sealed for u8 { const ZERO: u8 = 0; } impl Len for u8 {}
+impl sealed::Sealed for usize { const ZERO: usize = 0; } impl Len for usize {}
+struct V<L: Len> { len: L }
+impl<L: Len> V<L> {
+    fn n(&self) -> usize { self.len.into_usize() + L::ZERO.into_usize() }
+    fn set(&mut self, n: usize) { self.len = L::from_usize(n); }
+}
+fn main() {
+    let mut v = V { len: 3u8 }; v.set(200); let mut w = V { len: 4usize }; w.set(300);
+    println!("{} {} {:?}", v.n(), w.n(), u8::try_from(300usize));
+}
+-- prints
+200 300 Err(TryFromIntError(PosOverflow))
+== a long chain of iterators
+static F: &[(&str, u8, &[&str])] = &[("a", 1, &[]), ("b", 2, &["a"])];
+fn all() -> impl Iterator<Item = (&'static str, u8)> {
+    std::iter::empty()
+        .chain(F).chain(F).chain(F).chain(F).chain(F).chain(F).chain(F).chain(F).chain(F).chain(F)
+        .chain(F).chain(F).chain(F).chain(F).chain(F).chain(F).chain(F).chain(F).chain(F).chain(F)
+        .cloned().map(|(f, s, _)| (f, s))
+}
+fn main() { println!("{} {}", all().count(), all().map(|(_, n)| u32::from(n)).sum::<u32>()); }
+-- prints
+40 60
+== a bound that needs an associated type of the same trait
+use std::ops::Add;
+fn twice<T>(a: T, b: T) -> <T as Add<<T as Add>::Output>>::Output
+where
+    T: Copy + Add + Add<<T as Add>::Output>,
+{
+    a + (a + b)
+}
+fn main() {
+    println!("{}", twice(1, 2));
+}
+-- prints
+4
+== `Self::Name` in an impl is of the trait that it implements
+trait Distance { type Scalar; fn distance(self) -> Self::Scalar; }
+trait Delta { type Scalar; fn delta(self) -> Self::Scalar; }
+trait Better: Delta { fn better(self) -> Self::Scalar; }
+struct Lab<T>(T);
+impl Distance for Lab<f64> { type Scalar = f32; fn distance(self) -> f32 { self.0 as f32 } }
+impl<T> Delta for Lab<T> where Self: Distance<Scalar = f32> { type Scalar = f64; fn delta(self) -> Self::Scalar { self.distance() as f64 + 0.5 } }
+impl<T> Better for Lab<T> where Self: Delta<Scalar = f64> + Distance<Scalar = f32> { fn better(self) -> Self::Scalar { self.delta() * 2.0 } }
+fn main() { println!("{}", Lab(2.0).better()); }
+-- prints
+5
+== a bound without parameters does not hide what the impl says
+trait Standard { type Space; type Transfer; }
+trait Encode<T> { fn encode(t: T) -> Self; }
+struct Srgb;
+struct Gamma;
+impl Standard for Srgb { type Space = Srgb; type Transfer = Gamma; }
+trait Apply<T> { fn apply(t: T) -> T; }
+impl Apply<u8> for Gamma { fn apply(t: u8) -> u8 { t * 2 } }
+fn run<T>(t: T) -> T where Srgb: Standard<Space = Srgb>, Gamma: Apply<T> {
+    <<Srgb as Standard>::Transfer as Apply<T>>::apply(t)
+}
+fn plain() -> <Srgb as Standard>::Transfer where Srgb: Standard { Gamma }
+fn main() { println!("{}", run(4u8)); let _: Gamma = plain(); }
+-- prints
+8
+== a bound with a lifetime hides what the impl says
+struct Mini<T>(Vec<T>);
+impl<'a, T> IntoIterator for &'a Mini<T> { type Item = &'a T; type IntoIter = std::slice::Iter<'a, T>; fn into_iter(self) -> std::slice::Iter<'a, T> { self.0.iter() } }
+trait First { type Of; fn first(&self) -> Option<Self::Of>; }
+impl<'a, T: Copy + 'a> First for &'a Mini<(u32, u32)> where &'a Mini<(u32, u32)>: IntoIterator<Item = &'a T> {
+    type Of = T;
+    fn first(&self) -> Option<T> { for i in *self { return Some(*i); } None }
+}
+fn sum<T>(m: Mini<u8>, f: fn(&T) -> u32) -> u32 where for<'a> &'a Mini<u8>: IntoIterator<Item = &'a T> { (&m).into_iter().map(f).sum() }
+fn main() { println!("{:?} {}", (&Mini(vec![(1, 2)])).first(), sum::<u8>(Mini(vec![3, 4]), |x| *x as u32)); }
+-- prints
+Some((1, 2)) 7
+== a bound on an associated type that an impl makes known
+trait Layout { type Maybe: ?Sized; const LEN: usize; }
+trait Field { type Type: ?Sized; }
+struct Dst<U>(Vec<U>);
+impl<U> Field for Dst<U> { type Type = [U]; }
+impl Layout for [u16] { type Maybe = u8; const LEN: usize = 3; }
+fn len<T: ?Sized + Layout>() -> usize { T::LEN }
+fn of<U>() -> usize where <Dst<U> as Field>::Type: Layout { len::<[U]>() }
+fn main() { println!("{}", of::<u16>()); }
+-- prints
+3
+== an associated type with the bounds of its own trait, by way of another trait
+use std::mem::{ManuallyDrop, MaybeUninit};
+trait Layout { type Meta: Copy; type Maybe: ?Sized + Layout<Meta = Self::Meta>; const LEN: usize; fn from_len(n: Self::Meta) -> usize; fn meta(p: *const Self) -> Self::Meta; }
+trait Field<I> { type Type: ?Sized; }
+impl<T> Layout for MaybeUninit<T> { type Meta = (); type Maybe = Self; const LEN: usize = size_of::<T>(); fn from_len(_: ()) -> usize { size_of::<T>() } fn meta(_: *const Self) {} }
+impl<T> Layout for [T] { type Meta = usize; type Maybe = [MaybeUninit<T>]; const LEN: usize = 0; fn from_len(n: usize) -> usize { n * size_of::<T>() } fn meta(p: *const [T]) -> usize { p.len() } }
+struct Dst<T, U> { t: T, u: [U] }
+struct F0; struct F1;
+impl<T, U> Field<F0> for Dst<T, U> { type Type = T; }
+impl<T, U> Field<F1> for Dst<T, U> { type Type = [U]; }
+struct DstMaybe<T, U>(MaybeUninit<<Dst<T, U> as Field<F0>>::Type>, ManuallyDrop<<<Dst<T, U> as Field<F1>>::Type as Layout>::Maybe>) where <Dst<T, U> as Field<F1>>::Type: Layout;
+impl<T, U> Layout for Dst<T, U> {
+    type Meta = <[U] as Layout>::Meta;
+    type Maybe = DstMaybe<T, U>;
+    const LEN: usize = 5;
+    fn from_len(n: Self::Meta) -> usize { 1 + <[U] as Layout>::from_len(n) }
+    fn meta(p: *const Self) -> Self::Meta { <[U]>::meta(p as *const _) }
+}
+impl<T, U> Layout for DstMaybe<T, U> where <Dst<T, U> as Field<F1>>::Type: Layout {
+    type Meta = <Dst<T, U> as Layout>::Meta;
+    type Maybe = Self;
+    const LEN: usize = <Dst<T, U> as Layout>::LEN;
+    fn from_len(n: Self::Meta) -> usize { 2 + <<<Dst<T, U> as Field<F1>>::Type as Layout>::Maybe as Layout>::from_len(n) }
+    fn meta(p: *const Self) -> Self::Meta { <<<Dst<T, U> as Field<F1>>::Type as Layout>::Maybe>::meta(p as *const _) }
+}
+fn main() { println!("{} {}", <Dst<u8, u16> as Layout>::from_len(4), <<Dst<u8, u16> as Layout>::Maybe as Layout>::from_len(3)); }
+-- prints
+9 8
+== what the where clause of a trait says of its associated types
+use std::fmt::Debug;
+trait Shown where Self::A: Debug { type A; fn get(self) -> Self::A; }
+trait Lent where for<'a> Self::A<'a>: Debug { type A<'a> where Self: 'a; fn get(&self) -> Self::A<'_>; }
+trait Inner { type C; }
+trait Nested where <Self::A as Inner>::C: Debug + Clone { type A: Inner; fn get(self) -> <Self::A as Inner>::C; }
+trait Bytes where Self::A: Iterator<Item = u8> { type A; fn get(self) -> Self::A; }
+trait Into1: Sized where Self::A: From<Self> { type A; }
+fn a<T: Shown>(x: T) -> String { format!("{:?}", x.get()) }
+fn b<T: Lent>(x: &T) -> String { format!("{:?}", x.get()) }
+fn c<T: Nested>(x: T) -> String { format!("{:?}", x.get().clone()) }
+fn d<T: Bytes>(x: T) -> u32 { let mut n = 0; for i in x.get() { n += u32::from(i); } n }
+fn e<T: Into1>(x: T) -> T::A { x.into() }
+impl Shown for u8 { type A = [u8; 2]; fn get(self) -> [u8; 2] { [self; 2] } }
+impl Lent for String { type A<'a> = &'a str; fn get(&self) -> &str { &self[1..] } }
+impl Inner for u8 { type C = char; }
+impl Nested for u16 { type A = u8; fn get(self) -> char { 'c' } }
+impl Bytes for u32 { type A = std::vec::IntoIter<u8>; fn get(self) -> Self::A { vec![1, 2, 3].into_iter() } }
+impl Into1 for u32 { type A = u64; }
+fn main() { println!("{} {} {} {} {}", a(1u8), b(&String::from("abc")), c(2u16), d(3u32), e(4u32)); }
+-- prints
+[1, 1] "bc" 'c' 6 4
+== bounds of associated types that name others
+use std::ops::Mul;
+trait Module: Sized + Copy + Mul<<Self as Module>::Ring, Output = Self> { type Ring; }
+trait Space { type Vector: Module<Ring = Self::Real>; type Real: Copy; }
+trait Translation<E: Space> {
+    fn vector(&self) -> E::Vector;
+    fn scaled(&self, n: <E::Vector as Module>::Ring) -> E::Vector { self.vector() * n }
+}
+fn twice<E: Space>(v: E::Vector, r: E::Real) -> E::Vector { v * r * r }
+trait Pick<T> { type O; fn pick(&self, t: T) -> Self::O; }
+trait Make: Sized {
+    type A: Pick<Self::B, O = Self>; type B; const OF: Self::A;
+    fn make<U>(u: U) -> <Self::A as Pick<U>>::O where Self::A: Pick<U> { <Self::A as Pick<U>>::pick(&Self::OF, u) }
+}
+fn made<T: Make<B = i32>>(b: i32) -> T where T::A: Pick<i32> { T::make(b) }
+#[derive(Clone, Copy, Debug)] struct V(i32);
+impl Mul<i32> for V { type Output = V; fn mul(self, n: i32) -> V { V(self.0 * n) } }
+impl Module for V { type Ring = i32; }
+struct Plane; impl Space for Plane { type Vector = V; type Real = i32; }
+struct T(V); impl Translation<Plane> for T { fn vector(&self) -> V { self.0 } }
+struct P; impl Pick<i32> for P { type O = V; fn pick(&self, t: i32) -> V { V(t + 1) } }
+impl Make for V { type A = P; type B = i32; const OF: P = P; }
+fn main() { println!("{:?} {:?} {:?}", T(V(3)).scaled(5), twice::<Plane>(V(2), 3), made::<V>(6)); }
+-- prints
+V(15) V(18) V(7)
+== what the where clause of a trait does not say of others
+use std::fmt::Debug;
+trait Of { type A; }
+trait Whole where Vec<Self::A>: Debug { type A; }
+trait Behind where for<'a> &'a Self::A: Debug { type A; }
+trait Param<X> where X: Debug {}
+trait Sub: Of where Self::A: Debug {}
+trait One where Self::A<u8>: Debug { type A<X>; }
+fn a<T: Whole>(x: Vec<T::A>) { println!("{x:?}") }
+fn b<T: Behind>(x: &T::A) { println!("{x:?}") }
+fn c<X, T: Param<X>>(x: X) { println!("{x:?}") }
+fn d<T: Sub>(x: T::A) { println!("{x:?}") }
+fn e<T: One>(x: T::A<u16>) { println!("{x:?}") }
+fn main() {}
+-- errors
+8:9 *
+9:9 *
+10:12 *
+11:9 *
+12:9 *
+== a type parameter hides a trait of the same name in the bounds
+use std::io::Read;
+
+fn f<T: Read, U, Read>() {}
+
+fn main() {
+    f::<u8, u8, u8>();
+}
+-- error
+3:9 expected trait, found type parameter `Read`
+== `?Sized` has no arguments
+fn f<T: ?Sized<i32>>() {}
+
+fn main() {}
+-- error
+1:10 trait takes 0 generic arguments but 1 generic argument was supplied
+== a type that a bound tells has the size that the impl needs
+trait Shown {}
+trait Has { type Of: ?Sized; }
+struct Made<F>(F);
+impl<A, F: Fn() -> A> Shown for Made<F> {}
+struct Wide<T>(T);
+impl<U, T: Has<Of = U>> Shown for Wide<T> {}
+struct Plain<T: ?Sized>(T);
+impl<T> Shown for Plain<T> {}
+
+fn shown<X: ?Sized + Shown>() {}
+fn of_a_function<A: ?Sized, F: Fn() -> A>() { shown::<Made<F>>() }
+fn of_a_parameter<A: ?Sized, F: Has<Of = A>>() { shown::<Wide<F>>() }
+fn in_the_header<A: ?Sized>() { shown::<Plain<A>>() }
+fn known<F: Has<Of = str>>() { shown::<Wide<F>>() }
+fn open<F: Has>() { shown::<Wide<F>>() }
+fn with_a_size<F: Has>() where F::Of: Sized { shown::<Wide<F>>() }
+
+trait Size { fn size(&self) -> usize; }
+impl<U, T: Has<Of = U>> Size for T { fn size(&self) -> usize { size_of::<U>() } }
+impl Has for u8 { type Of = str; }
+impl Has for u16 { type Of = [u8; 3]; }
+
+fn main() {
+    println!("{}", 1u16.size());
+    println!("{}", 1u8.size());
+}
+-- errors
+11:55 the size for values of type `A` cannot be known at compilation time
+12:58 the size for values of type `A` cannot be known at compilation time
+13:41 the size for values of type `A` cannot be known at compilation time
+14:40 the size for values of type `str` cannot be known at compilation time
+15:29 the size for values of type `<F as Has>::Of` cannot be known at compilation time
+25:24 no method named `size` found for type `u8` in the current scope
+== a bound of an impl can tell a type for its constants
+trait Has { type Of; }
+impl Has for u8 { type Of = u16; }
+struct Of<T>(T);
+impl<U, T: Has<Of = U>> Of<T> {
+    const SIZE: usize = size_of::<U>();
+}
+impl<T: Copy> Of<T> {
+    const NONE: Option<T> = None;
+}
+
+const SIZE: usize = Of::<u8>::SIZE;
+
+fn main() {
+    let none: Option<char> = Of::NONE;
+    println!("{SIZE} {} {none:?} {:?}", Of::<u8>::SIZE, Of::<u8>::NONE);
+}
+-- prints
+2 2 None None
+== the constants of an impl need its bounds
+trait Has { type Of; }
+impl Has for u8 { type Of = String; }
+struct Of<T>(T);
+impl<U: Copy, T: Has<Of = U>> Of<T> {
+    const SIZE: usize = size_of::<U>();
+}
+impl<T: Copy> Of<T> {
+    const NONE: Option<T> = None;
+}
+
+const NONE: Option<Vec<u8>> = Of::NONE;
+
+fn main() {
+    let none: Option<String> = Of::NONE;
+    let later = Of::NONE;
+    let _: Option<Box<u8>> = later;
+    println!("{}", none.is_none());
+}
+
+fn size() -> usize {
+    Of::<u8>::SIZE
+}
+-- errors
+11:31 the trait bound `Vec<u8>: Copy` is not satisfied
+14:32 the trait bound `String: Copy` is not satisfied
+15:17 the trait bound `Box<u8>: Copy` is not satisfied
+21:15 *
+== a bound with an associated type needs the trait
+struct W<A>(A);
+trait It {
+    type Item;
+}
+trait Good {}
+impl<A> Good for W<A> where A: It<Item = u8> {}
+fn is<X: Good>() {}
+
+pub fn f<A>() {
+    is::<W<A>>()
+}
+
+fn main() {}
+-- error
+10:10 the trait bound `A: It` is not satisfied
+== a bound with an associated type of another parameter needs the trait
+struct W<A, B>(A, B);
+trait It {
+    type Item;
+    fn get() -> Self::Item;
+}
+trait Good {
+    fn go();
+}
+impl<A: It, B> Good for W<A, B>
+where
+    B: It<Item = A::Item>,
+{
+    fn go() {
+        B::get();
+    }
+}
+
+fn go<X: Good>() {
+    X::go()
+}
+
+pub fn f<A: It, B>() {
+    go::<W<A, B>>()
+}
+
+fn main() {}
+-- error
+23:10 the trait bound `B: It` is not satisfied
+== a parameter that is no iterator has no copies of its items
+pub fn all<'a, I, T: 'a + Clone>(items: std::iter::Cloned<I>) {
+    for _ in items {}
+}
+
+fn main() {}
+-- error
+2:14 `I` is not an iterator
+== the future of an async closure of any type need not be `Send`
+fn check_send<T: Send>(_: T) {}
+
+pub fn spawn<F: AsyncFnOnce() + Send>(f: F) {
+    check_send(f());
+}
+
+fn main() {}
+-- error
+4:16 `<F as AsyncFnOnce<()>>::CallOnceFuture` cannot be sent between threads safely
+== a bound on an associated type whose type is known leaves the impl visible
+use std::ops::Add;
+
+fn letters<I>(words: I) -> usize
+where
+    I: Iterator<Item = Vec<u8>>,
+    I::Item: IntoIterator,
+{
+    let mut count = 0;
+    for word in words {
+        for letter in word {
+            let letter: u8 = letter;
+            count += usize::from(letter.is_ascii_alphabetic());
+        }
+    }
+    count
+}
+
+fn twice<I>(numbers: I) -> u64
+where
+    I: Iterator<Item = u8>,
+    I::Item: Into<u64> + Add,
+{
+    let twice = numbers.map(|n| {
+        let sum: u8 = n + n;
+        let sum: u64 = sum.into();
+        sum
+    });
+    twice.sum()
+}
+
+trait Unit {
+    type Size;
+}
+trait Small: Unit<Size = u8> {}
+impl Unit for u8 {
+    type Size = u16;
+}
+impl Unit for char {
+    type Size = u8;
+}
+impl Small for char {}
+
+fn size<T: Small>(size: T::Size) -> u16
+where
+    T::Size: Unit,
+{
+    let of_size: <T::Size as Unit>::Size = 300;
+    of_size + u16::from(size)
+}
+
+fn main() {
+    println!("{}", letters([b"a1b".to_vec(), b"c".to_vec()].into_iter()));
+    println!("{}", twice([1, 2, 3].into_iter()));
+    println!("{}", size::<char>(7));
+}
+-- prints
+3
+12
+307
+== a bound on an associated type whose type is known has to hold
+trait Unit {
+    type Size;
+}
+
+pub fn size<T: Iterator<Item = u32>>()
+where
+    T::Item: Unit,
+{
+    let _: <T::Item as Unit>::Size = 5u8;
+}
+
+fn main() {}
+-- error
+9:38 mismatched types
+== what is in an associated type inside of a binder has to outlive what the type does
+use std::any::Any;
+
+trait Takes<'x> {
+    type Arg;
+}
+
+trait Gives<X> {
+    type Gift;
+}
+
+trait Lends {
+    type Item<'x>;
+}
+
+type Handler<T> = for<'x> fn(<T as Takes<'x>>::Arg);
+
+struct Slot<'a, T: Lends>(&'a for<'x> fn(T::Item<'x>));
+
+struct Kept<X: 'static>(X);
+
+fn need<X: 'static>() {}
+
+fn of_trait<T: for<'x> Takes<'x>>(handler: Handler<T>) -> Box<dyn Any> {
+    Box::new(handler)
+}
+
+fn of_generic<T: Lends>() {
+    need::<for<'x> fn(T::Item<'x>)>();
+}
+
+fn of_reference<'a, T: Lends>(handler: &'a u8) {
+    let _: Option<&'a for<'x> fn(T::Item<'x>)> = None;
+}
+
+fn of_struct<T: Lends>() {
+    let _: Option<Kept<for<'x> fn(T::Item<'x>)>> = None;
+}
+
+fn of_object<'a, T: Lends>(call: for<'x> fn(T::Item<'x>)) -> Box<dyn Send + 'a> {
+    Box::new(call)
+}
+
+fn of_closure<T: Lends>(call: for<'x> fn(T::Item<'x>)) -> Box<dyn Any> {
+    let kept = move || call;
+    Box::new(kept)
+}
+
+fn of_own_binder<T: Gives<fn(&u8)>>(gift: T::Gift) -> Box<dyn Any> {
+    Box::new(gift)
+}
+
+fn of_result<T: Lends>(call: fn(&for<'x> fn(T::Item<'x>))) -> fn(&'static for<'x> fn(T::Item<'x>)) {
+    call
+}
+
+fn main() {}
+-- errors
+17:27 the parameter type `T` may not live long enough
+24:5 the parameter type `T` may not live long enough
+28:5 the parameter type `T` may not live long enough
+32:12 the parameter type `T` may not live long enough
+36:12 the parameter type `T` may not live long enough
+40:5 the parameter type `T` may not live long enough
+45:5 the parameter type `T` may not live long enough
+49:5 *
+52:63 the parameter type `T` may not live long enough
+== an associated type inside of a binder with all that it needs
+use std::any::Any;
+
+trait Lends {
+    type Item<'x>;
+}
+
+impl Lends for u8 {
+    type Item<'x> = &'x u8;
+}
+
+impl<'b> Lends for &'b str {
+    type Item<'x> = &'x u8;
+}
+
+trait Gives<X> {
+    type Gift;
+}
+
+trait Measures {
+    type Unit;
+}
+
+impl Measures for i8 {
+    type Unit = i64;
+}
+
+impl<X> Gives<X> for u16 {
+    type Gift = u32;
+}
+
+struct Slot<'a, T: Lends + 'a>(&'a for<'x> fn(T::Item<'x>));
+
+struct Queue<T: Lends + 'static>(Vec<for<'x> fn(T::Item<'x>)>);
+
+// The type is inside of a binder and has no lifetime of it.
+struct View<'a, T: Measures>(Option<&'a dyn Fn(&str) -> Vec<T::Unit>>);
+
+impl<'a, T: Measures> View<'a, T> {
+    const EMPTY: Self = View(None);
+
+    fn new(of: &'a dyn Fn(&str) -> Vec<T::Unit>) -> Self {
+        View(Some(of))
+    }
+}
+
+struct Later<'a, T: Gives<fn(&u8)>>(Option<&'a dyn Fn() -> T::Gift>);
+
+impl<'a, T: Gives<fn(&u8)>> Later<'a, T> {
+    fn new() -> Self {
+        Later(None)
+    }
+}
+
+fn empty<T: Measures>() -> View<'static, T> {
+    View::EMPTY
+}
+
+fn viewed<T: Measures>(of: &'static dyn Fn(&str) -> Vec<T::Unit>) -> View<'static, T> {
+    View::new(of)
+}
+
+fn later<T: Gives<fn(&u8)>>() -> Later<'static, T> {
+    Later::new()
+}
+
+fn show(n: &u8) {
+    println!("{n}");
+}
+
+fn boxed<T: Lends>(queue: Queue<T>) -> Box<dyn Any> {
+    Box::new(queue)
+}
+
+fn kept<T: Lends + 'static>(call: for<'x> fn(T::Item<'x>)) -> Box<dyn Any> {
+    Box::new(call)
+}
+
+// The type that it stands for says that nothing of `'b` is in it.
+fn of_text<'b>(_: &'b str) -> Box<dyn Any> {
+    let call: for<'x> fn(<&'b str as Lends>::Item<'x>) = show;
+    Box::new(call)
+}
+
+fn within<'a, T: Lends + 'a>(slot: Slot<'a, T>, n: T::Item<'_>) {
+    slot.0(n);
+}
+
+fn stated<T: Gives<fn(&u8)>>(gift: T::Gift) -> Box<dyn Any>
+where
+    T::Gift: 'static,
+{
+    Box::new(gift)
+}
+
+fn for_each<'y, T>(gift: <T as Gives<fn(&'y u8)>>::Gift) -> Box<dyn Any>
+where
+    T: for<'z> Gives<fn(&'z u8), Gift: 'static>,
+{
+    Box::new(gift)
+}
+
+fn main() {
+    let queue = Queue::<u8>(vec![show, |n| println!("{}", n + 1)]);
+    let any = boxed(queue);
+    for call in &any.downcast_ref::<Queue<u8>>().unwrap().0 {
+        call(&1);
+    }
+    let call = kept::<u8>(show);
+    call.downcast::<for<'x> fn(&'x u8)>().unwrap()(&3);
+    let text = String::from("text");
+    of_text(&text).downcast::<for<'x> fn(&'x u8)>().unwrap()(&4);
+    let call: for<'x> fn(&'x u8) = show;
+    within(Slot::<u8>(&call), &5);
+    println!("{:?}", stated::<u16>(6).downcast::<u32>());
+    let view = viewed::<i8>(&|text| vec![text.len() as i64]);
+    println!("{:?} {}", view.0.unwrap()("four"), empty::<i8>().0.is_none());
+    println!("{}", later::<u16>().0.is_none());
+    println!("{:?}", for_each::<u16>(7).downcast::<u32>());
+}
+-- prints
+1
+2
+3
+4
+5
+Ok(6)
+[4] true
+true
+Ok(7)
+== an associated type inside of another one without a bound that says enough
+use std::any::Any;
+use std::fmt::Debug;
+
+trait Unit {
+    type Value: Debug;
+}
+
+trait Scale {
+    type Unit: Unit;
+}
+
+trait Lends<'a> {
+    type Unit: Unit + 'a;
+}
+
+trait By<X> {
+    type Value;
+}
+
+fn kept<T: Scale>(value: <T::Unit as Unit>::Value) -> Box<dyn Any> {
+    Box::new(value)
+}
+
+fn lent<'a, 'b, T: Lends<'a>>(value: <T::Unit as Unit>::Value) -> Box<dyn Debug + 'b> {
+    Box::new(value)
+}
+
+fn by_argument<T: Scale, B: By<T::Unit> + 'static>(value: B::Value) -> Box<dyn Any> {
+    Box::new(value)
+}
+
+fn main() {}
+-- errors
+21:5 *
+25:5 lifetime may not live long enough
+29:5 *
+== an associated type inside of another one counts by its own bounds
+use std::any::Any;
+use std::fmt::Debug;
+
+trait Unit {
+    type Value: Debug;
+}
+
+trait Scale {
+    type Unit: Unit + 'static;
+}
+
+trait Lends<'a> {
+    type Unit: Unit + 'a;
+}
+
+trait By<X> {
+    type Value: Debug;
+}
+
+struct Meters;
+
+impl Unit for Meters {
+    type Value = u32;
+}
+
+// The scale itself has a borrow.
+struct Named<'a>(&'a str);
+
+impl Scale for Named<'_> {
+    type Unit = Meters;
+}
+
+impl<'a> Lends<'a> for Named<'a> {
+    type Unit = Meters;
+}
+
+impl<X> By<X> for Meters {
+    type Value = i8;
+}
+
+fn kept<T: Scale>(_: &T, value: <T::Unit as Unit>::Value) -> Box<dyn Any> {
+    Box::new(value)
+}
+
+fn stated<T: Lends<'static, Unit: 'static>>(value: <T::Unit as Unit>::Value) -> Box<dyn Any> {
+    Box::new(value)
+}
+
+fn lent<'a, T: Lends<'a>>(_: &T, value: <T::Unit as Unit>::Value) -> Box<dyn Debug + 'a> {
+    Box::new(value)
+}
+
+fn by_argument<T: Scale, B: By<(T::Unit, Vec<T::Unit>)> + 'static>(
+    _: &T,
+    _: B,
+    value: B::Value,
+) -> Box<dyn Any> {
+    Box::new(value)
+}
+
+fn main() {
+    let name = String::from("m");
+    let named = Named(&name);
+    println!("{:?} {}", kept(&named, 1).downcast::<u32>(), named.0);
+    println!("{:?}", stated::<Named<'static>>(2).downcast::<u32>());
+    println!("{:?}", lent(&named, 3));
+    println!("{:?}", by_argument(&named, Meters, 4).downcast::<i8>());
+}
+-- prints
+Ok(1) m
+Ok(2)
+3
+Ok(4)

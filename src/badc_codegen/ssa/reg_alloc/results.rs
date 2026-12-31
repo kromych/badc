@@ -107,7 +107,8 @@ impl VecWidth {
 
 /// `Inst::Imm(0)` stands for the zero of every width, a vector's included.
 /// A zero read as a vector operand -- a SIMD row's, a vector operation's, a
-/// vector store's or phi's -- takes the widest such width, so a spill keeps
+/// vector store's or phi's, an assembly statement's, or a vector passed or
+/// returned in a register -- takes the widest such width, so a spill keeps
 /// the whole vector: its slot is that wide, and the lowering zeroes every
 /// cell of it. Readers of the scalar find zero in the slot's first cell as
 /// before; in a register the vector forms extend it (`vmovq`, `fmov`).
@@ -147,6 +148,18 @@ pub(super) fn widen_vector_zeros(func: &FunctionSsa, wide: &mut [VecWidth]) {
             Inst::Phi { incoming, kind } => {
                 for &(_, v) in incoming {
                     demand(v, VecWidth::of_load(*kind), wide);
+                }
+            }
+            Inst::InlineAsm { asm, args } => {
+                for (op, &a) in asm.operands.iter().zip(args).filter(|(op, _)| op.value) {
+                    demand(a, VecWidth::of_bytes(op.width), wide);
+                }
+            }
+            // A part of 16 bytes or more is a vector: the others are eightbytes.
+            Inst::AggParts { desc, parts, .. } => {
+                let bytes = func.agg_descs[*desc as usize].size / parts.len().max(1) as u32;
+                for &p in parts {
+                    demand(p, VecWidth::of_bytes(bytes.min(64) as u8), wide);
                 }
             }
             _ => {}
@@ -191,8 +204,7 @@ pub(crate) fn wide_values(func: &FunctionSsa) -> Vec<VecWidth> {
                 .operands
                 .iter()
                 .find(|o| o.value && o.is_output)
-                .filter(|o| o.width == 16)
-                .map_or(VecWidth::Scalar, |_| VecWidth::V128),
+                .map_or(VecWidth::Scalar, |o| VecWidth::of_bytes(o.width)),
             Inst::SimdVal { op, .. } => {
                 let row = crate::badc_codegen::simd::get(*op);
                 if crate::badc_codegen::simd::sve_result(*op).is_some() {
@@ -243,6 +255,7 @@ pub(crate) fn result_kind(inst: &Inst) -> ResultKind {
         | LocalAddr(_)
         | TlsAddr(_)
         | ExceptionCode
+        | NonZero(_)
         | ParentLocalAddr { .. } => ResultKind::Int,
         // A parameter seeded with an FP load kind arrives in an FP
         // argument register; classify it accordingly so the seed and
@@ -456,39 +469,8 @@ pub(super) fn call_plan<'f>(
     &'f crate::badc_codegen::ir::FpMask,
     crate::badc_codegen::CallPlan,
 )> {
-    let (args, callee_variadic, fixed_args, fp_arg_mask, arg_aggs, widths) = match inst {
-        Inst::Call { call, .. } | Inst::CallExt { call, .. } | Inst::CallIndirect { call, .. } => {
-            let CallOperands {
-                arg_aggs,
-                arg_widths,
-                args,
-                callee_variadic,
-                fixed_args,
-                fp_arg_mask,
-                ..
-            } = &**call;
-            (
-                args,
-                *callee_variadic,
-                *fixed_args,
-                fp_arg_mask,
-                arg_aggs,
-                *arg_widths,
-            )
-        }
-        _ => return None,
-    };
+    let call = inst.call_operands()?;
     let abi = target.abi_for(inst.call_conv()?);
-    let fixed = crate::badc_codegen::named_args(abi, callee_variadic, fixed_args, args.len());
-    let aggs = emit_common::build_call_aggs(func, args, arg_aggs, abi);
-    let plan = crate::badc_codegen::plan_call_args_aggs(
-        args.len(),
-        fixed,
-        fp_arg_mask,
-        abi,
-        &aggs,
-        false,
-        widths,
-    );
-    Some((args, fp_arg_mask, plan))
+    let aggs = emit_common::build_call_aggs(func, &call.args, &call.arg_aggs, abi);
+    Some((&call.args, &call.fp_arg_mask, call.plan(&aggs, abi)))
 }

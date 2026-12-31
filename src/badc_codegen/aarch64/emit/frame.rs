@@ -233,7 +233,7 @@ pub(crate) fn frame_pointer_free(
     native: &super::NativeOptions,
 ) -> bool {
     use crate::badc_codegen::op::Intrinsic as I;
-    if target != Target::LinuxAarch64 || native.omit_frame_pointer != Some(true) {
+    if !matches!(target, Target::ElfAarch64(_)) || native.omit_frame_pointer != Some(true) {
         return false;
     }
     let abi = target.abi_for(func.conv);
@@ -341,7 +341,7 @@ pub(crate) fn compute_frame_with_tail_calls(
     };
     // The allocator gave x29 out on `frame_pointer_free`'s decision, which
     // rules out everything below; the frame follows that decision.
-    let omit_fp = func.frees_rbp && target == Target::LinuxAarch64;
+    let omit_fp = func.frees_rbp && matches!(target, Target::ElfAarch64(_));
     debug_assert!(
         !omit_fp
             || !(dynamic_sp
@@ -453,8 +453,8 @@ pub(crate) fn compute_frame_with_tail_calls(
         outgoing_bytes,
         local_base,
         saves_top: 0,
-        consecutive_pairs: target == Target::WindowsAarch64,
-        raises_divide_by_zero: target == Target::WindowsAarch64,
+        consecutive_pairs: matches!(target, Target::PeAarch64(_)),
+        raises_divide_by_zero: matches!(target, Target::PeAarch64(_)),
         sve_z_slots: sve.z_slots(),
         sve_p_slots: sve.p_slots(),
         sve,
@@ -723,6 +723,14 @@ pub(super) fn asm_region_offset(
     })
 }
 
+/// The SIMD registers that hold operands: all but the emitter's scratch.
+fn fp_operand_file(fixed: super::FixedRegs) -> u32 {
+    use super::super::ssa::reg_alloc::{NO_FP_SCRATCH, RegBanks};
+    let banks = RegBanks::new(crate::badc_codegen::Target::LinuxAarch64, fixed);
+    let scratch = banks.fp_scratch.iter().filter(|&&r| r != NO_FP_SCRATCH);
+    !scratch.fold(0, |mask, r| mask | 1 << r)
+}
+
 /// The operand register assignment one statement's lowering makes; the
 /// frame sizing, the allocator's clobber view and the emit all read it.
 pub(super) fn asm_operand_regs(
@@ -731,10 +739,19 @@ pub(super) fn asm_operand_regs(
     args: &[u32],
     fixed: super::FixedRegs,
 ) -> Result<alloc::vec::Vec<Option<u8>>, alloc::string::String> {
+    let is_fp = |op: &super::super::ir::AsmOperand| {
+        matches!(op.constraint, super::super::ir::AsmConstraint::Fp)
+    };
+    let fp_file = match asm.operands.iter().any(is_fp) {
+        true => fp_operand_file(fixed),
+        false => 0,
+    };
     super::asm::assign_operand_regs(
         &asm.operands,
         asm.clobber_regs | fixed.kept_gpr(),
         asm.clobber_fp_regs | fixed.fpr,
+        asm.late_clobbers,
+        fp_file,
         &|i| {
             args.get(i)
                 .and_then(|&a| crate::badc_codegen::asm::asm_operand_const(func, a))
@@ -852,7 +869,7 @@ pub(crate) fn asm_binds_directly(
         let arg = args.get(i).copied();
         let addressed = naked && matches!(op.constraint, C::Mem | C::MemBase);
         // An operand restricted to some SIMD registers is staged among them.
-        if op.fp_regs != 0 {
+        if op.regs != 0 {
             return false;
         }
         if op.is_output && !addressed {

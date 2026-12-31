@@ -176,6 +176,8 @@ struct RunOptions {
     /// Every heap-side load / store / bulk-copy goes through the
     /// allocations check; `free` validates its argument.
     track_pointers: bool,
+    /// An access at an address that is not aligned as its instruction says is an error.
+    check_align: bool,
     /// The SVE vector length in bytes the run models.
     sve_vl_bytes: usize,
     /// The bytes the guest memory may span.
@@ -188,6 +190,7 @@ impl Default for RunOptions {
             trace: false,
             args: Vec::new(),
             track_pointers: false,
+            check_align: false,
             sve_vl_bytes: ssa::SVE_DEFAULT_VL_BYTES,
             memory_limit: ssa::MEMORY_LIMIT,
         }
@@ -221,6 +224,7 @@ struct Linked {
     launch: Launch,
     debug: Option<debug::VmDebugInfo>,
     target: crate::badc_codegen::target::Target,
+    options: RunOptions,
 }
 
 impl Linked {
@@ -233,6 +237,10 @@ impl Linked {
         host_supplies: &dyn Fn(&str) -> bool,
     ) -> Self {
         let target = program.target;
+        let options = RunOptions {
+            check_align: program.strict_align,
+            ..RunOptions::default()
+        };
         let linked = link::units(program, sources, host_supplies).and_then(|units| {
             if debug {
                 link::link_with_debug(units, true)
@@ -259,6 +267,7 @@ impl Linked {
             },
             debug: linked.debug,
             target,
+            options,
         }
     }
 }
@@ -435,7 +444,7 @@ impl<H: Host, Runtime> Vm<H, Runtime> {
         Self {
             runtime: core::marker::PhantomData,
             launch: linked.launch,
-            options: RunOptions::default(),
+            options: linked.options,
             host,
             binding_names: linked.binding_names,
             ssa_funcs: linked.funcs,
@@ -489,8 +498,9 @@ impl<H: Host, Runtime> Vm<H, Runtime> {
 
     /// Bound the guest memory -- static storage, stack and heap -- at
     /// `bytes`: an allocation past it returns a null pointer, as one the
-    /// host cannot back does (C17 7.22.3). A program whose static storage
-    /// and 256 KiB stack do not fit does not start. The default is 4 GiB.
+    /// host cannot back does (C17 7.22.3). The stack has 8 MiB, or half of
+    /// what the static storage leaves of a low limit. A program that has not
+    /// 256 KiB for it does not start. The default is 4 GiB.
     pub fn with_memory_limit(mut self, bytes: u64) -> Self {
         self.options.memory_limit = bytes;
         self

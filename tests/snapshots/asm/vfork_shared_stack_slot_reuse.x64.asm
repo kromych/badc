@@ -126,14 +126,13 @@ Disassembly of section .text:
                	movl	%edx, -0x8(%rbp)
                	leaq	-0x8(%rbp), %rsi
                	callq	<addr>
-               	xorl	%eax, %eax
-               	movl	<rip>, %ecx # <addr>
-               	leal	(%rcx,%rcx,2), %ecx
-               	movl	$0x1, %edx
-               	movq	%rcx, %r10
-               	movq	0xf8(%rsp), %rcx
-               	cmpl	%r10d, %ecx
-               	cmovneq	%rdx, %rax
+               	movl	<rip>, %eax # <addr>
+               	leal	(%rax,%rax,2), %eax
+               	movq	%rax, %r10
+               	movq	0xf8(%rsp), %rax
+               	cmpl	%r10d, %eax
+               	setne	%al
+               	movzbq	%al, %rax
                	movl	<rip>, %ecx # <addr>
                	leal	(%rcx,%rcx,2), %ecx
                	incl	%ecx

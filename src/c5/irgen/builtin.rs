@@ -7,7 +7,7 @@ use super::access::{
 };
 use super::types::type_size_bytes;
 use super::*;
-use crate::badc_codegen::ir::BitCountOp;
+use crate::badc_codegen::ir::{AsmConstraint, AsmOperand, BitCountOp};
 use crate::c5::ast::expr_ty;
 
 /// How deep a check's failure flag is folded over constant operands
@@ -117,6 +117,14 @@ impl<'a> Walker<'a> {
     ) -> Result<ValueId, WalkError> {
         let dst = self.walk_expr_rvalue(b, dst_expr)?;
         let src = self.walk_expr_rvalue(b, src_expr)?;
+        // The place of an operand may be less aligned than its type.
+        let align = match (self.strict_align, op) {
+            (false, _) => align,
+            (true, MemTransferOp::Fill) => align.min(self.address_align(dst_expr)),
+            (true, _) => {
+                (align.min(self.address_align(dst_expr))).min(self.address_align(src_expr))
+            }
+        };
         if op == MemTransferOp::Copy {
             b.mcpy(dst, src, size, align);
             return Ok(dst);
@@ -220,16 +228,17 @@ impl<'a> Walker<'a> {
         let va = self.walk_expr_rvalue(b, a_expr)?;
         let vb = self.walk_expr_rvalue(b, b_expr)?;
         let addr = self.walk_expr_rvalue(b, dst_expr)?;
+        let align = self.pointee_align(dst_expr, w as u32);
 
         if w < 8 {
             let raw = b.binop(bin, va, vb);
             let wrapped = self.extend_atomic_result(b, raw, elem_ty);
-            store_place(b, addr, wrapped, store_kind, seg, false, 0);
+            store_place(b, addr, wrapped, store_kind, seg, false, align);
             return Ok(b.binop(BinOp::Ne, raw, wrapped));
         }
 
         let wrapped = b.binop(bin, va, vb);
-        store_place(b, addr, wrapped, store_kind, seg, false, 0);
+        store_place(b, addr, wrapped, store_kind, seg, false, align);
         let flag = match unsigned {
             true => unsigned_overflow64(b, bin, va, vb, wrapped),
             false => signed_overflow64(b, bin, va, vb, wrapped),
@@ -822,11 +831,13 @@ impl<'a> Walker<'a> {
         };
         let (sum, ovf) = Self::checked_arith_128(b, op, (a, a_signed), (c, c_signed), unsigned);
         if dst128 {
-            self.int128_store(b, addr, sum);
+            Self::int128_store_at(b, addr, sum, false, self.pointee_align(dst_expr, 8));
             return Ok(ovf);
         }
         let wrapped = self.extend_atomic_result(b, sum.0, elem_ty);
-        b.store(addr, wrapped, store_kind_for(elem_ty, self.target));
+        let align = self.pointee_align(dst_expr, w as u32);
+        let kind = store_kind_for(elem_ty, self.target);
+        b.store_at(addr, wrapped, kind, false, align);
         let hi = if unsigned || is_pointer_ty(elem_ty) {
             b.imm(0)
         } else {
@@ -960,6 +971,17 @@ impl<'a> Walker<'a> {
             let t = b.imm(ty);
             return Ok(b.intrinsic(kind, alloc::vec![v, t]));
         }
+        // The value of a copy or a fill is its destination (C17 7.24.2.1p3).
+        if [Intrinsic::WasmMemoryCopy, Intrinsic::WasmMemoryFill]
+            .map(|k| k as i64)
+            .contains(&kind)
+        {
+            let args = args.iter().map(|&a| self.walk_expr_rvalue(b, a));
+            let args = args.collect::<Result<alloc::vec::Vec<_>, _>>()?;
+            let to = args[0];
+            b.intrinsic(kind, args);
+            return Ok(to);
+        }
         if kind == Intrinsic::BuiltinArg as i64 {
             let v = self.walk_expr_rvalue(b, args[0])?;
             return Ok(match self.optimize {
@@ -1002,6 +1024,13 @@ impl<'a> Walker<'a> {
                 self.walk_expr_rvalue(b, a)?
             };
             arg_vals.push(v);
+        }
+        // `va_copy` of a list of the other convention than the function's
+        // comes with the size of the list.
+        if let (Some(VaI::VaCopy), &[dst, src, _]) = (VaI::from_i64(kind), &arg_vals[..])
+            && let Expr::IntLit { val: size, .. } = *self.ast.expr(args[2])
+        {
+            return Ok(b.mcpy(dst, src, size, 8));
         }
         // fma / fmaf (C99 7.12.13.1) lower to the fused node so
         // the three operands round once. The parser has already
@@ -1060,6 +1089,17 @@ impl<'a> Walker<'a> {
     }
 
     /// GNU C extended inline asm in value position.
+    /// Whether the object at the address `e`, from which a register is filled or to which it
+    /// is written in one access, is not aligned for that.
+    pub(super) fn needs_aligned_copy(&self, e: ExprId, op: &AsmOperand) -> bool {
+        let in_register = !matches!(
+            op.constraint,
+            AsmConstraint::Mem | AsmConstraint::MemBase | AsmConstraint::Bound(_)
+        );
+        let is_address = !op.value && (op.is_output || self.is_aggregate(e));
+        in_register && is_address && self.pointee_align(e, u32::from(op.width)) != 0
+    }
+
     pub(super) fn walk_inline_asm(
         &mut self,
         b: &mut SsaBuilder,
@@ -1070,14 +1110,33 @@ impl<'a> Walker<'a> {
         let asm = self.ast.asm_blocks[idx as usize].clone();
         let mut args: alloc::vec::Vec<ValueId> =
             alloc::vec::Vec::with_capacity(asm.operand_exprs.len());
+        let mut held = alloc::vec::Vec::new();
         for (&e, op) in asm.operand_exprs.iter().zip(&asm.block.operands) {
             // A bound operand is its register; reading it keeps the frame record.
-            args.push(match op.constraint {
-                crate::badc_codegen::ir::AsmConstraint::Bound(_) if self.naked => NO_VALUE,
+            let arg = match op.constraint {
+                AsmConstraint::Bound(_) if self.naked => NO_VALUE,
                 _ => self.walk_expr_rvalue(b, e)?,
-            });
+            };
+            if !self.needs_aligned_copy(e, op) {
+                args.push(arg);
+                continue;
+            }
+            let (size, align) = (i64::from(op.width), self.address_align(e));
+            let slot = b.alloc_synthetic_struct(size, size.clamp(8, 16));
+            let own = b.local_addr(slot);
+            if !op.is_output || op.is_rw {
+                b.mcpy(own, arg, size, align);
+            }
+            if op.is_output {
+                held.push((arg, own, size, align));
+            }
+            args.push(own);
         }
-        Ok(b.inline_asm(alloc::boxed::Box::new(asm.block), args))
+        let v = b.inline_asm(alloc::boxed::Box::new(asm.block), args);
+        for (object, own, size, align) in held {
+            b.mcpy(object, own, size, align);
+        }
+        Ok(v)
     }
 }
 

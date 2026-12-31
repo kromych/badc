@@ -26,73 +26,17 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	pushq	%rbx
-               	movl	$0x1, %eax
-               	movsd	<rip>, %xmm0
-               	sqrtsd	%xmm0, %xmm0
-               	xorl	%ecx, %ecx
-               	ucomisd	<rip>, %xmm0
-               	cmovneq	%rcx, %rax
-               	cmovpq	%rcx, %rax
-               	movsd	<rip>, %xmm0
-               	roundsd	$0x9, %xmm0, %xmm0
-               	xorl	%ecx, %ecx
-               	ucomisd	<rip>, %xmm0
-               	cmovneq	%rcx, %rax
-               	cmovpq	%rcx, %rax
-               	movsd	<rip>, %xmm0
-               	roundsd	$0xa, %xmm0, %xmm0
-               	xorl	%ecx, %ecx
-               	ucomisd	<rip>, %xmm0
-               	cmovneq	%rcx, %rax
-               	cmovpq	%rcx, %rax
-               	movsd	<rip>, %xmm0
-               	vandpd	<rip>, %xmm0, %xmm0
-               	xorl	%ecx, %ecx
-               	ucomisd	<rip>, %xmm0
-               	movq	%rax, %rbx
-               	cmovneq	%rcx, %rbx
-               	cmovpq	%rcx, %rbx
+               	subq	$0x18, %rsp
                	movsd	<rip>, %xmm0
                	movsd	<rip>, %xmm1
                	callq	<addr>
                	xorl	%eax, %eax
+               	movl	$0x1, %ecx
                	ucomisd	<rip>, %xmm0
-               	movq	%rbx, %r10
+               	movq	%rcx, %r10
+               	cmovneq	%rax, %r10
                	cmovpq	%rax, %r10
-               	cmoveq	%r10, %rax
-               	movss	<rip>, %xmm0
-               	sqrtss	%xmm0, %xmm0
-               	xorl	%ecx, %ecx
-               	ucomiss	<rip>, %xmm0
-               	cmovneq	%rcx, %rax
-               	cmovpq	%rcx, %rax
-               	movss	<rip>, %xmm0
-               	vandpd	<rip>, %xmm0, %xmm0
-               	xorl	%ecx, %ecx
-               	ucomiss	<rip>, %xmm0
-               	cmovneq	%rcx, %rax
-               	cmovpq	%rcx, %rax
-               	movss	<rip>, %xmm0
-               	sqrtss	%xmm0, %xmm0
-               	cvtss2sd	%xmm0, %xmm0
-               	xorl	%ecx, %ecx
-               	ucomisd	<rip>, %xmm0
-               	cmovneq	%rcx, %rax
-               	cmovpq	%rcx, %rax
-               	movss	<rip>, %xmm0
-               	roundss	$0x9, %xmm0, %xmm0
-               	xorl	%ecx, %ecx
-               	ucomiss	<rip>, %xmm0
-               	cmovneq	%rcx, %rax
-               	cmovpq	%rcx, %rax
-               	movss	<rip>, %xmm0
-               	roundss	$0xa, %xmm0, %xmm0
-               	xorl	%ecx, %ecx
-               	ucomiss	<rip>, %xmm0
-               	movq	%rax, %rbx
-               	cmovneq	%rcx, %rbx
-               	cmovpq	%rcx, %rbx
+               	movq	%r10, 0x8(%rsp)
                	movss	<rip>, %xmm0
                	movss	<rip>, %xmm1
                	callq	<addr>
@@ -100,9 +44,9 @@ Disassembly of section .text:
                	jp	<addr>
                	je	<addr>
                	xorl	%eax, %eax
-               	popq	%rbx
+               	addq	$0x18, %rsp
                	retq
-               	testq	%rbx, %rbx
+               	cmpq	$0x0, 0x8(%rsp)
                	je	<addr>
                	movl	$0xb, %eax
                	jmp	<addr>

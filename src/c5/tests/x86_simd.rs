@@ -480,6 +480,75 @@ fn rdrand_reports_its_carry_flag() {
     })
 }
 
+/// An `x` operand of 32 or 64 bytes is in a ymm or zmm register; `%x`, `%t` and
+/// `%g` name the xmm, ymm or zmm register of any of them.
+#[cfg(all(feature = "linker", feature = "inline-asm", badc_x86_64))]
+#[test]
+fn a_32_or_64_byte_vector_is_an_assembly_operand() {
+    const WIDE: &str = "typedef long long __m256i __attribute__((vector_size(32))); \
+         typedef long long __m512i __attribute__((vector_size(64))); ";
+    let emits = |src: &str, expected: &[u8], what: &str| {
+        assert_emits(&format!("{WIDE}{src}"), expected, what);
+    };
+    let of_two = |ty: &str, template: &str| {
+        format!(
+            "{ty} f({ty} a, {ty} b) {{ {ty} r; \
+             __asm__(\"{template}\" : \"=x\"(r) : \"x\"(a), \"x\"(b)); return r; }}"
+        )
+    };
+    // vpaddd %ymm2, %ymm1, %ymm0
+    let ymm = [0xc5, 0xf5, 0xfe, 0xc2];
+    emits(&of_two("__m256i", "vpaddd %2, %1, %0"), &ymm, "ymm");
+    // vpaddd %zmm2, %zmm1, %zmm0
+    let zmm = [0x62, 0xf1, 0x75, 0x48, 0xfe, 0xc2];
+    emits(&of_two("__m512i", "vpaddd %2, %1, %0"), &zmm, "zmm");
+    // The modifiers name another part of the register.
+    let named = of_two("__m128i", "vpaddd %t2, %t1, %t0");
+    emits(&named, &ymm, "an xmm operand by its ymm name");
+    let named = of_two("__m256i", "vpaddd %g2, %g1, %g0");
+    emits(&named, &zmm, "a ymm operand by its zmm name");
+    // vpaddd %xmm2, %xmm1, %xmm0
+    let named = of_two("__m512i", "vpaddd %x2, %x1, %x0");
+    emits(
+        &named,
+        &[0xc5, 0xf1, 0xfe, 0xc2],
+        "a zmm operand by its xmm name",
+    );
+    // vpgatherdd %ymm1, (%rax,%ymm2,4), %ymm0
+    emits(
+        "__m256i f(const int *p, __m256i i, __m256i m) { __m256i r = {0}; \
+         __asm__(\"vpgatherdd %1, (%2,%3,4), %0\" : \"+&x\"(r), \"+&x\"(m) : \"a\"(p), \"x\"(i)); \
+         return r; }",
+        &[0xc4, 0xe2, 0x75, 0x90, 0x04, 0x90],
+        "a vector operand as an index",
+    );
+    // An opmask register in Intel syntax beside an operand reference:
+    // kmovw %eax, %k1
+    emits(
+        "void f(int k) { \
+         __asm__(\".intel_syntax noprefix\\nkmovw k1, %k0\\n.att_syntax\" :: \"a\"(k)); }",
+        &[0xc5, 0xf8, 0x92, 0xc8],
+        "k1 and %k0",
+    );
+}
+
+/// `rdseed` is not `rdrand`: it reads the entropy source, and fails more often.
+#[cfg(all(feature = "linker", badc_x86_64))]
+#[test]
+fn rdseed_and_rdrand_are_two_instructions() {
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
+        for (builtin, bytes) in [
+            ("rdrand", [0x0f, 0xc7, 0xf2]),
+            ("rdseed", [0x0f, 0xc7, 0xfa]),
+        ] {
+            // rdrand %r10d, rdseed %r10d
+            let src =
+                format!("int f(unsigned *p) {{ return __builtin_ia32_{builtin}32_step(p); }}");
+            assert_emits(&src, &bytes, builtin);
+        }
+    });
+}
+
 /// The bundled headers reach the same instructions through the `_mm_*`
 /// spellings, including the macro forms that carry an immediate.
 #[cfg(all(feature = "linker", feature = "inline-asm", badc_x86_64))]
@@ -2172,8 +2241,9 @@ fn floating_rows_emit_their_instruction() {
 
 /// A floating-point row computes in the interpreter's floating-point
 /// environment, which rounds in its direction and raises its exceptions, for
-/// ordinary lanes or for NaN ones; the others compute over integer lanes. A
-/// new semantics takes its place here.
+/// ordinary lanes or for NaN ones; the others compute over integer lanes, and
+/// so do the estimates of SSE, which raise no exceptions. A new semantics
+/// takes its place here.
 #[test]
 fn floating_rows_compute_in_the_environment() {
     let floating = |sem: Sem| match sem {
@@ -2192,8 +2262,24 @@ fn floating_rows_compute_in_the_environment() {
         | Sem::RoundIntN(..)
         | Sem::RoundImm(..)
         | Sem::DotFloat(_)
+        | Sem::AddSub(_)
+        | Sem::ConvertLow(_)
+        | Sem::FloatFmaLow(..)
+        | Sem::FromInt(_)
         | Sem::RecipExponent(_) => true,
-        Sem::Add(_)
+        Sem::Approx { .. }
+        | Sem::ShufPs
+        | Sem::PermilImm
+        | Sem::DupPair(..)
+        | Sem::Broadcast(_)
+        | Sem::Low(_)
+        | Sem::Concat
+        | Sem::SignBits(_)
+        | Sem::Test(..)
+        | Sem::Sha(_)
+        | Sem::GfMul
+        | Sem::GfAffine(_)
+        | Sem::Add(_)
         | Sem::CmpNe(_)
         | Sem::Sub(_)
         | Sem::MulLo(_)
@@ -2384,7 +2470,17 @@ fn floating_rows_compute_in_the_environment() {
             let packed = simd::eval_float(&mut env, op.sem, &a, &a, 0).is_some()
                 || simd::eval_float_acc(&mut env, op.sem, (&a, &a, &a), 16).is_some();
             let scalar = simd::eval_to_int(&mut env, op.sem, &a, 32).is_some();
-            assert_eq!(packed || scalar, floating(op.sem), "{}", op.name);
+            if let Sem::FromInt(_) = op.sem {
+                simd::x86::eval_from_int(&mut env, op.sem, &a, 1);
+                continue;
+            }
+            let is_estimate = matches!(op.sem, Sem::Approx { .. });
+            assert_eq!(
+                packed || scalar,
+                floating(op.sem) || is_estimate,
+                "{}",
+                op.name
+            );
         }
         assert_eq!(env.0 > 0, floating(op.sem), "{}", op.name);
     }
@@ -3092,4 +3188,237 @@ int main(void) {
         let rc = super::Vm::new(program).run().expect("run");
         assert_eq!(rc, 0, "{target:?}");
     }
+}
+
+/// Every row has its instruction, for operands in memory and, with the
+/// optimizer, in registers.
+#[cfg(all(feature = "linker", feature = "optimizer", badc_x86_64))]
+#[test]
+fn each_row_has_an_encoding() {
+    use crate::badc_codegen::simd::{Form, Ret};
+    use crate::{NativeOptions, Target};
+    use core::fmt::Write;
+    let mut src = String::new();
+    for bytes in [8, 16, 32, 64] {
+        let ty = format!("__attribute__((vector_size({bytes})))");
+        writeln!(src, "typedef long long v{bytes} {ty};").unwrap();
+    }
+    for (i, row) in x86_simd::OPS.iter().enumerate() {
+        let vector = |k| format!("v{}", row.arg_bytes(k));
+        let (int, pointer) = (|_| String::from("int"), |_| String::from("void *"));
+        // The operands without the immediate.
+        let types: Vec<String> = match row.form {
+            Form::V | Form::VI | Form::MoveMask | Form::Extract => vec![vector(0)],
+            Form::ToInt | Form::Narrow | Form::Zext => vec![vector(0)],
+            Form::Shift | Form::Insert | Form::FromInt => vec![vector(0), int(1)],
+            Form::Vv | Form::VvI | Form::Count | Form::Flag => vec![vector(0), vector(1)],
+            Form::CmpMask | Form::Widen => vec![vector(0), vector(1)],
+            Form::Vvv | Form::VvvI => vec![vector(0), vector(1), vector(2)],
+            Form::MaskBlend => vec![vector(0), int(1), vector(2)],
+            Form::Load | Form::RdRand => vec![pointer(0)],
+            Form::Store => vec![pointer(0), vector(1)],
+            Form::MaskLoad => vec![int(0), pointer(1)],
+            Form::MaskStore => vec![pointer(0), int(1), vector(2)],
+            Form::Sve(_) => unreachable!("no x86 row"),
+        };
+        let by_bytes = matches!(row.sem, Sem::ShlBytes | Sem::ShrBytes);
+        let names = ["a", "b", "c"].iter().zip(&types);
+        let params: Vec<String> = names.map(|(name, ty)| format!("{ty} {name}")).collect();
+        let mut args = vec!["a", "b", "c"][..types.len()].to_vec();
+        if by_bytes {
+            args[1] = "8";
+        }
+        if row.form.takes_imm() {
+            args.push("8");
+        }
+        let (args, call) = (args.join(", "), row.name);
+        let (ret, value) = match row.ret {
+            Ret::Void => ("void".into(), ""),
+            Ret::Int | Ret::Int64 => ("long long".into(), "return "),
+            _ => {
+                let ty = format!("v{}", row.ret_bytes());
+                (ty.clone(), "return (T)")
+            }
+        };
+        let value = value.replace('T', &ret);
+        let params = params.join(", ");
+        writeln!(src, "{ret} f{i}({params}) {{ {value}{call}({args}); }}").unwrap();
+    }
+    let program = super::compile_str_bare_for(&format!("{src}{MAIN}"), Target::LinuxX64);
+    for optimize in [false, true] {
+        let options = NativeOptions {
+            optimize,
+            ..NativeOptions::default()
+        };
+        let made = crate::badc_backend::object::emit_native_single_tu_for_test(
+            &program,
+            Target::LinuxX64,
+            options,
+        );
+        assert!(made.is_ok(), "optimize={optimize}: {:?}", made.err());
+    }
+}
+
+/// The 32-byte vector with these 16-byte halves.
+fn wide(low: [u8; 16], high: [u8; 16]) -> [u8; 64] {
+    let mut o = [0u8; 64];
+    o[..16].copy_from_slice(&low);
+    o[16..32].copy_from_slice(&high);
+    o
+}
+
+fn words(w: [u32; 4]) -> [u8; 16] {
+    let mut o = [0u8; 16];
+    for (bytes, w) in o.chunks_mut(4).zip(w) {
+        bytes.copy_from_slice(&w.to_le_bytes());
+    }
+    o
+}
+
+/// The digest that FIPS 180-4 gives for "abc", by the instructions as the SDM
+/// uses them: `sha1msg1`, `sha1msg2`, `sha1nexte`, and `sha1rnds4`.
+#[test]
+fn sha_1_reproduces_the_published_digest() {
+    use crate::badc_codegen::simd::ShaStep;
+    let step = |step, a: &[u8; 16], b: &[u8; 16], imm| simd::eval(Sem::Sha(step), a, b, imm, 0);
+    let add = |a: &[u8; 16], b: &[u8; 16]| simd::eval(Sem::Add(4), a, b, 0, 0);
+    // The words count from the high end.
+    let start = words([0x10325476, 0x98badcfe, 0xefcdab89, 0x67452301]);
+    let e0 = words([0, 0, 0, 0xc3d2e1f0]);
+    let mut w = vec![
+        words([0, 0, 0, 0x61626380]),
+        [0; 16],
+        [0; 16],
+        words([24, 0, 0, 0]),
+    ];
+    for t in 4..20 {
+        let first = step(ShaStep::Sha1Msg1, &w[t - 4], &w[t - 3], 0);
+        let mixed = simd::eval(Sem::Xor, &first, &w[t - 2], 0, 0);
+        w.push(step(ShaStep::Sha1Msg2, &mixed, &w[t - 1], 0));
+    }
+    let (mut abcd, mut before) = (start, start);
+    for (t, w) in w.iter().enumerate() {
+        let e = match t {
+            0 => add(&e0, w),
+            _ => step(ShaStep::Sha1NextE, &before, w, 0),
+        };
+        before = abcd;
+        abcd = step(ShaStep::Sha1Rounds, &abcd, &e, t as u8 / 5);
+    }
+    let e = step(ShaStep::Sha1NextE, &before, &e0, 0);
+    let digest = words([0x7850c26c, 0xba3e2571, 0x4706816a, 0xa9993e36]);
+    assert_eq!(add(&abcd, &start), digest);
+    assert_eq!(e[12..], 0x9cd0d89du32.to_le_bytes());
+}
+
+/// Words 16 to 19 of the message schedule of SHA-256 for "abc" (FIPS 180-4).
+#[test]
+fn the_sha_256_schedule_follows_the_standard() {
+    use crate::badc_codegen::simd::ShaStep;
+    let w0 = words([0x61626380, 0, 0, 0]);
+    let w12 = words([0, 0, 0, 24]);
+    let step = |step, a: &[u8; 16], b: &[u8; 16]| simd::eval(Sem::Sha(step), a, b, 0, 0);
+    // Words 9 to 12 are zero.
+    let first = step(ShaStep::Sha256Msg1, &w0, &[0; 16]);
+    let next = step(ShaStep::Sha256Msg2, &first, &w12);
+    assert_eq!(
+        next,
+        words([0x61626380, 0x000f0000, 0x7da86405, 0x600003c6])
+    );
+}
+
+/// The S-box of AES is an affine transform of the inverse, and multiplication
+/// follows FIPS 197, 4.2.
+#[test]
+fn galois_field_operations_give_the_aes_s_box() {
+    let x = hex("000153ff100000000000000000000000");
+    let matrix = 0xf1e3_c78f_1f3e_7cf8u64.to_le_bytes().repeat(2);
+    let matrix: [u8; 16] = matrix.try_into().unwrap();
+    let s = simd::eval(Sem::GfAffine(true), &x, &matrix, 0x63, 0);
+    assert_eq!(s[..5], [0x63, 0x7c, 0xed, 0x16, 0xca]);
+    // The identity.
+    let one = 0x0102_0408_1020_4080u64.to_le_bytes().repeat(2);
+    let one: [u8; 16] = one.try_into().unwrap();
+    assert_eq!(simd::eval(Sem::GfAffine(false), &x, &one, 0, 0), x);
+    let product = simd::eval(Sem::GfMul, &[0x57; 16], &[0x83; 16], 0, 0);
+    assert_eq!(product, [0xc1; 16]);
+}
+
+/// The rows that only x86 has run in the interpreter's floating-point
+/// environment: `vcvtps2ph` rounds as its immediate says, `vcvtph2ps` is
+/// exact, and the scalar forms keep the other lanes of their first operand.
+#[test]
+fn the_conversions_and_the_scalar_forms_are_rows_the_interpreter_runs() {
+    let src = "typedef float v4 __attribute__((vector_size(16)));\n\
+        typedef double v2 __attribute__((vector_size(16)));\n\
+        typedef unsigned short h8 __attribute__((vector_size(16)));\n\
+        typedef short s8 __attribute__((vector_size(16)));\n\
+        static int is(h8 a, unsigned x, unsigned y, unsigned z) {\n\
+            return a[0] == x && a[1] == y && a[2] == z && a[3] == 0x7e00 && a[4] == 0;\n\
+        }\n\
+        int main(void) {\n\
+            /* Halfway between two numbers, the least that rounds to infinity. */\n\
+            v4 a = {1.0f + 1.0f / 2048, 65520.0f, -1e-8f, __builtin_nanf(\"\")};\n\
+            if (!is((h8)__builtin_ia32_vcvtps2ph(a, 0), 0x3c00, 0x7c00, 0x8000)) return 1;\n\
+            if (!is((h8)__builtin_ia32_vcvtps2ph(a, 1), 0x3c00, 0x7bff, 0x8001)) return 2;\n\
+            if (!is((h8)__builtin_ia32_vcvtps2ph(a, 2), 0x3c01, 0x7c00, 0x8000)) return 3;\n\
+            if (!is((h8)__builtin_ia32_vcvtps2ph(a, 3), 0x3c00, 0x7bff, 0x8000)) return 4;\n\
+            h8 h = {1, 0x83ff, 0xfc00, 0x3555};\n\
+            v4 f = __builtin_ia32_vcvtph2ps((s8)h);\n\
+            if (f[0] != 0x1p-24f || f[1] != -0x3ffp-24f || f[2] != -__builtin_inff()) return 5;\n\
+            if (f[3] != 0x1.554p-2f) return 6;\n\
+            v4 b = {1, 2, 3, 4}, c = {10, 20, 30, 40};\n\
+            v4 i = __builtin_ia32_cvtsi2ss(b, -7);\n\
+            if (i[0] != -7 || i[1] != 2 || i[3] != 4) return 7;\n\
+            v4 n = __builtin_ia32_cvtsd2ss(b, (v2){0.1, 9});\n\
+            if (n[0] != 0.1f || n[1] != 2) return 8;\n\
+            v2 w = __builtin_ia32_cvtss2sd((v2){5, 6}, c);\n\
+            if (w[0] != 10 || w[1] != 6) return 9;\n\
+            v4 m = __builtin_ia32_vfnmaddss3(b, c, c);\n\
+            if (m[0] != 0 || m[1] != 2) return 10;\n\
+            v4 s = __builtin_ia32_addsubps(b, c);\n\
+            if (s[0] != -9 || s[1] != 22 || s[2] != -27 || s[3] != 44) return 11;\n\
+            v4 r = __builtin_ia32_rsqrtss(c);\n\
+            return r[1] == 20 && r[0] > 0.316f && r[0] < 0.3164f ? 0 : 12;\n\
+        }\n";
+    let program = super::compile_str_bare_for(src, crate::Target::LinuxX64);
+    assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 0);
+}
+
+/// `ptest` looks at all bits, `vtestps` at the sign bit of each lane.
+#[test]
+fn flags_tell_which_bits_two_vectors_share() {
+    use crate::badc_codegen::simd::TestFlag;
+    use crate::badc_codegen::simd::x86::{eval_flag, eval_sign_bits};
+    let holds = |a: &[u8; 64], b: &[u8; 64], w| {
+        let flags = [TestFlag::Zero, TestFlag::Carry, TestFlag::Neither];
+        flags.map(|flag| eval_flag(Sem::Test(flag, w), a, b, 32))
+    };
+    let (low, high) = (wide([1; 16], [0; 16]), wide([0; 16], [1; 16]));
+    let both = wide([1; 16], [1; 16]);
+    assert_eq!(holds(&low, &high, 0), [true, false, false]);
+    assert_eq!(holds(&both, &high, 0), [false, true, false]);
+    assert_eq!(holds(&high, &both, 0), [false, false, true]);
+    assert_eq!(holds(&high, &both, 4), [true, true, false]);
+    let signs = wide([0x80; 16], [0; 16]);
+    assert_eq!(holds(&signs, &signs, 8), [false, true, false]);
+    assert_eq!(eval_sign_bits(&signs, 4, 32), 0xf);
+    assert_eq!(eval_sign_bits(&signs, 1, 32), 0xffff);
+}
+
+/// Each 16-byte part of a wide shuffle has bits of the immediate of its own.
+#[test]
+fn wide_shuffles_read_their_part_of_the_immediate() {
+    let a = wide(words([0, 1, 2, 3]), words([4, 5, 6, 7]));
+    let b = wide(words([8, 9, 10, 11]), words([12, 13, 14, 15]));
+    let z = [0u8; 64];
+    let run = |sem, imm| simd::eval_wide(sem, (&a, &b, &z), imm, 0, 32);
+    let ps = run(Sem::ShufPs, 0b01_11_10_00);
+    assert_eq!(ps, wide(words([0, 2, 11, 9]), words([4, 6, 15, 13])));
+    let pd = run(Sem::ShufPd, 0b1001);
+    assert_eq!(pd, wide(words([2, 3, 8, 9]), words([4, 5, 14, 15])));
+    let lanes = run(Sem::PermilImm, 0b0110);
+    assert_eq!(lanes, wide(words([0, 1, 2, 3]), words([6, 7, 4, 5])));
+    let halves = run(Sem::Concat, 0);
+    assert_eq!(halves, wide(words([0, 1, 2, 3]), words([8, 9, 10, 11])));
 }

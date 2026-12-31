@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -34,45 +34,15 @@ Disassembly of section .text:
                	mov	x0, #0xd0c              // =3340
                	movk	x0, #0xf0e, lsl #16
                	str	w0, [sp, #0x1c]
-               	mov	x1, #0x20               // =32
-               	add	x2, sp, #0x20
+               	add	x1, sp, #0x20
                	mov	x0, #0x0                // =0
-               	movi	v0.2d, #0000000000000000
-               	mov	x3, #0x1                // =1
-               	mov	v0.b[1], w3
-               	mov	x3, #0x2                // =2
-               	mov	v0.b[2], w3
-               	mov	x3, #0x3                // =3
-               	mov	v0.b[3], w3
-               	mov	x3, #0x4                // =4
-               	mov	v0.b[4], w3
-               	mov	x3, #0x5                // =5
-               	mov	v0.b[5], w3
-               	mov	x3, #0x6                // =6
-               	mov	v0.b[6], w3
-               	mov	x3, #0x7                // =7
-               	mov	v0.b[7], w3
-               	mov	x3, #0x8                // =8
-               	mov	v0.b[8], w3
-               	mov	x3, #0x9                // =9
-               	mov	v0.b[9], w3
-               	mov	x3, #0xa                // =10
-               	mov	v0.b[10], w3
-               	mov	x3, #0xb                // =11
-               	mov	v0.b[11], w3
-               	mov	x3, #0xc                // =12
-               	mov	v0.b[12], w3
-               	mov	x3, #0xd                // =13
-               	mov	v0.b[13], w3
-               	mov	x3, #0xe                // =14
-               	mov	v0.b[14], w3
-               	mov	x3, #0xf                // =15
-               	mov	v0.b[15], w3
+               	adrp	x16, <addr>
+               	ldr	q0, [x16, #0x10]
                	movi	v1.16b, #0x10
-               	str	q0, [x2, x0]
+               	str	q0, [x1, x0]
                	add	v0.16b, v0.16b, v1.16b
                	add	x0, x0, #0x10
-               	cmp	x0, x1
+               	cmp	x0, #0x20
                	b.ne	<addr>
                	add	x0, sp, #0x8
                	add	x1, sp, #0x10

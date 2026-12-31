@@ -29,7 +29,8 @@ Disassembly of section .text:
                	movl	$0x9, <rip> # <addr>
                	movq	$0x1111, <rip> # imm = 0x1111
                                                 # <addr>
-               	movl	$0x4, <rip> # <addr>
+               	movl	$0x4, %eax
+               	movl	%eax, <rip> # <addr>
                	movq	$0x2222, <rip> # imm = 0x2222
                                                 # <addr>
                	movl	$0x6, <rip> # <addr>
@@ -49,7 +50,7 @@ Disassembly of section .text:
                	jne	<addr>
                	movq	$0x1111, <rip> # imm = 0x1111
                                                 # <addr>
-               	movl	$0x4, <rip> # <addr>
+               	movl	%eax, <rip> # <addr>
                	movq	$0x2222, <rip> # imm = 0x2222
                                                 # <addr>
                	movl	$0x6, <rip> # <addr>
@@ -58,7 +59,6 @@ Disassembly of section .text:
                	jne	<addr>
                	cmpl	$0x4, <rip> # <addr>
                	je	<addr>
-               	movl	$0x4, %eax
                	retq
                	cmpq	$0x2222, <rip> # imm = 0x2222
                                                 # <addr>

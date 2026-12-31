@@ -184,7 +184,7 @@ impl Compiler {
         match named {
             Some(n) if n != conv => {
                 let spell = |c| match self.target.abi_row(c) {
-                    crate::Target::WindowsX64 => "ms_abi",
+                    crate::Target::PeX64(_) => "ms_abi",
                     _ => "sysv_abi",
                 };
                 let text = format!(

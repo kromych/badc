@@ -39,10 +39,9 @@ Disassembly of section .text:
                	movl	$0x4, %eax
                	addq	$0x28, %rsp
                	retq
+               	xorl	%ecx, %ecx
                	testq	%rax, %rax
-               	je	<addr>
-               	testq	%rax, %rax
-               	je	<addr>
+               	cmoveq	%rcx, %rax
                	cmpl	$0x2a, 0x10(%rax)
                	je	<addr>
                	movl	$0x5, %eax
@@ -51,5 +50,3 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	addq	$0x28, %rsp
                	retq
-               	xorl	%eax, %eax
-               	jmp	<addr>

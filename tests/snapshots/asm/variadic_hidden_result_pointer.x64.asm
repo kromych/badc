@@ -105,9 +105,9 @@ Disassembly of section .text:
 <main>:
                	subq	$0x68, %rsp
                	subq	$0x40, %rsp
+               	movsd	<rip>, %xmm0
                	movl	$0xb, %esi
                	movl	$0x16, %edx
-               	movsd	<rip>, %xmm0
                	leaq	0x80(%rsp), %rdi
                	movl	$0x3, %ecx
                	movl	$0x28, %r8d
@@ -115,17 +115,16 @@ Disassembly of section .text:
                	callq	<addr>
                	movq	0x80(%rsp), %rax
                	movq	0x88(%rsp), %rcx
-               	movq	0x90(%rsp), %rdx
-               	movq	0x98(%rsp), %rsi
+               	movsd	0x90(%rsp), %xmm0
+               	movq	0x98(%rsp), %rdx
                	cmpq	$0xb, %rax
                	jne	<addr>
                	cmpq	$0x16, %rcx
                	jne	<addr>
-               	movq	%rdx, %xmm0
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
                	jne	<addr>
-               	cmpq	$0x413, %rsi            # imm = 0x413
+               	cmpq	$0x413, %rdx            # imm = 0x413
                	je	<addr>
                	movl	$0x1, %eax
                	addq	$0x40, %rsp
@@ -141,17 +140,16 @@ Disassembly of section .text:
                	callq	<addr>
                	movq	0x80(%rsp), %rax
                	movq	0x88(%rsp), %rcx
-               	movq	0x90(%rsp), %rdx
-               	movq	0x98(%rsp), %rsi
+               	movsd	0x90(%rsp), %xmm0
+               	movq	0x98(%rsp), %rdx
                	cmpq	$0xb, %rax
                	jne	<addr>
                	cmpq	$0x16, %rcx
                	jne	<addr>
-               	movq	%rdx, %xmm0
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
                	jne	<addr>
-               	cmpq	$0x41f, %rsi            # imm = 0x41F
+               	cmpq	$0x41f, %rdx            # imm = 0x41F
                	je	<addr>
                	movl	$0x2, %eax
                	addq	$0x40, %rsp

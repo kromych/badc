@@ -967,6 +967,49 @@ fn a_tail_jump_out_of_a_realigned_frame_resets_rsp() {
     assert!(!insns.iter().any(realigns), "{insns:x?}");
 }
 
+/// At a call rsp has the alignment of the most aligned stack argument (System
+/// V AMD64 3.2.3), so a frame with a call that needs more than 16 bytes aligns
+/// rsp once, in its prologue.
+#[test]
+fn a_call_aligns_rsp_to_its_stack_arguments() {
+    let target = Target::LinuxX64;
+    let aligned_to = |src: &str, optimize: bool| {
+        let insns = insns_of(
+            &object(src, target, optimize, FULL, NativeOptions::new()),
+            "f",
+        );
+        // `and rsp, imm8`.
+        let ands = insns
+            .iter()
+            .filter(|x| x.op == 0x83 && x.modrm == Some(0xE4));
+        ands.map(|x| -x.imm).collect::<Vec<_>>()
+    };
+    const BOX: &str = "typedef struct { _Alignas(N) long long v[16]; } box;\n\
+        void take(long long, box);\n\
+        void f(const box *p) { take(1, *p); }\n";
+    for optimize in [false, true] {
+        for align in [8, 16, 32, 64, 128] {
+            let src = BOX.replace('N', &align.to_string());
+            let want: &[i64] = if align > 16 { &[align] } else { &[] };
+            assert_eq!(aligned_to(&src, optimize), want, "{align} {optimize}");
+        }
+    }
+    // The ninth 32-byte vector goes on the stack; eight are in registers.
+    const VECTORS: &str = "typedef float v8f __attribute__((vector_size(32)));\n\
+        void eight(v8f, v8f, v8f, v8f, v8f, v8f, v8f, v8f);\n\
+        void nine(v8f, v8f, v8f, v8f, v8f, v8f, v8f, v8f, v8f);\n\
+        void any(int, ...);\n\
+        void f(const v8f *p) { CALL; }\n";
+    for (call, want) in [
+        ("eight(*p, *p, *p, *p, *p, *p, *p, *p)", &[] as &[i64]),
+        ("nine(*p, *p, *p, *p, *p, *p, *p, *p, *p)", &[32]),
+        ("any(1, *p)", &[32]),
+    ] {
+        let src = VECTORS.replace("CALL", call);
+        assert_eq!(aligned_to(&src, true), want, "{call}");
+    }
+}
+
 /// A return value that spilled is read through rsp, so ahead of the pops.
 /// With the banks capped, `r` lives across the loop's calls with nothing
 /// reading it there, and is returned from its slot.

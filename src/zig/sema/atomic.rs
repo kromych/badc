@@ -301,11 +301,8 @@ impl Sema {
         if offset != 0 {
             path.push(ComptimePathStep::Index(offset));
         }
-        if !self.heap.write_path(&self.types, slot, &path, new) {
-            self.err(file, span, "unable to evaluate comptime expression");
-            return None;
-        }
-        Some(TypedComptime::new(result_ty, result))
+        self.store_slot((file, span), slot, &path, new)
+            .then(|| TypedComptime::new(result_ty, result))
     }
 
     fn atomic_rmw_value(

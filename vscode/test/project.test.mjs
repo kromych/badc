@@ -67,6 +67,71 @@ export const tests = [
     },
   ],
   [
+    "a Rust request has the files that the root of the active file's crate reaches",
+    (ctx) => {
+      const crate = {
+        "c/main.rs": `// mod no; /* mod no; /* */ mod no; */
+          /* mod no; /* mod no; */ mod no; */ const S: &str = r#"mod no; "quoted" mod no;"#; const C: char = '"';
+          mod a; pub(crate) mod b; mod c { fn f<'a>(x: &'a str) { if x == "}" {} } mod d; #[path = "o.rs"] mod e; }
+          #[cfg(unix)] #[path = "x/y.rs"] mod p; #[path = "dir"] mod i { mod j; } mod r#type;`,
+        "c/a.rs": 'mod f; mod g { mod h; #[path = "z.rs"] mod z; } #[path = "k.rs"] mod k;',
+        "c/a/f.rs": 'include!("part.in"); const T: &str = include_str!("../text.txt");',
+        "c/a/part.in": "mod next;",
+        "c/a/next.rs": "",
+        "c/text.txt": "mod no;",
+        "c/a/g/h.rs": "",
+        "c/a/g/z.rs": "",
+        "c/k.rs": "",
+        "c/b/mod.rs": "mod f; mod g { mod h; }",
+        "c/b/f.rs": "",
+        "c/b/g/h.rs": "",
+        "c/c/d.rs": "",
+        "c/c/o.rs": "",
+        "c/x/y.rs": "mod q;",
+        "c/x/q.rs": "",
+        "c/dir/j.rs": "",
+        "c/type.rs": "",
+      };
+      const dir = tree(ctx, { ...crate, "c/no.rs": "", "c/tool.rs": "mod k;\nfn main() {}\n", "c/tool/k.rs": "", "c/helper.c": "int h;\n" });
+      const names = (p) => p.files.map((f) => f.name).sort();
+      const want = Object.keys(crate).map((f) => f.slice(2)).sort();
+      for (const active of ["c/main.rs", "c/a/g/z.rs", "c/x/q.rs", "c/type.rs"]) {
+        const p = collectProject({ activeFilePath: path.join(dir, active), scope: "singleFile" });
+        assert.deepEqual([p.activeFile, p.crateRoot], ["main.rs", path.join(dir, "c/main.rs")], active);
+        assert.deepEqual(names(p), want, active);
+      }
+      // One file beside a crate is a crate of its own, whose modules are beside
+      // it as those of every root; C beside it is sent.
+      const tool = collectProject({ activeFilePath: path.join(dir, "c/tool.rs") });
+      assert.deepEqual([tool.activeFile, names(tool)], ["tool.rs", ["helper.c", "k.rs", "tool.rs"]]);
+      const c = collectProject({ activeFilePath: path.join(dir, "c/helper.c") });
+      assert.deepEqual([c.activeFile, c.crateRoot], ["helper.c", path.join(dir, "c/main.rs")]);
+      assert.deepEqual(names(c), ["helper.c", ...want].sort());
+    },
+  ],
+  [
+    "a Rust crate with files above its root, unsaved modules, and two roots",
+    (ctx) => {
+      const dir = tree(ctx, {
+        "shared/util.rs": "",
+        "app/src/main.rs": '#[path = "../../shared/util.rs"] mod util;\nfn main() {}\n',
+        "app/src/lib.rs": "mod only;",
+        "app/src/only.rs": "",
+        "app/src/new.rs": "",
+      });
+      const main = path.join(dir, "app/src/main.rs");
+      const p = collectProject({ activeFilePath: path.join(dir, "shared/util.rs") });
+      assert.deepEqual([p.activeFile, p.files.length], ["util.rs", 1], "no root above the file reaches it");
+      const m = collectProject({ activeFilePath: main });
+      assert.deepEqual([m.baseDir, m.activeFile], [dir, "app/src/main.rs"]);
+      assert.deepEqual(m.files.map((f) => f.name), ["app/src/main.rs", "shared/util.rs"]);
+      const l = collectProject({ activeFilePath: path.join(dir, "app/src/only.rs"), workspaceRoot: dir, scope: "workspace" });
+      assert.deepEqual([l.activeFile, l.files.map((f) => f.name)], ["app/src/lib.rs", ["app/src/lib.rs", "app/src/only.rs"]]);
+      const edited = collectProject({ activeFilePath: path.join(dir, "app/src/new.rs"), dirtyBuffers: new Map([[main, "mod new;"]]) });
+      assert.deepEqual([edited.activeFile, edited.files[0].content], ["main.rs", "mod new;"]);
+    },
+  ],
+  [
     "the caps leave files out and say which",
     (ctx) => {
       const dir = tree(ctx, { "a.c": "int main(void){return 0;}\n", "b.c": "int b;\n", "c.c": "int c;\n" });
@@ -102,6 +167,8 @@ export const tests = [
         ["badc-zig", "fn helper() void {\n    // fn main()\n}", []],
         ["badc-fortran", "! program fake\nPROGRAM demo\nend program demo", [[1, "PROGRAM demo"]]],
         ["badc-fortran-fixed", "C     PROGRAM FAKE\n      PROGRAM REAL\n      END", [[1, "PROGRAM REAL"]]],
+        ["rust", "/* fn main() /* fn main() */\nfn main() */\n// fn main() {\nfn main_loop() {}\npub fn main() {", [[4, "main"]]],
+        ["rust", 'pub unsafe extern "C" fn main(argc: i32) -> i32 {', [[0, "main"]]],
         ["badc-asm", ".globl main\nmain:", []],
       ];
       for (const [id, text, want] of cases) {

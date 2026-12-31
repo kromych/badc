@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -163,12 +163,11 @@ Disassembly of section .text:
                	add	x4, sp, #0x120
                	stp	x2, x3, [sp, #0x120]
                	add	x5, sp, #0x40
-               	ldp	x2, x6, [sp, #0x120]
-               	add	x3, x2, #0x1
-               	cmp	x3, x2
-               	cset	x2, lo
-               	add	x2, x6, x2
-               	stp	x3, x2, [sp, #0x40]
+               	ldp	x2, x3, [sp, #0x120]
+               	add	x6, x2, #0x1
+               	cmn	x2, #0x1
+               	cinc	x2, x3, eq
+               	stp	x6, x2, [sp, #0x40]
                	stp	x9, x10, [sp, #-0x40]!
                	stp	x11, x12, [sp, #0x10]
                	stp	x13, x14, [sp, #0x20]
@@ -531,12 +530,11 @@ Disassembly of section .text:
                	add	x3, sp, #0x1e0
                	stp	x0, x2, [sp, #0x1e0]
                	add	x4, sp, #0xb0
-               	ldp	x0, x5, [sp, #0x1e0]
-               	add	x2, x0, #0x1
-               	cmp	x2, x0
-               	cset	x0, lo
-               	add	x0, x5, x0
-               	stp	x2, x0, [sp, #0xb0]
+               	ldp	x0, x2, [sp, #0x1e0]
+               	add	x5, x0, #0x1
+               	cmn	x0, #0x1
+               	cinc	x0, x2, eq
+               	stp	x5, x0, [sp, #0xb0]
                	stp	x9, x10, [sp, #-0x40]!
                	stp	x11, x12, [sp, #0x10]
                	stp	x13, x14, [sp, #0x20]

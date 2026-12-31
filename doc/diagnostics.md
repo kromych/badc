@@ -1,7 +1,7 @@
 # Diagnostics
 
 The first line of a diagnostic gives its position, severity, message,
-code and name. When C, Zig, Fortran or C3 records a token position,
+code and name. When C, Zig, Fortran, C3, or Rust records a token position,
 the column follows the line number. A caret marks the start of the
 token in the source, and tildes underline the rest of the name. In C,
 a macro expansion points back to the invocation. The playground's JSON
@@ -223,6 +223,7 @@ output of `badc --list-diagnostics`.
 | B6014 | `malformed-input` | error | hard | - | an input object, archive or shared library the reader cannot make sense of |
 | B6015 | `object-format` | error | hard | - | a construct the selected object format cannot express |
 | B6016 | `link` | error | hard | - | a link-time failure with no more specific row |
+| B6017 | `signature-mismatch` | warning | controllable | default | a WebAssembly object calls a function with another signature than its definition has, and the call traps |
 | B7001 | `unknown-argument` | error | hard | - | command-line option or operand the driver does not implement |
 | B7002 | `unknown-warning-option` | warning | controllable | default | a diagnostic pragma names a selector that is neither in the catalog nor a gcc or clang warning |
 | B7003 | `unused-command-line-argument` | ignore | controllable | all,extra | an accepted option that selects nothing in the mode the command line picked |

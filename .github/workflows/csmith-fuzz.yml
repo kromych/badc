@@ -107,11 +107,12 @@ jobs:
           cmake --install "$src/build"
       - name: build badc
         # The pressure leg's badc reads BADC_MAX_GPR / BADC_MAX_FPR and
-        # BADC_VERIFY_ALLOC, which only a codegen_test build does.
+        # BADC_VERIFY_ALLOC, which only a codegen_test build does. It also
+        # compiles the Rust programs.
         run: |
           cargo build --release --locked --features full --bin badc
           cp target/release/badc target/release/badc-full
-          cargo build --release --locked --features "codegen_test full" --bin badc
+          cargo build --release --locked --features "codegen_test full rust" --bin badc
           cp target/release/badc target/release/badc-pressure
       - name: fuzz
         # The dispatch inputs reach the shell through the environment rather
@@ -156,6 +157,14 @@ jobs:
         run: |
           python3 scripts/shape_fuzz.py --badc target/release/badc-full \
             --seed "$((RUN * 1000))" --count 200 --keep fuzz-cases/shapes
+      - name: random Rust programs
+        # 20 programs of each topic, compared with rustc.
+        if: ${{ !cancelled() }}
+        env:
+          RUN: ${{ github.run_number }}
+        run: |
+          python3 scripts/rust_fuzz.py --badc target/release/badc-pressure \
+            --start "$((RUN * 1000))" --count 20 --keep fuzz-cases/rust
       - name: publish the run's cases and reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4

@@ -121,10 +121,6 @@ Disassembly of section .text:
                	cmpq	%r11, %rax
                	je	<addr>
                	movl	$0x1e, %eax
-               	testl	%eax, %eax
-               	je	<addr>
-               	retq
-               	xorl	%eax, %eax
                	retq
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x10000000000, %r11    # imm = 0x10000000000
@@ -137,4 +133,4 @@ Disassembly of section .text:
                	movl	$0x20, %eax
                	jmp	<addr>
                	xorl	%eax, %eax
-               	jmp	<addr>
+               	retq

@@ -136,6 +136,26 @@ pub enum HostCall {
     Suspend(u64),
 }
 
+/// The command line that Windows takes apart to `args`, in UTF-16 with a zero
+/// at its end: a backslash counts as such unless a quotation mark follows.
+pub(crate) fn windows_command_line(args: &[String]) -> Vec<u16> {
+    let mut line = String::new();
+    for arg in args {
+        line.push_str(if line.is_empty() { "\"" } else { " \"" });
+        let mut backslashes = 0;
+        for c in arg.chars() {
+            if c == '"' {
+                line.extend(core::iter::repeat_n('\\', backslashes + 1));
+            }
+            backslashes = if c == '\\' { backslashes + 1 } else { 0 };
+            line.push(c);
+        }
+        line.extend(core::iter::repeat_n('\\', backslashes));
+        line.push('"');
+    }
+    line.encode_utf16().chain([0]).collect()
+}
+
 /// The last component of `path`, split at `/` or `\`: the object writer
 /// and the linker name files after paths either host spells.
 pub(crate) fn path_base_name(path: &str) -> &str {
@@ -274,6 +294,12 @@ pub trait Host {
     /// Microseconds since the host was made, or -1 where it cannot tell.
     fn elapsed_micros(&mut self) -> i64 {
         -1
+    }
+
+    /// Fills `out` with random bytes. False where the host has no source of
+    /// them.
+    fn random(&mut self, _out: &mut [u8]) -> bool {
+        false
     }
 
     /// Whether this host supplies the external symbol `name` for interpreted
@@ -701,6 +727,17 @@ mod std_host {
 
         fn elapsed_micros(&mut self) -> i64 {
             self.started.elapsed().as_micros() as i64
+        }
+
+        fn random(&mut self, out: &mut [u8]) -> bool {
+            use std::hash::{BuildHasher, Hasher};
+            // The keys of each state are random.
+            for word in out.chunks_mut(8) {
+                let state = std::collections::hash_map::RandomState::new();
+                let bytes = state.build_hasher().finish().to_le_bytes();
+                word.copy_from_slice(&bytes[..word.len()]);
+            }
+            true
         }
 
         fn seek(&mut self, fd: i64, offset: i64, whence: i32) -> i64 {

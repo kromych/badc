@@ -26,7 +26,9 @@ use common::TempDir;
 mod manifest {
     include!("../src/c5/tests/fixture_manifest.rs");
 }
-use manifest::{BADC_FIXTURES, CLI_A64, CLI_X64, FIXTURES, Fixture, NO_STATUS};
+use manifest::{
+    BADC_FIXTURES, CLI_A64, CLI_X64, ELF, ELF_X64, FIXTURES, Fixture, NATIVE, NO_STATUS,
+};
 
 /// The manifest's row of `name`.
 fn row(name: &str) -> &'static Fixture {
@@ -485,6 +487,81 @@ fn linked_image_fixtures_run_on_the_native_target() {
         LINKED_IMAGE_RUN_FIXTURES.len() * 2,
         failures.join("\n  ")
     );
+}
+
+/// Fixtures whose programs overflow a signed type on purpose, which C17
+/// 6.5p5 leaves undefined.
+const OVERFLOWING_FIXTURES: &[&str] = &[
+    "add_three_operand_lea.c",
+    "gcc_vector_arith_ops.c",
+    "return_low_word.c",
+    "stacked_sign_extend_collapse.c",
+    "struct_stack_param_tail.c",
+    "vector_arithmetic_in_whole_registers.c",
+    "wrap_signed.c",
+    "zero_test_of_a_wrapped_result.c",
+];
+
+/// A pass can mark a value as one that fits its type, and later passes rely
+/// on that. `BADC_CHECK_MARKS` makes a program stop where such a value does
+/// not fit; each fixture that runs on this host ends as without the check.
+#[test]
+fn marked_values_fit_their_types_in_every_fixture() {
+    let runner = match (std::env::consts::OS, std::env::consts::ARCH) {
+        _ if !cfg!(feature = "codegen_test") => return,
+        ("macos", "aarch64") => NATIVE,
+        ("linux", "aarch64") => ELF,
+        ("linux", "x86_64") => ELF_X64,
+        _ => return,
+    };
+    let fixtures: Vec<&Fixture> = (FIXTURES.iter())
+        .filter(|f| f.exit != NO_STATUS && f.kept_off() & runner == 0)
+        .filter(|f| !OVERFLOWING_FIXTURES.contains(&f.name))
+        .collect();
+    let (dir, tmp) = (fixtures_dir(), TempDir::new("badc-cli-marks"));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failures = std::sync::Mutex::new(Vec::new());
+    let check = || {
+        while let Some(f) = fixtures.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            let src = dir.join(f.name);
+            let flags = snapshot_flags(&src);
+            if flags.iter().any(|flag| flag == "-c") {
+                continue;
+            }
+            // How the program ends, checked after `pass` or not at all.
+            let end = |pass: &str| {
+                let exe = tmp.join(format!("{}{}", f.name, pass.len()));
+                let built = Command::new(env!("CARGO_BIN_EXE_badc"))
+                    .env("BADC_CHECK_MARKS", pass)
+                    .args(["-q", "-w", "-O"])
+                    .args(&flags)
+                    .arg("-o")
+                    .arg(&exe)
+                    .arg(&src)
+                    .output()
+                    .expect("run badc");
+                assert!(built.status.success(), "{} does not build", f.name);
+                let status = run_with_deadline(&exe, 60);
+                let _ = std::fs::remove_file(&exe);
+                status
+            };
+            for pass in ["passes::drop_redundant_extend::run", "passes::layout::run"] {
+                let ended = end(pass);
+                // The status in the table is not the one at -O for a few.
+                if ended != Some(f.exit) && ended != end("no pass") {
+                    let line = format!("{} after {pass}: {ended:?}, not {}", f.name, f.exit);
+                    failures.lock().unwrap().push(line);
+                }
+            }
+        }
+    };
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(check);
+        }
+    });
+    let failures = failures.into_inner().unwrap();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 // A quoted `#include "header"` resolves against the directory of the
@@ -2112,6 +2189,66 @@ fn main_receives_envp_in_an_image_and_under_the_jit() {
     }
 }
 
+/// The functions that a program lists itself, in the sections that the platform
+/// has for them, run at the start and at the end like constructors and
+/// destructors: in an image, and under `--jit` and `--interp`.
+#[test]
+fn functions_in_the_sections_of_startup_tables_run() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-startup-tables");
+    let src = dir.join("tables.c");
+    std::fs::write(
+        &src,
+        "#include <stdio.h>\n\
+         #define SAY(f) static void f(void) { puts(#f); }\n\
+         SAY(first) SAY(second) SAY(third) SAY(last)\n\
+         __attribute__((constructor)) static void constructor(void) { puts(\"constructor\"); }\n\
+         #if defined(_WIN32)\n\
+         #pragma section(\".CRT$XCB\", read)\n\
+         #pragma section(\".CRT$XCC\", read)\n\
+         #pragma section(\".CRT$XTB\", read)\n\
+         #define FIRST __declspec(allocate(\".CRT$XCB\"))\n\
+         #define LISTED __declspec(allocate(\".CRT$XCC\"))\n\
+         #define LAST __declspec(allocate(\".CRT$XTB\"))\n\
+         #elif defined(__APPLE__)\n\
+         #define FIRST __attribute__((used, section(\"__DATA,__mod_init_func\")))\n\
+         #define LISTED __attribute__((used, section(\"__DATA,__own,mod_init_funcs\")))\n\
+         #define LAST __attribute__((used))\n\
+         #else\n\
+         #define FIRST __attribute__((used, section(\".init_array.00101\")))\n\
+         #define LISTED __attribute__((used, section(\".init_array\")))\n\
+         #define LAST __attribute__((used, section(\".fini_array\")))\n\
+         #endif\n\
+         FIRST void (*const a)(void) = first;\n\
+         LISTED void (*const b[])(void) = {second, third};\n\
+         LAST void (*const c)(void) = last;\n\
+         int main(void) { puts(\"main\"); return 0; }\n",
+    )
+    .expect("write tables.c");
+    let run = |cmd: &mut Command, what: &str| {
+        let out = cmd.output().expect(what);
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{what}: {errors}");
+        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
+    };
+    let start = "first\nsecond\nthird\nconstructor\nmain\n";
+    // The loader of macOS runs no functions that a section lists for the end.
+    let ends = !cfg!(target_os = "macos");
+    let expected = [start, if ends { "last\n" } else { "" }].concat();
+    for level in ["-O0", "-O"] {
+        let exe = dir.join(format!("tables{}", std::env::consts::EXE_SUFFIX));
+        run(
+            Command::new(badc).arg(level).arg(&src).arg("-o").arg(&exe),
+            "link",
+        );
+        assert_eq!(run(&mut Command::new(&exe), "image"), expected, "{level}");
+        for mode in ["--jit", "--interp"] {
+            let out = run(Command::new(badc).args([level, mode]).arg(&src), mode);
+            assert_eq!(out, expected, "{mode} {level}");
+        }
+    }
+}
+
 /// A handler a constructor installs with `atexit` runs in the platform's
 /// order relative to the destructors: before them where the C library walks
 /// `.fini_array` after its exit chain, after them on macOS, where each
@@ -2167,6 +2304,149 @@ fn an_atexit_handler_a_constructor_installs_runs_in_the_platforms_order() {
     assert_eq!(interp, expected, "--interp");
     let linked = run(&[flag("--jit"), &main_src, &object], "--jit object");
     assert_eq!(linked, expected, "--jit object");
+}
+
+/// The end of the main thread by `pthread_exit` is not the end of the program: its cleanup handlers
+/// and the destructors of its keys run, and the last thread to end calls `exit` (POSIX 2.9.5). That
+/// runs the destructors of the program and of a library it has loaded.
+#[cfg(unix)]
+#[test]
+fn a_program_ends_with_its_last_thread() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-last-thread");
+    let library = dir.join(format!("liblast.{}", std::env::consts::DLL_EXTENSION));
+    let (lib_src, main_src, exe) = (dir.join("lib.c"), dir.join("main.c"), dir.join("main"));
+    let lib_text = "#include <stdio.h>\n\
+        __attribute__((destructor)) static void down(void) { puts(\"library\"); }\n\
+        int answer(void) { return 42; }\n";
+    let main_text = "#include <dlfcn.h>\n#include <pthread.h>\n#include <stdio.h>\n\
+        #include <stdlib.h>\n#include <unistd.h>\n\
+        static pthread_t first;\n\
+        static void *last(void *p) {\n\
+            pthread_join(first, 0);\n\
+            puts(\"last thread\");\n\
+            return p;\n\
+        }\n\
+        static void say(void *p) { puts(p); }\n\
+        static void at_exit(void) { puts(\"handler\"); }\n\
+        __attribute__((destructor)) static void down(void) { puts(\"program\"); }\n\
+        int main(int argc, char **argv) {\n\
+            pthread_t thread;\n\
+            pthread_key_t key;\n\
+            int (*answer)(void);\n\
+            void *library = dlopen(argv[1], RTLD_NOW);\n\
+            *(void **)&answer = dlsym(library, \"answer\");\n\
+            if (answer() != 42) return 1;\n\
+            if (argc > 2) return 0;\n\
+            atexit(at_exit);\n\
+            pthread_key_create(&key, say);\n\
+            pthread_setspecific(key, \"key\");\n\
+            first = pthread_self();\n\
+            pthread_create(&thread, 0, last, 0);\n\
+            pthread_cleanup_push(say, \"cleanup\");\n\
+            pthread_exit(0);\n\
+            pthread_cleanup_pop(0);\n\
+        }\n";
+    std::fs::write(&lib_src, lib_text).expect("write source");
+    std::fs::write(&main_src, main_text).expect("write source");
+    let compile = |args: &[&std::path::Path]| {
+        let out = Command::new(badc).args(args).output().expect("run badc");
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {text}");
+    };
+    let flag = |f: &'static str| std::path::Path::new(f);
+    for level in ["-O0", "-O"] {
+        compile(&[
+            flag(level),
+            flag("--shared"),
+            &lib_src,
+            flag("-o"),
+            &library,
+        ]);
+        compile(&[flag(level), &main_src, flag("-o"), &exe]);
+        let run = |more: &[&str]| {
+            let out = Command::new(&exe).arg(&library).args(more).output();
+            let out = out.expect("run the program");
+            assert!(out.status.success(), "{level} {more:?}: {:?}", out.status);
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let mut lines: Vec<String> = text.lines().map(String::from).collect();
+            lines.sort();
+            lines.join(" ")
+        };
+        let all = "cleanup handler key last thread library program";
+        assert_eq!(run(&[]), all, "{level}");
+        assert_eq!(run(&["return"]), "library program", "{level}");
+    }
+}
+
+/// POSIX: `pthread_exit` and a cancellation run the cleanup handlers that are pushed, of all
+/// functions that are left, the last one first; `pthread_cleanup_pop` runs its own one on request.
+/// The thread does not sleep: macOS can lose a cancellation of a thread that waits on a condition.
+#[cfg(unix)]
+#[test]
+fn the_cleanup_handlers_of_a_thread_run_when_it_ends() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-cleanup-handlers");
+    let (source, exe) = (dir.join("main.c"), dir.join("main"));
+    let text = "#include <pthread.h>\n#include <sched.h>\n#include <stdio.h>\n\
+        static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;\n\
+        static volatile int waits;\n\
+        static void say(void *p) { puts(p); }\n\
+        static void unlock(void *p) { puts(\"unlock\"); pthread_mutex_unlock(p); }\n\
+        static void *wait(void *p) {\n\
+            pthread_mutex_lock(&lock);\n\
+            pthread_cleanup_push(unlock, &lock);\n\
+            for (waits = 1;;) pthread_testcancel();\n\
+            pthread_cleanup_pop(1);\n\
+            return p;\n\
+        }\n\
+        static void leave(void) {\n\
+            pthread_cleanup_push(say, \"inner\");\n\
+            pthread_exit(\"left\");\n\
+            pthread_cleanup_pop(0);\n\
+        }\n\
+        static void *nested(void *p) {\n\
+            int n = 5;\n\
+            pthread_cleanup_push(say, \"first\");\n\
+            pthread_cleanup_push(say, \"popped\");\n\
+            n++;\n\
+            pthread_cleanup_pop(n == 6);\n\
+            pthread_cleanup_push(say, \"never\");\n\
+            if (n == 6) goto end;\n\
+            n = 5;\n\
+        end:\n\
+            pthread_cleanup_pop(n == 5);\n\
+            pthread_cleanup_push(say, \"second\");\n\
+            leave();\n\
+            pthread_cleanup_pop(0);\n\
+            pthread_cleanup_pop(0);\n\
+            return p;\n\
+        }\n\
+        int main(void) {\n\
+            pthread_t thread;\n\
+            void *result;\n\
+            pthread_create(&thread, 0, wait, 0);\n\
+            while (!waits) sched_yield();\n\
+            pthread_cancel(thread);\n\
+            pthread_join(thread, &result);\n\
+            if (result != PTHREAD_CANCELED || pthread_mutex_trylock(&lock)) return 1;\n\
+            pthread_create(&thread, 0, nested, 0);\n\
+            pthread_join(thread, &result);\n\
+            puts(result);\n\
+            return 0;\n\
+        }\n";
+    std::fs::write(&source, text).expect("write source");
+    for level in ["-O0", "-O"] {
+        let mut command = Command::new(badc);
+        let out = command.arg(level).arg(&source).arg("-o").arg(&exe).output();
+        let out = out.expect("run badc");
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{level}: {text}");
+        let out = Command::new(&exe).output().expect("run the program");
+        assert!(out.status.success(), "{level}: {:?}", out.status);
+        let text = String::from_utf8_lossy(&out.stdout).replace('\n', " ");
+        assert_eq!(text, "unlock popped inner second first left ", "{level}");
+    }
 }
 
 /// Destructors of several priorities and units against the handlers their
@@ -3045,6 +3325,59 @@ fn in_process_runs_keep_a_64k_alignment() {
                 && err.contains("exceeds the 16384-byte boundary a Mach-O image keeps at load"),
             "{err}"
         );
+    }
+}
+
+// The startup code calls a constructor and the exit code a destructor, so the
+// arguments these pass on count among a function's in every kind of run, and a
+// direct call of either is not its only call.
+#[test]
+fn calls_from_constructors_and_destructors_keep_their_arguments() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-ctor-calls");
+    let (src, image) = (dir.join("calls.c"), dir.join("calls.exe"));
+    std::fs::write(
+        &src,
+        "#include <stdio.h>\n\
+         enum { DIRECT = 0x5a17c3 };\n\
+         static int total;\n\
+         __attribute__((noinline)) static void add(int n) { total += n == 10 ? 1000 : n; }\n\
+         __attribute__((constructor)) static void first(void) { add(10); }\n\
+         __attribute__((constructor)) static void starts(int n) { add(n == DIRECT ? 1 : 100); }\n\
+         __attribute__((destructor)) static void ends(int n) {\n\
+         add(n == DIRECT ? 2 : 200);\n\
+         printf(\"%d\\n\", total);\n\
+         }\n\
+         int main(void) {\n\
+         add(20);\n\
+         starts(DIRECT);\n\
+         printf(\"%d\\n\", total);\n\
+         ends(DIRECT);\n\
+         return 0;\n\
+         }\n",
+    )
+    .expect("write source");
+    for level in ["-O0", "-O"] {
+        let built = (Command::new(badc).args(["-q", level, "-o"]).arg(&image))
+            .arg(&src)
+            .status()
+            .expect("run badc");
+        assert!(built.success(), "{level}");
+        let in_process = |mode| {
+            let mut run = Command::new(badc);
+            run.args([mode, "-q", level]).arg(&src);
+            run
+        };
+        for (mode, mut run) in [
+            ("image", Command::new(&image)),
+            ("jit", in_process("--jit")),
+            ("interp", in_process("--interp")),
+        ] {
+            let out = run.output().expect("run the program");
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let totals: Vec<&str> = text.split_whitespace().collect();
+            assert_eq!(totals, ["1121", "1123", "1323"], "{mode} {level}");
+        }
     }
 }
 
@@ -6187,6 +6520,47 @@ fn interp_printf_writes_a_nan_as_the_target_library_does() {
     }
 }
 
+/// `GetEnvironmentStringsW` gives the variables one after another, each with a
+/// zero at its end, and one more zero after the last one.
+#[test]
+fn interp_gives_a_windows_program_its_environment_strings() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-interp-environ");
+    let src = dir.join("environ.c");
+    std::fs::write(
+        &src,
+        "#include <stdio.h>\n#include <wchar.h>\n\
+         wchar_t *GetEnvironmentStringsW(void);\n\
+         int FreeEnvironmentStringsW(wchar_t *);\n\
+         static int same(const wchar_t *a, const wchar_t *b) {\n\
+             while (*a && *a == *b) a++, b++;\n\
+             return *a == *b;\n\
+         }\n\
+         int main(void) {\n\
+             wchar_t *all = GetEnvironmentStringsW();\n\
+             int found = 0;\n\
+             for (wchar_t *p = all; *p; p++) {\n\
+                 found += same(p, L\"BADC_FIRST=a=b\") + 2 * same(p, L\"BADC_SECOND=\\u00fc\");\n\
+                 while (*p) p++;\n\
+             }\n\
+             printf(\"%d %d\\n\", found, FreeEnvironmentStringsW(all));\n\
+             return 0;\n\
+         }\n",
+    )
+    .expect("write source");
+    for target in ["windows-x64", "windows-arm64"] {
+        let out = Command::new(badc)
+            .args(["-q", &format!("--target={target}"), "--interp"])
+            .arg(&src)
+            .envs([("BADC_FIRST", "a=b"), ("BADC_SECOND", "\u{fc}")])
+            .output()
+            .expect("run badc");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{target}: {err}");
+        assert_eq!(out.stdout, b"3 1\r\n", "{target}");
+    }
+}
+
 /// Run the fixture `name` under `--interp` for each target and compare its
 /// standard output with the text given for that target.
 fn interp_fixture_prints(name: &str, expected: &[(&str, &str)]) {
@@ -6515,9 +6889,10 @@ fn interp_draws_rand_and_reports_errors_as_the_target_library_does() {
 /// through its own definitions and the on-demand sources, for every target:
 /// `tmpfile`, `pread`/`pwrite`, `lseek` and its Windows spellings, Linux's
 /// `copy_file_range`, the GNU string extensions, and the BSD string and XSI
-/// character functions.
+/// character functions. It keeps the dispositions that `signal` sets, and
+/// `longjmp` returns to the frame that called `setjmp`.
 #[test]
-fn interp_runs_the_file_and_string_extension_fixtures() {
+fn interp_runs_the_file_string_signal_and_jump_fixtures() {
     let targets = [
         "linux-x64",
         "linux-aarch64",
@@ -6530,6 +6905,11 @@ fn interp_runs_the_file_and_string_extension_fixtures() {
             "copy_file_range_posix.c",
             "string_gnu_ext.c",
             "self_declared_string_and_ctype_extensions.c",
+            "signal_returns_the_previous_disposition.c",
+            "longjmp_ends_the_functions_above.c",
+            "setjmp_longjmp_roundtrip.c",
+            "sigsetjmp_roundtrip.c",
+            "volatile_setjmp_longjmp.c",
         ] {
             let out = Command::new(env!("CARGO_BIN_EXE_badc"))
                 .arg(format!("--target={target}"))
@@ -6541,6 +6921,19 @@ fn interp_runs_the_file_and_string_extension_fixtures() {
             assert_eq!(out.status.code(), Some(0), "{target} {fixture}: {err}");
         }
     }
+}
+
+/// The interpreter copies a word that the program also reads as a double bit
+/// for bit, also a signaling NaN, as the code with optimizations does.
+#[test]
+fn interp_nans_keep_their_bits_across_joins() {
+    let out = Command::new(env!("CARGO_BIN_EXE_badc"))
+        .arg("--interp")
+        .arg(fixtures_dir().join("nans_across_joins.c"))
+        .output()
+        .expect("run badc --interp");
+    let output = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{output}");
 }
 
 /// `remove` (C99 7.19.4.1) under `--interp` deletes the named file for every
@@ -7075,6 +7468,7 @@ fn a_missing_frontend_names_its_driver() {
         ("a.c3i", "c3i", cfg!(feature = "c3"), "badc3"),
         ("a.F90", "f90-cpp-input", cfg!(feature = "fortran"), "badf"),
         ("a.MOD", "modula2-pim", cfg!(feature = "modula2"), "badm2"),
+        ("a.rs", "rust", cfg!(feature = "rust"), "badr"),
     ] {
         if enabled {
             continue;

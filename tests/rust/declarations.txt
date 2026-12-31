@@ -1,0 +1,637 @@
+== an impl of a trait that does not exist
+struct S;
+impl Missing for S {}
+fn main() {}
+-- error
+2:6 cannot find trait `Missing` in this scope
+== an impl for a type that does not exist
+trait T {}
+impl T for Missing {}
+fn main() {}
+-- error
+2:12 cannot find type `Missing` in this scope
+== an inherent impl with an unknown bound
+struct S<X>(X);
+impl<X: Missing> S<X> { fn f(&self) {} }
+fn main() {}
+-- error
+2:9 cannot find trait `Missing` in this scope
+== an unused generic type with an unknown field type
+struct S<X> { a: X, b: Missing }
+fn main() {}
+-- error
+1:24 cannot find type `Missing` in this scope
+== a trait whose method names an unknown type
+trait T { fn f(&self, x: Missing); }
+fn main() {}
+-- error
+1:26 cannot find type `Missing` in this scope
+== an alias of an unknown type
+type A<X> = (X, Missing);
+fn main() {}
+-- error
+1:17 cannot find type `Missing` in this scope
+== an unknown trait in a trait object
+fn f(x: &dyn Missing) {}
+fn main() {}
+-- error
+1:14 cannot find trait `Missing` in this scope
+== derives for an enum without variants
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)] enum Void {}
+#[derive(Debug, Clone, PartialEq, Hash, PartialOrd)] enum Never2 {}
+#[derive(Debug, Clone, PartialEq)] enum Or<T> { Value(T), Never(Never2) }
+fn is<T: std::fmt::Debug + Clone + PartialEq + PartialOrd + std::hash::Hash>(x: Option<T>) -> bool { x.clone() == x }
+fn main() { println!("{} {} {:?}", is::<Void>(None), is::<Never2>(None), Or::Value(3).clone()); }
+-- prints
+true true Value(3)
+== comparisons and discriminants of enums by their representation
+#![feature(core_intrinsics, discriminant_kind)]
+#![allow(internal_features)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)] #[repr(i128)] enum A { X(u8) = -5, Y(u8) = 0x1_0000_0000_0000_0000, Z = 3 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)] #[repr(u128)] enum U { X = u128::MAX, Y = 0, Z = 1 << 100 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)] #[repr(i8)] enum I { X = -1, Y = 0, Z = 1 }
+fn d<T: std::marker::DiscriminantKind>(t: &T) -> T::Discriminant { std::intrinsics::discriminant_value(t) }
+fn main() {
+    let (x, y, z) = (A::X(1), A::Y(2), A::Z);
+    println!("{} {} {}", d(&x), d(&y), d(&z));
+    println!("{} {} {} {} {}", x == x.clone(), x == y, x < y, y < z, x != y);
+    println!("{:?} {:?} {:?}", x.cmp(&y), y.cmp(&z), z.partial_cmp(&x));
+    println!("{} {} {}", d(&U::X), d(&U::Y), d(&U::Z));
+    println!("{} {} {} {}", U::X == U::X, U::X == U::Y, U::X < U::Y, U::Z > U::Y);
+    println!("{} {} {}", U::X as u128, U::Z as u128 >> 90, matches!(y, A::Y(2)));
+    println!("{} {} {} {:?}", d(&I::X), I::X < I::Y, I::Z > I::X, I::X.cmp(&I::Z));
+    println!("{} {}", std::mem::size_of::<A>(), std::mem::size_of::<U>());
+    println!("{}", std::mem::discriminant(&x) == std::mem::discriminant(&A::X(9)));
+}
+-- prints
+-5 18446744073709551616 3
+true false true false true
+Less Greater Some(Greater)
+340282366920938463463374607431768211455 0 1267650600228229401496703205376
+true false false true
+340282366920938463463374607431768211455 1024 true
+-1 true true Less
+32 16
+true
+== offsets of nested fields
+
+use std::mem::offset_of;
+
+#[repr(C)]
+struct Inner {
+    first: u8,
+    pair: (u16, u64),
+}
+#[repr(C)]
+union Either {
+    number: u32,
+    inner: std::mem::ManuallyDrop<Inner2>,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Inner2 {
+    a: u8,
+    b: u32,
+}
+#[repr(C)]
+struct Outer<T> {
+    head: T,
+    inner: Inner,
+    either: Either,
+}
+const AT: usize = offset_of!(Outer<u16>, inner.first);
+fn at<T>() -> [usize; 3] {
+    [
+        offset_of!(Outer<T>, head),
+        offset_of!(Outer<T>, inner.first),
+        offset_of!(Outer<T>, either.number),
+    ]
+}
+fn main() {
+    println!("{AT} {:?} {:?}", at::<u8>(), at::<[u64; 3]>());
+    println!("{}", offset_of!(Inner2, b));
+    println!("{}", offset_of!((u8, u32), 0) < 8);
+}
+-- prints
+8 [0, 8, 32] [0, 24, 48]
+4
+true
+== the offset of a private field
+
+mod m {
+    pub struct Point {
+        pub x: u32,
+        y: u32,
+    }
+}
+fn main() {
+    println!("{}", std::mem::offset_of!(m::Point, x) + std::mem::offset_of!(m::Point, y));
+}
+-- error
+9:87 field `y` of struct `Point` is private
+== the offset of a field that does not exist
+
+struct Point {
+    x: u32,
+}
+fn main() {
+    println!("{}", std::mem::offset_of!(Point, z));
+}
+-- error
+6:48 no field `z` on type `Point`
+== a private field of an outer type
+
+mod m {
+    pub struct Point {
+        pub x: u32,
+        y: u32,
+    }
+    pub fn point() -> Point {
+        Point { x: 1, y: 2 }
+    }
+}
+fn main() {
+    let p = m::point();
+    println!("{} {}", p.x, p.y);
+}
+-- error
+13:30 field `y` of struct `Point` is private
+== functions and statics in sections of their own
+
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__TEXT,__own_code"))]
+#[cfg_attr(not(target_os = "macos"), unsafe(link_section = ".text.own"))]
+#[inline(never)]
+fn own(n: u32) -> u32 {
+    n + 1
+}
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__own_data"))]
+#[cfg_attr(not(target_os = "macos"), unsafe(link_section = "own_data"))]
+static OWN: [u32; 3] = [1, 2, 3];
+fn main() {
+    println!("{} {}", own(std::hint::black_box(4)), OWN[std::hint::black_box(2)]);
+}
+-- prints
+5 3
+== functions that statics list to run at the start of the program
+
+extern "C" fn first() { println!("first"); }
+extern "C" fn second() { println!("second"); }
+extern "C" fn third() { println!("third"); }
+#[used]
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
+#[cfg_attr(any(target_os = "linux", target_family = "wasm"), unsafe(link_section = ".init_array"))]
+#[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
+static ONE: extern "C" fn() = first;
+#[used]
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func,mod_init_funcs"))]
+#[cfg_attr(any(target_os = "linux", target_family = "wasm"), unsafe(link_section = ".init_array"))]
+#[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
+static TWO: [extern "C" fn(); 2] = [second, first];
+#[used]
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__own_init,mod_init_funcs"))]
+#[cfg_attr(any(target_os = "linux", target_family = "wasm"), unsafe(link_section = ".init_array"))]
+#[cfg_attr(windows, unsafe(link_section = ".CRT$XCV"))]
+static THREE: extern "C" fn() = third;
+fn main() {
+    println!("main {}", TWO.len());
+}
+-- prints
+first
+second
+first
+third
+main 2
+== an async function next to a crate with the name of the library
+
+mod core { pub mod future { pub trait Future {} } }
+extern crate self as alloc;
+async fn one() -> u32 { 1 }
+fn poll_once<F: std::future::Future>(f: F) -> bool {
+    let mut f = std::pin::pin!(f);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    f.as_mut().poll(&mut cx).is_ready()
+}
+fn main() { println!("{} {}", poll_once(one()), std::any::type_name::<dyn core::future::Future>().len() > 0); }
+-- prints
+true true
+== a convention that the target does not have
+extern "thiscall" fn f() {}
+
+fn main() {
+    f();
+}
+-- error
+1:8 "thiscall" is not a supported ABI for the current target
+== a convention of another architecture is only an error where it counts
+#[cfg(any())]
+extern "thiscall" fn f() {}
+
+#[cfg(any())]
+mod other {
+    pub extern "avr-interrupt" fn g() {}
+    unsafe extern "aapcs" {
+        fn h();
+    }
+}
+
+macro_rules! ignore {
+    ($($t:tt)*) => {
+        42
+    };
+}
+
+extern "system" fn system(x: u32) -> u32 {
+    x + 1
+}
+
+fn main() {
+    let call: extern "system" fn(u32) -> u32 = system;
+    println!("{} {}", ignore!(extern "gpu-kernel" fn i() {}), call(1));
+}
+-- prints
+42 2
+== a discriminant that two variants declare
+enum E { X = 1, Y = 2 - 1 }
+fn main() {}
+-- error
+1:1 discriminant value `1` assigned more than once
+== a discriminant that follows from the one before it
+enum E { X, Y, Z = 1 }
+fn main() {}
+-- error
+1:1 discriminant value `1` assigned more than once
+== discriminants of variants with values need a type
+enum E { X(u8) = 3, Y = 4 }
+fn main() {}
+-- error
+1:1 `#[repr(inttype)]` must be specified for enums with explicit discriminants and non-unit variants
+== a discriminant cannot name a parameter
+#[repr(u32)]
+enum E<const N: u32> { X = N, Y(u8) = 7 }
+fn main() {}
+-- error
+2:28 generic parameters may not be used in enum discriminant values
+== discriminants of generic enums and of variants with values
+#[repr(u8)]
+enum E<T> { A(T) = 3, B { x: u8 }, C = 1 << 3 }
+#[repr(i8)]
+enum N { A = -1, B, C, D = i8::MIN }
+fn tag<T>(e: &E<T>) -> u8 {
+    unsafe { *(e as *const E<T>).cast::<u8>() }
+}
+fn main() {
+    println!("{} {} {}", tag(&E::A(1u64)), tag(&E::<u64>::B { x: 1 }), tag(&E::<()>::C));
+    println!("{} {} {} {}", N::A as i8, N::B as i32, N::C as u8, N::D as i64);
+}
+-- prints
+3 4 8
+-1 0 1 -128
+== a parameter that a type does not use
+struct A<T>;
+fn main() {}
+-- error
+1:10 type parameter `T` is never used
+== a parameter that only a bound uses
+struct A<T: Into<U>, U>(T);
+fn main() {}
+-- error
+1:22 type parameter `U` is never used
+== a parameter of an enum that no variant uses
+enum E<T> { X, Y(u8) }
+fn main() {}
+-- error
+1:8 type parameter `T` is never used
+== a parameter that an alias drops
+type P<T> = Vec<T>;
+struct A<T, U>(P<U>);
+fn main() {}
+-- error
+2:10 type parameter `T` is never used
+== parameters that types use
+struct A<T>(std::marker::PhantomData<T>);
+struct B<T: Iterator>(T::Item);
+struct C<T: ?Sized>(*const T);
+struct D<T, V = T>(fn(T) -> V);
+struct E<T>(Option<Box<F<T>>>);
+struct F<T>(T, Option<Box<E<T>>>);
+struct G<const N: usize>;
+enum H<T> { X, Y([T; 0]) }
+fn main() {
+    println!("{} {}", size_of::<A<u64>>(), size_of::<H<u32>>());
+    println!("{}", size_of::<G<3>>());
+    let e = E(Some(Box::new(F(5, None))));
+    println!("{:?}", e.0.map(|f| f.0));
+}
+-- prints
+0 4
+0
+Some(5)
+== a pattern of a parameter of a function without a body
+trait T { fn f(&x: &i32); }
+fn main() {}
+-- error
+1:16 patterns aren't allowed in functions without bodies
+== a pattern of a parameter of a foreign function
+unsafe extern "C" { fn f((a, b): (i32, i32)); }
+fn main() {}
+-- error
+1:26 patterns aren't allowed in foreign function declarations
+== a mutable parameter of a foreign function
+unsafe extern "C" { fn f(mut a: i32); }
+fn main() {}
+-- error
+1:26 patterns aren't allowed in foreign function declarations
+== patterns of parameters of functions with bodies
+trait T {
+    fn sum(&self, (a, b): (i32, i32), [c, ..]: [i32; 2]) -> i32 { a + b + c }
+    fn first(_: u8, x: u8) -> u8;
+}
+impl T for () {
+    fn first(ref a: u8, b @ _: u8) -> u8 { *a + b }
+}
+fn main() {
+    println!("{} {}", ().sum((1, 2), [3, 4]), <()>::first(5, 6));
+}
+-- prints
+6 11
+== parameters without patterns, edition 2015
+trait T {
+    fn f(u8, &str) -> usize;
+}
+impl T for () {
+    fn f(a: u8, b: &str) -> usize { a as usize + b.len() }
+}
+fn main() {
+    println!("{}", <() as T>::f(1, "ab"));
+}
+-- prints
+3
+== patterns of parameters in a trait, edition 2015
+trait Shape {
+    fn area((a, b): (i32, i32)) -> i32 {
+        a * b
+    }
+}
+fn main() {}
+-- error
+2:13 patterns aren't allowed in methods without bodies
+== parameters with and without names in a trait, edition 2015
+trait Mixed {
+    fn sum(&self, u8, _: u8, &x: &u8, mut y: u8) -> u8 {
+        y += x;
+        y
+    }
+    fn pass(&self, (u8, u8), Option<u8>, &str) -> u8;
+}
+struct Unit;
+impl Mixed for Unit {
+    fn pass(&self, pair: (u8, u8), more: Option<u8>, text: &str) -> u8 {
+        pair.0 + pair.1 + more.unwrap_or(0) + text.len() as u8
+    }
+}
+fn main() {
+    println!("{} {}", Unit.sum(1, 2, &3, 4), Unit.pass((1, 2), Some(3), "four"));
+}
+-- prints
+7 10
+== a name is declared once in a trait and for each type
+trait F { fn f(); fn f(); type A; type A; const C: u8; fn C(); type f; }
+fn main() {}
+-- errors
+1:19 the name `f` is defined multiple times
+== a name is declared once for a type in all of its impls
+struct S<T>(T);
+impl S<u8> { fn a() {} }
+impl S<u16> { fn a() {} }
+impl<T: Clone> S<T> { fn b() {} const c: u8 = 1; }
+impl S<i8> { fn b() {} }
+impl<T> S<Vec<T>> { fn c() {} }
+fn main() {}
+-- errors
+4:23 duplicate definitions with name `b`
+== a parameter has a name of its own
+struct S<T>(T);
+fn g<T, T>() {}
+trait G<T> { fn g<T>(); }
+impl<T> S<T> { fn h<const T: usize>() {} }
+fn o<T>() { fn i<T>() {} }
+fn main() {}
+-- errors
+2:9 the name `T` is already used for a generic parameter in this item's generic parameters
+3:19 the name `T` is already used for a generic parameter in this item's generic parameters
+4:* *
+== calls of functions that enable features of the processor
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+fn f(x: u8) -> u8 { x }
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+fn g(x: u8) -> u8 { let c = |x| f(x); let p: fn(u8) -> u8 = f; c(x) + p(x) }
+struct S;
+impl S {
+    #[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+    #[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+    fn m(&self) {}
+}
+fn main() {
+    f(1);
+    S.m();
+    S::m(&S);
+    let p = f;
+    p(1);
+    unsafe { f(g(1)); S.m() }
+}
+-- errors
+14:5 call to function `f` with `#[target_feature]` is unsafe and requires unsafe function or block
+15:5 call to function `S::m` with `#[target_feature]` is unsafe and requires unsafe function or block
+16:5 call to function `S::m` with `#[target_feature]` is unsafe and requires unsafe function or block
+18:5 call to function `f` with `#[target_feature]` is unsafe and requires unsafe function or block
+== calls of functions that enable other features
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+fn less() {}
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "sha3"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx"))]
+fn more() { less(); }
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+fn wrong() { more(); }
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+fn inner() { fn own() { less(); } own(); }
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+const fn number() -> usize { 1 }
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+fn constant() { const N: usize = number(); }
+fn main() {}
+-- errors
+9:14 call to function `more` with `#[target_feature]` is unsafe and requires unsafe function or block
+12:25 call to function `less` with `#[target_feature]` is unsafe and requires unsafe function or block
+18:34 call to function `number` with `#[target_feature]` is unsafe and requires unsafe function or block
+== functions that enable features as values
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+fn f() {}
+fn call(f: impl Fn()) { f() }
+fn main() {
+    let right: unsafe fn() = f;
+    call(|| unsafe { f() });
+    call(f);
+}
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+fn g() { call(|| f()); call(f); }
+fn h() { let wrong: fn() = f; }
+fn i() { let wrong = f as fn(); }
+-- errors
+8:10 expected an `Fn()` closure, found
+12:29 expected an `Fn()` closure, found
+13:28 mismatched types
+14:22 *
+== a feature that does not exist
+#[target_feature(enable = "nonsense")]
+fn f() {}
+fn main() {}
+-- errors
+1:18 the feature named `nonsense` is not valid for this target
+== a main function with parameters for lifetimes
+fn main<'a>() {}
+-- errors
+1:* *
+== a main function with features of the processor
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+fn main() {}
+-- errors
+3:1 `main` function is not allowed to have `#[target_feature]`
+== a function with features that is always inlined
+#[inline(always)]
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+fn f() {}
+fn main() {}
+-- errors
+1:1 cannot use `#[inline(always)]` with `#[target_feature]`
+== a main function that tracks its caller
+#[track_caller]
+fn main() {}
+-- errors
+1:1 `main` function is not allowed to be `#[track_caller]`
+== symbols of generic items
+struct S<T>(T);
+impl<T> S<T> {
+    #[unsafe(no_mangle)]
+    pub fn f() {}
+}
+fn main() {}
+-- errors
+4:5 functions generic over types or consts must be mangled
+== features of safe methods of a trait
+trait T {
+    #[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+    #[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+    unsafe fn f() {}
+    #[cfg_attr(any(target_arch = "aarch64", target_arch = "x86_64"), inline)]
+    fn g() {}
+}
+trait U {
+    #[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+    fn f() {}
+}
+fn main() {}
+-- errors
+9:* *
+== handlers of panics
+#![no_std]
+use core::panic::PanicInfo;
+#[panic_handler]
+fn handler(_: PanicInfo) -> ! { loop {} }
+fn main() {}
+-- errors
+4:* *
+== a handler of panics with type parameters
+#![no_std]
+use core::panic::PanicInfo;
+#[panic_handler]
+fn handler<T>(_: &PanicInfo) -> ! { loop {} }
+fn main() {}
+-- errors
+4:1 *
+== a handler of panics beside that of std
+use std::panic::PanicHookInfo;
+#[panic_handler]
+fn handler(_: &core::panic::PanicInfo) -> ! { loop {} }
+fn main() { let _: Option<&PanicHookInfo> = None; }
+-- errors
+3:1 found duplicate lang item `panic_impl`
+== two allocators
+use std::alloc::System;
+#[global_allocator]
+static A: System = System;
+#[global_allocator]
+static B: System = System;
+fn main() {}
+-- errors
+5:1 cannot define multiple global allocators
+== an attribute macro after a derive can change the form of a struct
+-- macros forms
+extern crate proc_macro;
+use proc_macro::TokenStream;
+/// The arguments take the place of the item.
+#[proc_macro_attribute]
+pub fn instead(args: TokenStream, _: TokenStream) -> TokenStream {
+    args
+}
+-- program
+#[derive(Default, Debug)]
+#[forms::instead(struct A();)]
+struct A;
+#[derive(Default, Debug)]
+#[forms::instead(struct B;)]
+struct B {}
+#[derive(Default, Debug)]
+#[forms::instead(struct C {})]
+struct C();
+mod values {
+    pub(super) use super::D::D;
+}
+use values::*;
+#[derive(Clone, PartialEq, Debug)]
+#[forms::instead(enum D<T> { D, Other(T) })]
+struct D<T>;
+fn main() {
+    println!("{:?} {:?} {:?}", A::default(), B::default(), C::default());
+    let d: D<u8> = D;
+    println!("{:?} {} {}", d.clone(), d == d.clone(), matches!(d, D::Other(_)));
+}
+-- prints
+A B C
+D true false
+== a main function with a parameter
+fn main(count: u8) {}
+-- errors
+1:1 `main` function has wrong type
+== an unsafe main function
+unsafe fn main() {}
+-- errors
+1:1 `main` function has wrong type
+== a main function with another ABI
+extern "C" fn main() {}
+-- errors
+1:1 `main` function has wrong type
+== a symbol has one definition
+mod a { #[unsafe(no_mangle)] pub extern "C" fn twice() -> u8 { 1 } }
+mod b { #[unsafe(no_mangle)] pub extern "C" fn twice() -> u8 { 2 } }
+mod c {
+    #[unsafe(export_name = "other")] pub static A: u8 = 3;
+    #[unsafe(export_name = "other")] pub fn f() {}
+}
+fn main() {
+    #[unsafe(no_mangle)] static alone: u8 = 1;
+    println!("{} {} {}", a::twice(), b::twice(), c::A + alone);
+}
+-- errors
+2:30 symbol `twice` is already defined
+5:38 symbol `other` is already defined

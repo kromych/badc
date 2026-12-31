@@ -67,10 +67,12 @@ pub mod diag;
 #[cfg_attr(not(feature = "native-emit"), allow(dead_code))]
 pub mod elf_reloc_types;
 pub mod error;
+pub mod init_table;
 pub mod ir;
 #[cfg(feature = "std")]
 pub(crate) mod jobserver;
 pub mod layout;
+pub mod library_fns;
 pub mod line_marker;
 pub mod mach_o_name;
 pub mod op;
@@ -148,7 +150,7 @@ pub use aarch64::patch::AddrPart;
 /// per-arch `lower` sizes `pc_to_native` by this value so
 /// every `ent_pc` / `end_pc` / `block_start_pc` / sentinel write
 /// the SSA emit produces lands in range.
-pub(crate) fn pc_extent_for_lowering(
+pub fn pc_extent_for_lowering(
     program: &Program,
     ssa_funcs: &[crate::badc_codegen::ir::FunctionSsa],
 ) -> usize {
@@ -624,6 +626,10 @@ pub struct Build {
     /// apart lets `.rodata` stay pure, so the pure `const` objects of
     /// the same unit hold the read-only prefix.
     pub pic_link: bool,
+    /// [`NativeOptions::function_sections`].
+    pub function_sections: bool,
+    /// [`NativeOptions::data_sections`].
+    pub data_sections: bool,
     /// The executable's form. The ELF writer places an image of a
     /// placed form at its link address and adds the loader tables when
     /// it binds a shared-library symbol.
@@ -647,6 +653,8 @@ pub struct Build {
     /// `LC_ID_DYLIB` install name). `None` falls back to the
     /// per-format default. Set to the `-o` basename for `--shared`.
     pub shared_lib_name: Option<alloc::string::String>,
+    /// The directories the image names to its loader, in order (`-rpath`).
+    pub rpath: Vec<alloc::string::String>,
     /// Bytecode PC of a user-defined `DllMain`. Mirror of
     /// [`Program::dllmain_pc`]; only the PE writer reads it,
     /// and only for [`OutputKind::SharedLibrary`] output.
@@ -1049,11 +1057,11 @@ pub fn lower_arch(
     }
     match target {
         #[cfg(badc_aarch64)]
-        Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_) => {
             aarch64::lower(evaluate, program, target, options, imports, prebuilt, mode)
         }
         #[cfg(badc_x86_64)]
-        Target::LinuxX64 | Target::WindowsX64 => {
+        Target::ElfX64(_) | Target::PeX64(_) => {
             x86_64::lower(evaluate, program, target, options, imports, prebuilt, mode)
         }
         #[allow(unreachable_patterns)]
@@ -1132,7 +1140,7 @@ pub fn lower_for_with_prebuilt(
         None => ResolvedImports::resolve(program)?,
     };
     if options.hardening.zero_call_used_gprs
-        && !matches!(target, Target::LinuxAarch64 | Target::LinuxX64)
+        && !matches!(target, Target::ElfAarch64(_) | Target::ElfX64(_))
     {
         return Err(C5Error::hard(
             Code::UNSUPPORTED,
@@ -1140,7 +1148,8 @@ pub fn lower_for_with_prebuilt(
         ));
     }
     if options.hardening.shadow_call_stack
-        && (target != Target::LinuxAarch64 || options.output_kind != OutputKind::Relocatable)
+        && (!matches!(target, Target::ElfAarch64(_))
+            || options.output_kind != OutputKind::Relocatable)
     {
         return Err(C5Error::hard(
             Code::UNSUPPORTED,
@@ -1213,7 +1222,7 @@ pub fn lower_for_with_prebuilt(
         .iter()
         .flat_map(|d| d.bindings.iter())
         .any(|b| b.local_name == "exit");
-    if !is_shared && matches!(target, Target::LinuxAarch64 | Target::LinuxX64) {
+    if !is_shared && matches!(target, Target::ElfAarch64(_) | Target::ElfX64(_)) {
         if exit_binding_in_scope {
             imports.force_include_by_name("exit", program)?;
         } else if options.output_kind == OutputKind::Executable {
@@ -1282,10 +1291,10 @@ pub(crate) fn encode_file_asm_section_code(
     class: ElfClass,
 ) -> Result<Vec<crate::badc_codegen::asm::AsmError>, crate::badc_codegen::asm::AsmErrors> {
     match target {
-        Target::LinuxX64 | Target::WindowsX64 => {
+        Target::ElfX64(_) | Target::PeX64(_) => {
             x86_64::emit::encode_x86_file_asm_section_code(blocks, class)
         }
-        Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_) => {
             aarch64::emit::encode_a64_file_asm_section_code(blocks, target.binary_format())
                 .map(|()| Vec::new())
         }
@@ -1360,6 +1369,12 @@ impl RelocCalleeCtx {
         self.interposable
             .contains(&target_pc)
             .then(|| self.names[name_idx].as_str())
+    }
+
+    /// Whether the site lies in a named code section, not in `.text`.
+    pub(crate) fn in_named_section(&self, site_off: usize) -> bool {
+        let i = self.starts.partition_point(|&(start, _)| start <= site_off);
+        i > 0 && self.starts[i - 1].1 != 0
     }
 }
 
@@ -1681,7 +1696,7 @@ mod abi_plan_tests {
             size: 16,
             align: 8,
             arg_align: 8,
-            int32: false,
+            named_slot: None,
         };
         // five int scalars, a 2-eightbyte GP aggregate that can't fit the
         // one remaining int reg, then one int scalar.
@@ -1713,7 +1728,7 @@ mod abi_plan_tests {
             size: 16,
             align: 4,
             arg_align: 4,
-            int32: false,
+            named_slot: None,
         };
         // five FP scalars, a 4-float HFA that can't fit the remaining FP
         // regs, then one int scalar that the integer file must still hold.
@@ -1810,7 +1825,7 @@ mod abi_plan_tests {
             size: 16,
             align: 16,
             arg_align: 16,
-            int32: false,
+            named_slot: None,
         }
     }
 
@@ -1970,7 +1985,7 @@ mod abi_plan_tests {
             size: 8,
             align: 4,
             arg_align: 4,
-            int32: false,
+            named_slot: Some((4, 8)),
         };
         let mut fp = FpMask::EMPTY;
         for i in 0..11 {
@@ -2004,7 +2019,7 @@ mod abi_plan_tests {
             size: 16,
             align: 8,
             arg_align: 8,
-            int32: false,
+            named_slot: None,
         });
         let plan = plan_call_args_aggs(
             9,
@@ -2056,7 +2071,7 @@ mod abi_plan_tests {
             member_align: 8,
             fields: alloc::vec![half(0), half(8)],
             homogeneous: None,
-            vector: false,
+            kind: crate::badc_codegen::ir::AggKind::Composite,
         };
         for (target, pair, slot) in [
             (Target::LinuxAarch64, [1, 2], 8),
@@ -2093,6 +2108,100 @@ mod abi_plan_tests {
             );
         }
         assert_eq!(ArgAgg::new(&desc, Target::LinuxX64.abi()).arg_align, 16);
+    }
+
+    /// The offset of argument `i`, which goes on the stack.
+    fn slot(plan: &CallPlan, i: usize) -> u32 {
+        match plan.placements[i] {
+            ArgPlacement::Stack(off) | ArgPlacement::StructStack { off, .. } => off,
+            ref p => panic!("argument {i} is placed at {p:?}"),
+        }
+    }
+
+    /// System V AMD64 3.2.3 places an argument in memory at a multiple of its
+    /// own alignment, which rsp then has at the call. 3.5.7 sends an unnamed
+    /// 32-byte vector there.
+    #[test]
+    fn a_system_v_stack_argument_takes_its_own_alignment() {
+        let abi = Target::LinuxX64.abi();
+        let plan = |fixed: usize, aggs: &[Option<ArgAgg>]| {
+            let (n, widths) = (aggs.len(), ArgWidths::default());
+            plan_call_args_aggs(n, fixed, &FpMask::EMPTY, abi, aggs, false, widths)
+        };
+        for align in [8, 16, 32, 64, 128] {
+            let arg = ArgAgg {
+                class: AggClass::ByStack,
+                size: 2 * align,
+                align,
+                arg_align: align,
+                named_slot: None,
+            };
+            let mut aggs = alloc::vec![None; 9];
+            aggs[7] = Some(arg.clone());
+            let named = plan(9, &aggs);
+            let at = align.max(8);
+            assert_eq!([6, 7, 8].map(|i| slot(&named, i)), [0, at, 3 * at]);
+            assert_eq!(named.sp_align, align.max(16));
+            let bytes = (3 * at + 8).next_multiple_of(named.sp_align);
+            assert_eq!(named.scratch_bytes, bytes);
+        }
+        let ymm = ArgAgg {
+            class: AggClass::Regs(alloc::vec![RegClass::Vector256]),
+            size: 32,
+            align: 32,
+            arg_align: 32,
+            named_slot: None,
+        };
+        let aggs = [Some(ymm.clone()), Some(ymm)];
+        let one_named = plan(1, &aggs);
+        assert!(matches!(
+            one_named.placements[0],
+            ArgPlacement::StructRegs { .. }
+        ));
+        assert_eq!((slot(&one_named, 1), one_named.sp_align), (0, 32));
+        assert_eq!(plan(2, &aggs).sp_align, 16);
+    }
+
+    /// A named homogeneous aggregate no vector register takes: AAPCS64 6.8.2
+    /// C.4 places it by its natural alignment, clang for Apple targets by its
+    /// element's, and cl for Windows at a multiple of 8.
+    #[test]
+    fn a_homogeneous_aggregate_on_the_stack_is_placed_per_platform() {
+        use crate::badc_codegen::abi_classify::{HomogeneousAggregate, ScalarKind};
+        use crate::badc_codegen::ir::{AggDesc, AggKind};
+        for (kind, width, count, align, want) in [
+            (ScalarKind::F32, 4, 3, 4, [8, 4, 8]),
+            (ScalarKind::F32, 4, 4, 16, [16, 4, 8]),
+            (ScalarKind::F64, 8, 2, 16, [16, 8, 8]),
+            (ScalarKind::F64, 8, 4, 32, [16, 8, 8]),
+            (ScalarKind::Vector, 16, 2, 16, [16, 16, 8]),
+        ] {
+            let desc = AggDesc {
+                size: width * count,
+                align,
+                member_align: align,
+                fields: alloc::vec![],
+                homogeneous: HomogeneousAggregate::new(kind, width, count),
+                kind: AggKind::Composite,
+            };
+            let targets = [
+                Target::LinuxAarch64,
+                Target::MacOSAarch64,
+                Target::WindowsAarch64,
+            ];
+            let got = targets.map(|target| {
+                let abi = target.abi();
+                let mut aggs = alloc::vec![None; 10];
+                aggs[9] = Some(ArgAgg::new(&desc, abi));
+                let mut widths = ArgWidths::default();
+                widths.set(8, 4);
+                let fp = FpMask::from_bits(0x1FF);
+                let plan = plan_call_args_aggs(10, 10, &fp, abi, &aggs, false, widths);
+                assert_eq!((slot(&plan, 8), plan.sp_align), (0, 16));
+                slot(&plan, 9)
+            });
+            assert_eq!(got, want, "{kind:?} {width} * {count}, aligned to {align}");
+        }
     }
 
     #[test]
@@ -2176,6 +2285,7 @@ mod abi_plan_tests {
                 ArgPlacement::Stack(0),
             ],
             scratch_bytes: 0,
+            sp_align: 16,
             next_gpr: 0,
             next_fpr: 0,
             stack_bytes: 0,

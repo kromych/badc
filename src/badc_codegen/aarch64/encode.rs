@@ -348,6 +348,9 @@ const D_PAIRS: [[&Form; 3]; 2] = [pair_forms("stp", Fpr(3)), pair_forms("ldp", F
 /// The SIMD&FP `STP` then `LDP` forms of S registers, by [`PairForm`].
 const S_PAIRS: [[&Form; 3]; 2] = [pair_forms("stp", Fpr(2)), pair_forms("ldp", Fpr(2))];
 
+/// The SIMD&FP `STP` then `LDP` forms of Q registers, by [`PairForm`].
+const Q_PAIRS: [[&Form; 3]; 2] = [pair_forms("stp", Fpr(4)), pair_forms("ldp", Fpr(4))];
+
 const fn pair_forms(m: &str, r: tb::A64Op) -> [&'static Form; 3] {
     [
         tb::form(m, &[r, r, Mem]),
@@ -522,6 +525,23 @@ pub(crate) fn enc_ldp_s_off(st: u8, st2: u8, rn: Reg, imm: i32) -> Insn {
     )
 }
 
+/// `LDP` or `STP` of two Q registers at `[rn, #imm]`, a multiple of 16 in
+/// `[-1024, 1008]`.
+pub(crate) fn enc_q_pair_off(load: bool, qt: u8, qt2: u8, rn: Reg, imm: i32) -> Insn {
+    insn!(
+        pair(
+            Q_PAIRS[usize::from(load)],
+            PairForm::Offset,
+            qt,
+            qt2,
+            rn,
+            imm
+        ),
+        if load { "ldp" } else { "stp" },
+        [t::q(qt), t::q(qt2), t::mem(rn, imm.into())]
+    )
+}
+
 /// `STP <Dt1>, <Dt2>, [<Xn|SP>, #imm]` -- store-pair, signed offset.
 pub(crate) fn enc_stp_d_off(dt: u8, dt2: u8, rn: Reg, imm: i32) -> Insn {
     insn!(
@@ -636,23 +656,37 @@ pub(crate) fn enc_sub_imm(rd: Reg, rn: Reg, imm12: u32) -> Insn {
     )
 }
 
-/// `SUBS <Xd>, <Xn|SP>, #imm12` -- like `SUB` but sets NZCV.
-/// Used by the stack-probe loop's counter decrement so the
-/// trailing `b.ne` can read the flags. Top 8 bits flip from
-/// `1101_0001` (SUB) to `1111_0001` (SUBS).
-pub(crate) fn enc_subs_imm(rd: Reg, rn: Reg, imm12: u32) -> Insn {
-    debug_assert!(imm12 < 4096, "subs imm: {imm12} > 12-bit max");
-    insn!(
-        addsub_imm(
-            const { tb::form("subs", &[X, X, Imm, OptLsl]) },
-            rd,
-            rn,
-            imm12,
-            false
+/// Whether the immediate of an add or a subtraction holds `imm`: 12 bits,
+/// shifted left by 12 or not.
+pub(crate) fn is_addsub_imm(imm: u64) -> bool {
+    imm < 1 << 12 || (imm < 1 << 24 && imm.is_multiple_of(1 << 12))
+}
+
+/// `f`, an `adds` or `subs` of the immediate `imm`, which [`is_addsub_imm`]
+/// admits.
+fn flags_imm(f: &'static Form, rd: Reg, rn: Reg, imm: u32) -> Insn {
+    debug_assert!(is_addsub_imm(imm.into()), "{} imm: {imm}", f.mnemonic);
+    let shifted = imm >= 1 << 12;
+    let imm12 = if shifted { imm >> 12 } else { imm };
+    let word = addsub_imm(f, rd, rn, imm12, shifted);
+    let is64 = f.ops[0] == X;
+    let d = move || if is64 { t::x(rd) } else { t::w(rd) };
+    let n = move || if is64 { t::xsp(rn) } else { t::wsp(rn) };
+    match shifted {
+        true => insn!(
+            word,
+            f.mnemonic,
+            [d(), n(), t::imm(imm12.into()), t::lsl(12)]
         ),
-        "subs",
-        [t::x(rd), t::xsp(rn), t::imm(imm12.into())]
-    )
+        false => insn!(word, f.mnemonic, [d(), n(), t::imm(imm12.into())]),
+    }
+}
+
+/// `SUBS <Xd>, <Xn|SP>, #imm` -- like `SUB` but sets NZCV; `cmp <Xn>, #imm`
+/// with Xd = XZR.
+pub(crate) fn enc_subs_imm(rd: Reg, rn: Reg, imm: u32) -> Insn {
+    let f = const { tb::form("subs", &[X, X, Imm, OptLsl]) };
+    flags_imm(f, rd, rn, imm)
 }
 
 /// `SUB <Xd>, <Xn|SP>, #imm12, LSL #12`. The shifted-12 form
@@ -2521,52 +2555,22 @@ pub(crate) fn enc_cmp_reg_w(rn: Reg, rm: Reg) -> Insn {
     )
 }
 
-/// `SUBS <Wd>, <Wn|WSP>, #imm12` -- the 32-bit form of [`enc_subs_imm`].
-pub(crate) fn enc_subs_imm_w(rd: Reg, rn: Reg, imm12: u32) -> Insn {
-    debug_assert!(imm12 < 4096, "subs imm: {imm12} > 12-bit max");
-    insn!(
-        addsub_imm(
-            const { tb::form("subs", &[W, W, Imm, OptLsl]) },
-            rd,
-            rn,
-            imm12,
-            false
-        ),
-        "subs",
-        [t::w(rd), t::wsp(rn), t::imm(imm12.into())]
-    )
+/// `SUBS <Wd>, <Wn|WSP>, #imm` -- the 32-bit form of [`enc_subs_imm`].
+pub(crate) fn enc_subs_imm_w(rd: Reg, rn: Reg, imm: u32) -> Insn {
+    let f = const { tb::form("subs", &[W, W, Imm, OptLsl]) };
+    flags_imm(f, rd, rn, imm)
 }
 
-/// `ADDS Xd, Xn, #imm12`; `cmn Xn, #imm12` with Xd = XZR.
-pub(crate) fn enc_adds_imm(rd: Reg, rn: Reg, imm12: u32) -> Insn {
-    debug_assert!(imm12 < 4096, "adds imm: {imm12} > 12-bit max");
-    insn!(
-        addsub_imm(
-            const { tb::form("adds", &[X, X, Imm, OptLsl]) },
-            rd,
-            rn,
-            imm12,
-            false
-        ),
-        "adds",
-        [t::x(rd), t::xsp(rn), t::imm(imm12.into())]
-    )
+/// `ADDS Xd, Xn, #imm`; `cmn Xn, #imm` with Xd = XZR.
+pub(crate) fn enc_adds_imm(rd: Reg, rn: Reg, imm: u32) -> Insn {
+    let f = const { tb::form("adds", &[X, X, Imm, OptLsl]) };
+    flags_imm(f, rd, rn, imm)
 }
 
-/// `ADDS Wd, Wn, #imm12`; `cmn Wn, #imm12` with Wd = WZR.
-pub(crate) fn enc_adds_imm_w(rd: Reg, rn: Reg, imm12: u32) -> Insn {
-    debug_assert!(imm12 < 4096, "adds imm: {imm12} > 12-bit max");
-    insn!(
-        addsub_imm(
-            const { tb::form("adds", &[W, W, Imm, OptLsl]) },
-            rd,
-            rn,
-            imm12,
-            false
-        ),
-        "adds",
-        [t::w(rd), t::wsp(rn), t::imm(imm12.into())]
-    )
+/// `ADDS Wd, Wn, #imm`; `cmn Wn, #imm` with Wd = WZR.
+pub(crate) fn enc_adds_imm_w(rd: Reg, rn: Reg, imm: u32) -> Insn {
+    let f = const { tb::form("adds", &[W, W, Imm, OptLsl]) };
+    flags_imm(f, rd, rn, imm)
 }
 
 /// AArch64 condition codes -- the 4-bit field that follows comparisons
@@ -3320,6 +3324,10 @@ pub(crate) enum BranchKind {
     /// `BL` for direct subroutine calls. Same encoding family as `B`,
     /// distinguished only by the link bit.
     Bl,
+    /// 12-byte +/-4 GiB `adrp x16; add x16; br x16` tail call.
+    LongB,
+    /// 12-byte +/-4 GiB `adrp x16; add x16; blr x16` call.
+    LongBl,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -3348,6 +3356,9 @@ struct Aarch64Lower {
     text_map_state: Option<super::map_syms::MapClass>,
     /// Callee entry pc -> return type tag, for the tail-call contract.
     ret_tags: alloc::collections::BTreeMap<usize, i64>,
+    /// Emit +/-4 GiB `adrp+add; blr/br x16` call sequences when the unit's
+    /// `.text` can exceed the +/-128 MiB `b`/`bl` displacement limit.
+    long_calls: bool,
 }
 
 /// The unit's named data objects. `internal` maps an internal-linkage name
@@ -3389,6 +3400,7 @@ impl Aarch64Lower {
             data_aligns: crate::badc_codegen::layout::data_start_aligns(program, i64::MAX),
             text_map_state: None,
             ret_tags: alloc::collections::BTreeMap::new(),
+            long_calls: false,
         }
     }
 }
@@ -3440,6 +3452,8 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
         self.ret_tags = (funcs.iter())
             .filter_map(|f| f.ret_type_tag.map(|tag| (f.ent_pc, tag)))
             .collect();
+        let total_insts: usize = funcs.iter().map(|f| f.insts.len()).sum();
+        self.long_calls = total_insts > 2_500_000 || funcs.len() > 100_000;
     }
 
     /// A declaration without a prototype states no return contract a tail
@@ -3533,14 +3547,41 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
             native.optimizes(),
             native.sibling_calls,
             &self.ret_tags,
+            self.long_calls,
         )
     }
 
     fn after_functions(
         &mut self,
-        _st: &mut super::ssa::emit_common::LowerState,
+        st: &mut super::ssa::emit_common::LowerState,
         _native: &NativeOptions,
     ) {
+        if self.long_calls {
+            st.text_align = st.text_align.max(4096);
+        }
+    }
+
+    /// `sp`.
+    const FRAME_AT_ENTRY: (u64, i64) = (31, 0);
+
+    fn described<'s>(
+        &'s self,
+        st: &'s super::ssa::emit_common::LowerState,
+    ) -> alloc::collections::BTreeMap<usize, super::ssa::frame_table::Described<'s>> {
+        let framed = st.a64_unwind.iter().filter(|u| !u.steps.is_empty());
+        let of = |u: &'s super::A64Unwind| {
+            let early = st.early_return_at(u.begin);
+            let (frame, exit) = (early.map_or(0, |e| e.frame), early.map(|e| e.exit));
+            let ops = super::ssa::cfi::a64_frame_ops(u, frame, exit);
+            let (begin, landings) = (u.begin as usize, u.landings.as_slice());
+            let described = super::ssa::frame_table::Described {
+                ops,
+                landings,
+                early: exit,
+            };
+            (begin, described)
+        };
+        framed.map(of).collect()
     }
 
     fn take_fixups(&mut self) -> Vec<Fixup> {
@@ -3556,7 +3597,11 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
     }
 
     fn fixup_is_tail(f: &Fixup) -> bool {
-        matches!(f.kind, BranchKind::B)
+        matches!(f.kind, BranchKind::B | BranchKind::LongB)
+    }
+
+    fn fixup_is_long(f: &Fixup) -> bool {
+        matches!(f.kind, BranchKind::LongB | BranchKind::LongBl)
     }
 
     fn fixup_reaches(from: usize, to: usize) -> bool {
@@ -3669,22 +3714,52 @@ fn apply_fixups(
                 f.target_ent_pc
             )));
         }
-        let pc_after = f.native_offset as isize;
-        let delta_bytes = target as isize - pc_after;
-        // All AArch64 branches measure the offset in instructions
-        // (4 bytes each).
-        if delta_bytes & 3 != 0 {
-            return Err(C5Error::internal(format!(
-                "native codegen: branch delta {delta_bytes} not 4-byte aligned"
-            )));
+        match f.kind {
+            BranchKind::B | BranchKind::Bl => {
+                let pc_after = f.native_offset as isize;
+                let delta_bytes = target as isize - pc_after;
+                // All AArch64 branches measure the offset in instructions
+                // (4 bytes each).
+                if delta_bytes & 3 != 0 {
+                    return Err(C5Error::internal(format!(
+                        "native codegen: branch delta {delta_bytes} not 4-byte aligned"
+                    )));
+                }
+                if !(-(1i64 << 27)..(1i64 << 27)).contains(&(delta_bytes as i64)) {
+                    return Err(C5Error::internal(format!(
+                        "native codegen: branch delta {delta_bytes} out of +/-128 MiB AArch64 range"
+                    )));
+                }
+                let delta_insns = (delta_bytes / 4) as i32;
+                let insn = match f.kind {
+                    BranchKind::B => enc_b(delta_insns),
+                    BranchKind::Bl => enc_bl(delta_insns),
+                    BranchKind::LongB | BranchKind::LongBl => unreachable!(),
+                };
+                code[f.native_offset..f.native_offset + 4]
+                    .copy_from_slice(&insn.word.to_le_bytes());
+            }
+            BranchKind::LongB | BranchKind::LongBl => {
+                // `.text` is 4 KiB aligned whenever `long_calls` is active, so
+                // intra-section `adrp + add` page and in-page deltas are
+                // invariant under any 4 KiB-aligned load base.
+                let pc_page = (f.native_offset as i64) & !0xFFF;
+                let target_page = (target as i64) & !0xFFF;
+                let page_delta = (target_page - pc_page) >> 12;
+                if !(-(1i64 << 20)..(1i64 << 20)).contains(&page_delta) {
+                    return Err(C5Error::internal(format!(
+                        "native codegen: long call page delta {page_delta} out of +/-4 GiB range"
+                    )));
+                }
+                let lo12 = (target as u32) & 0xFFF;
+                let adrp = enc_adrp(Reg::X16, page_delta as i32);
+                let add = enc_add_imm(Reg::X16, Reg::X16, lo12);
+                code[f.native_offset..f.native_offset + 4]
+                    .copy_from_slice(&adrp.word.to_le_bytes());
+                code[f.native_offset + 4..f.native_offset + 8]
+                    .copy_from_slice(&add.word.to_le_bytes());
+            }
         }
-        let delta_insns = (delta_bytes / 4) as i32;
-        // The placeholder is the same branch: its text reads the field.
-        let insn = match f.kind {
-            BranchKind::B => enc_b(delta_insns),
-            BranchKind::Bl => enc_bl(delta_insns),
-        };
-        code[f.native_offset..f.native_offset + 4].copy_from_slice(&insn.word.to_le_bytes());
     }
     Ok(())
 }
@@ -3717,7 +3792,20 @@ pub(crate) fn emit_got_tail_jump(
     code: &mut CodeBuf,
     plt_call_fixups: &mut Vec<PltCallFixup>,
     import_index: usize,
+    long_calls: bool,
 ) {
+    if long_calls {
+        plt_call_fixups.push(PltCallFixup {
+            instr_offset: code.len(),
+            import_index,
+            is_tail: true,
+            is_addr: true,
+        });
+        emit(code, enc_adrp(Reg::X16, 0));
+        emit(code, enc_add_imm(Reg::X16, Reg::X16, 0));
+        emit(code, enc_br(Reg::X16));
+        return;
+    }
     plt_call_fixups.push(PltCallFixup {
         instr_offset: code.len(),
         import_index,
@@ -3785,6 +3873,11 @@ fn apply_plt_call_fixups(
         if delta_bytes % 4 != 0 {
             return Err(C5Error::internal(format!(
                 "PLT call fixup: trampoline byte delta {delta_bytes} not 4-byte aligned"
+            )));
+        }
+        if !(-(1i64 << 27)..(1i64 << 27)).contains(&delta_bytes) {
+            return Err(C5Error::internal(format!(
+                "PLT call fixup: trampoline byte delta {delta_bytes} out of +/-128 MiB AArch64 range"
             )));
         }
         let delta_insns = (delta_bytes / 4) as i32;

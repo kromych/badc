@@ -45,32 +45,31 @@ Disassembly of section .text:
                	subq	$0x18, %rsp
                	movl	$0x1, 0x8(%rsp)
                	leaq	0x8(%rsp), %rax
-               	movq	%rax, <rip> # <addr>
                	addl	$0xa, (%rax)
                	movl	0x8(%rsp), %edx
                	movl	$0x2, %ecx
                	movl	%ecx, 0x8(%rsp)
-               	movq	%rax, <rip> # <addr>
                	addl	$0x14, (%rax)
                	addl	0x8(%rsp), %edx
-               	movl	$0x3, 0x8(%rsp)
+               	movl	$0x3, %esi
+               	movl	%esi, 0x8(%rsp)
                	movq	%rax, <rip> # <addr>
                	addl	$0x1e, (%rax)
                	addl	0x8(%rsp), %edx
-               	movl	$0x4, 0x8(%rsp)
+               	movl	$0x4, %edi
+               	movl	%edi, 0x8(%rsp)
                	movq	%rax, <rip> # <addr>
                	addl	$0x28, (%rax)
-               	movl	%edx, %eax
-               	addl	0x8(%rsp), %eax
-               	cmpl	$0x6e, %eax
+               	addl	0x8(%rsp), %edx
+               	cmpl	$0x6e, %edx
                	je	<addr>
                	movl	$0x1, %eax
                	addq	$0x18, %rsp
                	retq
                	movl	$0x5, (%rsp)
                	leaq	(%rsp), %rdx
+               	movq	%rdx, <rip> # <addr>
                	movl	$0x6, 0x8(%rsp)
-               	leaq	0x8(%rsp), %rax
                	movq	%rax, <rip> # <addr>
                	addl	$0x1, (%rax)
                	cmpl	$0x7, 0x8(%rsp)
@@ -80,53 +79,55 @@ Disassembly of section .text:
                	retq
                	movq	%rdx, <rip> # <addr>
                	addl	$0x64, (%rdx)
-               	movl	(%rsp), %edx
-               	cmpl	$0x69, %edx
+               	cmpl	$0x69, (%rsp)
                	jne	<addr>
                	movl	$0x7, 0x8(%rsp)
                	movq	%rax, <rip> # <addr>
-               	movl	(%rax), %ecx
-               	shll	%ecx
-               	movl	%ecx, (%rax)
-               	movslq	0x8(%rsp), %rdx
-               	movabsq	$0x1122334455667788, %rcx # imm = 0x1122334455667788
-               	movq	%rcx, 0x8(%rsp)
+               	movl	(%rax), %edx
+               	shll	%edx
+               	movl	%edx, (%rax)
+               	movslq	0x8(%rsp), %r8
+               	movabsq	$0x1122334455667788, %rdx # imm = 0x1122334455667788
+               	movq	%rdx, 0x8(%rsp)
                	movq	%rax, <rip> # <addr>
                	xorq	$0x1, (%rax)
-               	movq	<rip>, %rax # <addr>
-               	movq	(%rax), %rax
-               	addq	%rdx, %rax
+               	movq	<rip>, %rdx # <addr>
+               	movq	(%rdx), %rdx
+               	addq	%r8, %rdx
                	movl	$0x9, 0x8(%rsp)
-               	leaq	0x8(%rsp), %rcx
-               	movq	%rcx, <rip> # <addr>
-               	addl	$0x1, (%rcx)
-               	movslq	0x8(%rsp), %rdx
-               	addq	%rdx, %rax
+               	movq	%rax, <rip> # <addr>
+               	addl	$0x1, (%rax)
+               	movslq	0x8(%rsp), %r8
+               	addq	%r8, %rdx
                	movabsq	$0x11223344556677a1, %r11 # imm = 0x11223344556677A1
-               	cmpq	%r11, %rax
+               	cmpq	%r11, %rdx
                	je	<addr>
-               	movl	$0x3, %eax
+               	movq	%rsi, %rax
                	addq	$0x18, %rsp
                	retq
-               	xorl	%eax, %eax
-               	movq	%rax, %rdx
-               	movl	%eax, 0x8(%rsp)
-               	movq	%rcx, <rip> # <addr>
-               	addl	$0x1, (%rcx)
-               	movl	%edx, %esi
-               	addl	0x8(%rsp), %esi
-               	movl	%eax, 0x8(%rsp)
-               	movq	%rcx, <rip> # <addr>
-               	movq	<rip>, %rdx # <addr>
-               	addl	$0x2, (%rdx)
-               	movl	%esi, %edx
+               	movl	$0x0, 0x8(%rsp)
+               	addl	$0x1, (%rax)
+               	movl	0x8(%rsp), %edx
+               	movl	$0x0, 0x8(%rsp)
+               	addl	$0x2, (%rax)
                	addl	0x8(%rsp), %edx
-               	incl	%eax
-               	cmpl	$0x3, %eax
-               	jl	<addr>
-               	cmpl	$0xf, %edx
+               	movl	$0x1, 0x8(%rsp)
+               	addl	$0x1, (%rax)
+               	addl	0x8(%rsp), %edx
+               	movl	$0x1, 0x8(%rsp)
+               	addl	$0x2, (%rax)
+               	addl	0x8(%rsp), %edx
+               	movl	%ecx, 0x8(%rsp)
+               	addl	$0x1, (%rax)
+               	addl	0x8(%rsp), %edx
+               	movl	%ecx, 0x8(%rsp)
+               	movq	%rax, <rip> # <addr>
+               	addl	$0x2, (%rax)
+               	movl	%edx, %eax
+               	addl	0x8(%rsp), %eax
+               	cmpl	$0xf, %eax
                	je	<addr>
-               	movl	$0x4, %eax
+               	movq	%rdi, %rax
                	addq	$0x18, %rsp
                	retq
                	callq	<addr>

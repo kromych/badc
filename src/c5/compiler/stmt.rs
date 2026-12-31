@@ -1147,7 +1147,6 @@ impl Compiler {
     /// A fresh unnamed stack temporary of type `ty`: its symbol and slot.
     fn new_temp(&mut self, ty: i64) -> (usize, i64) {
         let slot = self.reserve_slots(self.local_storage_slots(ty, 1));
-        let sym_idx = self.symbols.len();
         // The saved binding mirrors the live one so the function-exit
         // `restore_shadowed_symbol` leaves this compiler-generated local
         // a `Loc`, rather than resetting its class to the zero default.
@@ -1158,13 +1157,7 @@ impl Compiler {
             ..Default::default()
         };
         temp.outer = crate::badc_codegen::symbol::ScopedBinding::of(&temp);
-        self.symbols.push(temp);
-        // The symbol index runs a hash array in lockstep with `symbols`;
-        // a push without a matching `record` desyncs it and the next
-        // interned identifier lands at the wrong index. The empty name is
-        // never the target of a source-level lookup.
-        self.symbol_index.record(crate::c5::lexer::hash_name(b""));
-        (sym_idx, slot)
+        (self.push_symbol(temp), slot)
     }
 
     /// Assign `value` (already converted to `ty`) to the temporary `sym` at
@@ -2013,8 +2006,8 @@ impl Compiler {
             operand_exprs.push(e);
             operand_names.push(op_name);
             let early_clobber = asm::asm_early_clobber(cstr);
-            let fp_regs = simd_reg.map_or_else(
-                || asm::asm_fp_regs(self.target, constraint, cstr),
+            let regs = simd_reg.map_or_else(
+                || asm::asm_register_mask(self.target, constraint, cstr),
                 |r| 1 << r,
             );
             operands.push(AsmOperand {
@@ -2028,7 +2021,7 @@ impl Compiler {
                 value: scalar_fp && !stores_back,
                 volatile_object,
                 early_clobber,
-                fp_regs,
+                regs,
             });
             if is_output {
                 n_outputs += 1;
@@ -2067,6 +2060,7 @@ impl Compiler {
             operands,
             clobber_regs,
             clobber_fp_regs: clobbers.fp_regs,
+            late_clobbers: (0, 0),
             clobber_memory: clobbers.memory,
             basic,
             volatile: is_volatile || is_goto || basic || n_outputs == 0,

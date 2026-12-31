@@ -3,6 +3,7 @@
 use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 
 use super::diag::ZigError;
@@ -85,6 +86,86 @@ impl AstFile {
                 return true;
             }
             self.child_exprs(e, &mut work);
+        }
+        false
+    }
+
+    /// How `id` is stored to a destination: the language reference's "Result
+    /// Locations". The analysis of run-time code and the evaluator both ask here.
+    pub fn storing(&self, id: ExprId) -> Storing {
+        match &self.expr(id).kind {
+            ExprKind::Init { ty: None, fields } if !fields.is_empty() => Storing::Parts,
+            ExprKind::Init { .. } => Storing::Whole,
+            _ if self.uses_destination(id) => Storing::Branches,
+            _ => Storing::Whole,
+        }
+    }
+
+    /// Whether a `.{ ... }` gets the destination of `id`, by the rules of
+    /// Zig's `AstRlAnnotate`.
+    fn uses_destination(&self, id: ExprId) -> bool {
+        match &self.expr(id).kind {
+            ExprKind::Init { ty, .. } => ty.is_none(),
+            ExprKind::NoSuspend(e) => self.uses_destination(*e),
+            ExprKind::If {
+                then_expr,
+                else_expr: Some(else_expr),
+                ..
+            } => self.uses_destination(*then_expr) || self.uses_destination(*else_expr),
+            ExprKind::Switch { prongs, .. } => {
+                (prongs.iter()).any(|p| self.uses_destination(p.body))
+            }
+            ExprKind::Catch { rhs, .. }
+            | ExprKind::Binary {
+                op: BinaryOp::Orelse,
+                rhs,
+                ..
+            } => self.uses_destination(*rhs),
+            ExprKind::Block { label: Some(l), .. } => {
+                self.break_uses_destination(id, Some(&l.name), false)
+            }
+            ExprKind::While {
+                label,
+                body,
+                else_expr,
+                ..
+            }
+            | ExprKind::For {
+                label,
+                body,
+                else_expr,
+                ..
+            } => {
+                else_expr.is_some_and(|e| self.uses_destination(e))
+                    || self.break_uses_destination(*body, Label::name_of(label), true)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a `break` in `id` with an operand that uses the destination
+    /// leaves the block or loop named `label`, or, when `unnamed`, the loop
+    /// that a `break` with no label leaves.
+    fn break_uses_destination(&self, id: ExprId, label: Option<&str>, unnamed: bool) -> bool {
+        let mut work = vec![(id, unnamed)];
+        let mut inner = Vec::new();
+        while let Some((e, unnamed)) = work.pop() {
+            let kind = &self.expr(e).kind;
+            let own = match kind {
+                ExprKind::Container { .. } => continue,
+                ExprKind::Break {
+                    label: to,
+                    value: Some(v),
+                } if to.as_deref().map_or(unnamed, |l| Some(l) == label)
+                    && self.uses_destination(*v) =>
+                {
+                    return true;
+                }
+                ExprKind::While { body, .. } | ExprKind::For { body, .. } => Some(*body),
+                _ => None,
+            };
+            self.child_exprs(e, &mut inner);
+            work.extend(inner.drain(..).map(|c| (c, unnamed && own != Some(c))));
         }
         false
     }
@@ -522,7 +603,7 @@ impl Expr {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ContainerLayout {
     Auto,
     Extern,
@@ -563,6 +644,19 @@ pub struct PtrType {
     pub addrspace: Option<ExprId>,
     pub sentinel: Option<ExprId>,
     pub child: ExprId,
+}
+
+/// How the value of an expression gets to its destination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Storing {
+    /// `.{ ... }`: part by part, each with a destination of its own.
+    Parts,
+    /// A branching expression with a `.{ ... }` among its branches: each
+    /// branch stores its value.
+    Branches,
+    /// Any other expression, `T{ ... }` and `@as(T, e)` among them: its value
+    /// is complete before it is stored.
+    Whole,
 }
 
 #[derive(Debug, Clone)]
@@ -662,6 +756,26 @@ pub enum BinaryOp {
     Rem,
     /// Retained for callers building an AST directly. The parser does not produce it.
     ArrayMul,
+}
+
+impl BinaryOp {
+    /// `+`, `-`, `*`, `/`, and `%` with their wrapping and saturating forms.
+    pub fn is_arithmetic(self) -> bool {
+        matches!(
+            self,
+            Self::Add
+                | Self::AddWrap
+                | Self::AddSat
+                | Self::Sub
+                | Self::SubWrap
+                | Self::SubSat
+                | Self::Mul
+                | Self::MulWrap
+                | Self::MulSat
+                | Self::Div
+                | Self::Rem
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -829,4 +943,41 @@ pub enum ExprKind {
         members: Vec<ContainerMember>,
     },
     Asm(Box<AsmExpr>),
+}
+
+impl ExprKind {
+    /// Whether the value is that of a branch, to which AstGen passes the
+    /// result location. The branches of an `if` with no `else` give `void`.
+    pub fn has_branches(&self) -> bool {
+        match self {
+            Self::If { else_expr, .. } => else_expr.is_some(),
+            Self::Block { label, .. } => label.is_some(),
+            Self::Switch { .. }
+            | Self::While { .. }
+            | Self::For { .. }
+            | Self::Catch { .. }
+            | Self::NoSuspend(_)
+            | Self::Binary {
+                op: BinaryOp::Orelse,
+                ..
+            } => true,
+            _ => false,
+        }
+    }
+
+    /// The operand of `.?`, `try`, `catch` or `orelse`, whose payload the
+    /// expression is while the operand holds one.
+    pub fn unwrapped(&self) -> Option<ExprId> {
+        match self {
+            Self::UnwrapOptional(operand)
+            | Self::Try(operand)
+            | Self::Catch { lhs: operand, .. }
+            | Self::Binary {
+                op: BinaryOp::Orelse,
+                lhs: operand,
+                ..
+            } => Some(*operand),
+            _ => None,
+        }
+    }
 }

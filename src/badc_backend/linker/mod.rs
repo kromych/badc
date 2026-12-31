@@ -69,6 +69,8 @@ pub(crate) mod mach_o_shared;
 #[cfg(feature = "std")]
 pub(crate) mod map;
 #[cfg(feature = "std")]
+mod objc_info;
+#[cfg(feature = "std")]
 pub(crate) mod object;
 #[cfg(feature = "std")]
 pub mod on_demand;
@@ -161,12 +163,14 @@ pub use link::{
 #[cfg(feature = "std")]
 #[allow(unused_imports)]
 pub use mach_o_object::{
-    is_mach_o_fat, is_mach_o_object, mach_o_archive_symbols, mach_o_fat_slice, parse_native_mach_o,
+    has_objc_code, is_mach_o_fat, is_mach_o_object, mach_o_archive_symbols, mach_o_fat_slice,
+    parse_native_mach_o,
 };
 #[cfg(feature = "std")]
 #[allow(unused_imports)]
 pub use mach_o_shared::{
     is_mach_o_dylib, is_tbd, parse_mach_o_dylib, parse_mach_o_loader, parse_tbd,
+    parse_tbd_with_reexports,
 };
 #[cfg(feature = "std")]
 #[allow(unused_imports)]
@@ -192,13 +196,13 @@ pub use synth_build::{
     write_native_image_from_merged_ex,
 };
 #[cfg(feature = "std")]
-pub use system_dlls::system_dll;
+pub use system_dlls::{dll_with_function, system_dll};
 #[cfg(feature = "std")]
 #[allow(unused_imports)]
 pub use target_libc::{TargetCLibrary, c_library_part};
 #[cfg(all(feature = "std", feature = "target-wasm"))]
 #[allow(unused_imports)]
-pub use wasm_link::{WasmArchiveMember, WasmLinkItem, WasmLinkOptions};
+pub use wasm_link::{WasmArchiveMember, WasmLinkItem, WasmLinkOptions, WasmLinked};
 #[cfg(all(feature = "std", feature = "target-wasm"))]
 #[allow(unused_imports)]
 pub use wasm_object::{

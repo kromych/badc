@@ -138,45 +138,43 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	imull	$0x41c64e6d, %ecx, %ecx # imm = 0x41C64E6D
                	leal	0x3039(%rcx), %esi
-               	leaq	0xc0(%rsp), %rcx
-               	movq	%rax, %rdx
-               	shlq	$0x3, %rdx
-               	leaq	(%rcx,%rdx), %rdi
-               	movl	%esi, %edx
-               	shrq	$0x10, %rdx
-               	andl	$0x3, %edx
-               	movl	%edx, (%rdi)
+               	leaq	0xc0(%rsp), %rdx
+               	movq	%rax, %rcx
+               	shlq	$0x3, %rcx
+               	leaq	(%rdx,%rcx), %rdi
+               	movl	%esi, %ecx
+               	shrq	$0x10, %rcx
+               	andl	$0x3, %ecx
+               	movl	%ecx, (%rdi)
                	movl	%eax, 0x4(%rdi)
                	leaq	0x1(%rax), %rdi
-               	imull	$0x41c64e6d, %esi, %edx # imm = 0x41C64E6D
-               	leal	0x3039(%rdx), %esi
-               	movq	%rdi, %rdx
-               	shlq	$0x3, %rdx
-               	leaq	(%rcx,%rdx), %r8
-               	movl	%esi, %edx
-               	shrq	$0x10, %rdx
-               	andl	$0x3, %edx
-               	movl	%edx, (%r8)
-               	movl	%edi, 0x4(%r8)
-               	leaq	0x2(%rax), %rdx
-               	imull	$0x41c64e6d, %esi, %esi # imm = 0x41C64E6D
-               	addl	$0x3039, %esi           # imm = 0x3039
-               	movq	%rdx, %rdi
-               	shlq	$0x3, %rdi
-               	leaq	(%rcx,%rdi), %r8
+               	imull	$0x41c64e6d, %esi, %ecx # imm = 0x41C64E6D
+               	leal	0x3039(%rcx), %esi
+               	movq	%rdi, %rcx
+               	shlq	$0x3, %rcx
+               	leaq	(%rdx,%rcx), %r8
                	movl	%esi, %ecx
                	shrq	$0x10, %rcx
                	andl	$0x3, %ecx
                	movl	%ecx, (%r8)
-               	leaq	0xc0(%rsp), %r8
-               	leaq	(%r8,%rdi), %rcx
-               	movl	%edx, 0x4(%rcx)
+               	movl	%edi, 0x4(%r8)
+               	leaq	0x2(%rax), %rdi
+               	imull	$0x41c64e6d, %esi, %ecx # imm = 0x41C64E6D
+               	leal	0x3039(%rcx), %esi
+               	movq	%rdi, %rcx
+               	shlq	$0x3, %rcx
+               	leaq	(%rdx,%rcx), %r8
+               	movl	%esi, %ecx
+               	shrq	$0x10, %rcx
+               	andl	$0x3, %ecx
+               	movl	%ecx, (%r8)
+               	movl	%edi, 0x4(%r8)
                	leaq	0x3(%rax), %rdi
                	imull	$0x41c64e6d, %esi, %ecx # imm = 0x41C64E6D
                	addl	$0x3039, %ecx           # imm = 0x3039
-               	movq	%rdi, %rdx
-               	shlq	$0x3, %rdx
-               	leaq	(%r8,%rdx), %rsi
+               	movq	%rdi, %rsi
+               	shlq	$0x3, %rsi
+               	addq	%rdx, %rsi
                	movl	%ecx, %edx
                	shrq	$0x10, %rdx
                	andl	$0x3, %edx
@@ -197,10 +195,9 @@ Disassembly of section .text:
                	shlq	$0x3, %rcx
                	addq	%rbx, %rcx
                	movl	(%rcx), %ecx
-               	leaq	0xc0(%rsp), %rdx
-               	movq	%rax, %rdi
-               	shlq	$0x3, %rdi
-               	addq	%rdi, %rdx
+               	movq	%rax, %rdx
+               	shlq	$0x3, %rdx
+               	addq	%rbx, %rdx
                	cmpl	(%rdx), %ecx
                	setle	%cl
                	movzbq	%cl, %rcx
@@ -255,7 +252,7 @@ Disassembly of section .text:
                	movl	$0x4, %ecx
                	leaq	-<rip>, %r8 # <addr>
                	callq	<addr>
-               	movl	0x30(%rsp), %esi
+               	movl	%cs:0x30(%rsp), %esi
                	testq	%rax, %rax
                	je	<addr>
                	leaq	0x90(%rsp), %rcx

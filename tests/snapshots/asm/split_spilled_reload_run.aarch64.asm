@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -22,29 +22,27 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #0x50]
                	add	x29, sp, #0x50
                	mov	x1, #0x0                // =0
-               	ldr	x8, [x0]
-               	add	x2, x8, #0x1
-               	ldr	x3, [x0, #0x8]
-               	add	x3, x3, #0x2
-               	ldr	x4, [x0, #0x10]
-               	add	x4, x4, #0x3
-               	ldr	x9, [x0, #0x18]
-               	add	x5, x9, #0x4
+               	ldr	x10, [x0]
+               	add	x2, x10, #0x1
+               	ldr	x8, [x0, #0x8]
+               	add	x3, x8, #0x2
+               	ldr	x9, [x0, #0x10]
+               	add	x4, x9, #0x3
+               	ldr	x11, [x0, #0x18]
+               	add	x5, x11, #0x4
                	ldr	x6, [x0, #0x20]
                	add	x6, x6, #0x5
-               	ldr	x10, [x0, #0x28]
-               	add	x7, x10, #0x6
-               	ldr	x11, [x0, #0x30]
-               	add	x15, x11, #0x7
-               	ldr	x12, [x0, #0x38]
-               	add	x20, x12, #0x8
-               	eor	x21, x8, x9
-               	ldr	x8, [x0, #0x8]
-               	eor	x22, x8, x10
-               	ldr	x9, [x0, #0x10]
-               	eor	x23, x9, x11
+               	ldr	x12, [x0, #0x28]
+               	add	x7, x12, #0x6
+               	ldr	x13, [x0, #0x30]
+               	add	x15, x13, #0x7
+               	ldr	x14, [x0, #0x38]
+               	add	x20, x14, #0x8
+               	eor	x21, x10, x11
+               	eor	x22, x8, x12
+               	eor	x23, x9, x13
                	ldr	x10, [x0, #0x18]
-               	eor	x24, x10, x12
+               	eor	x24, x10, x14
                	ldr	x11, [x0, #0x20]
                	ldr	x12, [x0]
                	add	x25, x11, x12

@@ -14,6 +14,7 @@ impl VaArgDesc {
             by_ref: false,
             elements: 0,
             eightbytes: 0,
+            list: None,
         }
     }
 
@@ -23,17 +24,17 @@ impl VaArgDesc {
         let abi_obj = target.abi();
         let row = target.abi_row(CallConv::Target);
         let by_ref = match row {
-            Target::LinuxAarch64 | Target::MacOSAarch64 => {
+            Target::ElfAarch64(_) | Target::MacOSAarch64 => {
                 agg.size > 16 && agg.homogeneous.is_none()
             }
-            Target::WindowsAarch64 => agg.size > 16,
-            Target::WindowsX64 => !matches!(agg.size, 1 | 2 | 4 | 8),
-            Target::LinuxX64 => false,
+            Target::PeAarch64(_) => agg.size > 16,
+            Target::PeX64(_) => !matches!(agg.size, 1 | 2 | 4 | 8),
+            Target::ElfX64(_) => false,
             Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
                 wasm_by_ref
             }
         };
-        let slot_align = arg_align(agg.align, agg.member_align, abi_obj).clamp(8, 16);
+        let slot_align = abi_obj.stack_arg_align(arg_align(agg.align, agg.member_align, abi_obj));
         if by_ref {
             let mut d = VaArgDesc::new(agg.size, VaArgDesc::INT, 8);
             d.by_ref = true;

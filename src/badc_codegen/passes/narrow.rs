@@ -22,9 +22,9 @@ use alloc::vec::Vec;
 /// What a value's register holds above bit 31: `sign` when those bits
 /// replicate bit 31, `zero` when they are clear.
 #[derive(Clone, Copy, Default)]
-struct Ext32 {
-    sign: bool,
-    zero: bool,
+pub(super) struct Ext32 {
+    pub(super) sign: bool,
+    pub(super) zero: bool,
 }
 
 const NONE: Ext32 = Ext32 {
@@ -54,7 +54,7 @@ fn load_ext32(kind: LoadKind) -> Ext32 {
     }
 }
 
-fn ext32(func: &FunctionSsa, v: ValueId) -> Ext32 {
+pub(super) fn ext32(func: &FunctionSsa, v: ValueId) -> Ext32 {
     let Some(inst) = func.insts.get(v as usize) else {
         return NONE;
     };
@@ -284,6 +284,15 @@ pub(crate) fn is_narrow_div(func: &FunctionSsa, v: ValueId) -> bool {
     matches!(func.insts.get(v as usize),
         Some(Inst::Binop { op, .. } | Inst::BinopI { op, .. }) if is_divmod_op(*op))
         && is_div32(&func.div32, v)
+}
+
+/// Whether `v` is a signed division or remainder in the 32-bit form, whose
+/// result is zero-extended.
+pub(super) fn is_signed_narrow_div(func: &FunctionSsa, v: ValueId) -> bool {
+    is_narrow_div(func, v)
+        && matches!(func.insts[v as usize],
+            Inst::Binop { op, .. } | Inst::BinopI { op, .. }
+                if matches!(op, BinOp::Div | BinOp::Mod))
 }
 
 /// The `int` divisions (C99 6.5p5): an nsw I32 renormalization or local

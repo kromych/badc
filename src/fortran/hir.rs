@@ -172,6 +172,8 @@ pub struct HirParam {
     pub is_value: bool,
     pub is_allocatable: bool,
     pub is_pointer: bool,
+    /// TARGET or VOLATILE: the object may change other than through the dummy.
+    pub is_shared: bool,
     pub is_intent_out: bool,
     pub is_alt_return: bool,
 }

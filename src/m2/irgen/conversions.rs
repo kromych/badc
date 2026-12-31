@@ -61,8 +61,13 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 } else {
                     FpCastKind::UFpToInt
                 };
-                let i = self.b.fp_cast(kind, wide);
-                let res = self.renormalize(i, to);
+                let res = match self.types().load_width(to) {
+                    Some((IntWidth::I32, true)) => self.b.fp_to_fitting_int(wide),
+                    _ => {
+                        let i = self.b.fp_cast(kind, wide);
+                        self.renormalize(i, to)
+                    }
+                };
                 self.emit_subrange_check(res, to);
                 res
             }

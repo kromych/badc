@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -17,27 +17,15 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x10
-               	mov	x2, sp
+               	mov	x1, sp
                	mov	x0, #0x0                // =0
-               	mov	x1, #0x41               // =65
-               	str	x1, [sp]
+               	mov	x2, #0x41               // =65
+               	str	x2, [sp]
                	fmov	s0, #2.50000000
                	str	s0, [sp, #0x4]
-               	add	x3, sp, #0x8
-               	mov	x1, #0x3f800000         // =1065353216
-               	movk	x1, #0x4000, lsl #48
-               	str	x1, [sp, #0x8]
-               	ldr	x1, [sp, #0x8]
-               	mov	x17, #0x3f800000        // =1065353216
-               	movk	x17, #0x4000, lsl #48
-               	cmp	x1, x17
-               	b.eq	<addr>
-               	mov	x0, #0x1                // =1
-               	add	sp, sp, #0x10
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	ldr	x16, [x2]
-               	str	x16, [x3]
+               	add	x2, sp, #0x8
+               	ldr	x16, [x1]
+               	str	x16, [x2]
                	ldr	x1, [sp, #0x8]
                	and	x1, x1, #0xffffffff000000ff
                	mov	x17, #0x41              // =65

@@ -309,11 +309,11 @@ impl TypeStore {
             ptr_size: ptr_sz,
         };
         let valist_sz = match target {
-            Target::LinuxX64 => 24,
-            Target::LinuxAarch64 => 32,
+            Target::ElfX64(_) => 24,
+            Target::ElfAarch64(_) => 32,
             Target::MacOSAarch64
-            | Target::WindowsX64
-            | Target::WindowsAarch64
+            | Target::PeX64(_)
+            | Target::PeAarch64(_)
             | Target::Wasm64
             | Target::Wasm64Wasi => 8,
             Target::Wasm32 | Target::Wasm32Wasi => 4,

@@ -50,6 +50,7 @@ export const tests = [
         ["badc-zig", "const std = @import(\"std\");", [["const", "keyword"], ["@import", "function"], ["\"std\"", "string"]]],
         ["badc-fortran", "program p ! c\n  print *, 'x'\nend program p", [["program", "keyword"], ["! c", "comment"]]],
         ["badc-asm", ".globl main\nmain:\n  ret", [[".globl", "macro"]]],
+        ["rust", "#[inline]\nfn f() { println!(\"a\\n\"); } /* a /* b */ */", [["#[inline", "decorator"], ["fn", "keyword"], ["println!", "macro"], ["\\n", "escapeSequence"], ["/* a /* b */ */", "comment"]]],
       ];
       for (const [id, src, want] of cases) {
         const doc = mock.makeDoc(mock.vscode.Uri.parse(`untitled:${id}`), src, id);
@@ -63,7 +64,7 @@ export const tests = [
     async (ctx) => {
       const { mock } = await activated(ctx, {});
       const { starters } = await loadSiteModules(ctx.extRoot);
-      const ids = { modula2: "badc-modula2", hare: "badc-hare", c3: "badc-c3", zig: "badc-zig", fortran: "badc-fortran", asm: "badc-asm" };
+      const ids = { modula2: "badc-modula2", hare: "badc-hare", c3: "badc-c3", zig: "badc-zig", fortran: "badc-fortran", rust: "rust", asm: "badc-asm" };
       let count = 0;
       for (const ex of starters.EXAMPLES) {
         for (const lang of starters.exampleLanguages(ex)) {
@@ -81,13 +82,15 @@ export const tests = [
     },
   ],
   [
-    "C and fixed-form Fortran are left to their grammars unless asked",
+    "C, Rust, and fixed-form Fortran are left to their grammars unless asked",
     async (ctx) => {
       const { mock } = await activated(ctx, {});
       const languages = () => mock.providers.get("semanticTokens")?.selector.map((s) => s.language);
       assert.deepEqual(languages(), ["badc-modula2", "badc-hare", "badc-c3", "badc-zig", "badc-fortran", "badc-asm"]);
       await mock.vscode.workspace.getConfiguration("badc").update("semanticHighlighting.includeC", true);
-      assert.ok(languages().includes("c"));
+      assert.ok(languages().includes("c") && !languages().includes("rust"));
+      await mock.vscode.workspace.getConfiguration("badc").update("semanticHighlighting.includeRust", true);
+      assert.ok(languages().includes("c") && languages().includes("rust"));
       await mock.vscode.workspace.getConfiguration("badc").update("semanticHighlighting.enable", false);
       assert.equal(languages(), undefined);
     },

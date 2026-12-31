@@ -19,19 +19,20 @@
 //! the value makes unreachable -- the shape a build-time assertion, or a
 //! call to an `__attribute__((error))` helper, is compiled into.
 
-use crate::badc_codegen::ir::CallOperands;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
-use crate::badc_codegen::ir::{BinOp, FunctionSsa, Inst, LoadKind, ValueId};
+use crate::badc_codegen::ir::{BinOp, FunctionSsa, Inst, LoadKind, ValueId, VecBits};
+use crate::badc_codegen::library_fns::{LibraryCalls, LibraryFn};
 use crate::badc_codegen::program::Program;
+use crate::badc_codegen::ssa::operands::accessed;
 use crate::badc_codegen::ssa::tape::{self, At, Insertion};
 use crate::badc_codegen::symbol::Linkage;
 use crate::badc_codegen::symbol::SymbolClass;
 
 /// An address constant a relocated slot receives at link time, in the
 /// form the IR materializes it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum AddrConst {
     /// `disp` bytes past the object at `base` in this unit's data.
     Data { base: i64, disp: i64 },
@@ -98,45 +99,18 @@ pub(crate) struct ConstData<'a> {
     /// Ascending by offset. `None` marks a slot whose value has no IR
     /// form: a `&&label`, an unresolvable symbol.
     relocs: Vec<(i64, Option<AddrConst>)>,
-    /// The C library `strlen`: its binding and its extern entry.
-    strlen: (Option<i64>, Option<usize>),
-    /// The unit lets a `strlen` call fold; `-fno-builtin` folds only the
-    /// builtin spelling's.
-    strlen_folds: bool,
+    library: LibraryCalls,
     /// Pointer byte width of the target unit (`4` on wasm32, `8` elsewhere).
     ptr_width: i64,
+    /// A vector operation of the target reads a constant from memory, so a
+    /// register for the address of the data or for its value is not needed.
+    vector_literals: bool,
     data: &'a [u8],
 }
 
 impl<'a> ConstData<'a> {
     pub(crate) fn build(program: &'a Program) -> Self {
-        let mut intervals: Vec<(i64, i64)> = program
-            .symbols
-            .iter()
-            .filter(|s| {
-                s.class == SymbolClass::Glo as i64
-                    && s.storage_is_const
-                    && s.has_initializer
-                    && s.defined_here
-                    && s.reserved_data_bytes > 0
-                    // A thread-local object's bytes live in `tls_data`;
-                    // `val` would index the wrong image here.
-                    && !s.is_thread_local
-                    // An object filled by stores at its declaration point
-                    // (a `&&label` element) leaves the image zeroed.
-                    && !s.runtime_initialized
-                    // A strong definition elsewhere replaces a weak one at
-                    // link time, so this image is not necessarily the
-                    // object's value.
-                    && !s.is_weak
-            })
-            .map(|s| (s.val, s.val + s.reserved_data_bytes))
-            .collect();
-        // Anonymous immutable data: string literals (C99 6.4.5p6),
-        // `__func__` arrays, and staged local-initializer templates.
-        // Nothing can write them; their image is their value.
-        intervals.extend(program.const_data_ranges.iter().copied());
-        let intervals = disjoint(intervals);
+        let intervals = constant_ranges(program);
         let data_len = program.image_len() as i64;
         // A data symbol's address by link name, as the walker resolves a
         // reference: this unit's definition, else the extern declaration.
@@ -201,7 +175,7 @@ impl<'a> ConstData<'a> {
                 .label_data_slots()
                 .map(|(off, _)| (off as i64, None)),
         );
-        relocs.sort_unstable_by_key(|&(off, _)| off);
+        relocs.sort_unstable();
         let mut objects: Vec<(i64, i64)> = (program.symbols.iter())
             .filter(|s| {
                 s.class == SymbolClass::Glo as i64
@@ -214,28 +188,20 @@ impl<'a> ConstData<'a> {
             .chain(program.const_data_ranges.iter().copied())
             .collect();
         objects.sort_unstable();
-        let strlen = (
-            (program.symbols.iter())
-                .find(|s| s.name == "strlen" && s.class == SymbolClass::Sys as i64)
-                .map(|s| s.val),
-            (program.extern_function_imports.iter())
-                .find(|(_, name)| name == "strlen")
-                .map(|&(pc, _)| pc),
-        );
         ConstData {
             intervals,
             objects,
             relocs,
-            strlen,
-            strlen_folds: program.strlen_folds,
+            library: LibraryCalls::of(program),
             ptr_width: program.target.ptr_width_bytes() as i64,
+            vector_literals: program.target.is_x86_64(),
             data: &program.data,
         }
     }
 
     /// The bytes from data offset `off` to the end of the object holding
     /// it, `None` outside every object this unit defines.
-    fn remaining(&self, off: i64) -> Option<i64> {
+    pub(super) fn remaining(&self, off: i64) -> Option<i64> {
         let i = self.objects.partition_point(|&(start, _)| start <= off);
         let (start, end) = *self.objects.get(i.checked_sub(1)?)?;
         (start..=end).contains(&off).then_some(end - off)
@@ -281,7 +247,7 @@ impl<'a> ConstData<'a> {
     /// the `.bss` region, which every writer maps to a zero-filled vaddr
     /// range; its value is zero.
     pub(crate) fn read(&self, off: i64, width: i64) -> Option<ConstValue> {
-        if self.interval_end(off).is_none_or(|hi| off + width > hi) {
+        if self.interval_end(off).is_none_or(|hi| width > hi - off) {
             return None;
         }
         // A relocation patches `ptr_width` bytes at its offset with a link-time
@@ -303,6 +269,43 @@ impl<'a> ConstData<'a> {
         raw[..width as usize].copy_from_slice(bytes);
         Some(ConstValue::Bytes(raw))
     }
+
+    /// The 16 bytes at `off`, [`Self::read`] as two halves without an address.
+    fn read16(&self, off: i64) -> Option<[u8; 16]> {
+        let half = |at: i64| match self.read(at, 8)? {
+            ConstValue::Bytes(b) => Some(u128::from(u64::from_le_bytes(b))),
+            ConstValue::Addr(_) => None,
+        };
+        Some((half(off + 8)? << 64 | half(off)?).to_le_bytes())
+    }
+}
+
+/// The bytes of the data image that nothing writes, as ranges, ascending and disjoint.
+pub(crate) fn constant_ranges(program: &Program) -> Vec<(i64, i64)> {
+    let mut intervals: Vec<(i64, i64)> = program
+        .symbols
+        .iter()
+        .filter(|s| {
+            s.class == SymbolClass::Glo as i64
+                && s.storage_is_const
+                && s.has_initializer
+                && s.defined_here
+                && s.reserved_data_bytes > 0
+                // A thread-local object's bytes live in `tls_data`;
+                // `val` would index the wrong image here.
+                && !s.is_thread_local
+                // A strong definition elsewhere replaces a weak one at
+                // link time, so this image is not necessarily the
+                // object's value.
+                && !s.is_weak
+        })
+        .map(|s| (s.val, s.val + s.reserved_data_bytes))
+        .collect();
+    // Anonymous immutable data: string literals (C99 6.4.5p6),
+    // `__func__` arrays, and staged local-initializer templates.
+    // Nothing can write them; their image is their value.
+    intervals.extend(program.const_data_ranges.iter().copied());
+    disjoint(intervals)
 }
 
 /// `ranges` ascending, with overlapping ones merged; adjacent ones stay
@@ -404,8 +407,13 @@ fn apply(func: &mut FunctionSsa, folds: &mut [(ValueId, Folded)]) -> bool {
 /// placeholder for an extern symbol rather than an offset into this
 /// unit's data. `extern_imm_data_refs` is the emitter's own record of
 /// which `ImmData` instructions the linker retargets.
-fn extern_imm_data(func: &FunctionSsa) -> BTreeSet<u32> {
+pub(super) fn extern_imm_data(func: &FunctionSsa) -> BTreeSet<u32> {
     func.extern_imm_data_refs.iter().map(|&(i, _)| i).collect()
+}
+
+/// `off` if an object reaches so far.
+fn near(off: i64) -> Option<i64> {
+    accessed(off, 0, 0).map(|at| at.start)
 }
 
 /// Resolve `v` to a data-segment offset when it is an `ImmData` plus a
@@ -416,7 +424,7 @@ fn data_addr(func: &FunctionSsa, ext: &BTreeSet<u32>, mut v: ValueId, mut off: i
     for _ in 0..16 {
         match func.insts.get(v as usize)? {
             Inst::ImmData(_) if ext.contains(&v) => return None,
-            Inst::ImmData(base) => return Some(base.wrapping_add(off)),
+            Inst::ImmData(base) => return near(base.wrapping_add(off)),
             Inst::BinopI {
                 op: BinOp::Add,
                 lhs,
@@ -487,13 +495,6 @@ const SUBOBJECT_BOUND: i64 = crate::badc_codegen::op::Intrinsic::SubobjectBound 
 /// A marker the walk sees through to the pointer it wraps.
 fn is_wrapper(kind: i64) -> bool {
     kind == SUBOBJECT_BOUND || crate::badc_codegen::op::Intrinsic::is_builtin_arg(kind)
-}
-
-/// Whether a library call on `arg` folds: the unit lets the library name
-/// fold, or the call was spelled as the builtin.
-fn folds_as_builtin(func: &FunctionSsa, arg: ValueId, library_folds: bool) -> bool {
-    library_folds
-        || matches!(func.insts.get(arg as usize), Some(Inst::Intrinsic { kind, .. }) if crate::badc_codegen::op::Intrinsic::is_builtin_arg(*kind))
 }
 
 /// The bytes left in the subobject `v` points into by its call-site bound:
@@ -585,29 +586,12 @@ pub(crate) fn fold_data_queries(func: &mut FunctionSsa, cd: &ConstData<'_>) -> b
                     _ => None,
                 }
             }
-            Inst::CallExt {
-                binding_idx,
-                call: cop,
-                ..
-            } if Some(*binding_idx) == cd.strlen.0
-                && cop.args.len() == 1
-                && folds_as_builtin(func, cop.args[0], cd.strlen_folds) =>
-            {
-                let CallOperands { args, .. } = &**cop;
-                data_offset(func, &ext, args[0], 8).and_then(|o| cd.string_len(o))
-            }
-            Inst::Call {
-                target_pc,
-                call: cop,
-                ..
-            } if Some(*target_pc) == cd.strlen.1
-                && cop.args.len() == 1
-                && folds_as_builtin(func, cop.args[0], cd.strlen_folds) =>
-            {
-                let CallOperands { args, .. } = &**cop;
-                data_offset(func, &ext, args[0], 8).and_then(|o| cd.string_len(o))
-            }
-            _ => None,
+            inst => match cd.library.get(func, inst) {
+                Some((LibraryFn::Strlen, &[s])) => {
+                    data_offset(func, &ext, s, 8).and_then(|o| cd.string_len(o))
+                }
+                _ => None,
+            },
         };
         if let Some(n) = folded {
             func.insts[i] = Inst::Imm(n);
@@ -617,29 +601,21 @@ pub(crate) fn fold_data_queries(func: &mut FunctionSsa, cd: &ConstData<'_>) -> b
     changed
 }
 
-/// Fold non-volatile integer loads from const, initialized data, and lanes
-/// of vectors loaded from it, into the initializer's value (C99 6.7.3: a const object's stored value cannot
-/// be modified, so the image is the object's value for the whole
-/// execution). Returns true when any load folded. Runs inside the branch
-/// fold's fixed point so a load whose address becomes constant only
-/// after a phi collapses still folds.
-/// `0` or `-1` when the `bytes` of const data at `off` are all zero or all
-/// one bits.
-fn uniform_fill(cd: &ConstData<'_>, off: i64, bytes: i64) -> Option<i64> {
-    let mut fill = None;
-    for k in (0..bytes).step_by(8) {
-        let ConstValue::Bytes(b) = cd.read(off + k, 8)? else {
-            return None;
-        };
-        let word = i64::from_le_bytes(b);
-        if (word != 0 && word != -1) || fill.is_some_and(|f| f != word) {
-            return None;
-        }
-        fill = Some(word);
-    }
-    fill
+/// The 16 bytes that a vector of `bytes` bytes of const data at `off` repeats.
+fn vector_bits(cd: &ConstData<'_>, off: i64, bytes: u8) -> Option<VecBits> {
+    let first = cd.read16(off)?;
+    let repeats = (16..i64::from(bytes))
+        .step_by(16)
+        .all(|k| cd.read16(off + k) == Some(first));
+    repeats.then(|| VecBits::from_le_bytes(first))
 }
 
+/// Fold non-volatile loads from const, initialized data, and lanes of vectors
+/// loaded from it, into the initializer's value (C99 6.7.3: a const object's
+/// stored value cannot be modified, so the image is the object's value for
+/// the whole execution). Returns true when any load folded. Runs inside the
+/// branch fold's fixed point so a load whose address becomes constant only
+/// after a phi collapses still folds.
 pub(crate) fn fold_loads(func: &mut FunctionSsa, cd: &ConstData<'_>) -> bool {
     let ext = extern_imm_data(func);
     // A SIMD row over vectors loaded from constant data, and the lanes
@@ -647,15 +623,7 @@ pub(crate) fn fold_loads(func: &mut FunctionSsa, cd: &ConstData<'_>) -> bool {
     let rows = {
         let ext = &ext;
         let load = |func: &FunctionSsa, addr: ValueId, disp: i32| -> Option<[u8; 16]> {
-            let off = data_addr(func, ext, addr, i64::from(disp))?;
-            let mut o = [0u8; 16];
-            for (k, half) in o.as_chunks_mut::<8>().0.iter_mut().enumerate() {
-                let ConstValue::Bytes(b) = cd.read(off + 8 * k as i64, 8)? else {
-                    return None;
-                };
-                *half = b;
-            }
-            Some(o)
+            cd.read16(data_addr(func, ext, addr, i64::from(disp))?)
         };
         super::constfold::fold_constant_rows_with(func, &load)
     };
@@ -666,8 +634,8 @@ pub(crate) fn fold_loads(func: &mut FunctionSsa, cd: &ConstData<'_>) -> bool {
     let mut folded: BTreeMap<ValueId, Option<i64>> = BTreeMap::new();
     for i in func.blocks.iter().flat_map(|b| b.inst_range.clone()) {
         let (addr, disp, kind) = match func.insts[i as usize] {
-            // A whole vector of zero or all-one bytes is a constant splat,
-            // which the targets form without the load.
+            // A whole vector is a constant: of zero or all-one bytes, one
+            // that the targets form without the load.
             Inst::Load {
                 addr,
                 disp,
@@ -677,13 +645,10 @@ pub(crate) fn fold_loads(func: &mut FunctionSsa, cd: &ConstData<'_>) -> bool {
             } => {
                 let bytes: u8 = if kind == LoadKind::V128 { 16 } else { 32 };
                 if let Some(off) = data_addr(func, &ext, addr, i64::from(disp))
-                    && let Some(fill) = uniform_fill(cd, off, i64::from(bytes))
+                    && let Some(bits) = vector_bits(cd, off, bytes)
+                    && (cd.vector_literals || [VecBits::ZERO, VecBits::ONES].contains(&bits))
                 {
-                    func.insts[i as usize] = Inst::VecConst {
-                        imm: fill,
-                        kind: crate::badc_codegen::ir::StoreKind::I64,
-                        bytes,
-                    };
+                    func.insts[i as usize] = Inst::VecConst { bits, bytes };
                     changed_vectors = true;
                 }
                 continue;
@@ -815,7 +780,7 @@ fn fold_copies(func: &mut FunctionSsa, cd: &ConstData<'_>) -> bool {
 fn frame_addr(func: &FunctionSsa, mut v: ValueId, mut off: i64) -> Option<i64> {
     for _ in 0..16 {
         match func.insts.get(v as usize)? {
-            Inst::LocalAddr(slot) => return Some(slot.wrapping_mul(8).wrapping_add(off)),
+            Inst::LocalAddr(slot) => return near(slot.wrapping_mul(8).wrapping_add(off)),
             Inst::BinopI {
                 op: BinOp::Add,
                 lhs,
@@ -954,27 +919,29 @@ fn walk_block(
                 // A copy of a frame range one fill covers carries that fill.
                 let carried = frame_addr(func, *src, 0).and_then(|s| {
                     let (&lo, &(hi, fill)) = state.range(..=s).next_back()?;
-                    (s + size <= hi).then(|| fill.advanced(s - lo))
+                    (size <= hi - s).then(|| fill.advanced(s - lo))
                 });
-                match frame_addr(func, *dst, 0) {
-                    Some(lo) => {
-                        kill(state, lo, lo + size);
+                match frame_addr(func, *dst, 0).and_then(|lo| accessed(lo, 0, size)) {
+                    Some(at) => {
+                        kill(state, at.start, at.end);
                         if let Some(s) = data_addr(func, ext, *src, 0) {
-                            state.insert(lo, (lo + size, Filled::Template(s)));
+                            state.insert(at.start, (at.end, Filled::Template(s)));
                         } else if let Some(fill) = carried {
-                            state.insert(lo, (lo + size, fill));
+                            state.insert(at.start, (at.end, fill));
                         }
                     }
                     None => state.clear(),
                 }
             }
-            Inst::Mzero { dst, size, .. } => match frame_addr(func, *dst, 0) {
-                Some(lo) => {
-                    kill(state, lo, lo + *size);
-                    state.insert(lo, (lo + *size, Filled::Zero));
+            Inst::Mzero { dst, size, .. } => {
+                match frame_addr(func, *dst, 0).and_then(|lo| accessed(lo, 0, *size)) {
+                    Some(at) => {
+                        kill(state, at.start, at.end);
+                        state.insert(at.start, (at.end, Filled::Zero));
+                    }
+                    None => state.clear(),
                 }
-                None => state.clear(),
-            },
+            }
             Inst::Store {
                 addr,
                 disp,
@@ -1302,9 +1269,9 @@ mod tests {
             ]),
             objects: Vec::new(),
             relocs: Vec::new(),
-            strlen: (None, None),
-            strlen_folds: true,
+            library: LibraryCalls::default(),
             ptr_width: 8,
+            vector_literals: true,
             data: &data,
         };
         assert_eq!(cd.intervals, [(0, 24), (40, 48), (48, 56), (60, 100)]);
@@ -1326,9 +1293,9 @@ mod tests {
             intervals: Vec::new(),
             objects: alloc::vec![(8, 128)],
             relocs: Vec::new(),
-            strlen: (None, None),
-            strlen_folds: true,
+            library: LibraryCalls::default(),
             ptr_width: 8,
+            vector_literals: true,
             data: &data,
         };
         let query = |extern_ref: bool| {
@@ -1348,9 +1315,9 @@ mod tests {
                 ]
                 .into(),
                 extern_imm_data_refs: if extern_ref {
-                    alloc::vec![(0, 0)]
+                    alloc::vec![(0, 0)].into()
                 } else {
-                    Vec::new()
+                    Default::default()
                 },
                 ..Default::default()
             };

@@ -56,8 +56,9 @@ use crate::badc_codegen::ir::{
 };
 use crate::badc_codegen::ssa::operands::for_each_operand;
 
-pub(crate) fn run(funcs: &mut [FunctionSsa]) {
+pub(crate) fn run(funcs: &mut [FunctionSsa], target: crate::badc_codegen::Target) {
     crate::badc_codegen::ssa::pool::for_each_mut(funcs, |f| {
+        super::return_call::return_in_arms(f, target, |arm, ext| arm.of_self_call(ext));
         if let Some(plan) = analyze(f) {
             rewrite(f, &plan);
         }
@@ -490,7 +491,6 @@ fn analyze(func: &FunctionSsa) -> Option<Plan> {
         || func.sve_pcs.is_some()
         || func.ret_agg.is_some()
         || func.has_returns_twice_call
-        || !func.param_fp_mask.is_empty()
         || func.blocks.len() < 2
         || func.param_aggs.iter().any(Option::is_some)
     {
@@ -630,7 +630,7 @@ fn analyze(func: &FunctionSsa) -> Option<Plan> {
 /// Whether a parameter of `kind` needs the back-edge argument
 /// re-narrowed: the entry `ParamRef` load sign-extends the signed narrow
 /// kinds; everything else arrives full width (C99 6.3.1.3).
-fn back_edge_needs_extend(kind: LoadKind) -> bool {
+pub(super) fn back_edge_needs_extend(kind: LoadKind) -> bool {
     matches!(kind, LoadKind::I8 | LoadKind::I16 | LoadKind::I32)
 }
 
@@ -640,7 +640,7 @@ fn back_edge_needs_extend(kind: LoadKind) -> bool {
 /// sign-extended low bits, so the re-extension is a no-op that would
 /// otherwise stack a redundant `movsx` / `sxtw` the same-value dedup
 /// cannot fold (it keys on the extend's operand).
-fn already_canonical(func: &FunctionSsa, v: ValueId, kind: LoadKind) -> bool {
+pub(super) fn already_canonical(func: &FunctionSsa, v: ValueId, kind: LoadKind) -> bool {
     matches!(
         func.insts.get(v as usize),
         Some(Inst::Extend { kind: k, .. } | Inst::ParamRef { kind: k, .. } | Inst::Phi { kind: k, .. })
@@ -834,7 +834,8 @@ fn rewrite(func: &mut FunctionSsa, plan: &Plan) {
                 let t = tail_of[tb.block as usize].unwrap();
                 incoming.push((tb.block, back_extend[t][pi]));
             }
-            phi_id[pi] = emit_new!(Inst::Phi { incoming, kind });
+            let src = crate::badc_codegen::ir::InstSrc::default();
+            phi_id[pi] = tape.add(Inst::Phi { incoming, kind }, src, kind == LoadKind::F32);
         }
         if acc_op.is_some() {
             let mut incoming = vec![(0 as BlockId, acc_init_id)];

@@ -1,6 +1,7 @@
 //! Lowering concrete Zig HIR directly onto `badc::badc_codegen::Program` SSA IR.
 
 pub mod abi;
+mod addr;
 pub mod dwarf;
 pub mod expr;
 mod float_image;
@@ -16,6 +17,7 @@ use crate::badc_codegen::CODE_BASE;
 use crate::badc_codegen::ir::{
     AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId,
 };
+use crate::badc_codegen::library_fns::LibraryFn;
 use crate::badc_codegen::program::{
     AliasBind, CodeReloc, DataReloc, ExportedFunction, ExternDataReloc, FunctionAlias, Program,
     SymVisibility, VariableInfo,
@@ -87,7 +89,7 @@ impl AbiSig {
     /// A variadic Windows ARM64 call passes even named homogeneous
     /// aggregates as integers, or by address when larger than two words.
     fn variadic(&mut self, target: Target) {
-        if target.abi_row(self.conv) == Target::WindowsAarch64 {
+        if matches!(target.abi_row(self.conv), Target::PeAarch64(_)) {
             for slot in &mut self.param_agg_descs {
                 if let Some(desc) = slot {
                     if desc.size > 16 {
@@ -381,6 +383,24 @@ impl<'a> ModuleIrGen<'a> {
         }
     }
 
+    /// The DLL of the system that `extern "name"` names, if it has the function.
+    #[cfg(feature = "linker")]
+    fn system_dll(&self, ef: &HirExternFn) -> Option<Library> {
+        use crate::badc_backend::linker::{NativeMachine, dll_with_function};
+        let machine = match self.target {
+            Target::WindowsX64 => NativeMachine::X86_64,
+            Target::WindowsAarch64 => NativeMachine::Aarch64,
+            _ => return None,
+        };
+        dll_with_function(ef.extern_lib.as_deref()?, &ef.link_name, machine)
+    }
+
+    /// Only the linker knows the DLLs of the system.
+    #[cfg(not(feature = "linker"))]
+    fn system_dll(&self, _: &HirExternFn) -> Option<Library> {
+        None
+    }
+
     /// A binding of kernel32.dll's `name`, for a Windows target.
     pub(crate) fn ensure_kernel32_binding(
         &mut self,
@@ -636,7 +656,7 @@ impl<'a> ModuleIrGen<'a> {
             sym.defined_here = true;
             sym.fn_type.params.variadic = f.is_varargs;
             sym.type_ = self.dwarf.object_type(&self.hir.types, f.ret).tag;
-            sym.linkage = if f.is_exported {
+            sym.linkage = if f.is_exported || f.link_name == ENTRY_NAME {
                 Linkage::External
             } else {
                 Linkage::Internal
@@ -658,14 +678,16 @@ impl<'a> ModuleIrGen<'a> {
             let conv = codegen_conv(ef.callconv);
             let abi = compute_abi_sig(&self.hir.types, self.target, conv, &ef.params, ef.ret);
             self.extern_fn_abis.insert(ef.id, abi);
-            if let Some(export) = self.target.c_library_binding(&ef.link_name) {
+            let export = self.target.c_library_binding(&ef.link_name);
+            let export = export.map(|e| ((e.dylib, e.path), e.symbol));
+            let export = export.or_else(|| Some((self.system_dll(ef)?, ef.link_name.as_str())));
+            if let Some((library, symbol)) = export {
                 let bidx = match self.binding_map.get(&ef.link_name) {
                     Some(&idx) => idx,
                     None => {
                         let (params, ret) = self.c_signature(&ef.params, ef.ret);
                         let sig = (ef.is_varargs, params.len(), params, ret);
-                        let library = (export.dylib, export.path);
-                        self.push_binding(library, &ef.link_name, export.symbol, sig)
+                        self.push_binding(library, &ef.link_name, symbol, sig)
                     }
                 };
                 self.extern_fn_bindings.insert(ef.id, bidx);
@@ -775,7 +797,7 @@ impl<'a> ModuleIrGen<'a> {
     ) -> ValueId {
         let ret_is_fp = (self.hir.types.float_bits(ret)).is_some_and(|bits| bits >= 32);
         let callee = self.ensure_c_binding_typed(name, params, ret, false);
-        let v = b.call_c(callee, args, fp_mask, ret_is_fp);
+        let c = b.c_call(callee, args, fp_mask, ret_is_fp);
         let widths = widths_override.or_else(|| {
             self.target.is_wasm().then(|| {
                 let mut w = ArgWidths::default();
@@ -786,22 +808,25 @@ impl<'a> ModuleIrGen<'a> {
             })
         });
         if let Some(w) = widths {
-            b.set_call_arg_widths(v, w);
+            b.set_call_arg_widths(c.call, w);
         }
-        v
+        c.value
     }
 
     /// A call of the C library's variadic `name` with `args`, none of them
-    /// floating-point, the first `fixed` named ([`Self::ensure_c_binding_ex`]).
+    /// floating-point, of `widths`, the first `fixed` named
+    /// ([`Self::ensure_c_binding_ex`]).
     pub(crate) fn call_libc_variadic(
         &mut self,
         b: &mut SsaBuilder,
         name: &str,
         args: Vec<u32>,
         fixed: usize,
-    ) -> u32 {
+        widths: ArgWidths,
+    ) {
         let f = self.ensure_c_binding_ex(name, true, fixed, Vec::new(), Some(Ty::Int as i64));
-        b.call_c(f, args, FpMask::EMPTY, false)
+        let c = b.c_call(f, args, FpMask::EMPTY, false);
+        b.set_call_arg_widths(c.call, widths);
     }
 
     /// The bytes and relocations of global `g`'s object, `sz` bytes long.
@@ -1051,9 +1076,9 @@ impl<'a> ModuleIrGen<'a> {
             self.emit_test_runner();
             return;
         }
-        // A `main` the program exports, as `std.start` does, is the entry
-        // point itself, and it calls the root's `main`.
-        if let Some(f) = (self.hir.fns.iter()).find(|f| f.is_exported && f.link_name == "main") {
+        // The function of `std.start`, or a `main` that the program exports,
+        // is the entry point itself.
+        if let Some(f) = (self.hir.fns.iter()).find(|f| f.link_name == ENTRY_NAME) {
             self.entry_pc = self.fn_ent_pcs[&f.id];
             return;
         }
@@ -1066,7 +1091,7 @@ impl<'a> ModuleIrGen<'a> {
 
         let wrapper_pc = self.alloc_ent_pc();
         self.entry_pc = wrapper_pc;
-        let mut sym = Symbol::named(String::from("main"));
+        let mut sym = Symbol::named(String::from(ENTRY_NAME));
         sym.class = SymbolClass::Fun as i64;
         sym.val = wrapper_pc as i64;
         sym.defined_here = true;
@@ -1075,7 +1100,7 @@ impl<'a> ModuleIrGen<'a> {
 
         let ptr_w = self.ptr_size() as u32;
         let mut b = SsaBuilder::with_movable_slots(wrapper_pc, 2, false, 0);
-        b.set_name(String::from("main"));
+        b.set_name(String::from(ENTRY_NAME));
         let mut widths = ArgWidths::default();
         widths.set(0, 4);
         widths.set(1, ptr_w);
@@ -1162,7 +1187,7 @@ impl<'a> ModuleIrGen<'a> {
     fn emit_test_runner(&mut self) {
         let wrapper_pc = self.alloc_ent_pc();
         self.entry_pc = wrapper_pc;
-        let mut sym = Symbol::named(String::from("main"));
+        let mut sym = Symbol::named(String::from(ENTRY_NAME));
         sym.class = SymbolClass::Fun as i64;
         sym.val = wrapper_pc as i64;
         sym.defined_here = true;
@@ -1173,7 +1198,7 @@ impl<'a> ModuleIrGen<'a> {
 
         let ptr_w = self.ptr_size() as u32;
         let mut b = SsaBuilder::with_movable_slots(wrapper_pc, 2, false, 0);
-        b.set_name(String::from("main"));
+        b.set_name(String::from(ENTRY_NAME));
         let mut widths = ArgWidths::default();
         widths.set(0, 4);
         widths.set(1, ptr_w);
@@ -1231,8 +1256,7 @@ impl<'a> ModuleIrGen<'a> {
                 let mut sw = ArgWidths::default();
                 sw.set(0, ptr_w);
                 sw.set(1, ptr_w);
-                let cs = self.call_libc_variadic(&mut b, "printf", vec![s_fmt, s_name], 1);
-                b.set_call_arg_widths(cs, sw);
+                self.call_libc_variadic(&mut b, "printf", vec![s_fmt, s_name], 1, sw);
                 b.jmp(bb_next);
                 b.switch_to(bb_real_fail);
             } else {
@@ -1247,8 +1271,8 @@ impl<'a> ModuleIrGen<'a> {
             fw.set(0, ptr_w);
             fw.set(1, ptr_w);
             fw.set(2, 4);
-            let c1 = self.call_libc_variadic(&mut b, "printf", vec![f_fmt, f_name, err_code], 1);
-            b.set_call_arg_widths(c1, fw);
+            let args = vec![f_fmt, f_name, err_code];
+            self.call_libc_variadic(&mut b, "printf", args, 1, fw);
             b.jmp(bb_next);
 
             b.switch_to(bb_pass);
@@ -1257,8 +1281,7 @@ impl<'a> ModuleIrGen<'a> {
             let mut pw = ArgWidths::default();
             pw.set(0, ptr_w);
             pw.set(1, ptr_w);
-            let c2 = self.call_libc_variadic(&mut b, "printf", vec![p_fmt, p_name], 1);
-            b.set_call_arg_widths(c2, pw);
+            self.call_libc_variadic(&mut b, "printf", vec![p_fmt, p_name], 1, pw);
             b.jmp(bb_next);
 
             // The runner's lines reach `stdout` before the next test runs. A
@@ -1290,8 +1313,8 @@ impl<'a> ModuleIrGen<'a> {
         sw.set(1, 8);
         sw.set(2, 8);
         sw.set(3, 8);
-        let c3 = self.call_libc_variadic(&mut b, "printf", vec![s_fmt, passed, tot_v, skipped], 1);
-        b.set_call_arg_widths(c3, sw);
+        let args = vec![s_fmt, passed, tot_v, skipped];
+        self.call_libc_variadic(&mut b, "printf", args, 1, sw);
 
         let any_fail = b.binop_imm(BinOp::Ne, failed, 0);
         b.return_(any_fail);
@@ -1337,13 +1360,14 @@ impl<'a> ModuleIrGen<'a> {
         };
         let source_path = source_files.first().cloned().unwrap_or_default();
         let entry_name = if self.entry_pc != 0 {
-            Some(String::from("main"))
+            Some(String::from(ENTRY_NAME))
         } else {
             None
         };
 
         Program {
             target: self.target,
+            strict_align: false,
             data: self.data,
             file_asm: Vec::new(),
             asm_weak_names: Vec::new(),
@@ -1364,6 +1388,7 @@ impl<'a> ModuleIrGen<'a> {
             data_pad_ranges: self.data_pad_ranges,
             data_align_marks: self.data_align_marks,
             entry_pc: self.entry_pc,
+            frames: Default::default(),
             warnings: Vec::new(),
             diag_control: Default::default(),
             notes: Vec::new(),
@@ -1404,10 +1429,10 @@ impl<'a> ModuleIrGen<'a> {
             linker_directives: Vec::new(),
             auto_includes: Vec::new(),
             freestanding: false,
+            library_fns: LibraryFn::ALL.to_vec(),
             x86_features: crate::badc_codegen::X86Features::NONE,
             no_fp_regs: false,
             wasm_simd128: false,
-            strlen_folds: false,
             subsystem: None,
             bodies: crate::badc_codegen::ssa::bodies::Bodies::new(
                 crate::badc_codegen::ssa::bodies::SsaBodies(self.ssa_funcs),
@@ -1631,6 +1656,40 @@ pub(crate) fn c5_type_tag(types: &TypeTable, ty: TypeId) -> Option<i64> {
         TypeKind::Float { bits: 64 } => Some(Ty::Double as i64),
         TypeKind::Pointer(_) | TypeKind::Optional(_) => Some((Ty::Char as i64) + (Ty::Ptr as i64)),
         _ => None,
+    }
+}
+
+/// Windows x64 returns a 16-byte vector in xmm0, and a structure of one
+/// through the hidden pointer.
+#[test]
+fn results_of_16_bytes_in_a_register_on_windows_x64() {
+    use crate::badc_codegen::ssa::shadow::produce_ssa_funcs;
+    use crate::zig::{CompileOptions, compile_source_with_options};
+    let src = r#"
+        const Held = extern struct { v: @Vector(4, f32) };
+        const HeldInteger = extern struct { v: i128 };
+        const Packed = packed struct(u128) { low: u64, high: u64 };
+        export fn vector(v: @Vector(4, f32)) @Vector(4, f32) { return v; }
+        export fn held(v: @Vector(4, f32)) Held { return .{ .v = v }; }
+        export fn integer(v: i128) i128 { return v; }
+        export fn held_integer(v: i128) HeldInteger { return .{ .v = v }; }
+        export fn fields(v: Packed) Packed { return v; }
+        pub fn main() void {}
+    "#;
+    for (target, structure) in [(Target::WindowsX64, false), (Target::LinuxX64, true)] {
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(src, &opts).expect("compile the results");
+        let funcs = produce_ssa_funcs(&prog, target, false, true).expect("lower the results");
+        for (name, in_register) in [
+            ("vector", true),
+            ("held", structure),
+            ("integer", true),
+            ("held_integer", structure),
+            ("fields", true),
+        ] {
+            let f = funcs.iter().find(|f| f.name == name).expect(name);
+            assert_eq!(f.ret_agg.is_some(), in_register, "{target:?} {name}");
+        }
     }
 }
 

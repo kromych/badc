@@ -1,0 +1,13 @@
+DEFINITION MODULE FOR "C" Vendor;
+FROM SYSTEM IMPORT ADDRESS;
+PROCEDURE perf_sha(buf: ADDRESS): INTEGER;
+PROCEDURE perf_deflate(src, dec: ADDRESS): INTEGER;
+PROCEDURE perf_noise(x, y, z: SHORTREAL): SHORTREAL;
+PROCEDURE perf_open(): INTEGER;
+PROCEDURE perf_insert(key, value: INTEGER): INTEGER;
+PROCEDURE perf_total(): INTEGER;
+PROCEDURE perf_batch(): INTEGER;
+PROCEDURE perf_count(table: INTEGER): INTEGER;
+PROCEDURE perf_close;
+PROCEDURE perf_eval(): INTEGER;
+END Vendor.

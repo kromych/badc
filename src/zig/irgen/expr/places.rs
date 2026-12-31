@@ -1,5 +1,6 @@
 //! Packed bit access and computation of lvalue addresses.
 
+use super::super::addr::Addr;
 use super::super::wide_int::*;
 use super::lanes::BitAt;
 use super::{FnIrGen, IrVal, host_load_kind};
@@ -7,6 +8,13 @@ use crate::badc_codegen::ir::{BinOp, LoadKind, StoreKind, ValueId};
 use crate::zig::ast::{ContainerLayout, PtrSize};
 use crate::zig::hir::*;
 use crate::zig::types::*;
+
+/// The bits of a packed field, which are in memory when there are more than 64.
+#[derive(Clone, Copy)]
+pub(super) enum FieldBits {
+    Word(ValueId),
+    Image(Addr),
+}
 
 impl<'a, 'b> FnIrGen<'a, 'b> {
     /// The size in bytes of the host integer of the place `expr` and the bit
@@ -48,10 +56,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     /// The host address and size, the run-time bit and the width of a lane
     /// of packed lanes read at an index known only at run time, which it
     /// checks.
-    pub(super) fn packed_lane_place(
-        &mut self,
-        expr: &HirExpr,
-    ) -> Option<(ValueId, u64, BitAt, u32)> {
+    pub(super) fn packed_lane_place(&mut self, expr: &HirExpr) -> Option<(Addr, u64, BitAt, u32)> {
         let HirExprKind::Index { base, index } = &expr.kind else {
             return None;
         };
@@ -78,7 +83,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     /// A host wider than 8 bytes is read by its 64-bit words.
     pub(super) fn extract_bits(
         &mut self,
-        host_addr: ValueId,
+        host_addr: Addr,
         host: u64,
         bit: BitAt,
         width: u32,
@@ -91,7 +96,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             0..=8 => (host_addr, host_load_kind(host).0, bit),
             _ => (self.word_addr(host_addr, bit), LoadKind::I64, bit % 64),
         };
-        let raw = self.b.load(addr, lk);
+        let raw = addr.load(&mut self.b, lk);
         let lo = match off {
             0 => raw,
             _ => self.b.binop_imm(BinOp::Shru, raw, i64::from(off)),
@@ -99,8 +104,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if host <= 8 || off + width <= 64 {
             return lo;
         }
-        let next = self.b.binop_imm(BinOp::Add, addr, 8);
-        let hi = self.b.load(next, LoadKind::I64);
+        let next = addr.at(&mut self.b, 8);
+        let hi = next.load(&mut self.b, LoadKind::I64);
         let hi = self.b.binop_imm(BinOp::Shl, hi, i64::from(64 - off));
         self.b.binop(BinOp::Or, lo, hi)
     }
@@ -109,7 +114,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     /// at `host_addr` with the low bits of `val`; `width` is at most 64.
     pub(super) fn insert_bits(
         &mut self,
-        host_addr: ValueId,
+        host_addr: Addr,
         host: u64,
         bit: u32,
         width: u32,
@@ -123,7 +128,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let low = width.min(64 - off);
         self.insert_word_bits(addr, lk, sk, off, low, val);
         if low < width {
-            let next = self.b.binop_imm(BinOp::Add, addr, 8);
+            let next = addr.at(&mut self.b, 8);
             let rest = self.b.binop_imm(BinOp::Shru, val, i64::from(low));
             self.insert_word_bits(next, lk, sk, 0, width - low, rest);
         }
@@ -131,14 +136,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     fn insert_word_bits(
         &mut self,
-        addr: ValueId,
+        addr: Addr,
         lk: LoadKind,
         sk: StoreKind,
         off: u32,
         width: u32,
         val: ValueId,
     ) {
-        let cur = self.b.load(addr, lk);
+        let cur = addr.load(&mut self.b, lk);
         let mask = u64::MAX >> (64 - width);
         let cleared = self.b.binop_imm(BinOp::And, cur, !(mask << off) as i64);
         let masked = self.b.binop_imm(BinOp::And, val, mask as i64);
@@ -147,52 +152,50 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             _ => self.b.binop_imm(BinOp::Shl, masked, i64::from(off)),
         };
         let combined = self.b.binop(BinOp::Or, cleared, shifted);
-        self.b.store(addr, combined, sk);
+        addr.store(&mut self.b, combined, sk);
     }
 
     /// The address of the 64-bit word of a host that holds bit `bit`.
-    fn word_addr(&mut self, host_addr: ValueId, bit: u32) -> ValueId {
-        match bit / 64 {
-            0 => host_addr,
-            w => self.b.binop_imm(BinOp::Add, host_addr, i64::from(w) * 8),
-        }
+    fn word_addr(&mut self, host_addr: Addr, bit: u32) -> Addr {
+        host_addr.at(&mut self.b, u64::from(bit / 64) * 8)
     }
 
-    /// Stores the field value `val`, from `irval_to_packed_bits`, in bits
-    /// `[bit, bit + width)` of the host integer of `host` bytes at `host_addr`.
+    /// Stores the field value `val` in bits `[bit, bit + width)` of the host
+    /// integer of `host` bytes at `host_addr`.
     pub(super) fn store_packed_field(
         &mut self,
-        host_addr: ValueId,
+        host_addr: Addr,
         host: u64,
         bit: u32,
         width: u32,
-        val: ValueId,
+        val: FieldBits,
     ) {
         if width == 0 || host == 0 {
             return;
         }
-        if width <= 64 {
-            return self.insert_bits(host_addr, host, bit, width, val);
-        }
+        let image = match val {
+            FieldBits::Word(v) => return self.insert_bits(host_addr, host, bit, width, v),
+            FieldBits::Image(addr) => addr,
+        };
         for k in 0..width.div_ceil(64) {
-            let src = self.b.binop_imm(BinOp::Add, val, i64::from(k) * 8);
-            let word = self.b.load(src, LoadKind::I64);
+            let word = image.at(&mut self.b, u64::from(k) * 8);
+            let word = word.load(&mut self.b, LoadKind::I64);
             let w = (width - 64 * k).min(64);
             self.insert_bits(host_addr, host, bit + 64 * k, w, word);
         }
     }
 
-    /// The bits of `v` of type `ty`, or its address when `ty` is wider than 64 bits.
-    pub(super) fn irval_to_packed_bits(&mut self, v: IrVal, ty: TypeId) -> ValueId {
+    /// The bits of the value `v` of type `ty` of a packed field.
+    pub(super) fn field_bits(&mut self, v: IrVal, ty: TypeId) -> FieldBits {
         if self.types().is_aggregate(ty) {
             let addr = self.as_addr(v, ty);
             let size = self.types().size_of(ty);
             if size > 8 {
-                return addr;
+                return FieldBits::Image(addr);
             }
-            return self.b.load(addr, host_load_kind(size).0);
+            return FieldBits::Word(addr.load(&mut self.b, host_load_kind(size).0));
         }
-        match self.types().float_bits(ty) {
+        FieldBits::Word(match self.types().float_bits(ty) {
             Some(32) => {
                 let sv = self.as_scalar(v, ty);
                 self.emit_f32_to_u32_bits(sv)
@@ -205,14 +208,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b.load(addr, LoadKind::I64)
             }
             _ => self.as_scalar(v, ty),
-        }
+        })
     }
 
     /// The field of type `field_ty` in bits `[bit, bit + width)` of the host
     /// integer of `host` bytes at `host_addr`.
     pub(super) fn load_packed_field(
         &mut self,
-        host_addr: ValueId,
+        host_addr: Addr,
         host: u64,
         bit: BitAt,
         width: u32,
@@ -239,8 +242,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     }
                 };
                 let word = normalize_int(&mut self.b, word, signed, w as u16);
-                let at = self.b.binop_imm(BinOp::Add, dst, i64::from(k) * 8);
-                self.b.store(at, word, StoreKind::I64);
+                let at = dst.at(&mut self.b, u64::from(k) * 8);
+                at.store(&mut self.b, word, StoreKind::I64);
             }
             return IrVal::Addr(dst);
         }
@@ -248,7 +251,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let v = normalize_int(&mut self.b, shifted, signed, width as u16);
         if self.types().is_aggregate(field_ty) {
             let dst = self.alloc_temp_addr(field_ty);
-            self.b.store(dst, v, host_load_kind(size).1);
+            dst.store(&mut self.b, v, host_load_kind(size).1);
             return IrVal::Addr(dst);
         }
         match self.types().float_bits(field_ty) {
@@ -263,33 +266,40 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
-    pub(super) fn lower_lvalue(&mut self, expr: &HirExpr) -> ValueId {
+    /// Stores the slice of the `len` elements at `ptr` at `dst`.
+    pub(super) fn store_slice(&mut self, dst: Addr, ptr: ValueId, len: ValueId) {
+        let sk = self.m.ptr_store_kind();
+        dst.store(&mut self.b, ptr, sk);
+        let at = dst.at(&mut self.b, self.m.ptr_size() as u64);
+        at.store(&mut self.b, len, sk);
+    }
+
+    /// The pointer of the slice at `addr`, or the pointer there.
+    pub(super) fn load_slice_ptr(&mut self, addr: Addr) -> ValueId {
+        addr.load(&mut self.b, self.m.ptr_load_kind())
+    }
+
+    /// The length of the slice at `addr`.
+    pub(super) fn load_slice_len(&mut self, addr: Addr) -> ValueId {
+        let at = addr.at(&mut self.b, self.m.ptr_size() as u64);
+        at.load(&mut self.b, self.m.ptr_load_kind())
+    }
+
+    pub(super) fn lower_lvalue(&mut self, expr: &HirExpr) -> Addr {
         let outer = core::mem::replace(&mut self.at, expr.span);
         let v = self.lower_place(expr);
         self.at = outer;
         v
     }
 
-    fn lower_place(&mut self, expr: &HirExpr) -> ValueId {
+    fn lower_place(&mut self, expr: &HirExpr) -> Addr {
         match &expr.kind {
-            HirExprKind::Local(lid) => {
-                let mut slot = self.local_slots[lid.0 as usize];
-                if slot == 0 {
-                    // A zero-size local's address still takes its alignment.
-                    let loc = &self.f.locals[lid.0 as usize];
-                    let al = loc.align.unwrap_or_else(|| self.types().align_of(loc.ty));
-                    slot = match al > 8 {
-                        true => self.b.alloc_synthetic_struct(1, al as i64),
-                        false => self.b.alloc_synthetic_local(),
-                    };
-                    self.local_slots[lid.0 as usize] = slot;
-                }
-                self.b.local_addr(slot)
-            }
+            HirExprKind::Local(lid) => self.local_addr(*lid),
             HirExprKind::Global(gid) => {
                 let i = gid.0 as usize;
                 let g = &self.m.hir.globals[i];
-                if g.is_extern {
+                let align = g.align.unwrap_or_else(|| self.types().align_of(g.ty));
+                let ptr = if g.is_extern {
                     let sym = self.m.global_sym_indices[i].unwrap_or(0);
                     if g.is_threadlocal {
                         self.b.tls_addr_extern(sym)
@@ -303,17 +313,18 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     } else {
                         self.b.imm_data(off)
                     }
-                }
+                };
+                Addr::new(ptr, align)
             }
             HirExprKind::Deref(inner) => {
                 let v = self.lower_expr(inner);
-                self.as_scalar(v, inner.ty)
+                let ptr = self.as_scalar(v, inner.ty);
+                self.pointee_addr(ptr, inner.ty)
             }
             HirExprKind::SlicePtr(base) => self.lower_lvalue(base),
             HirExprKind::SliceLen(base) => {
                 let base_addr = self.lower_lvalue(base);
-                self.b
-                    .binop_imm(BinOp::Add, base_addr, self.m.ptr_size() as i64)
+                base_addr.at(&mut self.b, self.m.ptr_size() as u64)
             }
             // A packed place is addressed by its host integer.
             HirExprKind::Field { base, .. }
@@ -327,78 +338,60 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::Field { base, field_idx } => {
                 let base_addr = self.lower_lvalue(base);
                 let foff = match self.types().get(base.ty) {
-                    TypeKind::Struct(s) => s.fields[*field_idx].offset as i64,
+                    TypeKind::Struct(s) => s.fields[*field_idx].offset,
                     _ => 0,
                 };
-                if foff == 0 {
-                    base_addr
-                } else {
-                    self.b.binop_imm(BinOp::Add, base_addr, foff)
-                }
+                base_addr.at(&mut self.b, foff)
             }
             HirExprKind::Index { base, index } => {
+                // The base is a place. Its pointer is loaded after the index
+                // is evaluated, which can store to it.
+                let base_addr = self.lower_lvalue(base);
                 let iv = self.lower_expr(index);
                 let idx = self.as_scalar(iv, index.ty);
                 // The length an index is checked against, and whether a
                 // sentinel follows it.
                 let mut bound = None;
-                let (ptr, elem_ty) = match self.types().get(base.ty).clone() {
+                let (first, elem_ty) = match self.types().get(base.ty).clone() {
                     TypeKind::Array(a) => {
                         bound = Some((Err(a.len), a.sentinel.is_some()));
-                        (self.lower_lvalue(base), a.child)
+                        (base_addr, a.child)
                     }
                     TypeKind::Vector(v) => {
                         bound = Some((Err(u64::from(v.len)), false));
-                        (self.lower_lvalue(base), v.child)
+                        (base_addr, v.child)
                     }
-                    TypeKind::Pointer(p) => match p.size {
-                        PtrSize::Slice => {
-                            let ptr_lk = self.m.ptr_load_kind();
-                            let saddr = self.lower_lvalue(base);
-                            let ptr = self.b.load(saddr, ptr_lk);
-                            if self.safety {
-                                let at =
-                                    self.b
-                                        .binop_imm(BinOp::Add, saddr, self.m.ptr_size() as i64);
-                                let len = self.b.load(at, ptr_lk);
-                                bound = Some((Ok(len), p.sentinel.is_some()));
+                    TypeKind::Pointer(p) => {
+                        let ptr = self.load_slice_ptr(base_addr);
+                        let child = match self.types().get(p.child) {
+                            TypeKind::Array(a) if p.size == PtrSize::One => {
+                                bound = Some((Err(a.len), a.sentinel.is_some()));
+                                a.child
                             }
-                            (ptr, p.child)
+                            _ => p.child,
+                        };
+                        if p.size == PtrSize::Slice && self.safety {
+                            let len = self.load_slice_len(base_addr);
+                            bound = Some((Ok(len), p.sentinel.is_some()));
                         }
-                        PtrSize::One => {
-                            let pv = self.lower_expr(base);
-                            let ptr = self.as_scalar(pv, base.ty);
-                            let child = match self.types().get(p.child).clone() {
-                                TypeKind::Array(a) => {
-                                    bound = Some((Err(a.len), a.sentinel.is_some()));
-                                    a.child
-                                }
-                                _ => p.child,
-                            };
-                            (ptr, child)
-                        }
-                        PtrSize::Many | PtrSize::C => {
-                            let pv = self.lower_expr(base);
-                            let ptr = self.as_scalar(pv, base.ty);
-                            (ptr, p.child)
-                        }
-                    },
-                    _ => (self.lower_lvalue(base), TypeId::U8),
+                        (self.pointee_addr(ptr, base.ty), child)
+                    }
+                    _ => (base_addr, TypeId::U8),
                 };
                 if let Some((len, sentinel)) = bound.filter(|_| self.safety) {
                     let len = len.unwrap_or_else(|n| self.b.imm(n as i64));
                     self.check_index(idx, len, sentinel);
                 }
-                let esz = self.types().size_of(elem_ty) as i64;
+                let esz = self.types().size_of(elem_ty);
                 if esz == 0 {
-                    return ptr;
+                    return first;
                 }
                 let off = if esz == 1 {
                     idx
                 } else {
-                    self.b.binop_imm(BinOp::Mul, idx, esz)
+                    self.b.binop_imm(BinOp::Mul, idx, esz as i64)
                 };
-                self.b.binop(BinOp::Add, ptr, off)
+                first.at_multiple(&mut self.b, off, esz)
             }
             HirExprKind::UnionPayload {
                 base,
@@ -410,14 +403,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.check_union_field(base_addr, base.ty, *field_idx);
                 }
                 let poff = match self.types().get(base.ty) {
-                    TypeKind::Union(u) => u.payload_offset as i64,
+                    TypeKind::Union(u) => u.payload_offset,
                     _ => 0,
                 };
-                if poff == 0 {
-                    base_addr
-                } else {
-                    self.b.binop_imm(BinOp::Add, base_addr, poff)
-                }
+                base_addr.at(&mut self.b, poff)
             }
             HirExprKind::OptionalUnwrap { base, checked } => {
                 let addr = self.lower_lvalue(base);
@@ -428,12 +417,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             HirExprKind::ErrorUnionPayload(inner) => {
                 let base_addr = self.lower_lvalue(inner);
-                let poff = self.types().error_union_payload_offset(expr.ty) as i64;
-                if poff == 0 {
-                    base_addr
-                } else {
-                    self.b.binop_imm(BinOp::Add, base_addr, poff)
-                }
+                let poff = self.types().error_union_payload_offset(expr.ty);
+                base_addr.at(&mut self.b, poff)
             }
             _ => {
                 let v = self.lower_expr(expr);

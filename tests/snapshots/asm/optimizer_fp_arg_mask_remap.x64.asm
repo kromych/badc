@@ -26,51 +26,5 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	subq	$0x28, %rsp
-               	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	movsd	%xmm0, 0x18(%rsp)
-               	movsd	<rip>, %xmm0
-               	callq	<addr>
-               	movsd	%xmm0, 0x10(%rsp)
-               	movsd	<rip>, %xmm0
-               	vsqrtsd	%xmm0, %xmm0, %xmm14
-               	movsd	%xmm14, 0x8(%rsp)
-               	xorps	%xmm0, %xmm0
-               	callq	<addr>
-               	movsd	<rip>, %xmm2
-               	movsd	0x18(%rsp), %xmm1
-               	comisd	%xmm1, %xmm2
-               	ja	<addr>
-               	comisd	<rip>, %xmm1
-               	jbe	<addr>
-               	movl	$0x1, %eax
-               	addq	$0x28, %rsp
-               	retq
-               	movsd	<rip>, %xmm2
-               	movsd	0x10(%rsp), %xmm1
-               	comisd	%xmm1, %xmm2
-               	ja	<addr>
-               	comisd	<rip>, %xmm1
-               	jbe	<addr>
-               	movl	$0x1, %eax
-               	addq	$0x28, %rsp
-               	retq
-               	movsd	0x8(%rsp), %xmm14
-               	ucomisd	<rip>, %xmm14
-               	jp	<addr>
-               	je	<addr>
-               	movl	$0x1, %eax
-               	addq	$0x28, %rsp
-               	retq
-               	movsd	<rip>, %xmm1
-               	comisd	%xmm0, %xmm1
-               	ja	<addr>
-               	comisd	<rip>, %xmm0
-               	jbe	<addr>
-               	movl	$0x1, %eax
-               	addq	$0x28, %rsp
-               	retq
                	movl	$0x13, %eax
-               	addq	$0x28, %rsp
                	retq

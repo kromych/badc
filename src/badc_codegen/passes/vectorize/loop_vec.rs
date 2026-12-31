@@ -8,12 +8,15 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::OnceCell;
+use core::ops::RangeInclusive;
 
-use super::super::super::ssa::alias::{Alias, SweepRel};
+use super::super::super::ssa::alias::{Alias, Base, SweepRel};
 use super::super::super::ssa::mem2reg::{DomOrder, Preds, SuccGraph, dominators};
 use super::super::super::ssa::operands;
-use super::super::layout::{natural_loops, rpo_numbers};
+use super::super::layout::{NaturalLoop, natural_loops};
 use super::super::narrow::is_cmp32;
+use super::super::unread_bytes::BytesRead;
 use super::Options;
 use super::target_ops::{
     BinPlan, BlendPlan, ByteWidenAccPlan, CmpMaskPlan, HorizIntRedPlan, Int32ToFpPlan, UnaryPlan,
@@ -24,17 +27,20 @@ use super::target_ops::{
 };
 use crate::badc_codegen::ir::{
     BinOp, Block, BlockId, FpCastKind, FunctionSsa, IndexExt, Inst, InstSrc, LoadKind, NO_VALUE,
-    StoreKind, Terminator, ValueId, VecLane, is_divmod_op, is_fp_comparison_op,
+    StoreKind, Terminator, ValueId, VecBits, VecLane, is_divmod_op, is_fp_comparison_op,
     is_int_comparison_op,
 };
 use crate::badc_codegen::simd::{Addend, FOp, Form, Sem};
 
 mod countdown;
 mod emit;
+mod limits;
+mod pointers;
 #[cfg(test)]
 mod tests;
 
 use emit::apply_plan;
+use limits::{End, First, Limit, Order};
 
 const MAX_LOOPS_PER_FUNC: usize = 16;
 const MAX_BODY_BLOCKS: usize = 4;
@@ -43,12 +49,15 @@ const MAX_REDUCTIONS: usize = 4;
 const MAX_ADDR_DEPTH: u32 = 8;
 const NO_BLOCK: BlockId = BlockId::MAX;
 
-type BaseKey = Vec<(ValueId, u8, bool)>;
+type BaseKey = BaseExpr;
 type BaseDispKey = (BaseKey, i64);
 
 pub(crate) fn run_one(func: &mut FunctionSsa, opts: &Options, objects: &[(i64, i64)]) -> usize {
     if opts.strict_align || func.blocks.len() < 3 {
         return 0;
+    }
+    if let Some(changed) = with_counts(func, opts, objects) {
+        *func = changed;
     }
     let mut vectorized_headers: BTreeSet<BlockId> = BTreeSet::new();
     let mut pruned_any = false;
@@ -73,15 +82,47 @@ pub(crate) fn run_one(func: &mut FunctionSsa, opts: &Options, objects: &[(i64, i
     count
 }
 
-#[derive(Clone, Debug)]
+/// `func` with the loops over pointers that have a plan once they count
+/// ([`pointers::counted`]).
+fn with_counts(func: &FunctionSsa, opts: &Options, objects: &[(i64, i64)]) -> Option<FunctionSsa> {
+    let (trial, changed) = pointers::counted(func, None)?;
+    let plans = planned_loops(&trial, opts, objects, &BTreeSet::new(), false);
+    let planned: BTreeSet<BlockId> = (plans.iter().map(|p| p.header))
+        .filter(|h| changed.contains(h))
+        .collect();
+    if planned.len() == changed.len() {
+        return Some(trial);
+    }
+    pointers::counted(func, (!planned.is_empty()).then_some(&planned)?.into()).map(|c| c.0)
+}
+
+/// Values, each shifted by an amount and maybe negated.
+type Terms = Vec<(ValueId, u8, bool)>;
+
+/// The part of an address that no iteration changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct BaseExpr {
-    terms: Vec<(ValueId, u8, bool)>,
+    terms: Terms,
+    /// With it, the address steps from the first iteration on, not from the
+    /// start of the index.
+    word: Option<Word>,
+}
+
+/// A word that rises with the index, extended and then shifted, as the first
+/// iteration computes it: `sum + disp` and the start of the index, modulo 2^32.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Word {
+    value: ValueId,
+    shift: u8,
+    sum: Terms,
+    disp: i64,
 }
 
 impl BaseExpr {
     fn single(v: ValueId) -> Self {
         Self {
             terms: vec![(v, 0, false)],
+            word: None,
         }
     }
 
@@ -90,9 +131,17 @@ impl BaseExpr {
     }
 
     fn canonical_key(&self) -> BaseKey {
-        let mut t = self.terms.clone();
-        t.sort_unstable();
-        t
+        let mut key = self.clone();
+        key.terms.sort_unstable();
+        key
+    }
+
+    /// The one value that this is, if it is one.
+    fn as_value(&self) -> Option<ValueId> {
+        match (self.terms.as_slice(), &self.word) {
+            (&[(v, 0, false)], None) => Some(v),
+            _ => None,
+        }
     }
 }
 
@@ -105,6 +154,33 @@ struct MemAccess {
     disp: i64,
     align: u8,
     lane: VecLane,
+}
+
+fn shifted(terms: &Terms, by: u8) -> impl Iterator<Item = (ValueId, u8, bool)> + '_ {
+    terms.iter().map(move |&(v, sh, neg)| (v, sh + by, neg))
+}
+
+impl MemAccess {
+    /// The address less the index and the constants, with the sum that a word
+    /// is of in its place.
+    fn spelled_out(&self) -> Terms {
+        let mut terms = self.base.terms.clone();
+        if let Some(word) = &self.base.word {
+            terms.extend(shifted(&word.sum, word.shift));
+        }
+        terms.sort_unstable();
+        terms
+    }
+
+    /// How far `other` is ahead of this access in an iteration, if the two
+    /// spell out alike. Where only one of two words has wrapped, they are
+    /// 2^32 elements farther apart.
+    fn distance_to(&self, other: &Self) -> i64 {
+        let word = |a: &Self| a.base.word.as_ref().map_or(0, |w| w.disp);
+        let elements = word(other).wrapping_sub(word(self)) as i32;
+        let bytes = i64::from(elements) * i64::from(self.lane.bytes());
+        bytes.wrapping_add(other.disp.wrapping_sub(self.disp))
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -230,16 +306,31 @@ struct LoopPlan {
     bound: BoundVal,
     is_unsigned: bool,
     const_trip: Option<u64>,
+    limits: Vec<Limit>,
     lane: VecLane,
     bytes: u8,
     vf: u8,
     accesses: Vec<MemAccess>,
+    /// The bytes between a store and the nearest other access of its object in
+    /// one iteration.
+    apart: i128,
     runtime_checks: Vec<(usize, usize)>,
+    /// Stores that a check ahead of the loop has to find clear of a load.
+    load_checks: Vec<(usize, FixedLoad)>,
     reductions: Vec<PlannedReduction>,
     // Dead recurrences need no vector state. Their scalar phis still
     // need an input on every new edge into the original header.
     dead_phis: Vec<(ValueId, ValueId)>,
     ops: Vec<ScheduledOp>,
+}
+
+/// A load in the body that reads the same bytes in each iteration.
+#[derive(Clone, Copy, Debug)]
+struct FixedLoad {
+    block: BlockId,
+    base: Base,
+    disp: i64,
+    bytes: u8,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -248,6 +339,8 @@ enum BoundVal {
     LowU32(ValueId),
     Value(ValueId),
     Const(i64),
+    /// The first of the limits: the test in the header has one, not a count.
+    Limit,
 }
 
 struct LoopCandidate {
@@ -259,7 +352,9 @@ struct LoopCandidate {
     init: ValueId,
     bound: BoundVal,
     is_unsigned: bool,
+    /// The number of iterations, unless a limit can end the loop earlier.
     const_trip: Option<u64>,
+    limits: Vec<Limit>,
     header_reds: Vec<HeaderReduction>,
 }
 
@@ -300,6 +395,23 @@ pub(crate) fn planned_headers(
     plans.iter().map(|p| p.header).collect()
 }
 
+/// The bodies, ascending, of the loops that this pass can take as far as
+/// their blocks tell: innermost, of a few blocks, and without a call.
+pub(crate) fn candidate_bodies(func: &FunctionSsa) -> Vec<Vec<BlockId>> {
+    let loops = natural_loops(func);
+    let headers: BTreeSet<BlockId> = loops.iter().map(|lp| lp.header).collect();
+    let calls = |b: BlockId| {
+        let mut insts = func.blocks[b as usize].inst_range.clone();
+        insts.any(|v| func.insts[v as usize].call_operands().is_some())
+    };
+    let fits = |b: BlockId, header: BlockId| (b == header || !headers.contains(&b)) && !calls(b);
+    (loops.iter())
+        .filter(|lp| lp.body.len() <= MAX_BODY_BLOCKS + 1)
+        .filter(|lp| lp.body.iter().all(|&b| fits(b, lp.header)))
+        .map(|lp| lp.body.clone())
+        .collect()
+}
+
 /// The plans of the innermost loops outside `skip_headers`, the first only
 /// when `first`.
 fn planned_loops(
@@ -310,25 +422,21 @@ fn planned_loops(
     first: bool,
 ) -> Vec<LoopPlan> {
     let mut out = Vec::new();
-    let graph = SuccGraph::current(func);
-    let idom = dominators(func);
-    let preds = graph.preds();
-    let dom = DomOrder::build(&idom);
-    let rpo = rpo_numbers(func);
-    let loops = natural_loops(func, &idom, &preds, &rpo);
+    let loops = natural_loops(func);
     if loops.is_empty() {
         return out;
     }
-
+    let idom = dominators(func);
+    let preds = SuccGraph::current(func).preds();
+    let dom = DomOrder::build(&idom);
     let holder = build_inst_holders(func);
-    let use_blocks = build_use_blocks(func);
-    let mut alias = Alias::new(func, objects);
+    let mut read = None;
 
     let mut header = vec![false; func.blocks.len()];
-    for lp in &loops {
+    for lp in loops.iter() {
         header[lp.header as usize] = true;
     }
-    for lp in &loops {
+    for lp in loops.iter() {
         if skip_headers.contains(&lp.header) {
             continue;
         }
@@ -344,16 +452,9 @@ fn planned_loops(
         else {
             continue;
         };
-        if let Some(plan) = plan_loop(
-            func,
-            opts,
-            &cand,
-            &idom,
-            &dom,
-            &holder,
-            &use_blocks,
-            &mut alias,
-        ) {
+        let (readers, alias) =
+            read.get_or_insert_with(|| (Readers::of_function(func), Alias::new(func, objects)));
+        if let Some(plan) = plan_loop(func, opts, &cand, &idom, &dom, &holder, readers, alias) {
             out.push(plan);
             if first {
                 break;
@@ -373,35 +474,51 @@ fn build_inst_holders(func: &FunctionSsa) -> Vec<BlockId> {
     holder
 }
 
-fn build_use_blocks(func: &FunctionSsa) -> Vec<Vec<BlockId>> {
-    let counts = operands::compute_use_counts(func);
-    let mut uses: Vec<Vec<BlockId>> = vec![Vec::new(); func.insts.len()];
-    for (b, blk) in func.blocks.iter().enumerate() {
-        let bid = b as BlockId;
-        for pc in blk.inst_range.clone() {
-            let inst = &func.insts[pc as usize];
-            if !operands::reads_operands(func, &counts, pc as usize) {
-                continue;
-            }
-            inst.for_each_operand(|op| {
-                if op != NO_VALUE && (op as usize) < uses.len() {
-                    let list = &mut uses[op as usize];
-                    if list.last() != Some(&bid) {
-                        list.push(bid);
-                    }
+/// What reads each value, in the order of the code: the instructions with an
+/// effect or a reader of their own, and terminators, which are `NO_VALUE` here.
+struct Readers {
+    start: Vec<u32>,
+    by: Vec<(BlockId, ValueId)>,
+    /// How much of each value is read, once a loop needs to know.
+    bytes: OnceCell<BytesRead>,
+}
+
+impl Readers {
+    fn of_function(func: &FunctionSsa) -> Self {
+        let n = func.insts.len();
+        let counts = operands::compute_use_counts(func);
+        let mut reads: Vec<(ValueId, (BlockId, ValueId))> = Vec::new();
+        for (b, block) in func.blocks.iter().enumerate() {
+            let b = b as BlockId;
+            for pc in block.inst_range.clone() {
+                if operands::reads_operands(func, &counts, pc as usize) {
+                    func.insts[pc as usize].for_each_operand(|v| reads.push((v, (b, pc))));
                 }
-            });
+            }
+            (block.terminator).for_each_operand(|v| reads.push((v, (b, NO_VALUE))));
         }
-        blk.terminator.for_each_operand(|op| {
-            if op != NO_VALUE && (op as usize) < uses.len() {
-                let list = &mut uses[op as usize];
-                if list.last() != Some(&bid) {
-                    list.push(bid);
-                }
-            }
-        });
+        reads.retain(|&(v, _)| (v as usize) < n);
+        let mut start = vec![0u32; n + 1];
+        for &(v, _) in &reads {
+            start[v as usize + 1] += 1;
+        }
+        for v in 0..n {
+            start[v + 1] += start[v];
+        }
+        let mut next = start.clone();
+        let mut by = vec![(0, NO_VALUE); reads.len()];
+        for (v, reader) in reads {
+            by[next[v as usize] as usize] = reader;
+            next[v as usize] += 1;
+        }
+        let bytes = OnceCell::new();
+        Readers { start, by, bytes }
     }
-    uses
+
+    fn of(&self, v: ValueId) -> &[(BlockId, ValueId)] {
+        let v = v as usize;
+        &self.by[self.start[v] as usize..self.start[v + 1] as usize]
+    }
 }
 
 fn is_available_at_pre(
@@ -450,7 +567,15 @@ fn analyze_loop_shape(
             ref term if matches!(cand.bound, BoundVal::Countdown(_)) => {
                 countdown::checked_successor(func, term, cand.iv_phi, cand.init, cand.const_trip?)?
             }
-            _ => return None,
+            ref term => {
+                let is_ahead = |v| is_available_at_pre(v, cand.pre, idom, dom, holder);
+                let is_available = |v| is_pure_down_to(func, v, &is_ahead);
+                let (next, limit) =
+                    limits::recognize(func, term, cand.iv_phi, &in_loop, &is_available)?;
+                cand.limits.push(limit);
+                cand.const_trip = None;
+                next
+            }
         };
         prev = cur;
         cur = next;
@@ -546,6 +671,8 @@ fn analyze_loop_header(
             }
             Inst::Imm(_)
             | Inst::Undef
+            | Inst::LocalAddr(_)
+            | Inst::ImmData(_)
             | Inst::LifetimeEnd(_)
             | Inst::Copy { .. }
             | Inst::Extend { .. } => {}
@@ -582,8 +709,24 @@ fn analyze_loop_header(
             break;
         }
     }
-    let (iv_idx, iv_phi, init, bound, is_unsigned) =
-        matched_iv.or_else(|| countdown::recognize(func, cond, continues_on_nonzero, &all_phis))?;
+    let counted =
+        matched_iv.or_else(|| countdown::recognize(func, cond, continues_on_nonzero, &all_phis));
+    // Without a count, the test in the header still ends the iterations that
+    // pass it.
+    let by_limit = |(idx, &(phi, init, back, kind)): (usize, &(ValueId, ValueId, ValueId, _))| {
+        let is_ahead = |v| is_available_at_pre(v, pre, idom, dom, holder);
+        let is_available = |v| is_pure_down_to(func, v, &is_ahead);
+        if kind != LoadKind::I64 || match_iv_plus_one(func, back, phi) != Some(StepWidth::I64) {
+            return None;
+        }
+        let term = &func.blocks[header as usize].terminator;
+        let (_, limit) = limits::recognize(func, term, phi, &in_loop, &is_available)?;
+        Some(((idx, phi, init, BoundVal::Limit, true), Some(limit)))
+    };
+    let ((iv_idx, iv_phi, init, bound, is_unsigned), limit) = match counted {
+        Some(iv) => (iv, None),
+        None => all_phis.iter().enumerate().find_map(by_limit)?,
+    };
     let mut header_reds = Vec::with_capacity(all_phis.len() - 1);
     for (idx, &(phi, r_init, r_back, phi_kind)) in all_phis.iter().enumerate() {
         if idx != iv_idx && !matches!(bound, BoundVal::Countdown(c) if phi == c.phi) {
@@ -608,6 +751,7 @@ fn analyze_loop_header(
             bound,
             is_unsigned,
             const_trip,
+            limits: limit.into_iter().collect(),
             header_reds,
         },
         enter,
@@ -712,7 +856,7 @@ fn bound_fits_i32(func: &FunctionSsa, bound: BoundVal) -> bool {
         BoundVal::Countdown(_) => true,
         BoundVal::Const(c) => i32::try_from(c).is_ok(),
         BoundVal::Value(bv) => fits_i32(func, bv),
-        BoundVal::LowU32(_) => false,
+        BoundVal::LowU32(_) | BoundVal::Limit => false,
     }
 }
 
@@ -733,6 +877,7 @@ fn bound_fits_u32(func: &FunctionSsa, bound: BoundVal) -> bool {
         BoundVal::Const(c) => (0..=i64::from(u32::MAX)).contains(&c),
         BoundVal::Value(bv) => fits_u32(func, bv),
         BoundVal::LowU32(_) => true,
+        BoundVal::Limit => false,
     }
 }
 
@@ -942,7 +1087,31 @@ impl AffineAddr {
 
     fn iv() -> Self {
         Self {
-            base: BaseExpr { terms: Vec::new() },
+            base: BaseExpr::default(),
+            stride: 1,
+            disp: 0,
+        }
+    }
+
+    /// `value`, the low word of `self`, extended.
+    fn extended(mut self, value: ValueId) -> Self {
+        let mut disp = self.disp;
+        let mut sum = self.base.terms;
+        if let Some(inner) = self.base.word.take() {
+            disp = disp.wrapping_add(inner.disp << inner.shift);
+            sum.extend(shifted(&inner.sum, inner.shift));
+        }
+        sum.sort_unstable();
+        Self {
+            base: BaseExpr {
+                terms: Vec::new(),
+                word: Some(Word {
+                    value,
+                    shift: 0,
+                    sum,
+                    disp,
+                }),
+            },
             stride: 1,
             disp: 0,
         }
@@ -950,13 +1119,16 @@ impl AffineAddr {
 
     fn const_disp(c: i64) -> Self {
         Self {
-            base: BaseExpr { terms: Vec::new() },
+            base: BaseExpr::default(),
             stride: 0,
             disp: c,
         }
     }
 
     fn neg(mut self) -> Option<Self> {
+        if self.base.word.is_some() {
+            return None;
+        }
         for (_, _, is_neg) in &mut self.base.terms {
             *is_neg = !*is_neg;
         }
@@ -978,6 +1150,10 @@ impl AffineAddr {
                 self.base.terms.push((rv, rsh, rneg));
             }
         }
+        self.base.word = match (self.base.word, rhs.base.word) {
+            (Some(_), Some(_)) => return None,
+            (word, None) | (None, word) => word,
+        };
         if self.base.terms.len() > 4 {
             return None;
         }
@@ -994,7 +1170,8 @@ impl AffineAddr {
             return Some(self);
         }
         let factor = 1i64 << shift;
-        for (_, sh, _) in &mut self.base.terms {
+        let terms = self.base.terms.iter_mut().map(|(_, sh, _)| sh);
+        for sh in terms.chain(self.base.word.iter_mut().map(|w| &mut w.shift)) {
             *sh = sh.checked_add(shift)?;
             if *sh > 3 {
                 return None;
@@ -1007,8 +1184,8 @@ impl AffineAddr {
 }
 
 impl LoopCandidate {
-    // A wrapping sign extension can be ignored only if both endpoints fit.
-    fn index_fits_i32(&self, func: &FunctionSsa, offset: i64) -> bool {
+    // An extension can be ignored only if both endpoints fit `range`.
+    fn index_fits(&self, func: &FunctionSsa, offset: i64, range: RangeInclusive<i64>) -> bool {
         let Inst::Imm(first) = func.insts[self.init as usize] else {
             return false;
         };
@@ -1023,10 +1200,8 @@ impl LoopCandidate {
         let Some(lo) = first.checked_add(offset) else {
             return false;
         };
-        i32::try_from(lo).is_ok()
-            && lo
-                .checked_add(n - 1)
-                .is_some_and(|hi| i32::try_from(hi).is_ok())
+        let hi = lo.checked_add(n - 1);
+        range.contains(&lo) && hi.is_some_and(|hi| range.contains(&hi))
     }
 }
 
@@ -1054,6 +1229,18 @@ fn decompose_addr(
         return loop_inv.contains(&v).then(|| AffineAddr::invariant(v));
     }
     let sub = |x: ValueId| decompose_addr(func, x, cand, idom, dom, holder, loop_inv, depth - 1);
+    let word_of = |x: ValueId| sub(x).filter(|a| a.stride == 1);
+    const SIGNED: RangeInclusive<i64> = i32::MIN as i64..=i32::MAX as i64;
+    const UNSIGNED: RangeInclusive<i64> = 0..=u32::MAX as i64;
+    let is_index = |a: &AffineAddr, range| {
+        a.base == BaseExpr::default() && cand.index_fits(func, a.disp, range)
+    };
+    // The test of the trip count needs the word of the first iteration.
+    let extended = |a: AffineAddr| {
+        let is_ahead = |x| x == cand.iv_phi || is_available_at_pre(x, cand.pre, idom, dom, holder);
+        let counts_up = !matches!(cand.bound, BoundVal::Countdown(_));
+        (counts_up && is_pure_down_to(func, v, &is_ahead)).then(|| a.extended(v))
+    };
     let parsed = match *func.insts.get(v as usize)? {
         Inst::Imm(c) => Some(AffineAddr::const_disp(c)),
         Inst::ImmData(_) | Inst::LocalAddr(_) | Inst::ParamRef { .. } => {
@@ -1072,8 +1259,9 @@ fn decompose_addr(
             value,
             kind: LoadKind::I32,
             ..
-        } => sub(value).filter(|a| {
-            a.base.terms.is_empty() && a.stride == 1 && cand.index_fits_i32(func, a.disp)
+        } => word_of(value).and_then(|a| match is_index(&a, SIGNED) {
+            true => Some(a),
+            false => extended(a),
         }),
         Inst::Extend {
             value,
@@ -1085,6 +1273,19 @@ fn decompose_addr(
         {
             Some(AffineAddr::iv())
         }
+        Inst::Extend {
+            value,
+            kind: LoadKind::U32,
+            ..
+        }
+        | Inst::BinopI {
+            op: BinOp::And,
+            lhs: value,
+            rhs_imm: 0xffff_ffff,
+        } => word_of(value).and_then(|a| match is_index(&a, UNSIGNED) {
+            true => Some(a),
+            false => extended(a),
+        }),
         Inst::BinopI { op, lhs, rhs_imm } => match op {
             BinOp::Add => {
                 let mut a = sub(lhs)?;
@@ -1266,6 +1467,28 @@ fn is_pure_body_helper(inst: &Inst) -> bool {
     )
 }
 
+/// Whether `v` is computed without a read of memory from values that
+/// `is_ahead` holds for.
+fn is_pure_down_to(func: &FunctionSsa, v: ValueId, is_ahead: &dyn Fn(ValueId) -> bool) -> bool {
+    let mut seen = BTreeSet::from([v]);
+    let mut open = vec![v];
+    while let Some(v) = open.pop() {
+        if is_ahead(v) {
+            continue;
+        }
+        let inst = &func.insts[v as usize];
+        if matches!(inst, Inst::Undef) || !is_pure_body_helper(inst) {
+            return false;
+        }
+        inst.for_each_operand(|op| {
+            if op != NO_VALUE && seen.insert(op) {
+                open.push(op);
+            }
+        });
+    }
+    true
+}
+
 fn compute_loop_invariants(
     func: &FunctionSsa,
     cand: &LoopCandidate,
@@ -1373,7 +1596,7 @@ fn has_local_forwarding_hazard(
     let mut read_slots: BTreeSet<i64> = BTreeSet::new();
     let mut write_slots: BTreeSet<i64> = BTreeSet::new();
     for acc in accesses {
-        if let &[(tv, 0, false)] = acc.base.terms.as_slice()
+        if let Some(tv) = acc.base.as_value()
             && let Some(slot) = peel_local_slot(func, tv)
         {
             if acc.is_store {
@@ -1444,7 +1667,7 @@ fn analyze_reduction(
     hr: &HeaderReduction,
     cand: &LoopCandidate,
     body_insts: &[ValueId],
-    use_blocks: &[Vec<BlockId>],
+    readers: &Readers,
     main_lane_hint: Option<VecLane>,
 ) -> Option<(VecLane, ReductionKind)> {
     let mut live_in_loop_users: Vec<ValueId> = Vec::new();
@@ -1453,9 +1676,7 @@ fn analyze_reduction(
             if pc == hr.phi {
                 continue;
             }
-            if use_blocks[pc as usize].is_empty()
-                && is_ignorable_dead_inst(func, &func.insts[pc as usize])
-            {
+            if readers.of(pc).is_empty() && is_ignorable_dead_inst(func, &func.insts[pc as usize]) {
                 continue;
             }
             let mut reads = false;
@@ -1531,9 +1752,7 @@ fn analyze_reduction(
             && live_in_loop_users.contains(&core)
             && live_in_loop_users.contains(&cur)
             && chain.iter().all(|&cv| {
-                use_blocks[cv as usize]
-                    .iter()
-                    .all(|&ub| cand.contains_block(ub))
+                (readers.of(cv).iter()).all(|&(b, _)| cand.contains_block(b))
                     && core::iter::once(cand.header)
                         .chain(cand.body_blocks.iter().copied())
                         .all(|b| {
@@ -1545,7 +1764,7 @@ fn analyze_reduction(
                                 }
                             });
                             for pc in blk.inst_range.clone() {
-                                if use_blocks[pc as usize].is_empty()
+                                if readers.of(pc).is_empty()
                                     && is_ignorable_dead_inst(func, &func.insts[pc as usize])
                                 {
                                     continue;
@@ -1653,10 +1872,23 @@ fn analyze_reduction(
             if target_lane.is_float() {
                 return None;
             }
+            let test = strip_copy_nsw(func, feed);
+            if target_lane == VecLane::I8
+                && op == BinOp::Add
+                && let Inst::Binop { op, .. } | Inst::BinopI { op, .. } = func.insts[test as usize]
+                && is_int_comparison_op(op)
+            {
+                let src = ByteWidenSource::CondCount {
+                    cond: test,
+                    count_when_zero: false,
+                };
+                let ext_kind = back_ext.unwrap_or(LoadKind::I64);
+                return Some((VecLane::I8, ReductionKind::ByteWiden { src, ext_kind }));
+            }
             if target_lane == VecLane::I8
                 && op == BinOp::Add
                 && is_unsigned_at_lane(func, feed, VecLane::I8, cand)
-                && !external_readers_truncate_to(func, hr.phi, cand, use_blocks, 1)
+                && !external_readers_truncate_to(func, hr.phi, cand, readers, 1)
             {
                 return Some((
                     VecLane::I8,
@@ -1685,7 +1917,7 @@ fn analyze_reduction(
                         })
                 {
                     k
-                } else if external_readers_truncate_to(func, hr.phi, cand, use_blocks, want_w) {
+                } else if external_readers_truncate_to(func, hr.phi, cand, readers, want_w) {
                     target_lane.load_kind()
                 } else {
                     return None;
@@ -1697,74 +1929,47 @@ fn analyze_reduction(
     }
 }
 
+/// Whether what reads `phi` outside of the loop reads its low `bytes` alone.
 fn external_readers_truncate_to(
     func: &FunctionSsa,
     phi: ValueId,
     cand: &LoopCandidate,
-    use_blocks: &[Vec<BlockId>],
+    readers: &Readers,
     bytes: u8,
 ) -> bool {
     let max_mask = u64::MAX >> (64 - 8 * u32::from(bytes));
-    for (b, blk) in func.blocks.iter().enumerate() {
-        if cand.contains_block(b as BlockId) {
-            continue;
-        }
-        for pc in blk.inst_range.clone() {
-            let inst = &func.insts[pc as usize];
-            if use_blocks[pc as usize].is_empty() && func.is_pure(inst) {
-                continue;
-            }
-            let mut reads = false;
-            inst.for_each_operand(|op| {
-                if op == phi {
-                    reads = true;
-                }
-            });
-            if !reads {
-                continue;
-            }
-            let ok = match *inst {
-                Inst::Extend { value, kind, .. } => value == phi && kind.bytes() <= bytes,
-                Inst::BinopI {
-                    op: BinOp::And,
-                    lhs,
-                    rhs_imm,
-                } => lhs == phi && rhs_imm >= 0 && (rhs_imm as u64) <= max_mask,
-                Inst::Store {
-                    value, kind, addr, ..
-                } => value == phi && addr != phi && kind.bytes() <= bytes,
-                Inst::StoreLocal { value, kind, .. } => value == phi && kind.bytes() <= bytes,
-                Inst::StoreIndexed {
-                    value,
-                    kind,
-                    base,
-                    index,
-                    ..
-                } => value == phi && base != phi && index != phi && kind.bytes() <= bytes,
-                _ => false,
-            };
-            if !ok {
-                return false;
-            }
-        }
-        let mut term_ok = true;
-        match blk.terminator {
-            Terminator::Return(Some(rv)) if rv == phi => {
-                if !(func.ret_low_word && bytes == 4) {
-                    term_ok = false;
-                }
-            }
-            ref other => other.for_each_operand(|op| {
-                if op == phi {
-                    term_ok = false;
-                }
-            }),
-        }
-        if !term_ok {
-            return false;
-        }
-    }
-    true
+    let truncates = |reader: ValueId| match func.insts[reader as usize] {
+        Inst::Extend { value, kind, .. } => value == phi && kind.bytes() <= bytes,
+        Inst::BinopI {
+            op: BinOp::And,
+            lhs,
+            rhs_imm,
+        } => lhs == phi && rhs_imm >= 0 && (rhs_imm as u64) <= max_mask,
+        Inst::Store {
+            value, kind, addr, ..
+        } => value == phi && addr != phi && kind.bytes() <= bytes,
+        Inst::StoreLocal { value, kind, .. } => value == phi && kind.bytes() <= bytes,
+        Inst::StoreIndexed {
+            value,
+            kind,
+            base,
+            index,
+            ..
+        } => value == phi && base != phi && index != phi && kind.bytes() <= bytes,
+        _ => false,
+    };
+    let mut outside = (readers.of(phi).iter()).filter(|(b, _)| !cand.contains_block(*b));
+    // One that goes on with the value, such as the sum of another loop, needs no
+    // more of it than is read of its own.
+    let takes_low = |reader| {
+        let read = readers.bytes.get_or_init(|| BytesRead::of_function(func));
+        read.takes_low(func, reader, bytes)
+    };
+    outside.all(|&(b, reader)| match func.blocks[b as usize].terminator {
+        _ if reader != NO_VALUE => truncates(reader) || takes_low(reader),
+        Terminator::Return(_) => func.ret_low_word && bytes == 4,
+        _ => false,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1775,7 +1980,7 @@ fn plan_loop(
     idom: &[BlockId],
     dom: &DomOrder,
     holder: &[BlockId],
-    use_blocks: &[Vec<BlockId>],
+    readers: &Readers,
     alias: &mut Alias<'_>,
 ) -> Option<LoopPlan> {
     let mut loop_inv = compute_loop_invariants(func, cand, idom, dom, holder);
@@ -1783,22 +1988,21 @@ fn plan_loop(
     let mut accesses: Vec<MemAccess> = Vec::new();
     let mut mem_by_inst: BTreeMap<ValueId, usize> = BTreeMap::new();
     let mut body_insts: Vec<ValueId> = Vec::new();
-    let mut inv_loads: Vec<(BlockId, ValueId, i32)> = Vec::new();
+    let mut fixed_loads: Vec<FixedLoad> = Vec::new();
     let mut mem_lane_opt: Option<VecLane> = None;
     let mut n_stores = 0usize;
 
+    // The scalar loop that limits keep computes what they leave the loop with.
+    let is_left = |v| (readers.of(v).iter()).any(|&(b, _)| !cand.contains_block(b));
     for &b in &cand.body_blocks {
         for pc in func.blocks[b as usize].inst_range.clone() {
-            if use_blocks[pc as usize]
-                .iter()
-                .any(|&ub| !cand.contains_block(ub))
-            {
+            if cand.limits.is_empty() && is_left(pc) {
                 return None;
             }
             let inst = &func.insts[pc as usize];
             if inst.is_lifetime_marker()
                 || matches!(inst, Inst::Undef)
-                || (use_blocks[pc as usize].is_empty() && is_ignorable_dead_inst(func, inst))
+                || (readers.of(pc).is_empty() && is_ignorable_dead_inst(func, inst))
             {
                 continue;
             }
@@ -1821,19 +2025,36 @@ fn plan_loop(
                 body_insts.push(pc);
                 continue;
             }
-            if let Inst::Load {
-                addr,
-                disp,
-                kind,
-                volatile: false,
-                pc_rel: false,
-                ..
-            } = *inst
+            let fixed = match *inst {
+                Inst::Load {
+                    addr,
+                    disp,
+                    kind,
+                    volatile: false,
+                    pc_rel: false,
+                    ..
+                } if loop_inv.contains(&addr)
+                    || is_available_at_pre(addr, cand.pre, idom, dom, holder) =>
+                {
+                    Some((Base::Address(addr), disp, kind))
+                }
+                Inst::LoadLocal {
+                    off,
+                    disp,
+                    kind,
+                    volatile: false,
+                } => Some((Base::Slot(off), disp, kind)),
+                _ => None,
+            };
+            if let Some((base, disp, kind)) = fixed
                 && VecLane::from_load_kind(kind).is_some()
-                && (loop_inv.contains(&addr)
-                    || is_available_at_pre(addr, cand.pre, idom, dom, holder))
             {
-                inv_loads.push((b, addr, disp));
+                fixed_loads.push(FixedLoad {
+                    block: b,
+                    base,
+                    disp: i64::from(disp),
+                    bytes: kind.bytes(),
+                });
                 loop_inv.insert(pc);
                 continue;
             }
@@ -1856,20 +2077,28 @@ fn plan_loop(
         }
     }
 
-    for &(l_blk, l_addr, l_disp) in &inv_loads {
-        for st in accesses.iter().filter(|a| a.is_store) {
-            let &[(sb, 0, false)] = st.base.terms.as_slice() else {
-                return None;
+    // The loads read once, ahead of the vector loop, if no store of the loop
+    // writes what they read.
+    let mut load_checks: Vec<(usize, FixedLoad)> = Vec::new();
+    for &load in &fixed_loads {
+        for (i, st) in accesses.iter().enumerate().filter(|(_, a)| a.is_store) {
+            let rel = match st.base.as_value() {
+                Some(sb) => alias.sweep_rel(
+                    func,
+                    (load.base, load.disp, load.block, false),
+                    (Base::Address(sb), st.disp, st.block, true),
+                ),
+                None => SweepRel::Unknown,
             };
-            if alias.sweep_rel(
-                func,
-                (l_addr, i64::from(l_disp), l_blk, false),
-                (sb, st.disp, st.block, true),
-            ) != SweepRel::Disjoint
-            {
-                return None;
+            match rel {
+                SweepRel::Disjoint => {}
+                SweepRel::Unknown => load_checks.push((i, load)),
+                SweepRel::SameObjectDiff(_) => return None,
             }
         }
+    }
+    if load_checks.len() > MAX_RUNTIME_CHECKS {
+        return None;
     }
 
     let mut parsed_reds: Vec<(HeaderReduction, VecLane, ReductionKind)> =
@@ -1877,12 +2106,11 @@ fn plan_loop(
     let mut red_lane_opt = mem_lane_opt;
     let mut dead_phis = Vec::new();
     for hr in &cand.header_reds {
-        if use_blocks[hr.phi as usize].is_empty() {
+        if readers.of(hr.phi).is_empty() {
             dead_phis.push((hr.phi, hr.init));
             continue;
         }
-        let (rlane, rkind) =
-            analyze_reduction(func, hr, cand, &body_insts, use_blocks, red_lane_opt)?;
+        let (rlane, rkind) = analyze_reduction(func, hr, cand, &body_insts, readers, red_lane_opt)?;
         if let Some(existing) = red_lane_opt {
             if existing != rlane {
                 return None;
@@ -1901,6 +2129,11 @@ fn plan_loop(
     }
 
     let base_keys: Vec<BaseKey> = accesses.iter().map(|a| a.base.canonical_key()).collect();
+    let words: BTreeSet<ValueId> = (accesses.iter())
+        .filter_map(|a| a.base.word.as_ref().map(|w| w.value))
+        .collect();
+    let mut limits = cand.limits.clone();
+    limits.extend(words.iter().map(|&v| Limit::of_word(func, v)));
     for &bytes in slp_widths(opts.target, opts.x86_features, lane) {
         let vf = bytes / lane.bytes();
         if vf < 2 || vec_load_kind(bytes).is_none() || vec_store_kind(bytes).is_none() {
@@ -1911,7 +2144,8 @@ fn plan_loop(
         {
             continue;
         }
-        let Some(runtime_checks) = check_memory_deps(func, &accesses, &base_keys, bytes, alias)
+        let Some((runtime_checks, apart)) =
+            check_memory_deps(func, &accesses, &base_keys, bytes, alias)
         else {
             continue;
         };
@@ -2028,7 +2262,7 @@ fn plan_loop(
             &base_keys,
             &mem_by_inst,
             &planned_reds,
-            runtime_checks.len(),
+            runtime_checks.len() + load_checks.len() + words.len(),
             &loop_inv,
             idom,
             dom,
@@ -2043,12 +2277,15 @@ fn plan_loop(
                 init: cand.init,
                 bound: cand.bound,
                 is_unsigned: cand.is_unsigned,
-                const_trip: cand.const_trip,
+                const_trip: cand.const_trip.filter(|_| limits.is_empty()),
+                limits,
                 lane,
                 bytes,
                 vf,
                 accesses,
+                apart,
                 runtime_checks,
+                load_checks,
                 reductions: planned_reds,
                 dead_phis,
                 ops,
@@ -2058,14 +2295,18 @@ fn plan_loop(
     None
 }
 
+/// The pairs of accesses that a check ahead of the loop has to find apart, and
+/// [`LoopPlan::apart`]; `None` where vectors of `bytes` would meet.
 fn check_memory_deps(
     func: &FunctionSsa,
     accesses: &[MemAccess],
     base_keys: &[BaseKey],
     bytes: u8,
     alias: &mut Alias<'_>,
-) -> Option<Vec<(usize, usize)>> {
+) -> Option<(Vec<(usize, usize)>, i128)> {
     let w_bytes = i128::from(bytes);
+    let mut apart = i128::MAX;
+    let spelled_out: Vec<Terms> = accesses.iter().map(MemAccess::spelled_out).collect();
     let mut checks: Vec<(usize, usize)> = Vec::new();
     let mut seen_base_pairs: BTreeSet<(BaseKey, i64, BaseKey, i64)> = BTreeSet::new();
 
@@ -2076,14 +2317,15 @@ fn check_memory_deps(
             if !a.is_store && !b.is_store {
                 continue;
             }
-            if base_keys[i] == base_keys[j] {
-                let d = i128::from(b.disp) - i128::from(a.disp);
+            if spelled_out[i] == spelled_out[j] {
+                let d = i128::from(a.distance_to(b));
                 if d == 0 {
                     continue;
                 }
                 if d.abs() < w_bytes {
                     return None;
                 }
+                apart = apart.min(d.abs());
                 continue;
             }
             match sweep_bases_rel(func, a, b, alias) {
@@ -2091,6 +2333,9 @@ fn check_memory_deps(
                 SweepRel::SameObjectDiff(d) => {
                     if d != 0 && d.abs() < w_bytes {
                         return None;
+                    }
+                    if d != 0 {
+                        apart = apart.min(d.abs());
                     }
                     continue;
                 }
@@ -2113,7 +2358,7 @@ fn check_memory_deps(
             }
         }
     }
-    Some(checks)
+    Some((checks, apart))
 }
 
 fn sweep_bases_rel(
@@ -2122,12 +2367,11 @@ fn sweep_bases_rel(
     b: &MemAccess,
     alias: &Alias<'_>,
 ) -> SweepRel {
-    if let ([(ba, 0, false)], [(bb, 0, false)]) = (a.base.terms.as_slice(), b.base.terms.as_slice())
-    {
+    if let (Some(ba), Some(bb)) = (a.base.as_value(), b.base.as_value()) {
         return alias.sweep_rel(
             func,
-            (*ba, a.disp, a.block, a.is_store),
-            (*bb, b.disp, b.block, b.is_store),
+            (Base::Address(ba), a.disp, a.block, a.is_store),
+            (Base::Address(bb), b.disp, b.block, b.is_store),
         );
     }
     SweepRel::Unknown
@@ -3232,12 +3476,13 @@ fn vector_loop_pays(
         + pre_fp_scalars.len()
         + seen_iv_steps.len() * 2
         + reductions.len();
-    if fp_loop_live + 4 > fp_cap {
-        return false;
-    }
+    // An invariant past the registers is stored ahead of the loop and read
+    // back in each iteration.
+    let spilled = (fp_loop_live + 4).saturating_sub(fp_cap) as i32;
+    vec_body_cost += spilled;
 
     let vf_i32 = i32::from(vf);
-    let mut pre_cost = (n_runtime_checks as i32) * 5;
+    let mut pre_cost = (n_runtime_checks as i32) * 5 + spilled;
     for &(_, l, _) in &pre_splats {
         pre_cost += splat_cost(opts.target, l);
     }

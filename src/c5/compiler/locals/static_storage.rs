@@ -2,10 +2,7 @@
 
 use alloc::format;
 
-use super::{
-    C5Error, Code, Compiler, DataStore, DeclAlign, DesignatorRule, OperandScan, Token, Ty,
-    struct_id_of,
-};
+use super::{C5Error, Code, Compiler, DataStore, DeclAlign, OperandScan, Token, struct_id_of};
 
 impl Compiler {
     pub(in crate::c5::compiler) fn apply_static_local_align(
@@ -74,10 +71,8 @@ impl Compiler {
             ),
         };
         self.next_block_static_id += 1;
-        let hash = crate::c5::lexer::hash_name(name.as_bytes());
-        let record_idx = self.symbols.len();
         let src = &self.symbols[loc_idx];
-        self.symbols.push(crate::badc_codegen::symbol::Symbol {
+        let record = crate::badc_codegen::symbol::Symbol {
             name,
             token: Token::Id as i64,
             class: Token::Glo as i64,
@@ -93,7 +88,6 @@ impl Compiler {
             defined_here: true,
             has_initializer: true,
             implicit_zero: !initialized,
-            runtime_initialized: src.runtime_initialized,
             storage_is_const: src.storage_is_const,
             // Declaration shape and debug facts, so an `Expr::Ident`
             // routed to the record reads what the binding declared.
@@ -121,9 +115,9 @@ impl Compiler {
                 ..Default::default()
             },
             ..Default::default()
-        });
+        };
+        let record_idx = self.push_symbol(record);
         self.symbols[loc_idx].entity_record = Some(record_idx as u32);
-        self.symbol_index.record(hash);
         self.apply_symbol_attributes(record_idx)?;
         self.pending_block_static_syms.push(record_idx);
         Ok(())
@@ -224,22 +218,6 @@ impl Compiler {
         ty: i64,
         array_size: i64,
     ) -> Result<(), C5Error> {
-        // A `&&label` element (GNU C labels as values) is a link-time
-        // constant: the data image gets a label relocation, as it
-        // does for `&func`. Only a genuinely non-constant element
-        // alongside one still needs stores at the declaration point.
-        if self.lex.tk == '{'
-            && self.array_init_has_label_addr()?
-            && self.array_init_needs_runtime()?
-        {
-            if self.symbols[loc_idx].is_thread_local {
-                return Err(self.compile_err(
-                    Code::UNSUPPORTED,
-                    "a label address in a `_Thread_local` initializer is not supported",
-                ));
-            }
-            return self.emit_static_array_init_runtime(loc_idx, ty, array_size);
-        }
         if array_size == -1 {
             if self.is_traversable_aggregate_ty(ty) {
                 // Static-local of struct array, deferred size:
@@ -358,199 +336,5 @@ impl Compiler {
     /// the typedef-name fact the scan cannot get from the token alone.
     pub(super) fn operand_scan_advance(&self, scan: &mut OperandScan) {
         scan.advance(self.lex.tk, self.is_lex_typedef_name());
-    }
-
-    /// True if the brace-list array initializer at the current `{`
-    /// contains a `&&label` element at the top level. Restores the
-    /// lexer so the caller re-parses the list from the `{`.
-    pub(in crate::c5::compiler) fn array_init_has_label_addr(&mut self) -> Result<bool, C5Error> {
-        debug_assert!(self.lex.tk == '{');
-        let snap = self.mark_parse();
-        self.next()?; // consume `{`
-        let mut depth: i64 = 1;
-        let mut found = false;
-        let mut scan = OperandScan::new();
-        while depth > 0 && self.lex.tk != 0 {
-            if self.lex.tk == '{' {
-                depth += 1;
-            } else if self.lex.tk == '}' {
-                depth -= 1;
-            } else if self.lex.tk == Token::Lan && !scan.ends_operand() {
-                found = true;
-                break;
-            }
-            self.operand_scan_advance(&mut scan);
-            self.next()?;
-        }
-        self.rewind_parse(snap.clone());
-        Ok(found)
-    }
-
-    /// Fill a static-local array whose initializer mixes a `&&label`
-    /// element with one only the running program can value, using
-    /// runtime stores at the declaration point. The data image holds
-    /// zeros and each element is parsed through the expression grammar,
-    /// so `&&label` yields a block address. An initializer whose
-    /// elements are all link-time constants takes the data image instead.
-    ///
-    /// C99 6.2.4p3 gives static storage duration one initialization per
-    /// program run, so the stores sit behind a guard byte placed directly
-    /// after the array's storage -- the same data object, so data DCE and
-    /// the linker rebase move it with the array. The declaration lowers
-    /// to one statement, `guard ? 0 : (e0, ..., en, guard = 1)`.
-    pub(in crate::c5::compiler) fn emit_static_array_init_runtime(
-        &mut self,
-        loc_idx: usize,
-        ty: i64,
-        array_size: i64,
-    ) -> Result<(), C5Error> {
-        self.symbols[loc_idx].runtime_initialized = true;
-        let elem_size = self.size_of_type(ty) as i64;
-        let count = if array_size > 0 {
-            array_size
-        } else {
-            // Deferred size: count the elements and reserve zeroed storage.
-            let (c, _) = self.scan_array_init()?;
-            let align = self.static_local_placement_align(loc_idx, ty, c * elem_size);
-            let off = self.reserve_data_bytes(DataStore::Static, align, (c * elem_size) as usize);
-            self.symbols[loc_idx].val = off;
-            self.symbols[loc_idx].array_size = c;
-            // The once-guard below sits past the object's extent.
-            self.symbols[loc_idx].reserved_data_bytes = self.data.len() as i64 - off;
-            c
-        };
-        // The guard is an 8-byte word on its own boundary.
-        self.align_data_to(8);
-        let guard_off = self.data.len() as i64 - self.symbols[loc_idx].val;
-        for _ in 0..8 {
-            self.data.push(0);
-        }
-        debug_assert!(self.lex.tk == '{');
-        self.next()?; // consume `{`
-        // The array Ident decays to its base address; the index is the
-        // element's byte offset, matching the walker's pre-scaled
-        // `Expr::Index` convention.
-        let arr_ty = self.ptr_level(ty);
-        let mut assigns: alloc::vec::Vec<crate::c5::ast::ExprId> = alloc::vec::Vec::new();
-        let mut i: i64 = 0;
-        while self.lex.tk != '}' {
-            // Optional designator: `[N] = ...` (C99 6.7.8p6) or the GNU C
-            // range form `[a ... b] = ...`. Sets the write cursor; a
-            // range fills every slot in `[a, b]` with the same value.
-            let mut range_end = i;
-            if self.lex.tk == Token::Brak {
-                let sub = self.take_designator_subscript(DesignatorRule::Ordered)?;
-                self.check_designator_extent(sub.lo, sub.hi, count)?;
-                self.expect_designator_close()?;
-                self.expect_designator_assign()?;
-                i = sub.lo;
-                range_end = sub.hi;
-            }
-            if range_end >= count {
-                self.drop_excess_initializers("array")?;
-                break;
-            }
-            if self.lex.tk == '{' {
-                // TODO: descend into a brace-enclosed element and store it
-                // field by field. Only a non-constant element reaches here,
-                // so the list is one whose elements need runtime stores.
-                return Err(self.compile_err(
-                    Code::UNSUPPORTED,
-                    format!(
-                        "brace-enclosed element in the runtime-initialized static \
-                     array `{}` is not yet supported",
-                        self.symbols[loc_idx].name
-                    ),
-                ));
-            }
-            let at = self.site();
-            self.expr(Token::Assign as i64)?;
-            self.check_initializer_expr(ty, 0, at)?;
-            if let Some(rhs) = self.ast_acc.take() {
-                // Fill `[i, range_end]`. A range reuses the value node;
-                // the walker re-walks it per store, which is safe for the
-                // side-effect-free constant / label-address values a
-                // static initializer holds.
-                for slot in i..=range_end {
-                    let array_id = self.ast_emit_ident(loc_idx as u32, arr_ty);
-                    let idx_id = self.ast_emit_int_lit(slot * elem_size, Ty::Int as i64);
-                    let pos = self.ast_src_pos();
-                    let index_id = self.ast.push_expr(
-                        crate::c5::ast::Expr::Index {
-                            array: array_id,
-                            idx: idx_id,
-                            ty,
-                        },
-                        pos,
-                    );
-                    let assign_id = self.ast.push_expr(
-                        crate::c5::ast::Expr::Assign {
-                            lhs: index_id,
-                            rhs,
-                            ty,
-                        },
-                        pos,
-                    );
-                    assigns.push(assign_id);
-                }
-            }
-            i = range_end + 1;
-            self.list_separator('}', "initializer")?;
-        }
-        self.next()?; // consume `}`
-        if let Some(&first) = assigns.first() {
-            use crate::c5::ast::Expr;
-            let g_ty = Ty::Char as i64;
-            let guard_at = |c: &mut Self| {
-                let base = c.ast_emit_ident(loc_idx as u32, arr_ty);
-                let idx = c.ast_emit_int_lit(guard_off, Ty::Int as i64);
-                let pos = c.ast_src_pos();
-                c.ast.push_expr(
-                    Expr::Index {
-                        array: base,
-                        idx,
-                        ty: g_ty,
-                    },
-                    pos,
-                )
-            };
-            let guard_read = guard_at(self);
-            let guard_lhs = guard_at(self);
-            let one = self.ast_emit_int_lit(1, Ty::Int as i64);
-            let pos = self.ast_src_pos();
-            let guard_set = self.ast.push_expr(
-                Expr::Assign {
-                    lhs: guard_lhs,
-                    rhs: one,
-                    ty: g_ty,
-                },
-                pos,
-            );
-            let mut chain = first;
-            for &e in assigns.iter().skip(1).chain(core::iter::once(&guard_set)) {
-                chain = self.ast.push_expr(
-                    Expr::Comma {
-                        lhs: chain,
-                        rhs: e,
-                        ty: g_ty,
-                    },
-                    pos,
-                );
-            }
-            let zero = self.ast_emit_int_lit(0, Ty::Int as i64);
-            let guarded = self.ast.push_expr(
-                Expr::Ternary {
-                    cond: guard_read,
-                    then_e: zero,
-                    else_e: chain,
-                    ty: Ty::Int as i64,
-                    elvis: false,
-                },
-                pos,
-            );
-            self.ast.push_stmt(crate::c5::ast::Stmt::Expr(guarded), pos);
-        }
-        self.ast_acc = None;
-        Ok(())
     }
 }

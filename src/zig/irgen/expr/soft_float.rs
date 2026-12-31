@@ -137,7 +137,7 @@ impl FnIrGen<'_, '_> {
         let shift = call_args.len();
         for (i, &(v, ty)) in args.iter().enumerate() {
             if self.types().is_aggregate(ty) {
-                call_args.push(self.as_addr(v, ty));
+                call_args.push(self.as_aligned_addr(v, ty).ptr);
                 let desc = abi.param_agg_descs.get(shift + i).cloned().flatten();
                 aggs.push(desc.map(|d| self.b.intern_agg_desc(d)));
             } else {
@@ -161,7 +161,7 @@ impl FnIrGen<'_, '_> {
     pub(super) fn soft_float_const(&mut self, v: F128, ty: TypeId) -> IrVal {
         let img = v.image(self.soft_format(ty));
         let dst = self.alloc_temp_addr(ty);
-        self.b.store_wide_float(dst, img);
+        self.b.store_wide_float(dst.ptr, img);
         IrVal::Addr(dst)
     }
 
@@ -208,8 +208,8 @@ impl FnIrGen<'_, '_> {
     pub(super) fn soft_sign(&mut self, v: IrVal, ty: TypeId, abs: bool) -> IrVal {
         let src = self.as_addr(v, ty);
         let dst = self.alloc_temp_addr(ty);
-        self.b.mcpy(dst, src, 16, 16);
-        self.b.change_float_sign(dst, self.soft_format(ty), abs);
+        dst.copy_from(&mut self.b, src, 16);
+        self.b.change_float_sign(dst.ptr, self.soft_format(ty), abs);
         IrVal::Addr(dst)
     }
 
@@ -379,7 +379,13 @@ impl FnIrGen<'_, '_> {
         let sum = self.soft_op(RtOp::Add, &[(r, ty), (c, ty)], ty);
         let fixed = self.soft_op(RtOp::Fmod, &[(sum, ty), (c, ty)], ty);
         let (r, fixed) = (self.as_addr(r, ty), self.as_addr(fixed, ty));
-        IrVal::Addr(self.emit_select_scalar(neg, fixed, r, TypeId::USIZE))
+        IrVal::Addr(self.select_addr(neg, fixed, r))
+    }
+
+    /// The address `t` where `cond` is 1, else `f`.
+    fn select_addr(&mut self, cond: ValueId, t: Addr, f: Addr) -> Addr {
+        let ptr = self.emit_select_scalar(cond, t.ptr, f.ptr, TypeId::USIZE);
+        Addr::one_of(ptr, t, f)
     }
 
     /// `@min` / `@max`: a later operand replaces the running one when it
@@ -392,19 +398,13 @@ impl FnIrGen<'_, '_> {
             let ordered = self.soft_compare(rel, IrVal::Addr(cur), IrVal::Addr(acc), ty);
             let acc_nan = self.soft_compare(HirBinOp::Ne, IrVal::Addr(acc), IrVal::Addr(acc), ty);
             let take = self.b.binop(BinOp::Or, ordered, acc_nan);
-            acc = self.emit_select_scalar(take, cur, acc, TypeId::USIZE);
+            acc = self.select_addr(take, cur, acc);
         }
         IrVal::Addr(acc)
     }
 
     /// `@reduce` of the `n` lanes of the `ty` vector at `addr`.
-    pub(super) fn soft_reduce(
-        &mut self,
-        op: HirReduceOp,
-        addr: ValueId,
-        ty: TypeId,
-        n: u32,
-    ) -> IrVal {
+    pub(super) fn soft_reduce(&mut self, op: HirReduceOp, addr: Addr, ty: TypeId, n: u32) -> IrVal {
         let elem = self.lane_ty(ty);
         let lanes: Vec<IrVal> = (0..n).map(|i| self.load_lane(addr, ty, i)).collect();
         if matches!(op, HirReduceOp::Min | HirReduceOp::Max) {

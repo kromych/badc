@@ -2,7 +2,8 @@
 
 The [playground](https://badc.dev/playground/) runs a WebAssembly build of
 badc (`wasm32-unknown-unknown`) in the browser. It compiles C, Modula-2,
-Hare, C3, Zig, and Fortran and assembles and links assembly files locally.
+Hare, C3, Zig, Fortran, and Rust and assembles and links assembly files
+locally.
 
 Try [N-Queens in Zig](https://badc.dev/playground/?engine=wasm#ex=nqueens&l=zig)
 to compile a program for `wasm32-wasi` and run it in the browser.
@@ -25,7 +26,8 @@ shows how to save the same program as a `.wasm` file.
   a bundled example's files unchanged, the link names the example:
   `#ex=<example>&l=<language>`, where `<example>` is the example's directory
   under `examples/` (or the id of one defined in `site/starters.js`) and
-  `<language>` is `c`, `modula2`, `hare`, `c3`, `zig`, `fortran` or `asm`;
+  `<language>` is `c`, `modula2`, `hare`, `c3`, `zig`, `fortran`, `rust` or
+  `asm`;
   without `l` the example opens in the first of these it comes in. `t`
   (platform, such as `windows-x64`), `m` (`run`, `debug`, `asm`, `ssa`, `pp`
   or `build`), `b` (binary kind, such as `shared`) and `f` (the command-line
@@ -34,22 +36,28 @@ shows how to save the same program as a `.wasm` file.
   base64url) or `#v1u=` (uncompressed), with its files and the same
   settings. The example menu's link button beside an example, or Ctrl+C or
   Cmd+C on its row, copies the example's link in the current language, or
-  in the example's own when it has no version in it. A link opens a preview
-  that is not saved: an edit or *Save as project* saves it as a new project,
-  and the link stays in the address bar until then. An unknown example,
+  in the example's own when it has no version in it. An example opened from
+  the menu or in another language has its link in the address bar, too, until
+  the first edit; a reload opens the project it was loaded into. A link opens
+  a preview that is not saved: an edit or *Save as project* saves it as a new
+  project. An unknown example,
   language, key or value is reported and loads nothing. A `#v1` link
   carries someone else's code, so its program waits for *Run*; an example
   link opens only code bundled with the playground, so it runs as the
   example menu runs it.
 * **Languages:** a file's extension picks its compiler: C (`.c`), assembly
   (`.s`, `.S`, `.asm`), and badc's frontends for Modula-2 (`.mod`, `.def`,
-  `.m2`, `.mi`), Hare (`.ha`), C3 (`.c3`, `.c3i`), Zig (`.zig`) and Fortran
+  `.m2`, `.mi`), Hare (`.ha`), C3 (`.c3`, `.c3i`), Zig (`.zig`), Fortran
   (`.f90`, `.f95`, `.f03`, `.f08`, `.f`, `.for`, `.f77`, `.ftn`; uppercase
-  extensions run the preprocessor). A language's files compile together into
+  extensions run the preprocessor) and Rust (`.rs`). A language's files compile
+  together into
   one program, which links with the C units. In Hare each directory is a
   module instead: `use a::b` names the project's directory `a/b`. A module
   that no other uses, such as the one with `main`, exports plain names, which
   C units and other modules reach as they are or by `@symbol`.
+  A Rust crate starts at `main.rs` or `lib.rs`, and its `mod` items name the
+  other files. It has `core`, `alloc` and `std`, and `use playground` for the
+  graphics (`wasm/rust/playground.rs`); other crates are not available.
   An option goes to the languages that take it, such as `-fwrapv` to C and not
   to Hare; a warning names each one that no file of the project takes.
 * **Run:** the program is compiled to WebAssembly and runs in a Web Worker,
@@ -94,7 +102,9 @@ shows how to save the same program as a `.wasm` file.
   command-line field takes badc's options and stays in step with them,
   including the frontends' `--m2-dialect=iso|pim|gm2-iso|gm2-pim`,
   `--m2-no-checks`, `--c3-no-checks`, `--zig-test`, `--zig-no-stdlib`,
-  `--zig-mode=debug|release-safe|release-fast|release-small`, `-ffree-form`,
+  `--zig-mode=debug|release-safe|release-fast|release-small`,
+  `--edition=2015|2018|2021|2024`, `--rust-test`, `--rust-no-checks`,
+  `--rust-no-debug-assertions`, `-ffree-form`,
   `-ffixed-form`, `-fdefault-real-8`, `-fdefault-integer-8`,
   `-fimplicit-none` and `-cpp`. `-I`, `-iquote` and `-isystem` name a
   directory of the project, `.` for its root.
@@ -170,6 +180,9 @@ A program with an error can behave differently under WebAssembly:
   detects a use after free.
 * A stack overflow is reported as an access out of bounds. The stack has
   8 MiB, the interpreter's 256 KiB.
+* A panic in Rust aborts, which runs no destructor and ends the program with
+  the status 134. On the platforms of the interpreter it unwinds, and a
+  program that does not catch it ends with 101.
 * In C, C3, Fortran and Hare, the smallest value of a signed integer type
   divided by -1 may trap, where the interpreter gives that value. A floating
   value converted to an integer type that cannot hold it may give a result
@@ -263,7 +276,9 @@ archives and links requiring a custom runtime ABI still use the sources.
   session (`debug.rs`), the build of a WebAssembly run (`wasm_build.rs`),
   its optional debugger hooks (`debug_hooks.c`), the
   graphics of `<playground.h>` (`gfx.rs`) and their calls from such a run
-  (`program.rs`), and the JSON replies (`json.rs`).
+  (`program.rs`), the Rust crate of a project (`rust.rs`), the crate
+  `playground` that it can use (`rust/playground.rs`), and the JSON replies
+  (`json.rs`).
 * `site/` -- the page (`index.html`, `style.css`), the UI (`app.js`,
   `app_elements.js`, `project_context.js`, `source_view.js`, `debug_session.js`,
   `debugger_ui.js`, `example_picker.js`, `theme_menu.js`), the module worker that hosts the
@@ -284,7 +299,7 @@ archives and links requiring a custom runtime ABI still use the sources.
   `flags`, `flagsByLang`, the flags of a language's version in place of
   `flags`, and `group`, the path of groups the example menu lists it under,
   such as `["Windows", "Drivers"]`) and a directory per language it comes in
-  (`c`, `modula2`, `hare`, `c3`, `zig`, `fortran`, `asm`). `build.py` bundles
+  (`c`, `modula2`, `hare`, `c3`, `zig`, `fortran`, `rust`, `asm`). `build.py` bundles
   them into `site/examples.js`, and a version past 256 KiB or 32 files into a file of its
   own under `site/examples/`, which the page reads when the example is opened.
 * `data` in an `example.json` lists the files its program reads, each with its

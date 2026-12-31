@@ -173,7 +173,10 @@ impl Sema {
             };
             out.push(v);
         }
-        Some(TypedComptime::new(plan.result, ComptimeVal::Vector(out)))
+        Some(TypedComptime::new(
+            plan.result,
+            ComptimeVal::Vector(out.into()),
+        ))
     }
 
     pub(super) fn fold_select(
@@ -204,7 +207,7 @@ impl Sema {
             };
             out.push(v);
         }
-        Some(TypedComptime::new(result, ComptimeVal::Vector(out)))
+        Some(TypedComptime::new(result, ComptimeVal::Vector(out.into())))
     }
 }
 

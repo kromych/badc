@@ -1,0 +1,1174 @@
+== futures whose types are used before their functions, edition 2024
+use std::future::Future;
+use std::pin::pin;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::task::{Context, Waker};
+static DROPS: AtomicU32 = AtomicU32::new(0);
+struct D;
+impl Drop for D {
+    fn drop(&mut self) {
+        DROPS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+async fn inner<const N: usize>() -> usize {
+    let d = D;
+    let x = std::hint::black_box([3u8; N]);
+    std::future::pending::<()>().await;
+    drop(d);
+    x.len()
+}
+fn one<const N: usize>() -> impl Future<Output = usize> { inner::<N>() }
+fn two<const N: usize>() -> impl Future<Output = usize> { one::<N>() }
+fn size_ref<T>(_: &T) -> &'static usize { &size_of::<T>() }
+fn check<T: Future>(f: T) {
+    println!("{} {}", *size_ref(&f) == size_of_val(&f), std::mem::needs_drop::<T>());
+    let mut v = Vec::new();
+    v.push(f);
+    {
+        let mut b: Vec<_> = v.into_iter().map(Box::pin).collect();
+        let mut cx = Context::from_waker(Waker::noop());
+        println!("{}", b[0].as_mut().poll(&mut cx).is_pending());
+    }
+    println!("{}", DROPS.load(Ordering::Relaxed));
+}
+struct Holds<T>(T);
+fn holds<T: Future>(f: T) {
+    let before = DROPS.load(Ordering::Relaxed);
+    let mut h = Box::new([Holds(f)]);
+    let p = unsafe { std::pin::Pin::new_unchecked(&mut h[0].0) };
+    let _ = p.poll(&mut Context::from_waker(Waker::noop()));
+    drop(h);
+    println!("{} {}", std::mem::needs_drop::<[Holds<T>; 1]>(), DROPS.load(Ordering::Relaxed) - before);
+}
+fn main() {
+    check(two::<100>());
+    holds(two::<7>());
+    let _ = pin!(two::<3>());
+}
+-- prints
+true true
+true
+1
+true 1
+== sizes of futures in constants, edition 2024
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
+async fn waits<const N: usize>() -> usize {
+    let x = std::hint::black_box([3u8; N]);
+    std::future::pending::<()>().await;
+    x.len()
+}
+const fn size_of_output<F: FnOnce() -> R, R>(f: F) -> usize {
+    std::mem::forget(f);
+    size_of::<R>()
+}
+const BIG: usize = size_of_output(waits::<300>);
+struct Ready(u8);
+impl Future for Ready {
+    type Output = u8;
+    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<u8> {
+        Poll::Ready(self.0)
+    }
+}
+struct Of<T>(T);
+impl<T> Of<T> {
+    const SIZE: usize = size_of::<T>();
+    const HALVES: usize = Self::SIZE / 2 + Self::SIZE / 2;
+}
+fn same<T>(t: &T) -> bool {
+    Of::<T>::SIZE == size_of_val(t) && Of::<T>::HALVES <= Of::<T>::SIZE
+}
+impl Drop for Ready {
+    fn drop(&mut self) {
+        println!("in drop {}", same(&waits::<50>()));
+    }
+}
+async fn waits_for_ready() -> u8 {
+    Ready(5).await
+}
+fn main() {
+    // The first two functions are never called.
+    println!("{}", BIG >= 300);
+    println!("{}", size_of_output(waits::<700>) >= 700);
+    println!("{}", size_of_val(&waits::<300>()) == BIG);
+    let mut f = std::pin::pin!(waits_for_ready());
+    println!("{:?}", f.as_mut().poll(&mut Context::from_waker(Waker::noop())));
+}
+-- prints
+true
+true
+true
+in drop true
+Ready(5)
+== futures that are values before they are types of functions in use, edition 2024
+use std::future::Future;
+use std::mem::ManuallyDrop;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+struct D(&'static str);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+async fn waits<const N: usize>(d: D) -> usize {
+    let x = std::hint::black_box([3u8; N]);
+    std::future::pending::<()>().await;
+    drop(d);
+    x.len()
+}
+// Its own future is a value in it, but not while it waits.
+async fn makes_itself(n: u32) -> u32 {
+    if n > 0 {
+        let f = makes_itself(n - 1);
+        drop(f);
+        let g = Some(makes_itself(n - 1));
+        println!("{}", g.is_some());
+    }
+    n
+}
+fn boxed(n: u32) -> std::pin::Pin<Box<dyn Future<Output = u32>>> {
+    Box::pin(async move { if n == 0 { 0 } else { boxed(n - 1).await + makes_itself(1).await } })
+}
+fn none<F: FnOnce(D) -> R, R>(_: F) -> Option<R> { None }
+fn kept<F: FnOnce(D) -> R, R>(_: F) -> Option<ManuallyDrop<R>> { None }
+fn poll<F: Future>(f: F) -> Poll<F::Output> {
+    let mut f = pin!(f);
+    for _ in 0..3 {
+        if let Poll::Ready(v) = f.as_mut().poll(&mut Context::from_waker(Waker::noop())) { return Poll::Ready(v); }
+    }
+    Poll::Pending
+}
+fn main() {
+    println!("{}", poll(makes_itself(1)).is_ready());
+    println!("{:?}", poll(boxed(3)));
+    let a = none(waits::<40>);
+    println!("{} {}", a.is_none(), size_of_val(&a) >= 40);
+    let b = kept(waits::<41>);
+    println!("{} {}", b.is_none(), size_of_val(&b) >= 41);
+    println!("{}", poll(waits::<5>(D("five"))).is_pending());
+    let c = async { let d = D("c"); let l = |x: u32| async move { x + 1 }; let r = l(3).await; drop(d); r };
+    println!("{:?}", poll(c));
+    let s = async |x: &str| { x.len() };
+    println!("{:?}", poll(s("abc")));
+}
+-- prints
+true
+true
+true
+true
+true
+Ready(3)
+true true
+true true
+drop five
+true
+drop c
+Ready(4)
+Ready(3)
+== constants that depend on the size of the coroutine that uses them, edition 2024
+use std::future::Future;
+const fn size_of_output<F: FnOnce() -> R + Copy, R>(_: F) -> usize { size_of::<R>() }
+async fn own() -> usize { const N: usize = size_of_output(own); N }
+struct Of<T>(T);
+impl<T> Of<T> { const SIZE: usize = size_of::<T>(); }
+fn of<T>(_: &T) -> usize { Of::<T>::SIZE }
+async fn asks(depth: u32) -> usize { if depth == 0 { 0 } else { let f = asks(depth - 1); of(&f) } }
+fn main() {
+    let f = own(); let n = size_of_val(&f);
+    let mut f = std::pin::pin!(f); let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    println!("{}", matches!(f.as_mut().poll(&mut cx), std::task::Poll::Ready(m) if m == n));
+    let f = asks(1); let n = size_of_val(&f);
+    let mut f = std::pin::pin!(f);
+    println!("{}", matches!(f.as_mut().poll(&mut cx), std::task::Poll::Ready(m) if m == n));
+}
+-- prints
+true
+true
+== constants and closures in futures, edition 2024
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+fn poll<F: Future>(f: F) -> F::Output {
+    let mut f = pin!(f);
+    loop { if let Poll::Ready(v) = f.as_mut().poll(&mut Context::from_waker(Waker::noop())) { return v; } }
+}
+struct Yield(bool);
+impl Future for Yield {
+    type Output = ();
+    fn poll(mut self: std::pin::Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> { if self.0 { Poll::Ready(()) } else { self.0 = true; Poll::Pending } }
+}
+struct Layout<T>(T);
+impl<T> Layout<T> {
+    const WORDS: usize = size_of::<T>().div_ceil(8);
+    const ADD: fn(usize) -> usize = |n| n + Self::WORDS;
+    const NEEDS_DROP: bool = std::mem::needs_drop::<T>();
+}
+const TABLE: [fn(u32) -> u32; 3] = [|x| x + 1, |x| x * 2, |x| { let f = |y: u32| y + x; f(3) }];
+static NAMES: [(&str, fn() -> String); 2] = [("a", || "one".to_string()), ("b", || format!("{}", TABLE[1](21)))];
+fn words<F: Future>(f: &F) -> (bool, bool, bool) {
+    (Layout::<F>::WORDS == size_of_val(f).div_ceil(8), (Layout::<F>::ADD)(1) == 1 + Layout::<F>::WORDS, Layout::<F>::NEEDS_DROP)
+}
+async fn leaf(n: u64) -> u64 { let a = [n; 4]; Yield(false).await; a.iter().sum() }
+async fn middle(n: u64) -> u64 {
+    let f = leaf(n);
+    println!("{:?}", words(&f));
+    let g = async move { let x = leaf(n + 1).await; Yield(false).await; x * 2 };
+    println!("{:?}", words(&g));
+    f.await + g.await
+}
+fn twice<F: Future<Output = u64>>(make: impl Fn() -> F) -> impl Future<Output = u64> { let (a, b) = (make(), make()); async move { a.await + b.await } }
+async fn generic<T: Copy + Into<u64>, const N: usize>(t: [T; N]) -> u64 { let mut s = 0; for x in t { Yield(false).await; s += x.into(); } s }
+fn main() {
+    let f = middle(5);
+    println!("{:?}", words(&f));
+    println!("{}", poll(f));
+    let t = twice(|| leaf(2));
+    println!("{:?}", words(&t));
+    println!("{}", poll(t));
+    println!("{}", TABLE.iter().map(|f| f(10)).sum::<u32>());
+    for (n, f) in &NAMES { println!("{n} {}", f()); }
+    println!("{}", poll(generic([1u8, 2, 3])) + poll(generic([7u32; 5])));
+    let list: Vec<std::pin::Pin<Box<dyn Future<Output = u64>>>> = vec![Box::pin(leaf(1)), Box::pin(middle(1)), Box::pin(twice(|| generic([1u8])))];
+    println!("{}", list.into_iter().map(poll).sum::<u64>());
+    let c = async |n: u64| { let l = leaf(n).await; l + 1 };
+    println!("{}", poll(async { c(1).await + c(2).await }));
+}
+-- prints
+(true, true, true)
+(true, true, true)
+(true, true, true)
+68
+(true, true, true)
+16
+44
+a one
+b 42
+41
+(true, true, true)
+(true, true, true)
+26
+14
+== futures that contain one another, edition 2024
+async fn a(n: u32) {
+    if n > 0 {
+        b(n - 1).await
+    }
+}
+async fn b(n: u32) {
+    if n > 0 {
+        a(n - 1).await
+    }
+}
+fn main() {
+    let _ = a(3);
+}
+-- errors
+1:1 recursion in an async fn requires boxing
+== a gen block runs as far as its values are asked for
+#![feature(gen_blocks)]
+fn main() {
+    let g = gen { yield 1u8; yield 2; println!("between"); yield 3; println!("end"); };
+    println!("made");
+    for x in g { println!("got {x}"); }
+}
+-- prints
+made
+got 1
+got 2
+between
+got 3
+end
+== an endless gen block
+#![feature(gen_blocks)]
+fn count(from: u32) -> impl Iterator<Item = u32> {
+    gen move { let mut n = from; loop { yield n; n += 1; } }
+}
+fn main() { println!("{:?}", count(5).take(4).collect::<Vec<_>>()); let mut c = count(1); println!("{:?} {:?}", c.next(), c.nth(2)); }
+-- prints
+[5, 6, 7, 8]
+Some(1) Some(4)
+== what a gen block drops
+#![feature(gen_blocks)]
+struct D(&'static str);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+fn main() {
+    let outer = D("outer");
+    let mut g = gen move { let _a = D("a"); yield 1; let _b = D("b"); yield 2; drop(_a); yield 3; let _o = &outer; };
+    println!("{:?} {:?}", g.next(), g.next());
+    drop(g);
+    let mut g = gen { let _c = D("c"); yield 1; };
+    println!("{:?}", g.next()); println!("{:?}", g.next()); println!("{:?}", g.next());
+    let never = gen { let _d = D("d"); yield 1; };
+    drop(never);
+    println!("end");
+}
+-- prints
+Some(1) Some(2)
+drop b
+drop a
+drop outer
+Some(1)
+drop c
+None
+None
+end
+== a gen block over borrowed text
+#![feature(gen_blocks)]
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    gen move {
+        let mut rest = text;
+        while let Some((word, tail)) = rest.split_once(' ') { yield word; rest = tail; }
+        if !rest.is_empty() { yield rest; }
+    }
+}
+fn main() { println!("{:?}", words("a bc def").collect::<Vec<_>>()); println!("{}", words("x y z").map(|w| w.to_uppercase()).collect::<String>()); }
+-- prints
+["a", "bc", "def"]
+XYZ
+== gen blocks that contain others of their function
+#![feature(gen_blocks)]
+enum Tree { Leaf(i32), Node(Vec<Tree>) }
+impl Tree {
+    fn leaves(&self) -> Box<dyn Iterator<Item = i32> + '_> {
+        Box::new(gen move {
+            match self {
+                Tree::Leaf(n) => yield *n,
+                Tree::Node(list) => for t in list { for n in t.leaves() { yield n; } },
+            }
+        })
+    }
+}
+fn main() {
+    let t = Tree::Node(vec![Tree::Leaf(1), Tree::Node(vec![Tree::Leaf(2), Tree::Leaf(3)]), Tree::Node(vec![]), Tree::Leaf(4)]);
+    println!("{:?} {}", t.leaves().collect::<Vec<_>>(), t.leaves().sum::<i32>());
+}
+-- prints
+[1, 2, 3, 4] 10
+== what a gen block borrows and changes
+#![feature(gen_blocks)]
+fn main() {
+    let mut log = vec![];
+    let v = vec![String::from("a"), String::from("b")];
+    let g = gen { for s in &v { yield s.len(); yield s.capacity().min(1); } };
+    log.extend(g);
+    println!("{log:?} {v:?}");
+    let mut n = 0;
+    let g = gen { for i in 0..3 { n += i; yield n; } };
+    println!("{:?}", g.collect::<Vec<i32>>());
+    println!("{n}");
+}
+-- prints
+[1, 1, 1, 1] ["a", "b"]
+[0, 1, 3]
+3
+== a gen block that panics
+#![feature(gen_blocks)]
+use std::panic::{catch_unwind, AssertUnwindSafe};
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut g = gen { yield 1; panic!("x"); };
+    println!("{:?}", g.next());
+    println!("{}", catch_unwind(AssertUnwindSafe(|| g.next())).is_err());
+}
+-- wasm lacks unwinding
+-- prints
+Some(1)
+true
+== closures of iter!
+#![feature(iter_macro, yield_expr)]
+use std::iter::iter;
+fn main() {
+    let up_to = iter!(|n: u32| { for i in 0..n { yield i * i; } });
+    println!("{:?} {:?}", up_to(4).collect::<Vec<_>>(), up_to(2).collect::<Vec<_>>());
+    let base = 10;
+    let add = iter!(move |x| { yield base + x; yield base - x; });
+    println!("{:?}", add(3).collect::<Vec<i32>>());
+}
+-- prints
+[0, 1, 4, 9] [0, 1]
+[13, 7]
+== gen blocks as other values
+#![feature(gen_blocks)]
+fn main() {
+    let g = gen { yield (1, "a"); yield (2, "b"); let t = (3, "c"); yield t; };
+    let (n, s): (Vec<_>, Vec<_>) = g.unzip();
+    println!("{n:?} {s:?}");
+    fn is_send<T: Send + Unpin>(_: &T) {}
+    let h = gen { yield String::from("x"); };
+    is_send(&h);
+    let handle = std::thread::spawn(move || h.collect::<Vec<_>>());
+    println!("{:?}", handle.join().unwrap());
+}
+-- wasm lacks threads
+-- prints
+[1, 2, 3] ["a", "b", "c"]
+["x"]
+== what gen blocks capture
+#![feature(gen_blocks)]
+use std::rc::Rc;
+fn main() {
+    let shared = Rc::new(5);
+    let g = { let shared = Rc::clone(&shared); gen move { yield Rc::clone(&shared); yield shared; } };
+    println!("{}", Rc::strong_count(&shared));
+    let all: Vec<_> = g.collect();
+    println!("{} {all:?}", Rc::strong_count(&shared));
+}
+-- prints
+2
+3 [5, 5]
+== gen functions
+#![feature(gen_blocks)]
+gen fn count(n: u32) -> u32 { for i in 0..n { yield i; } }
+gen fn units() { yield; yield (); }
+struct S(Vec<u8>);
+impl S {
+    gen fn each(&self, times: usize) -> &u8 { for _ in 0..times { for x in &self.0 { yield x; } } }
+    pub gen fn own(self) -> u8 { for x in self.0 { yield x; } }
+}
+gen fn pairs<T: Clone, const N: usize>(list: [T; N]) -> (usize, T) { let mut i = 0; for x in list { yield (i, x.clone()); yield (i, x); i += 1; } }
+fn main() {
+    println!("{:?} {}", count(3).collect::<Vec<_>>(), units().count());
+    let s = S(vec![1, 2]);
+    println!("{:?}", s.each(2).collect::<Vec<_>>());
+    println!("{:?}", s.own().sum::<u8>());
+    println!("{:?}", pairs(["a", "b"]).collect::<Vec<_>>());
+    fn inner() -> usize { gen fn g() -> u8 { yield 1; yield 2; } g().count() }
+    println!("{}", inner());
+}
+-- prints
+[0, 1, 2] 2
+[1, 2, 1, 2]
+3
+[(0, "a"), (0, "a"), (1, "b"), (1, "b")]
+2
+== what gen functions drop
+#![feature(gen_blocks)]
+struct D(u8);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+gen fn f(a: D, _: D, (b, c): (D, D)) -> u8 { yield b.0; let _x = c; yield a.0; }
+fn main() {
+    let mut g = f(D(1), D(2), (D(3), D(4)));
+    println!("made");
+    println!("{:?}", g.next());
+    println!("{:?}", g.next());
+    println!("{:?}", g.next());
+    println!("ended");
+    drop(g);
+    let mut g = f(D(5), D(6), (D(7), D(8)));
+    println!("{:?}", g.next());
+    drop(g);
+    println!("end");
+}
+-- prints
+made
+Some(3)
+Some(1)
+drop 4
+drop 3
+drop 2
+drop 1
+None
+ended
+Some(7)
+drop 8
+drop 7
+drop 6
+drop 5
+end
+== borrows that last over a yield
+#![feature(gen_blocks)]
+fn main() {
+    let v = vec![1];
+    let _ = gen { for x in &v { yield *x; } };
+    let _ = gen { let w = vec![1]; for x in w { yield x; } };
+    let _ = gen { let b = Box::new(1); let r = &*b; yield 1; let _ = *r; };
+    let _ = gen { let x = 1; let r = &x; let y = *r; yield y; };
+    let _ = gen { let w = vec![1]; for x in &w { yield *x; } };
+    let _ = gen { let x = 1; let r = &x; yield 1; let _ = *r; };
+    let _ = gen { let mut x = 1; let r = &mut x; yield 1; *r = 2; };
+    let _ = gen { let s = String::new(); let r = s.as_str(); yield 1; r.len(); };
+    let _ = gen move { for x in &v { yield *x; } };
+}
+gen fn f(v: Vec<u8>) -> u8 { for x in &v { yield *x; } }
+gen fn g(v: &[u8]) -> u8 { for x in v { yield *x; } }
+-- errors
+8:45 borrow may still be in use when `gen` block yields
+9:38 borrow may still be in use when `gen` block yields
+10:42 borrow may still be in use when `gen` block yields
+11:50 borrow may still be in use when `gen` block yields
+12:33 borrow may still be in use when `gen` block yields
+14:39 borrow may still be in use when `gen
+== ends of gen blocks
+#![feature(gen_blocks)]
+gen fn twice(n: i32) -> i32 { yield n; yield n; }
+fn main() {
+    let g = gen { yield 1; if true { return; } yield 2; };
+    println!("{:?}", g.collect::<Vec<i32>>());
+    let mut e = gen { if false { yield 1u8; } };
+    println!("{:?} {:?}", e.next(), e.next());
+    let nested = gen { for n in 0..3 { for g in [twice(n), twice(n + 1)] { for x in g { yield x; } } } };
+    println!("{:?}", nested.collect::<Vec<_>>());
+    let labels = gen { 'a: for i in 0.. { for j in 0..i { if i + j == 5 { break 'a; } if j == 1 { continue 'a; } yield (i, j); } } };
+    println!("{:?}", labels.collect::<Vec<_>>());
+}
+-- prints
+[1]
+None None
+[0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3]
+[(1, 0), (2, 0), (3, 0), (4, 0)]
+== what the bodies of gen blocks can have
+#![feature(gen_blocks)]
+fn send<T: Send>(_: T) {}
+fn a() { let _ = gen { yield 1; yield "a"; }; }
+fn b() { let _ = gen { yield 1; 5 }; }
+fn c() { let _ = gen { async {}.await; yield 1; }; }
+fn d() { let _ = gen { return 1; }; }
+fn e() { send(gen { let r = std::rc::Rc::new(1); yield 1; drop(r); }); }
+fn f() { send(gen { { let _r = std::rc::Rc::new(1); } yield 1; }); }
+fn g() -> impl Iterator<Item = u8> { let x = 1; gen { yield x; } }
+fn h() -> impl Iterator<Item = u8> { let x = 1; gen move { yield x; } }
+fn main() {}
+-- errors
+3:39 mismatched types
+4:33 mismatched types
+5:33 `await` is only allowed inside `async` functions and blocks
+6:* *
+7:* *
+9:49 gen block may outlive the current function, but it borrows `x`, which is owned by the current function
+== guards that wait, and matches around them
+use std::future::{Future, poll_fn};
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+async fn pause() {
+    let mut is_first = true;
+    poll_fn(|_| match std::mem::replace(&mut is_first, false) {
+        true => Poll::Pending,
+        false => Poll::Ready(()),
+    })
+    .await
+}
+
+async fn holds(n: u32, log: &mut Vec<u32>) -> bool {
+    pause().await;
+    log.push(n);
+    n > 2
+}
+
+#[derive(Clone, Debug)]
+enum Item { Pair(u32, Box<str>), Many(Vec<u32>), One(u32) }
+
+async fn one(item: Item, log: &mut Vec<u32>) -> String {
+    match (item, 7) {
+        (Item::Pair(n, s), _) if holds(n, log).await => format!("{s} {n}"),
+        (Item::Pair(0 | 1, s), k) => format!("small {s} {k}"),
+        (Item::Many(v), k) if holds(v.len() as u32, log).await && v[0] == k => format!("{v:?}"),
+        (Item::One(n) | Item::Pair(n, _), 7) if { pause().await; n != 9 } => format!("one {n}"),
+        (item, k) => format!("{item:?} {k}"),
+    }
+}
+
+async fn all(log: &mut Vec<u32>) {
+    let pair = |n| Item::Pair(n, "p".into());
+    for item in [pair(5), pair(1), pair(2), pair(9), Item::Many(vec![7, 1, 2]), Item::Many(vec![1, 2, 3]), Item::Many(vec![7]), Item::One(3), Item::One(9)] {
+        println!("{}", one(item, log).await);
+    }
+}
+
+fn main() {
+    let (mut log, mut polls) = (Vec::new(), 0);
+    let mut future = pin!(all(&mut log));
+    while future.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending() {
+        polls += 1;
+    }
+    println!("{polls}");
+}
+-- prints
+p 5
+small p 7
+one 2
+p 9
+[7, 1, 2]
+Many([1, 2, 3]) 7
+Many([7]) 7
+one 3
+One(9) 7
+10
+== the cleanup of a panic after a wait asks what has moved
+use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::{Pin, pin};
+use std::task::{Context, Poll, Waker};
+struct D(u32);
+impl Drop for D {
+    fn drop(&mut self) { print!("d{} ", self.0); }
+}
+struct Wait(u32);
+impl Future for Wait {
+    type Output = ();
+    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+        if self.0 == 0 { return Poll::Ready(()); }
+        self.0 -= 1;
+        Poll::Pending
+    }
+}
+fn check(n: u32) { if n % 3 == 2 { panic!("check") } }
+/// Only the cleanup of a panic asks whether the second part has moved.
+async fn moved_in_part(x: u32) -> u32 {
+    let both = (D(1), D(2));
+    let kept;
+    if x % 2 == 0 { kept = both.1; } else { kept = D(3); }
+    Wait(1).await;
+    check(x);
+    kept.0
+}
+async fn in_a_loop(x: u32) -> u32 {
+    let mut n = 0;
+    loop {
+        n += 1;
+        let late;
+        if n % 2 == 0 { late = D(10 + n); Wait(0).await; } else { Wait(1).await; late = D(20 + n); }
+        check(late.0 + x);
+        Wait(1).await;
+        if n > 3 { return late.0; }
+    }
+}
+fn run(f: impl Future<Output = u32>, polls: u32) -> Option<u32> {
+    let mut f = pin!(f);
+    for _ in 0..polls {
+        if let Poll::Ready(value) = f.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            return Some(value);
+        }
+    }
+    None
+}
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    for x in 0..6 {
+        for polls in [1, 9] {
+            let result = catch_unwind(AssertUnwindSafe(|| run(moved_in_part(x), polls)));
+            print!("{:?} ", result.ok());
+            let result = catch_unwind(AssertUnwindSafe(|| run(in_a_loop(x), polls)));
+            println!("{:?}", result.ok());
+        }
+    }
+}
+-- wasm lacks unwinding
+-- prints
+d2 d1 Some(None) Some(None)
+d2 d1 Some(Some(2)) d21 d12 d23 None
+d3 d1 d2 Some(None) Some(None)
+d3 d1 d2 Some(Some(3)) d21 d12 d23 d14 Some(Some(14))
+d2 d1 Some(None) Some(None)
+d2 d1 None d21 None
+d3 d1 d2 Some(None) Some(None)
+d3 d1 d2 Some(Some(3)) d21 d12 d23 None
+d2 d1 Some(None) Some(None)
+d2 d1 Some(Some(2)) d21 d12 d23 d14 Some(Some(14))
+d3 d1 d2 Some(None) Some(None)
+d3 d1 d2 None d21 None
+== a branch does not keep what only other branches need
+use std::future::Future;
+use std::pin::{Pin, pin};
+use std::task::{Context, Poll, Waker};
+struct Wait(bool);
+impl Future for Wait {
+    type Output = ();
+    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+        match std::mem::replace(&mut self.0, true) {
+            true => Poll::Ready(()),
+            false => Poll::Pending,
+        }
+    }
+}
+fn wait() -> Wait {
+    Wait(false)
+}
+struct Big([u8; 300]);
+impl Drop for Big {
+    fn drop(&mut self) {
+        print!("-{} ", self.0[299]);
+    }
+}
+fn some(x: u8) -> Option<Big> {
+    (x > 1).then(|| Big([x; 300]))
+}
+fn pair(x: u8) -> Option<(Big, Option<u8>)> {
+    Some((Big([x; 300]), (x > 1).then_some(x)))
+}
+fn both(x: u8) -> Result<Big, Big> {
+    if x > 1 { Ok(Big([x; 300])) } else { Err(Big([x + 50; 300])) }
+}
+async fn other(x: u8) -> u8 {
+    let big = Big([x + 100; 300]);
+    wait().await;
+    big.0[7]
+}
+async fn last(x: u8) -> u8 {
+    match some(x) {
+        None => other(x).await,
+        Some(big) => {
+            wait().await;
+            big.0[0]
+        }
+    }
+}
+async fn first(x: u8) -> u8 {
+    match some(x) {
+        Some(big) => {
+            wait().await;
+            big.0[0]
+        }
+        None => other(x).await,
+    }
+}
+async fn each(x: u8) -> u8 {
+    match both(x) {
+        Ok(a) => {
+            wait().await;
+            a.0[0]
+        }
+        Err(b) => {
+            wait().await;
+            b.0[1]
+        }
+    }
+}
+async fn if_let(x: u8) -> u8 {
+    if let Some(big) = some(x) {
+        wait().await;
+        big.0[0]
+    } else {
+        other(x).await
+    }
+}
+// The first part matches before the second one does not.
+async fn let_else(x: u8) -> u8 {
+    let Some((big, Some(n))) = pair(x) else {
+        return other(x).await;
+    };
+    wait().await;
+    big.0[0] + n
+}
+async fn in_turn(x: u8) -> u8 {
+    let mut sum = 0;
+    for i in 0..3 {
+        let Some((big, Some(n))) = pair(x + i) else {
+            sum += other(x + i).await;
+            continue;
+        };
+        wait().await;
+        sum += big.0[0] + n;
+    }
+    sum
+}
+// What was matched is needed in both branches here.
+async fn kept(x: u8) -> u8 {
+    let mut value = some(x);
+    match value {
+        None => {
+            let n = other(x).await;
+            value = Some(Big([n; 300]));
+        }
+        Some(ref mut big) => {
+            wait().await;
+            big.0[299] += 1;
+        }
+    }
+    wait().await;
+    value.map_or(0, |big| big.0[299])
+}
+fn run<F: Future<Output = u8>>(make: impl Fn(u8) -> F, limit: usize) {
+    let is_small = size_of::<F>() < limit;
+    for x in [1, 2] {
+        let mut f = pin!(make(x));
+        let value = loop {
+            if let Poll::Ready(value) = f.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+                break value;
+            }
+        };
+        print!("{value} | ");
+        // One that is dropped while it waits.
+        _ = pin!(make(x)).poll(&mut Context::from_waker(Waker::noop()));
+        print!("| ");
+    }
+    println!("{is_small}");
+}
+fn main() {
+    run(last, 400);
+    run(first, 400);
+    run(each, 400);
+    run(if_let, 400);
+    run(let_else, 400);
+    run(in_turn, 400);
+    run(kept, 700);
+}
+-- prints
+-101 101 | -101 | -2 2 | -2 | true
+-101 101 | -101 | -2 2 | -2 | true
+-51 51 | -51 | -2 2 | -2 | true
+-101 101 | -101 | -2 2 | -2 | true
+-1 -101 101 | -1 -101 | -2 4 | -2 | true
+-1 -101 -2 -3 111 | -1 -101 | -2 -3 -4 18 | -2 | true
+-101 -101 101 | -101 | -3 3 | -2 | true
+== jumps out of a coroutine share the drops of what they leave
+use std::cell::RefCell;
+use std::future::Future;
+use std::pin::{Pin, pin};
+use std::task::{Context, Poll, Waker};
+
+thread_local!(static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) });
+
+struct D(&'static str);
+
+impl Drop for D {
+    fn drop(&mut self) {
+        LOG.with(|l| l.borrow_mut().push(self.0.to_string()));
+    }
+}
+
+struct Later(u32);
+
+impl Future for Later {
+    type Output = u32;
+    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<u32> {
+        if self.0 % 2 == 0 {
+            return Poll::Ready(self.0);
+        }
+        self.0 += 1;
+        Poll::Pending
+    }
+}
+
+async fn step(at: u32, stop: u32) -> Result<u32, u32> {
+    let n = Later(at).await;
+    if at == stop { Err(n) } else { Ok(n) }
+}
+
+async fn work(stop: u32) -> Result<(D, u32), u32> {
+    let a = D("a");
+    let mut sum = step(1, stop).await?;
+    let _b = D("b");
+    sum += step(2, stop).await?;
+    for i in 3..6 {
+        let c = D("c");
+        if i == 4 {
+            Later(1).await;
+            continue;
+        }
+        sum += step(i, stop).await?;
+        let _d = (c, D("d"));
+        if step(6, stop).await? + i > 100 {
+            break;
+        }
+    }
+    let value = 'out: {
+        let e = D("e");
+        if stop == 7 {
+            Later(3).await;
+            break 'out e;
+        }
+        let _f = D("f");
+        sum += step(8, stop).await?;
+        e
+    };
+    drop(a);
+    Ok((value, sum))
+}
+
+fn main() {
+    let mut cx = Context::from_waker(Waker::noop());
+    for stop in 0..10 {
+        // Polled to the end, or dropped after some turns.
+        for most in [99, 1, 3, 6] {
+            let mut polls = 0;
+            let result = {
+                let mut f = pin!(work(stop));
+                loop {
+                    polls += 1;
+                    if let Poll::Ready(r) = f.as_mut().poll(&mut cx) {
+                        break Some(r.map(|(d, n)| (d.0, n)));
+                    }
+                    if polls == most {
+                        break None;
+                    }
+                }
+            };
+            let log = LOG.with(|l| std::mem::take(&mut *l.borrow_mut()));
+            println!("{stop} {most}: {result:?} in {polls} after {}", log.join(" "));
+        }
+    }
+}
+-- prints
+0 99: Some(Ok(("e", 22))) in 5 after c d c c d f a b e
+0 1: None in 1 after a
+0 3: None in 3 after c d c b a
+0 6: Some(Ok(("e", 22))) in 5 after c d c c d f a b e
+1 99: Some(Err(2)) in 2 after a
+1 1: None in 1 after a
+1 3: Some(Err(2)) in 2 after a
+1 6: Some(Err(2)) in 2 after a
+2 99: Some(Err(2)) in 2 after b a
+2 1: None in 1 after a
+2 3: Some(Err(2)) in 2 after b a
+2 6: Some(Err(2)) in 2 after b a
+3 99: Some(Err(4)) in 3 after c b a
+3 1: None in 1 after a
+3 3: Some(Err(4)) in 3 after c b a
+3 6: Some(Err(4)) in 3 after c b a
+4 99: Some(Ok(("e", 22))) in 5 after c d c c d f a b e
+4 1: None in 1 after a
+4 3: None in 3 after c d c b a
+4 6: Some(Ok(("e", 22))) in 5 after c d c c d f a b e
+5 99: Some(Err(6)) in 5 after c d c c b a
+5 1: None in 1 after a
+5 3: None in 3 after c d c b a
+5 6: Some(Err(6)) in 5 after c d c c b a
+6 99: Some(Err(6)) in 3 after c d b a
+6 1: None in 1 after a
+6 3: Some(Err(6)) in 3 after c d b a
+6 6: Some(Err(6)) in 3 after c d b a
+7 99: Some(Ok(("e", 14))) in 6 after c d c c d a b e
+7 1: None in 1 after a
+7 3: None in 3 after c d c b a
+7 6: Some(Ok(("e", 14))) in 6 after c d c c d a b e
+8 99: Some(Err(8)) in 5 after c d c c d f e b a
+8 1: None in 1 after a
+8 3: None in 3 after c d c b a
+8 6: Some(Err(8)) in 5 after c d c c d f e b a
+9 99: Some(Ok(("e", 22))) in 5 after c d c c d f a b e
+9 1: None in 1 after a
+9 3: None in 3 after c d c b a
+9 6: Some(Ok(("e", 22))) in 5 after c d c c d f a b e
+== a value that was moved takes no memory, whatever is dropped before it
+use std::cell::Cell;
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+thread_local!(static DROPS: Cell<u32> = const { Cell::new(0) });
+
+struct Big([u8; 1000]);
+
+impl Drop for Big {
+    fn drop(&mut self) {
+        DROPS.set(DROPS.get() + u32::from(self.0[999]));
+    }
+}
+
+struct Small(u32);
+
+impl Drop for Small {
+    fn drop(&mut self) {
+        DROPS.set(DROPS.get() + self.0);
+    }
+}
+
+struct Later(bool);
+
+impl Future for Later {
+    type Output = ();
+    fn poll(mut self: std::pin::Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+        if std::mem::replace(&mut self.0, true) { Poll::Ready(()) } else { Poll::Pending }
+    }
+}
+
+async fn step(at: u32) -> u32 {
+    Later(false).await;
+    at
+}
+
+// `_small` is dropped before `x`, on each way out and by a panic.
+async fn turns(n: u32) -> u32 {
+    for i in 0..n {
+        let x = Big([1; 1000]);
+        let _small = Small(100);
+        if step(i).await == 1 {
+            continue;
+        }
+        drop(x);
+        let y = Big([10; 1000]);
+        if step(i).await == 3 {
+            break;
+        }
+        drop(y);
+    }
+    n
+}
+
+async fn once(stop: u32) -> Result<u32, u32> {
+    let x = Big([1; 1000]);
+    let _small = Small(100);
+    if step(1).await == stop {
+        return Err(1);
+    }
+    drop(x);
+    if step(2).await == stop {
+        return Err(2);
+    }
+    let y = Big([10; 1000]);
+    if step(3).await == stop {
+        return Err(3);
+    }
+    drop(y);
+    Ok(4)
+}
+
+// The value comes back.
+async fn again(stop: u32) -> u32 {
+    let mut x = Big([1; 1000]);
+    let _small = Small(100);
+    for i in 0..3 {
+        drop(x);
+        if step(i).await == stop {
+            return i;
+        }
+        x = Big([10; 1000]);
+        step(i).await;
+    }
+    3
+}
+
+// Polled to the end, or dropped after some turns.
+fn run<F: Future<Output: std::fmt::Debug>>(name: &str, make: impl Fn() -> F) {
+    print!("{name}: small {};", size_of_val(&make()) < 1500);
+    let mut cx = Context::from_waker(Waker::noop());
+    for most in [1, 2, 3, 4, 99] {
+        DROPS.set(0);
+        let mut result = None;
+        {
+            let mut f = pin!(make());
+            for _ in 0..most {
+                if let Poll::Ready(value) = f.as_mut().poll(&mut cx) {
+                    result = Some(value);
+                    break;
+                }
+            }
+        }
+        print!(" {result:?} {}", DROPS.get());
+    }
+    println!();
+}
+
+fn main() {
+    for n in [1, 2, 4] {
+        run("turns", || turns(n));
+    }
+    for stop in 1..=4 {
+        run("once", || once(stop));
+    }
+    for stop in [0, 2, 9] {
+        run("again", || again(stop));
+    }
+}
+-- prints
+turns: small true; None 101 None 111 Some(1) 111 Some(1) 111 Some(1) 111
+turns: small true; None 101 None 111 None 212 Some(2) 212 Some(2) 212
+turns: small true; None 101 None 111 None 212 None 313 Some(4) 434
+once: small true; None 101 Some(Err(1)) 101 Some(Err(1)) 101 Some(Err(1)) 101 Some(Err(1)) 101
+once: small true; None 101 None 101 Some(Err(2)) 101 Some(Err(2)) 101 Some(Err(2)) 101
+once: small true; None 101 None 101 None 111 Some(Err(3)) 111 Some(Err(3)) 111
+once: small true; None 101 None 101 None 111 Some(Ok(4)) 111 Some(Ok(4)) 111
+again: small true; None 101 Some(0) 101 Some(0) 101 Some(0) 101 Some(0) 101
+again: small true; None 101 None 111 None 111 None 121 Some(2) 121
+again: small true; None 101 None 111 None 111 None 121 Some(3) 131
+== what a gen block or function yields lives as long as its items
+#![feature(gen_blocks)]
+
+pub fn words<'a>(text: &'a str, known: &'static str) -> impl Iterator<Item = &'static str> + use<'a> {
+    gen move {
+        yield known;
+        for word in text.split(' ') {
+            yield word;
+        }
+    }
+}
+struct Bytes(Vec<u8>);
+impl Bytes {
+    gen fn each(&self) -> &'static u8 {
+        for byte in &self.0 {
+            yield byte;
+        }
+    }
+}
+
+fn main() {}
+-- errors
+4:5 lifetime may not live long enough
+13:* *
+== the future of an async closure that is no variable
+fn make() -> impl AsyncFn() {
+    async || {}
+}
+
+pub async fn stored(text: String) {
+    let future = (async move || println!("{text}"))();
+    future.await;
+}
+pub async fn made() {
+    let future = make()();
+    future.await;
+}
+pub async fn boxed(text: String) {
+    let future = Box::pin((async move || println!("{text}"))());
+    future.await;
+}
+
+fn main() {}
+-- errors
+6:18 temporary value dropped while borrowed
+10:18 temporary value dropped while borrowed
+14:27 temporary value dropped while borrowed
+== calls of async closures that are no variables
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+fn run<F: Future>(future: F) -> F::Output {
+    let mut future = pin!(future);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(done) = future.as_mut().poll(&mut cx) {
+            return done;
+        }
+    }
+}
+struct Loud(&'static str);
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+fn make(text: String) -> impl AsyncFn() -> usize {
+    async move || text.len()
+}
+
+fn main() {
+    let (first, second, third) = (Loud("first"), Loud("second"), Loud("third"));
+    let mut count = 0;
+    run(async {
+        (async move || println!("in {}", first.0))().await;
+        println!("after the first");
+        // The future owns what the closure gives up.
+        let future = (async move || {
+            let own = second;
+            println!("in {}", own.0);
+        })();
+        println!("before the second");
+        future.await;
+        let closure = async || println!("in {}", third.0);
+        closure().await;
+        (async || count += 1)().await;
+        println!("{}", make(String::from("four"))().await);
+    });
+    println!("{count}");
+}
+-- prints
+in first
+after the first
+before the second
+in second
+drop second
+in third
+4
+1
+drop third
+drop first

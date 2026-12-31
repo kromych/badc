@@ -33,12 +33,7 @@ Disassembly of section .text:
                	subq	$0x1000, %rsp           # imm = 0x1000
                	movq	$0x0, (%rsp)
                	subq	$0x330, %rsp            # imm = 0x330
-               	xorl	%eax, %eax
-               	movl	$0x2328, %ecx           # imm = 0x2328
-               	cmpl	$0x40, %ecx
-               	jl	<addr>
-               	movq	%rcx, %rax
-               	andq	$-0x20, %rax
+               	movl	$0x2320, %eax           # imm = 0x2320
                	leaq	-0x2330(%rbp), %rdx
                	xorl	%ecx, %ecx
                	vpxor	%xmm0, %xmm0, %xmm0
@@ -166,16 +161,10 @@ Disassembly of section .text:
                	vextracti128	$0x1, %ymm0, %xmm15
                	vpinsrb	$0xf, %esi, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x20, %r11d
-               	vmovd	%r11d, %xmm1
-               	vpbroadcastb	%xmm1, %ymm1
-               	movl	$0x7f, %r11d
-               	vmovd	%r11d, %xmm2
-               	vpbroadcastb	%xmm2, %ymm2
-               	vpand	%ymm2, %ymm0, %ymm3
+               	vpand	<rip>, %ymm0, %ymm1
                	leaq	(%rdx,%rcx), %rsi
-               	vmovups	%ymm3, (%rsi)
-               	vpaddb	%ymm1, %ymm0, %ymm0
+               	vmovups	%ymm1, (%rsi)
+               	vpaddb	<rip>, %ymm0, %ymm0
                	addq	$0x20, %rcx
                	cmpq	%rax, %rcx
                	jne	<addr>
@@ -188,7 +177,6 @@ Disassembly of section .text:
                	incq	%rax
                	cmpl	$0x2328, %eax           # imm = 0x2328
                	jl	<addr>
-               	movl	$0x4d2, -0x8(%rbp)      # imm = 0x4D2
                	movzbq	-0x2330(%rbp), %rax
                	movzbq	-0x330(%rbp), %rcx
                	movsbq	%al, %rax

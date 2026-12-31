@@ -450,7 +450,7 @@ fn a_lookup_by_name_gives_the_functions_address() {
                void *dlopen(const char *path, int flags);\n\
                void *dlsym(void *handle, const char *name);\n\
                static unsigned long (*s)(const char *) = strlen;\n\
-               #ifdef _WIN32\n\
+               #if defined(_WIN32) || defined(__UEFI__)\n\
                enum { thunk = 1 };\n\
                #else\n\
                enum { thunk = 0 };\n\

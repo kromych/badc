@@ -1023,6 +1023,44 @@ fn gc_sections_drops_what_the_entry_does_not_reach() {
     assert_eq!(v("__stop_tab") - v("__start_tab"), 8);
 }
 
+/// A position-independent executable exports its definitions with
+/// `--export-dynamic` only, as GNU ld and lld have it, and only exported names
+/// are roots. A shared object exports them all.
+#[test]
+fn an_executable_exports_names_on_request() {
+    let script = parse_linker_script(DYN_SCRIPT).expect("script parses");
+    let exports = |shared, export_dynamic, shared_libs| {
+        let opts = LdsOptions {
+            emit: LdsEmit::Dyn,
+            gc_sections: true,
+            shared,
+            symbolic: true,
+            export_dynamic,
+            shared_libs,
+            ..LdsOptions::default()
+        };
+        let res = link_with_script(&script, gc_objects(), &opts).expect("links");
+        let is_kept = image_symbols(&res.image).iter().any(|s| s.0 == "dead");
+        let names = image_dynsyms(&res.image).into_iter().map(|s| s.0);
+        let names: BTreeSet<String> = names.filter(|n| !n.is_empty()).collect();
+        assert_eq!(names.contains("dead"), is_kept, "{names:?}");
+        (names.contains("dead"), names.contains("live"))
+    };
+    assert_eq!(exports(false, false, Vec::new()), (false, false));
+    assert_eq!(exports(false, true, Vec::new()), (true, true));
+    assert_eq!(exports(true, false, Vec::new()), (true, true));
+
+    // A library that refers to a name, or has a definition of its own, gets
+    // that of the executable.
+    let mut refers = shared_input("libone.so", &["other"], &[]);
+    refers.lib.references.insert(String::from("dead"));
+    assert_eq!(exports(false, false, alloc::vec![refers]), (true, false));
+    for (functions, data) in [(&["dead"][..], &[][..]), (&[], &["dead"])] {
+        let defines = shared_input("libone.so", functions, data);
+        assert_eq!(exports(false, false, alloc::vec![defines]), (true, false));
+    }
+}
+
 /// Without the option nothing is collected.
 #[test]
 fn without_gc_sections_every_input_is_placed() {
@@ -2342,6 +2380,7 @@ VERSION { LINUX_2.6 { global: __vdso_time; time; local: *; }; }
         .build(EM_X86_64);
     let opts = LdsOptions {
         emit: LdsEmit::Dyn,
+        shared: true,
         soname: Some("linux-vdso.so.1".to_string()),
         hash_style: HashStyle::Both,
         symbolic: true,
@@ -2488,8 +2527,9 @@ VERSION { LINUX_2.6 { global: __vdso_time; time; local: *; }; }
 /// pack-relative-relocs`.
 #[test]
 fn scriptless_shared_link_uses_the_default_script() {
-    let script = parse_linker_script(&super::super::default_script::default_script(true))
-        .expect("the built-in default script parses");
+    let script = super::super::default_script::default_script(true)
+        .replace("/DISCARD/ :", "defined = .;\n  /DISCARD/ :");
+    let script = parse_linker_script(&script).expect("the built-in default script parses");
     let a = TestObj::new()
         .sec(
             ".text",
@@ -2505,6 +2545,7 @@ fn scriptless_shared_link_uses_the_default_script() {
         .build(EM_X86_64);
     let opts = LdsOptions {
         emit: LdsEmit::Dyn,
+        shared: true,
         symbolic: true,
         pack_relative_relocs: true,
         max_page_size: 0x200000,
@@ -2537,9 +2578,11 @@ fn scriptless_shared_link_uses_the_default_script() {
     // for: the tables are built from the same set the sizing pass
     // measured, or the writer refuses the link.
     assert!(
-        dynsym.iter().any(|d| d.0 == "_end"),
+        dynsym.iter().any(|d| d.0 == "defined"),
         "a script-defined symbol reaches .dynsym"
     );
+    // One that it provides is there if something refers to it, as with GNU ld.
+    assert!(dynsym.iter().all(|d| d.0 != "_end"), "{dynsym:?}");
     assert_eq!(
         sec(".dynsym").3 as usize,
         dynsym.len() * 24,

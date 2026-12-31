@@ -5,6 +5,7 @@ use crate::badc_codegen::Target;
 use crate::badc_codegen::error::C5Error;
 use crate::badc_codegen::ir::FunctionSsa;
 use crate::badc_codegen::program::Program;
+use crate::badc_codegen::ssa::bodies::BodyOptions;
 use alloc::vec::Vec;
 
 /// Bodies handed to a lowering in place of the AST walk, plus the frame
@@ -21,6 +22,9 @@ pub struct PrebuiltSsa {
     /// `passes::ipa_const_param`'s entry range per parameter, by entry
     /// PC, for the passes that run on these bodies and read ranges.
     pub param_ranges: ParamRanges,
+    /// The bodies are the program's own as its frontend made them, before
+    /// the prune and every pass.
+    pub is_raw: bool,
 }
 
 /// Entry range of each parameter of a function, by entry PC.
@@ -52,13 +56,32 @@ pub(crate) fn drop_unreachable_statics(
 ) -> Option<LiveSets> {
     // The prune removes bodies and changes none, so both solves share
     // the use counts.
-    let mut counts = Default::default();
+    let counts = &mut Default::default();
+    drop_unreachable_functions(funcs, graph, reachable_owners, counts);
+    let sets = compute_live_sets_counted(
+        funcs,
+        &Default::default(),
+        graph,
+        (false, Some(reachable_owners)),
+        counts,
+    );
+    (force || sets.data_live.iter().any(|&l| !l)).then_some(sets)
+}
+
+/// Drop every function that no root reaches. `counts` takes the use counts of
+/// the bodies.
+pub(crate) fn drop_unreachable_functions(
+    funcs: &mut Vec<FunctionSsa>,
+    graph: &ReachGraph,
+    reachable_owners: &alloc::collections::BTreeSet<usize>,
+    counts: &mut UseCounts,
+) {
     let live = compute_live_sets_counted(
         funcs,
         &Default::default(),
         graph,
         (true, Some(reachable_owners)),
-        &mut counts,
+        counts,
     )
     .func_pcs;
     funcs.retain(|f| {
@@ -73,14 +96,6 @@ pub(crate) fn drop_unreachable_statics(
         }
         keep
     });
-    let sets = compute_live_sets_counted(
-        funcs,
-        &Default::default(),
-        graph,
-        (false, Some(reachable_owners)),
-        &mut counts,
-    );
-    (force || sets.data_live.iter().any(|&l| !l)).then_some(sets)
 }
 
 /// The program's bodies a root reaches, in SSA and section order.
@@ -90,20 +105,27 @@ pub fn produce_ssa_funcs(
     optimize: bool,
     jump_tables: bool,
 ) -> Result<Vec<FunctionSsa>, C5Error> {
-    produce_ssa_funcs_on(
-        &ReachGraph::new(program, target),
+    let options = BodyOptions {
         target,
         optimize,
         jump_tables,
-    )
+        strict_align: false,
+    };
+    produce_ssa_funcs_with(program, options)
+}
+
+/// [`produce_ssa_funcs`] with all options of a lowering.
+pub fn produce_ssa_funcs_with(
+    program: &Program,
+    options: BodyOptions,
+) -> Result<Vec<FunctionSsa>, C5Error> {
+    produce_ssa_funcs_on(&ReachGraph::new(program, options.target), options)
 }
 
 /// [`produce_ssa_funcs`] over the graph a lowering builds once.
 pub(crate) fn produce_ssa_funcs_on(
     graph: &ReachGraph,
-    target: Target,
-    optimize: bool,
-    jump_tables: bool,
+    options: BodyOptions,
 ) -> Result<Vec<FunctionSsa>, C5Error> {
     #[cfg(test)]
     super::thread_state::count(|w| w.ssa_builds += 1);
@@ -118,12 +140,7 @@ pub(crate) fn produce_ssa_funcs_on(
     // Every object stays under the knob, and so must what one names.
     let all_data = data_dce_disabled();
     let reachable = bodies.reachable(graph, all_data);
-    let opts = super::bodies::BodyOptions {
-        target,
-        optimize,
-        jump_tables,
-    };
-    let (mut funcs, failed) = bodies.lower(program, opts, &reachable);
+    let (funcs, failed) = bodies.lower(program, options, &reachable);
     // C99 6.2.2: a function with internal linkage that no reachable
     // code or data references is unobservable; drop it before codegen
     // so the unused `static inline` helpers headers pull into every
@@ -143,11 +160,44 @@ pub(crate) fn produce_ssa_funcs_on(
             "the AST reachability dropped functions the SSA liveness keeps: {dropped:?}"
         );
     }
+    Ok(live_funcs(funcs, &live, graph, options.target))
+}
+
+/// The functions of `funcs` in `live`, as every lowering starts from them:
+/// those with internal linkage and the callers of functions that return twice
+/// are marked, and they are in section order.
+fn live_funcs(
+    mut funcs: Vec<FunctionSsa>,
+    live: &alloc::collections::BTreeSet<usize>,
+    graph: &ReachGraph,
+    target: Target,
+) -> Vec<FunctionSsa> {
     funcs.retain(|f| live.contains(&f.ent_pc));
-    super::bodies::mark_returns_twice(program, target, &mut funcs);
+    for f in &mut funcs {
+        f.is_internal |= graph.internal_funcs.contains(&f.ent_pc);
+    }
+    super::bodies::mark_returns_twice(graph.program, target, &mut funcs);
     #[cfg(feature = "codegen_test")]
     measure_dead_data(&funcs, graph);
-    Ok(order_by_section(funcs, program))
+    order_by_section(funcs, graph.program)
+}
+
+/// [`produce_ssa_funcs_on`] for bodies that a frontend has made in SSA, taken
+/// over from the program.
+pub(crate) fn prune_ssa_funcs(
+    mut funcs: Vec<FunctionSsa>,
+    graph: &ReachGraph,
+    target: Target,
+) -> Vec<FunctionSsa> {
+    #[cfg(test)]
+    super::thread_state::count(|w| w.ssa_builds += 1);
+    let all_data = data_dce_disabled();
+    let reachable = super::bodies::reachable_ssa(&funcs, graph, all_data);
+    let mut covered = alloc::collections::BTreeSet::new();
+    funcs.retain(|f| reachable.contains(&f.ent_pc) && covered.insert(f.ent_pc));
+    funcs.sort_by_key(|f| f.ent_pc);
+    let live = compute_live_sets(&funcs, &Default::default(), graph, all_data, None).func_pcs;
+    live_funcs(funcs, &live, graph, target)
 }
 
 /// The bodies lowered from source that the SSA liveness `live` keeps and
@@ -349,6 +399,10 @@ pub struct ReachGraph<'p> {
     data_edges: Vec<Vec<usize>>,
     /// What a symbol keeps; an object with its owner if block-scope.
     symbol_funcs: Vec<usize>,
+    /// The functions that only this unit calls: those with internal linkage
+    /// (C99 6.2.2) that no alias, attribute, or list of constructors or
+    /// destructors keeps for another caller.
+    internal_funcs: alloc::collections::BTreeSet<usize>,
     symbol_objects: Vec<(usize, Option<u64>)>,
     /// What a by-name reference binds to: [`unit_names`], as the writer binds.
     ///
@@ -376,6 +430,7 @@ impl<'p> ReachGraph<'p> {
             code_edges: alloc::vec![Vec::new(); n],
             data_edges: alloc::vec![Vec::new(); n],
             symbol_funcs: Vec::new(),
+            internal_funcs: alloc::collections::BTreeSet::new(),
             symbol_objects: Vec::new(),
             binds: alloc::collections::BTreeMap::new(),
             import_binds: alloc::collections::BTreeMap::new(),
@@ -395,9 +450,16 @@ impl<'p> ReachGraph<'p> {
                 }
             }
             // A section attribute selects placement and keeps nothing.
-            if s.class == SymbolClass::Fun as i64 && (keeps || s.is_alias) {
-                graph.symbol_funcs.push(s.val as usize);
+            if s.class == SymbolClass::Fun as i64 {
+                if keeps || s.is_alias {
+                    graph.symbol_funcs.push(s.val as usize);
+                } else if s.defined_here && s.linkage == Linkage::Internal {
+                    graph.internal_funcs.insert(s.val as usize);
+                }
             }
+        }
+        for pc in (graph.symbol_funcs.iter().copied()).chain(program.called_from_outside()) {
+            graph.internal_funcs.remove(&pc);
         }
         let heads = program.bodies.heads(&program.symbols);
         for h in &heads {
@@ -517,16 +579,7 @@ impl<'p> ReachGraph<'p> {
                 work.push(Node::Func(pc));
             }
         }
-        // Referenced from `.init_array`, the export table, the image header.
-        for f in &program.init_funcs {
-            work.push(Node::Func(f.ent_pc));
-        }
-        for e in &program.exports {
-            work.push(Node::Func(e.ent_pc));
-        }
-        if program.entry_name.is_some() {
-            work.push(Node::Func(program.entry_pc));
-        }
+        work.extend(program.called_from_outside().map(Node::Func));
         // The NULL guard.
         if !self.starts.is_empty() {
             work.push(Node::Data(0));
@@ -607,6 +660,9 @@ pub(crate) fn compute_live_sets(
     compute_live_sets_counted(funcs, unwalked, graph, solve, &mut Default::default())
 }
 
+/// The use counts of functions, by entry pc.
+type UseCounts = alloc::collections::BTreeMap<usize, alloc::sync::Arc<Vec<u32>>>;
+
 /// [`compute_live_sets`] reading each body's use counts from `counts`, by
 /// entry pc, and filling it with those it computes; every body it holds
 /// must be unchanged since.
@@ -615,7 +671,7 @@ fn compute_live_sets_counted(
     unwalked: &alloc::collections::BTreeSet<usize>,
     graph: &ReachGraph,
     (assume_data_live, reachable_owners): (bool, Option<&alloc::collections::BTreeSet<usize>>),
-    counts: &mut alloc::collections::BTreeMap<usize, alloc::sync::Arc<Vec<u32>>>,
+    counts: &mut UseCounts,
 ) -> LiveSets {
     let by_ent: alloc::collections::BTreeMap<usize, &FunctionSsa> =
         funcs.iter().map(|f| (f.ent_pc, f)).collect();
@@ -942,7 +998,13 @@ pub(crate) fn compact_program_data(
     let graph = ReachGraph::new(program, target);
     let funcs =
         super::emit_common::time_pass("object::compact_program_data ssa build [nested]", || {
-            produce_ssa_funcs_on(&graph, target, optimize, true)
+            let options = BodyOptions {
+                target,
+                optimize,
+                jump_tables: true,
+                strict_align: false,
+            };
+            produce_ssa_funcs_on(&graph, options)
         })?;
     let live_func_pcs: alloc::collections::BTreeSet<usize> =
         funcs.iter().map(|f| f.ent_pc).collect();
@@ -1098,9 +1160,6 @@ pub fn apply_data_liveness(
                 && sym.defined_here
                 && sym.storage_is_const
                 && !sym.is_thread_local
-                // Storage the declaration fills with stores is written
-                // during execution whatever its declared type says.
-                && !sym.runtime_initialized
                 && (0..data_len).contains(&sym.val)
             {
                 is_readonly[interval_of(sym.val)] = true;

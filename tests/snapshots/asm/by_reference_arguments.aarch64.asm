@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -148,12 +148,13 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x110
-               	mov	x0, #0x1                // =1
-               	mov	x1, #0x2                // =2
-               	mov	x2, #0x3                // =3
-               	stp	x0, x1, [sp, #0x50]
-               	str	x2, [sp, #0x60]
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
                	add	x0, sp, #0x50
+               	ldp	x16, x17, [x1]
+               	stp	x16, x17, [x0]
+               	ldr	x16, [x1, #0x10]
+               	str	x16, [x0, #0x10]
                	mov	x1, #0x4                // =4
                	bl	<addr>
                	cmp	x0, #0x6
@@ -204,38 +205,52 @@ Disassembly of section .text:
                	add	sp, sp, #0x110
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x0, #0x2                // =2
-               	mov	x1, #0x3                // =3
-               	stp	x0, x1, [sp, #0xa0]
-               	stp	x0, x1, [sp, #0xb8]
-               	mov	x0, #-0x1               // =-1
-               	str	x0, [sp, #0xb0]
-               	str	x0, [sp, #0x98]
-               	adrp	x0, <page>
-               	ldr	x1, [x0, #0x10]
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
                	add	x0, sp, #0x98
+               	ldp	x16, x17, [x1]
+               	stp	x16, x17, [x0]
+               	ldr	x16, [x1, #0x10]
+               	str	x16, [x0, #0x10]
+               	add	x2, sp, #0xb0
+               	ldp	x16, x17, [x1]
+               	stp	x16, x17, [x2]
+               	ldr	x16, [x1, #0x10]
+               	str	x16, [x2, #0x10]
+               	mov	x1, #-0x1               // =-1
+               	str	x1, [sp, #0xb0]
+               	str	x1, [sp, #0x98]
+               	adrp	x1, <page>
+               	ldr	x1, [x1, <lo12>]
                	blr	x1
                	adrp	x0, <page>
                	ldr	x1, [x0, #0x10]
                	add	x0, sp, #0xb0
                	blr	x1
-               	mov	x0, #0x2                // =2
-               	str	x0, [sp, #0xd0]
-               	mov	x0, #0x3                // =3
-               	str	x0, [sp, #0xd8]
-               	mov	x0, #-0x1               // =-1
-               	str	x0, [sp, #0xc8]
-               	adrp	x0, <page>
-               	ldr	x1, [x0, #0x10]
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
                	add	x0, sp, #0xc8
+               	ldp	x16, x17, [x1]
+               	stp	x16, x17, [x0]
+               	ldr	x16, [x1, #0x10]
+               	str	x16, [x0, #0x10]
+               	mov	x1, #-0x1               // =-1
+               	str	x1, [sp, #0xc8]
+               	adrp	x1, <page>
+               	ldr	x1, [x1, <lo12>]
                	blr	x1
-               	mov	x0, #0x1                // =1
-               	mov	x1, #0x2                // =2
-               	stp	x0, x1, [sp, #0xe0]
-               	mov	x2, #0x3                // =3
-               	str	x2, [sp, #0xf0]
-               	stp	x0, x1, [sp, #0xf8]
-               	str	x2, [sp, #0x108]
+               	adrp	x0, <page>
+               	add	x0, x0, <lo12>
+               	add	x4, sp, #0xe0
+               	ldp	x16, x17, [x0]
+               	stp	x16, x17, [x4]
+               	ldr	x16, [x0, #0x10]
+               	str	x16, [x4, #0x10]
+               	add	x1, sp, #0xf8
+               	ldp	x16, x17, [x0]
+               	stp	x16, x17, [x1]
+               	ldr	x16, [x0, #0x10]
+               	str	x16, [x1, #0x10]
                	add	x2, sp, #0x18
                	mov	x0, #0x4                // =4
                	movk	x0, #0x5, lsl #32
@@ -243,16 +258,14 @@ Disassembly of section .text:
                	mov	x0, #0x6                // =6
                	str	w0, [sp, #0x20]
                	add	x6, sp, #0x28
-               	mov	x1, #0x4                // =4
-               	movk	x1, #0x5, lsl #32
-               	str	x1, [sp, #0x28]
+               	mov	x3, #0x4                // =4
+               	movk	x3, #0x5, lsl #32
+               	str	x3, [sp, #0x28]
                	str	w0, [sp, #0x30]
-               	add	x16, sp, #0xf8
-               	str	x16, [sp]
+               	str	x1, [sp]
                	mov	x0, #0x2                // =2
                	mov	x1, #0x201              // =513
                	movk	x1, #0x3, lsl #16
-               	add	x4, sp, #0xe0
                	mov	x5, #0x201              // =513
                	movk	x5, #0x3, lsl #16
                	ldr	w3, [x2, #0x8]

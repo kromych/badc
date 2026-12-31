@@ -375,15 +375,13 @@ fn encode_one_x86_section_insn(
     // Each leading `lock` / `rep` / segment prefix parses as its own entry and
     // rides in front of the instruction's bytes. A prefix statement standing
     // alone is the instruction, so the run stops one short of the end.
-    let prefix: alloc::vec::Vec<u8> = insns
-        .split_last()
-        .map_or(&[][..], |(_, head)| head)
-        .iter()
-        .map_while(|i| match i.mnemonic {
-            Mnemonic::Prefix(b) => Some(b),
-            _ => None,
-        })
-        .collect();
+    let mut prefix = alloc::vec::Vec::new();
+    for i in insns.split_last().map_or(&[][..], |(_, head)| head) {
+        let Some(b) = i.mnemonic.prefix_byte(mode)? else {
+            break;
+        };
+        prefix.push(b);
+    }
     let [insn] = &insns[prefix.len()..] else {
         return Err(alloc::string::String::from(
             "inline asm: more than one instruction",
@@ -730,18 +728,18 @@ impl SectionInsn<'_> {
         use ir::AsmConstraint;
         match b {
             AsmMemBase::Reg { num, .. } => Some(num),
-            AsmMemBase::Ref(i) => {
-                self.refs
-                    .op_reg
-                    .get(i as usize)
-                    .copied()
-                    .flatten()
-                    .filter(|_| {
-                        (i as usize) < self.refs.operands.len()
-                            && ir::asm_operand_class(self.refs.operands, i as usize)
-                                != AsmConstraint::Fp
-                    })
-            }
+            AsmMemBase::Ref { operand: i, .. } => self
+                .refs
+                .op_reg
+                .get(i as usize)
+                .copied()
+                .flatten()
+                .filter(|_| {
+                    (i as usize) < self.refs.operands.len()
+                        && ir::asm_operand_class(self.refs.operands, i as usize)
+                            != AsmConstraint::Fp
+                }),
+            AsmMemBase::VectorRef { .. } => None,
         }
     }
 
@@ -809,6 +807,17 @@ impl SectionInsn<'_> {
                     asm::resolve_high_ref(idx, self.refs.operands, self.refs.op_reg)?
                 }
                 AsmOpnd::Ref { idx, size } => self.resolve_ref(idx, size, &mut ops)?,
+                AsmOpnd::VectorRef { idx, bytes } => {
+                    let is_vector = ir::asm_operand_class(self.refs.operands, idx as usize)
+                        == ir::AsmConstraint::Fp;
+                    match self.refs.op_reg.get(idx as usize).copied().flatten() {
+                        Some(r) if is_vector => asm::Concrete::Reg {
+                            reg: asm::vector_reg(r, bytes),
+                            size: ir::AsmRegSize::Quad,
+                        },
+                        _ => return Err(self.err("the operand is in no vector register")),
+                    }
+                }
                 AsmOpnd::Mem {
                     base,
                     index,
@@ -993,7 +1002,7 @@ impl SectionInsn<'_> {
         use asm::{AsmMemBase, Concrete};
         let size = self.mem_size();
         let sym = match base {
-            AsmMemBase::Ref(bi) if index.is_none() => (self.refs.addr_of)(bi),
+            AsmMemBase::Ref { operand: bi, .. } if index.is_none() => (self.refs.addr_of)(bi),
             _ => None,
         };
         match (self.base_reg(base), sym) {
@@ -1015,7 +1024,7 @@ impl SectionInsn<'_> {
                 Ok(Concrete::RipRel { disp: 0, size })
             }
             (None, None) => {
-                let AsmMemBase::Ref(bi) = base else {
+                let AsmMemBase::Ref { operand: bi, .. } = base else {
                     return Err(self.err("memory base is not a register"));
                 };
                 let abs = (self.refs.imm_of)(bi)

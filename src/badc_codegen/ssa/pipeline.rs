@@ -12,9 +12,11 @@ use alloc::vec::Vec;
 use core::cell::OnceCell;
 
 use super::emit_common::{ExternFnTarget, time_pass_arch};
+use super::settled::Step;
 use super::shadow::{LiveSets, ParamRanges, ReachGraph};
 use crate::badc_codegen::diag::Sink;
 use crate::badc_codegen::ir::{CallOperands, FunctionSsa};
+use crate::badc_codegen::library_fns::LibraryCalls;
 use crate::badc_codegen::passes::{self, inline};
 use crate::badc_codegen::program::Program;
 use crate::badc_codegen::target::Target;
@@ -147,6 +149,18 @@ impl<'a> Cx<'a> {
             },
             repacked: true,
             marked_past_budget,
+            split: Some(self.split_budget()),
+        }
+    }
+
+    /// The registers that aggregates are split into.
+    fn split_budget(&self) -> passes::sroa::Budget {
+        let usable = super::reg_alloc::usable_gpr_count(self.target, self.native.fixed_regs);
+        passes::sroa::Budget {
+            usable,
+            fields: usable.max(passes::sroa::MAX_FIELDS),
+            caller: super::reg_alloc::caller_gpr_count(self.target, self.native.fixed_regs),
+            unaligned: !self.native.strict_align,
         }
     }
 
@@ -162,7 +176,7 @@ impl<'a> Cx<'a> {
             self.target.abi(),
             code_syms,
             extern_fns,
-            &escaping,
+            Some(&escaping),
             &mut self.inline_baseline,
             &mut *self.sink,
         );
@@ -215,6 +229,8 @@ impl Pipeline {
         pass: impl FnOnce(&mut Funcs) -> R,
     ) -> R {
         let r = time_pass_arch(label, self.arch, || pass(funcs));
+        #[cfg(feature = "codegen_test")]
+        super::check_marks::after_pass(funcs, label, self.arch);
         self.after(funcs, label);
         r
     }
@@ -233,6 +249,8 @@ impl Pipeline {
     }
 
     fn after(self, funcs: &[FunctionSsa], label: &str) {
+        #[cfg(feature = "codegen_test")]
+        report_sizes(funcs, label);
         self.check(funcs, label);
         #[cfg(feature = "codegen_test")]
         super::operands::report(label, funcs);
@@ -286,7 +304,7 @@ pub(crate) fn optimize_unit(
     target_passes: &'static [Pass],
     sink: &mut Sink,
 ) -> Result<OptimizedUnit, crate::badc_codegen::error::C5Error> {
-    let walked = prebuilt.is_none();
+    let walked = prebuilt.as_ref().is_none_or(|p| p.is_raw);
     let graph_cell = OnceCell::new();
     let graph = || graph_cell.get_or_init(|| ReachGraph::new(program, target));
     let pipeline = Pipeline {
@@ -294,6 +312,14 @@ pub(crate) fn optimize_unit(
         verify: cfg!(debug_assertions) || native.verify_ssa,
     };
     let (mut ssa_funcs, prebuilt_promoted, prebuilt_owners, param_ranges) = match prebuilt {
+        Some(p) if p.is_raw => (
+            time_pass_arch("ssa::prune_ssa_funcs", arch, || {
+                super::shadow::prune_ssa_funcs(p.funcs, graph(), target)
+            }),
+            BTreeMap::new(),
+            None,
+            ParamRanges::new(),
+        ),
         Some(p) => (
             p.funcs,
             p.promoted_local_slots,
@@ -302,12 +328,13 @@ pub(crate) fn optimize_unit(
         ),
         None => (
             time_pass_arch("ssa::produce_ssa_funcs", arch, || {
-                super::shadow::produce_ssa_funcs_on(
-                    graph(),
+                let options = super::bodies::BodyOptions {
                     target,
-                    native.optimizes(),
-                    native.jump_tables,
-                )
+                    optimize: native.optimizes(),
+                    jump_tables: native.jump_tables,
+                    strict_align: native.strict_align,
+                };
+                super::shadow::produce_ssa_funcs_on(graph(), options)
             })?,
             BTreeMap::new(),
             None,
@@ -330,6 +357,11 @@ pub(crate) fn optimize_unit(
         super::emit_common::unwind_free_jumps(&mut ssa_funcs, imports, target);
     }
     super::emit_common::check_frame_limits(&ssa_funcs)?;
+    // The folds that ran on a body so far did not know that its addresses are short.
+    for f in ssa_funcs.iter_mut().filter(|_| target.is_ilp32()) {
+        f.short_addresses = true;
+        f.settled = Default::default();
+    }
     let objects = super::alias::data_objects(program);
     let mut cx = Cx::new(
         evaluate,
@@ -375,6 +407,7 @@ pub(crate) fn optimize_unit(
                     promoted_local_slots,
                     reachable_owners,
                     param_ranges,
+                    is_raw: false,
                 },
             }),
         });
@@ -387,6 +420,109 @@ pub(crate) fn optimize_unit(
         objects,
         data_liveness: None,
     })
+}
+
+/// Under the `codegen_test` feature, print what the bodies take in memory,
+/// used and reserved, after the passes that `BADC_BODY_SIZES` names.
+#[cfg(feature = "codegen_test")]
+fn report_sizes(funcs: &[FunctionSsa], label: &str) {
+    use crate::badc_codegen::ir::{Block, Inst, InstSrc};
+    let Ok(want) = std::env::var("BADC_BODY_SIZES") else {
+        return;
+    };
+    if want != "all" && !want.split(',').any(|w| label.contains(w)) {
+        return;
+    }
+    let mut sums: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    let mut add = |name: &'static str, used: usize, held: usize| {
+        let s = sums.entry(name).or_default();
+        (s.0, s.1) = (s.0 + used, s.1 + held);
+    };
+    let mut live = 0usize;
+    for f in funcs {
+        add(
+            "function",
+            core::mem::size_of::<FunctionSsa>(),
+            core::mem::size_of::<FunctionSsa>(),
+        );
+        add("insts", f.insts.len() * 40, f.insts.capacity() * 40);
+        let src = core::mem::size_of::<InstSrc>();
+        add(
+            "inst_src",
+            f.inst_src.len() * src,
+            f.inst_src.capacity() * src,
+        );
+        let block = core::mem::size_of::<Block>();
+        add(
+            "blocks",
+            f.blocks.len() * block,
+            f.blocks.capacity() * block,
+        );
+        live += f.blocks.iter().map(|b| b.inst_range.len()).sum::<usize>();
+        for i in f.insts.iter() {
+            match i {
+                Inst::Call { call, .. }
+                | Inst::CallExt { call, .. }
+                | Inst::CallIndirect { call, .. } => {
+                    let own = core::mem::size_of::<crate::badc_codegen::ir::CallOperands>();
+                    let lists = call.args.capacity() * 4 + call.arg_aggs.capacity() * 8;
+                    add("calls", own + call.args.len() * 4, own + lists);
+                }
+                Inst::Phi { incoming, .. } => {
+                    add("phis", incoming.len() * 8, incoming.capacity() * 8)
+                }
+                _ => {}
+            }
+        }
+        let marks = f.f32_values.len() + f.cmp32.len() + f.div32.len() + f.low_word_tests.len();
+        let held = f.f32_values.capacity() + f.cmp32.capacity() + f.div32.capacity();
+        add("marks", marks, held + f.low_word_tests.capacity());
+        let counts = f.use_counts.size(|c| c.bytes());
+        add("held counts", counts, counts);
+        let graphs = f.cfg.size(|t| t.bytes());
+        add("held graphs", graphs, graphs);
+        add("settled", f.settled.bytes(), f.settled.bytes());
+        let descs = core::mem::size_of::<crate::badc_codegen::ir::AggDesc>();
+        add(
+            "agg_descs",
+            f.agg_descs.len() * descs,
+            f.agg_descs.capacity() * descs,
+        );
+        let field = core::mem::size_of::<crate::badc_codegen::abi_classify::FlatField>();
+        let fields = f
+            .agg_descs
+            .iter()
+            .map(|d| d.fields.capacity() * field)
+            .sum();
+        add("agg fields", fields, fields);
+        let refs = [
+            &f.extern_call_refs,
+            &f.extern_imm_code_refs,
+            &f.extern_imm_data_refs,
+            &f.extern_tls_refs,
+        ];
+        for r in refs {
+            add("extern refs", r.len() * 8, r.capacity() * 8);
+        }
+        let slots = &f.multi_cell_slots;
+        add("cell slots", slots.len() * 16, slots.capacity() * 16);
+        let tables = f.jump_tables.iter().map(|t| t.capacity() * 4 + 24).sum();
+        add("jump tables", tables, tables);
+        let params = f.param_local_slots.capacity() * 8 + f.param_aggs.capacity() * 8;
+        add("params", params, params + f.extra_param_widths.capacity());
+    }
+    let mib = |n: usize| n >> 20;
+    let total = sums.values().fold((0, 0), |a, s| (a.0 + s.0, a.1 + s.1));
+    let insts: usize = funcs.iter().map(|f| f.insts.len()).sum();
+    std::eprintln!(
+        "sizes: after {label}: {} functions, {insts} insts ({live} in blocks), {} MiB used, {} MiB reserved",
+        funcs.len(),
+        mib(total.0),
+        mib(total.1),
+    );
+    for (name, (used, held)) in sums {
+        std::eprintln!("sizes:   {name}: {} / {} MiB", mib(used), mib(held));
+    }
 }
 
 /// Resolve the calling convention once, after the last pass that can add a
@@ -544,6 +680,53 @@ fn free_from_each(
     }
 }
 
+/// The reads of objects that only have constant data go to the data.
+fn read_constant_objects(cx: &mut Cx<'_>, funcs: &mut Funcs) {
+    let constant = passes::const_global_fold::constant_ranges(cx.program);
+    free_from_each(cx, funcs, |f| passes::constant_objects::run(f, &constant));
+}
+
+/// Full unrolling of the functions that `is` names once their tests are
+/// folded, and the split of the objects that the copies subscript.
+fn expand_loops(
+    cx: &mut Cx<'_>,
+    funcs: &mut [FunctionSsa],
+    is: impl Fn(&FunctionSsa) -> bool + Sync,
+) {
+    let budget = cx.split_budget();
+    free_from_each(cx, funcs, |f| {
+        if !is(f) || !passes::unroll::run_folded(f) || f.has_seh() {
+            return Vec::new();
+        }
+        let copied = f.body_key();
+        let slots = passes::sroa::run(f, budget, &Default::default());
+        // Without new values, the ranges have nothing to add.
+        if f.body_key() != copied {
+            passes::simplify_branches::run_merging(f);
+        } else {
+            passes::simplify_branches::run_in_line(f);
+        }
+        slots
+    });
+}
+
+/// The split of the objects that only fixed offsets reach since the subscripts
+/// are folded.
+fn split_folded(cx: &mut Cx<'_>, funcs: &mut [FunctionSsa]) {
+    let budget = cx.split_budget();
+    free_from_each(cx, funcs, |f| {
+        if f.has_seh() || !inline::splits(f) {
+            return Vec::new();
+        }
+        let whole = f.body_key();
+        let slots = passes::sroa::run(f, budget, &Default::default());
+        if f.body_key() != whole {
+            passes::simplify_branches::run_merging(f);
+        }
+        slots
+    });
+}
+
 /// The data liveness after the -O passes. Inlining a static callee into
 /// its last caller, and the branch fold dropping calls in unreachable
 /// arms, can leave a static function with no remaining references.
@@ -572,8 +755,41 @@ const DROP_UNREACHABLE_STATICS: Pass = Pass {
     },
 };
 
+/// The copies and fills of the C library are instructions of WebAssembly.
+const TO_BULK_MEMORY: Pass = Pass {
+    name: "passes::mem_calls::to_bulk_memory",
+    when: |cx, _| cx.walked && cx.target.is_wasm(),
+    run: |cx, funcs| passes::mem_calls::to_bulk_memory(funcs, cx.program),
+};
+
+const DROP_NONZERO: Pass = Pass {
+    name: "passes::nonzero::drop_facts",
+    when: walked,
+    run: |_, funcs| super::pool::for_each_mut(funcs, passes::nonzero::drop_facts),
+};
+
+/// Without `strict_align`, only WebAssembly's code states the alignment of an access. The
+/// folds of addresses are for accesses that state none.
+const DROP_ACCESS_ALIGNMENTS: Pass = Pass {
+    name: "ssa::drop_access_alignments",
+    when: |cx, _| cx.walked && !cx.native.strict_align && !cx.target.is_wasm(),
+    run: |_, funcs| {
+        use crate::badc_codegen::ir::Inst;
+        super::pool::for_each_mut(funcs, |func| {
+            for inst in &mut func.insts {
+                if let Inst::Load { align, .. } | Inst::Store { align, .. } = inst {
+                    *align = 0;
+                }
+            }
+        });
+    },
+};
+
 /// -O0.
 pub(crate) static O0: &[Pass] = &[
+    DROP_NONZERO,
+    DROP_ACCESS_ALIGNMENTS,
+    TO_BULK_MEMORY,
     // An `always_inline` function inlines at every optimization level; at
     // -O0 the inliner takes those calls alone.
     Pass {
@@ -589,11 +805,12 @@ pub(crate) static O0: &[Pass] = &[
                     stack: inline::StackGrowth::DEFAULT,
                     repacked: false,
                     marked_past_budget: true,
+                    split: None,
                 },
                 cx.target.abi(),
                 code_syms,
                 extern_fns,
-                &BTreeSet::new(),
+                None,
                 &mut BTreeMap::new(),
                 &mut *cx.sink,
             );
@@ -658,6 +875,7 @@ pub(crate) static O0: &[Pass] = &[
 /// -O up to the target's own passes. The passes before the data liveness
 /// run on the walk's bodies; a compaction retry supplies their output.
 pub(crate) static O: &[Pass] = &[
+    DROP_ACCESS_ALIGNMENTS,
     // Every computed goto of a function through one dispatch block.
     Pass {
         name: "passes::factor_gotos::run",
@@ -670,7 +888,8 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::owned_params::run",
         when: walked,
         run: |cx, funcs| {
-            free_from_each(cx, funcs, passes::owned_params::run);
+            let usable = super::reg_alloc::usable_gpr_count(cx.target, cx.native.fixed_regs);
+            free_from_each(cx, funcs, |f| passes::owned_params::run(f, usable));
         },
     },
     // Vector slots become `V128` slot accesses, and inline-asm register
@@ -734,6 +953,19 @@ pub(crate) static O: &[Pass] = &[
         when: walked,
         run: |_, funcs| passes::simplify_branches::run(funcs),
     },
+    // A call that is an instruction neither keeps a loop as it is nor adds to the size of a callee.
+    Pass {
+        name: "passes::const_math::run early",
+        when: walked,
+        run: |cx, funcs| passes::const_math::run(funcs, cx.program),
+    },
+    // Local tables of constants are their initializers, ahead of the
+    // unroller, whose subscripts then select constants.
+    Pass {
+        name: "passes::constant_objects::run",
+        when: walked,
+        run: read_constant_objects,
+    },
     // Unroll constant-trip loops after mem2reg (the loop-carried
     // values are phis by then) and before the inliner, so a helper
     // whose body was a short loop becomes a single-block inline
@@ -755,6 +987,21 @@ pub(crate) static O: &[Pass] = &[
         when: walked,
         run: |cx, funcs| {
             passes::byteload::run(funcs, cx.target.is_little_endian(), cx.native.strict_align);
+        },
+    },
+    // Ahead of the constants, which reach a parameter only by value.
+    Pass {
+        name: "passes::by_value::run",
+        when: walked,
+        run: |cx, funcs| {
+            let escaping =
+                passes::ipa_const_param::escaping_functions(funcs, cx.program, cx.target);
+            let (program, objects, budget) = (cx.program, cx.objects, cx.split_budget());
+            for (ent_pc, slots) in
+                passes::by_value::run(funcs, &escaping, program, objects, cx.target, budget)
+            {
+                cx.free_slots(ent_pc, slots);
+            }
         },
     },
     // Seed a parameter every call site of an internal function
@@ -788,12 +1035,24 @@ pub(crate) static O: &[Pass] = &[
             }
         },
     },
+    // Two calls that a function makes of itself, where the body of one makes an
+    // equal call to the other, and the arms of both return by themselves. Ahead of
+    // the loops that the last calls become.
+    Pass {
+        name: "passes::unfold::run",
+        when: walked,
+        run: |cx, funcs| {
+            let (limits, abi) = (cx.limits(true), cx.target.abi());
+            let is_candidate = |f: &_| inline::takes_itself(f, &limits, abi);
+            passes::unfold::run(funcs, cx.program, is_candidate);
+        },
+    },
     // Turn self-tail-recursion into a loop back edge on the
     // post-inline bodies, before the phi-sensitive passes below.
     Pass {
         name: "passes::tailrec::run",
         when: walked,
-        run: |_, funcs| passes::tailrec::run(funcs),
+        run: |cx, funcs| passes::tailrec::run(funcs, cx.target),
     },
     // A small self-recursive body, its tail calls now loops, goes into
     // its own recursive calls a few levels deep.
@@ -807,6 +1066,21 @@ pub(crate) static O: &[Pass] = &[
             };
             cx.recursive_bodies =
                 inline::inline_self(funcs, cx.limits(true), cx.target.abi(), callee_gprs);
+        },
+    },
+    // Most bodies that the inliner has taken whole have no caller left. The
+    // passes below neither work on them nor count their calls.
+    Pass {
+        name: "ssa::shadow::drop_unreachable_functions",
+        when: walked,
+        run: |cx, funcs| {
+            let (graph, owners) = (cx.graph(), cx.reachable_owners);
+            super::shadow::drop_unreachable_functions(
+                funcs,
+                graph,
+                owners,
+                &mut Default::default(),
+            );
         },
     },
     // A function no path of which returns ends the blocks of the calls
@@ -842,6 +1116,14 @@ pub(crate) static O: &[Pass] = &[
         when: walked,
         run: |_, funcs| passes::constfold::run(funcs),
     },
+    // The sizes that inlining has made constants are folded now, and what
+    // the copies wrote to memory is about to be promoted.
+    Pass {
+        name: "passes::mem_calls::run",
+        when: walked,
+        run: |cx, funcs| passes::mem_calls::run(funcs, cx.program),
+    },
+    TO_BULK_MEMORY,
     // Re-run mem2reg on callers the inliner spliced into. A relocated
     // callee local can land on an address-free, single-width slot that
     // pre-inline mem2reg never saw (it did not exist then), so its store
@@ -891,10 +1173,13 @@ pub(crate) static O: &[Pass] = &[
         name: "ssa::vector_slots::form_splats",
         when: |cx, _| cx.walked && (!cx.target.is_wasm() || cx.wasm_simd128()),
         run: |cx, funcs| {
-            let max = if cx.target.is_x86_64() { 32 } else { 16 };
+            let max = cx.target.vector_register_bytes() as u8;
             super::pool::for_each_mut(funcs, |f| {
+                super::vector_slots::drop_covered_vectors(f);
                 super::vector_slots::form_splats(f, max);
+                super::vector_slots::clear_zero_lanes(f);
                 super::vector_slots::form_parts(f);
+                super::vector_slots::load_lanes(f);
             });
         },
     },
@@ -905,6 +1190,21 @@ pub(crate) static O: &[Pass] = &[
         when: |cx, _| cx.walked && !cx.target.is_wasm(),
         run: |_, funcs| super::pool::for_each_mut(funcs, super::vector_slots::split_wide_lanes),
     },
+    // The copy of a result into the caller's memory becomes an
+    // instruction, for the passes over memory below.
+    Pass {
+        name: "passes::result_in_place::make_copies",
+        when: walked,
+        run: |_, funcs| {
+            super::pool::for_each_mut(funcs, passes::result_in_place::make_copies);
+        },
+    },
+    // A table that a helper took the address of, once that is inlined.
+    Pass {
+        name: "passes::constant_objects::run inlined",
+        when: walked,
+        run: read_constant_objects,
+    },
     // Split address-taken local aggregates into per-field slots and
     // re-run mem2reg to promote them to SSA values, in every function
     // holding a candidate object.
@@ -912,10 +1212,7 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::sroa::run",
         when: walked,
         run: |cx, funcs| {
-            let budget = passes::sroa::Budget {
-                usable: super::reg_alloc::usable_gpr_count(cx.target, cx.native.fixed_regs),
-                caller: super::reg_alloc::caller_gpr_count(cx.target, cx.native.fixed_regs),
-            };
+            let budget = cx.split_budget();
             // What each function does with its pointer parameters, so a
             // call taking an object's address gives up only the fields
             // it can reach. Derived once over the whole unit, and only
@@ -941,7 +1238,17 @@ pub(crate) static O: &[Pass] = &[
     Pass {
         name: "passes::copy_elide::run",
         when: walked,
-        run: |_, funcs| passes::copy_elide::run(funcs),
+        run: |cx, funcs| passes::copy_elide::run(funcs, cx.native.strict_align),
+    },
+    // A result that returns copy from one object is built in the
+    // caller's memory. Runs after sroa, which prefers registers for the
+    // object, and after the copies from temporaries into it are elided.
+    Pass {
+        name: "passes::result_in_place::run",
+        when: walked,
+        run: |cx, funcs| {
+            free_from_each(cx, funcs, passes::result_in_place::run);
+        },
     },
     // Fold constants promoted by post-inline mem2reg and sroa before the
     // idiom matchers and const-global fold read them; skipped on functions
@@ -951,7 +1258,7 @@ pub(crate) static O: &[Pass] = &[
         when: walked,
         run: |_, funcs| {
             super::pool::for_each_mut(funcs, |f| {
-                super::settled::unless_settled(f, "constfold", &[], passes::constfold::run_one);
+                super::settled::unless_settled(f, Step::Constfold, passes::constfold::run_one);
             });
         },
     },
@@ -970,6 +1277,13 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::bswap::run",
         when: walked,
         run: |_, funcs| passes::bswap::run(funcs),
+    },
+    // The tests of a comparison with three results, whose parts inlining and the
+    // splitting of objects have brought together.
+    Pass {
+        name: "passes::orders::run",
+        when: walked,
+        run: |_, funcs| passes::orders::run(funcs),
     },
     // Fused multiply-add contraction (C99 6.5p8). Runs after the
     // inliner: an inlined body keeps the products its expressions
@@ -1011,6 +1325,42 @@ pub(crate) static O: &[Pass] = &[
             );
         },
     },
+    Pass {
+        name: "passes::sroa::run folded",
+        when: walked,
+        run: |cx, funcs| split_folded(cx, funcs),
+    },
+    // Small heap blocks that stay in their function move to its frame, and
+    // split there. Inlining has made their sizes constants by now.
+    Pass {
+        name: "passes::heap_objects::run",
+        when: walked,
+        run: |cx, funcs| {
+            let budget = cx.split_budget();
+            let library = LibraryCalls::of(cx.program);
+            free_from_each(cx, funcs, |f| {
+                if !passes::heap_objects::run(f, &library) {
+                    return Vec::new();
+                }
+                passes::sroa::run(f, budget, &Default::default())
+            });
+        },
+    },
+    // Full unrolling of the loops that inlining made: an iterator's `next`
+    // spliced into the loop that calls it, or a helper called with a constant
+    // count. Their tests are folded to one by now. The subscripts are
+    // constants then, so an array of a few elements splits like any object.
+    Pass {
+        name: "passes::unroll::run inlined",
+        when: |cx, _| cx.walked && cx.native.unroll_loops,
+        run: |cx, funcs| expand_loops(cx, funcs, |_| true),
+    },
+    // Inlining and the copies of loops have made arguments constant.
+    Pass {
+        name: "passes::const_math::run",
+        when: walked,
+        run: |cx, funcs| passes::const_math::run(funcs, cx.program),
+    },
     // Devirtualize indirect calls whose targets post-inline SROA and constant
     // folding resolved to `ImmCode`, before IPSCCP and the second inline run
     // can specialize or inline the direct calls.
@@ -1031,6 +1381,8 @@ pub(crate) static O: &[Pass] = &[
         when: walked,
         run: ipsccp,
     },
+    // No branch is left for them to decide.
+    DROP_NONZERO,
     DROP_UNREACHABLE_STATICS,
     // Frame compaction after inlining, promotion, and the branch
     // folds: slots with no remaining reference are dropped and the
@@ -1043,12 +1395,33 @@ pub(crate) static O: &[Pass] = &[
         run: |cx, funcs| {
             let moves = super::slot_coalesce::run(funcs, true, cx.native.stack_protect);
             cx.coalesced_slot_remap.extend(moves);
+            #[cfg(feature = "codegen_test")]
+            if std::env::var("BADC_LOG_INLINE").is_ok() {
+                for f in funcs.iter() {
+                    eprintln!("[inline] packed frame of {}: {} cells", f.name, f.locals);
+                }
+            }
         },
+    },
+    // The objects have their slots now. To the passes below, the end of a
+    // lifetime would be an effect between two stores or in the arm of a branch.
+    Pass {
+        name: "ssa::slot_coalesce::drop_markers",
+        when: always,
+        run: |_, funcs| super::pool::for_each_mut(funcs, super::slot_coalesce::drop_markers),
     },
     Pass {
         name: "passes::split_crit_edges::run",
         when: always,
         run: |_, funcs| passes::split_crit_edges::run(funcs),
+    },
+    // Phis that hold the bits of doubles hold the doubles. After the edges are
+    // split, so that a conversion runs on the one it is for; before the passes
+    // over loops, which match reductions of doubles.
+    Pass {
+        name: "passes::double_words::run",
+        when: always,
+        run: |_, funcs| passes::double_words::run(funcs),
     },
     Pass {
         name: "passes::drop_redundant_extend::run",
@@ -1104,7 +1477,8 @@ pub(crate) static O: &[Pass] = &[
         when: always,
         run: |cx, funcs| {
             let caps = super::pressure::Limits::new(cx.target, cx.native.fixed_regs);
-            passes::cse::run(funcs, caps);
+            let determined = passes::determined::Determined::of(funcs, cx.program);
+            passes::cse::run(funcs, caps, &determined);
         },
     },
     // Fold a frame address into each access through it at a constant
@@ -1192,7 +1566,10 @@ pub(crate) static O: &[Pass] = &[
     Pass {
         name: "passes::if_convert::run",
         when: always,
-        run: |cx, funcs| passes::if_convert::run(funcs, cx.target),
+        run: |cx, funcs| {
+            let caps = super::pressure::Limits::new(cx.target, cx.native.fixed_regs);
+            passes::if_convert::run(funcs, cx.target, cx.objects, caps);
+        },
     },
     Pass {
         name: "passes::vectorize::run",
@@ -1217,12 +1594,8 @@ pub(crate) static O: &[Pass] = &[
         when: always,
         run: |_, funcs| {
             super::pool::for_each_mut(funcs, |f| {
-                super::settled::unless_settled(
-                    f,
-                    "drop_redundant_extend_late",
-                    &[],
-                    passes::drop_redundant_extend::run_late_one,
-                );
+                passes::drop_redundant_extend::run_late_one(f);
+                passes::drop_redundant_extend::bypass_in_narrow_writes(f);
             });
         },
     },
@@ -1250,7 +1623,7 @@ pub(crate) static O_LAST: &[Pass] = &[
         when: always,
         run: |cx, funcs| {
             let tags = super::emit_common::callee_return_tags(cx.program, funcs);
-            passes::return_call::run(funcs, &tags, cx.target);
+            passes::return_call::run(funcs, &tags, cx.target, cx.native.sibling_calls);
         },
     },
     // An access past a pointer's step reads through the stepped value.
@@ -1263,6 +1636,13 @@ pub(crate) static O_LAST: &[Pass] = &[
                 passes::index_fold::rebase_on_steps_for_target(f, target);
             });
         },
+    },
+    // Sums that read the flags of a comparison, once no pass adds or
+    // moves an instruction between the two.
+    Pass {
+        name: "passes::compare_sums::run",
+        when: always,
+        run: |cx, funcs| passes::compare_sums::run(funcs, cx.target),
     },
     // Block layout: fallthrough chains, loop rotation to
     // bottom-test. Reorders blocks and remaps block ids only, so it
@@ -1280,8 +1660,9 @@ pub(crate) static O_LAST: &[Pass] = &[
 fn carries_vector_parts(f: &FunctionSsa) -> bool {
     use crate::badc_codegen::ir::{Inst, LoadKind};
     let whole = |k: &LoadKind| matches!(k, LoadKind::V128 | LoadKind::V256);
-    let vector =
-        |d: Option<u32>| d.is_some_and(|d| f.agg_descs.get(d as usize).is_some_and(|d| d.vector));
+    let vector = |d: Option<u32>| {
+        d.is_some_and(|d| f.agg_descs.get(d as usize).is_some_and(|d| d.is_vector()))
+    };
     f.insts.iter().any(|i| {
         match i {
         Inst::ParamPart { idx, kind, .. } => {
@@ -1324,6 +1705,13 @@ fn ipsccp(cx: &mut Cx<'_>, funcs: &mut Funcs) {
         core::mem::take(&mut cx.recursive_bodies),
     );
     let mut touched = res.touched;
+    let mut has_constants = res.given_constants;
+    // The calls whose results it found are gone.
+    super::pool::for_each_mut(funcs, |f| {
+        if touched.contains(&f.ent_pc) {
+            passes::invokes::run_one(f);
+        }
+    });
     for (pc, ranges) in res.param_ranges {
         match cx.param_ranges.get_mut(&pc) {
             Some(existing) if existing.len() == ranges.len() => {
@@ -1351,13 +1739,15 @@ fn ipsccp(cx: &mut Cx<'_>, funcs: &mut Funcs) {
         );
     }
     if cx.native.inline_cap > 0 {
-        let shrank = inline::direct_call_participant_shrank(
-            funcs,
-            &cx.post_inline_sizes,
-            &cx.inline_baseline,
-            cx.native.inline_cap,
-        );
-        if !touched.is_empty() || cx.devirtualized || shrank {
+        let shrank = || {
+            inline::direct_call_participant_shrank(
+                funcs,
+                &cx.post_inline_sizes,
+                &cx.inline_baseline,
+                cx.native.inline_cap,
+            )
+        };
+        if !touched.is_empty() || cx.devirtualized || shrank() {
             let before: BTreeMap<usize, crate::badc_codegen::ir::BodyKey> =
                 funcs.iter().map(|f| (f.ent_pc, f.body_key())).collect();
             cx.inline(funcs, false);
@@ -1383,7 +1773,12 @@ fn ipsccp(cx: &mut Cx<'_>, funcs: &mut Funcs) {
                     true,
                     |f| inlined.contains(&f.ent_pc),
                 );
+                has_constants.extend(inlined);
             }
         }
+    }
+    // What bounds a loop may be one of the constants.
+    if cx.native.unroll_loops && !has_constants.is_empty() {
+        expand_loops(cx, funcs, |f| has_constants.contains(&f.ent_pc));
     }
 }

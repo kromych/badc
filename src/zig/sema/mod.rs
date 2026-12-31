@@ -15,14 +15,16 @@ mod float_routines;
 mod functions;
 mod in_memory;
 mod inferred;
+mod initializer;
 mod layout;
 mod options;
 mod panic;
-mod peers;
+pub mod peers;
 mod reify;
 mod switch_cover;
 mod symbols;
 mod type_info;
+mod value_key;
 mod vector;
 
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -35,20 +37,26 @@ use crate::badc_codegen::target::Target;
 
 use super::ast::*;
 use super::diag::{Phase, ZigError, ZigNote};
+use super::graph::module_sub_path;
 use super::hir::*;
+use super::parser::parse_own_module;
 use super::span::{LineMap, Span};
 use super::types::*;
+use super::{OutputMode, stdlib};
 
 use self::comptime_val::{
     ComptimeHeap, ComptimeKey, ComptimePtr, ComptimeVal, FnTemplateKey, TypedComptime,
     serialize_comptime,
 };
+use self::eval::EvalLoc;
+pub use self::peers::Peer;
 
 /// Where a value goes, as AstGen's `ResultInfo.Loc`: an `if`, `switch`,
 /// `catch` or `orelse` passes its own to its branches, and a labeled block
-/// or loop to its `break` operands and `else`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum ResultLoc {
+/// or loop to its `break` operands and `else`. A destination `P` is one of
+/// run-time code or a place in the evaluator's memory.
+#[derive(Clone, Debug)]
+enum ResultLoc<P = Dest> {
     /// No result type: the value keeps its type, branches their peer type.
     None,
     /// The value coerces to the type.
@@ -59,11 +67,44 @@ enum ResultLoc {
     Discard,
     /// `&`: the value is taken by reference, with the address's result type.
     Ref(Option<TypeId>),
-    /// A destructuring, with the element result types.
-    Destructure(Vec<Option<TypeId>>),
+    /// A destination: the value is stored there, as `AstFile::storing` says.
+    Ptr(P),
+    /// A destructuring, with what the elements go to.
+    Destructure(Vec<ElemTarget<P>>),
 }
 
-impl ResultLoc {
+/// What an element of a destructured value goes to.
+#[derive(Clone, Debug)]
+struct ElemTarget<P> {
+    /// The result type that the target gives, if any.
+    ty: Option<TypeId>,
+    /// The place an assigned target names.
+    place: Option<P>,
+}
+
+/// A place that values are stored to.
+trait Destination {
+    fn ty(&self) -> TypeId;
+}
+
+/// What run-time code stores to: a place of its own, or one in a comptime
+/// variable.
+#[derive(Clone, Debug)]
+enum Dest {
+    Place(HirExpr),
+    Comptime(eval::SlotDest),
+}
+
+impl Destination for Dest {
+    fn ty(&self) -> TypeId {
+        match self {
+            Self::Place(p) => p.ty,
+            Self::Comptime(d) => d.ty,
+        }
+    }
+}
+
+impl<P: Destination> ResultLoc<P> {
     fn of(t: Option<TypeId>) -> Self {
         t.map_or(Self::None, Self::Ty)
     }
@@ -74,6 +115,14 @@ impl ResultLoc {
             Self::Ty(t) | Self::Hint(t) => Some(*t),
             Self::Ref(t) => *t,
             _ => None,
+        }
+    }
+
+    /// The type that a branch without a value has to have one of.
+    fn value_ty(&self) -> Option<TypeId> {
+        match self {
+            Self::Ptr(p) => Some(p.ty()),
+            _ => self.ty(),
         }
     }
 
@@ -139,6 +188,7 @@ pub struct SemaConfig {
     pub test_mode: bool,
     pub test_filter: Option<String>,
     pub build_mode: BuildMode,
+    pub output_mode: OutputMode,
     /// `root`, `std` and `builtin`, which every file imports.
     pub named_modules: BTreeMap<String, FileId>,
     /// `(m, name)`: the module the files of the module rooted at `m` import
@@ -190,15 +240,67 @@ impl CallSite {
     }
 }
 
-/// A call expression's span, the source offset of its `(`, and whether a
-/// `@call` modifier requires (true) or forbids (false) inlining it.
+/// A call expression's span, that of its callee, and the source offset of its `(`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CallPos {
     pub span: Span,
+    pub callee: Span,
     pub lparen: u32,
-    pub inline: Option<bool>,
+    pub form: CallForm,
     /// A consumer will use the returned pointer before lowering to runtime.
     pub pointer_operand: bool,
+}
+
+/// How a call is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallForm {
+    /// `f(args)`, where an argument has the type of its parameter as its
+    /// result type.
+    Plain,
+    /// `@call`, whose arguments are the fields of a tuple, with the inlining
+    /// that the modifier requires (true) or forbids (false).
+    Builtin { inline: Option<bool> },
+}
+
+impl CallForm {
+    pub fn inline(self) -> Option<bool> {
+        match self {
+            Self::Plain => None,
+            Self::Builtin { inline } => inline,
+        }
+    }
+
+    /// The result type of an argument to a parameter of type `param`.
+    pub fn result_type(self, param: Option<TypeId>) -> Option<TypeId> {
+        param.filter(|_| self == Self::Plain)
+    }
+}
+
+/// How many arguments a function takes, a receiver included, and where it is
+/// declared, when that is known.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Arity {
+    pub params: usize,
+    pub is_varargs: bool,
+    pub declared: Option<(FileId, Span)>,
+}
+
+impl Arity {
+    pub fn of_decl(file: FileId, proto: &FnProto) -> Self {
+        Self {
+            params: proto.params.len(),
+            is_varargs: proto.is_varargs,
+            declared: Some((file, proto.span)),
+        }
+    }
+
+    pub fn of_type(sig: &FnTypeInfo, declared: Option<(FileId, Span)>) -> Self {
+        Self {
+            params: sig.params.len(),
+            is_varargs: sig.is_varargs,
+            declared,
+        }
+    }
 }
 
 /// The value of a `std.builtin.CallModifier`.
@@ -296,17 +398,41 @@ pub struct ContainerData {
     pub backing_expr: Option<ExprId>,
 }
 
-/// A labeled `switch` the evaluator is in: its label, its operand's type,
-/// and the place of the operand a `continue` to it gave, where one did.
-pub struct ComptimeSwitch {
-    pub label: String,
-    pub operand_ty: TypeId,
-    pub place: Option<ComptimePlace>,
+/// A labeled block, a labeled `switch`, or a loop the evaluator is in, and
+/// where the operand of a `break` out of it goes.
+struct ComptimeExit {
+    label: Option<String>,
+    is_loop: bool,
+    rl: EvalLoc,
 }
 
-/// A comptime variable's slot, a path to a place in its value, and the
-/// qualifiers of a pointer to that place.
-pub type ComptimePlace = (u32, Vec<comptime_val::ComptimePathStep>, PlaceAttrs);
+impl ComptimeExit {
+    fn of(label: Option<&str>, is_loop: bool, rl: &EvalLoc) -> Self {
+        Self {
+            label: label.map(String::from),
+            is_loop,
+            rl: rl.clone(),
+        }
+    }
+
+    /// Whether a `break` with this label leaves it: without one, a loop.
+    fn is_left_by(&self, label: Option<&str>) -> bool {
+        match label {
+            Some(_) => self.label.as_deref() == label,
+            None => self.is_loop,
+        }
+    }
+}
+
+/// A labeled `switch` the evaluator is in.
+struct ComptimeSwitch {
+    label: String,
+    operand_ty: TypeId,
+    /// Whether a prong captures the operand by reference.
+    by_ref: bool,
+    /// Where the operand is that a `continue` to it gave, when one did.
+    held: Option<eval::HeldOperand>,
+}
 
 /// Cached `std.builtin.Type` layout built once on demand by `@typeInfo`.
 pub type ContainerMemoKey = (
@@ -316,14 +442,12 @@ pub type ContainerMemoKey = (
     Vec<(String, TypeId, ComptimeKey)>,
 );
 pub type FnMemoKey = (FnTemplateKey, Vec<(TypeId, Option<ComptimeKey>)>);
+/// The arguments of a comptime call, by their types and values.
+pub type ComptimeArgs = Vec<(TypeId, ComptimeKey)>;
 
 /// The name a `@call` argument tuple that is not a literal is bound to; no
 /// identifier spells it.
 pub const CALL_ARGS: &str = "@call args";
-
-/// A peer of a peer type resolution: its type and, when known, where it
-/// comes from.
-pub type Peer = (TypeId, Option<Span>);
 
 pub struct Sema {
     pub files: Vec<SourceFile>,
@@ -341,10 +465,10 @@ pub struct Sema {
     /// argument count, whether the tuple is read through `CALL_ARGS`, and
     /// the modifier's value.
     call_nodes: BTreeMap<(FileId, ExprId, usize, bool, CallModifier), ExprId>,
-    /// The calls `@call` makes with `.always_inline` (true) and
-    /// `.never_inline` (false).
-    pub(crate) call_inline: BTreeMap<(FileId, ExprId), bool>,
-    pub comptime_fn_memo: BTreeMap<(FnTemplateKey, Vec<(TypeId, ComptimeKey)>), TypedComptime>,
+    /// The calls that `@call`s stand for.
+    builtin_calls: BTreeMap<(FileId, ExprId), CallForm>,
+    /// The types that the comptime calls of each function gave.
+    pub comptime_fn_memo: BTreeMap<FnTemplateKey, BTreeMap<ComptimeArgs, TypedComptime>>,
     pub fn_pending_bodies: Vec<PendingFnBody>,
     /// Each instance's place in `fn_pending_bodies`, and the instances whose
     /// body has been analyzed or is under way.
@@ -374,12 +498,19 @@ pub struct Sema {
     /// Tuple types by their field types and comptime field values.
     tuple_types: BTreeMap<Vec<(TypeId, Option<ComptimeKey>)>, TypeId>,
     anon_struct_types: BTreeMap<AnonStructKey, TypeId>,
+    /// The types of each `@Struct`, `@Enum` and `@Union` call, by its place.
+    reified_types: BTreeMap<(FileId, u32, u32, reify::ReifiedShape), TypeId>,
+    /// The name for the type that the call at a place makes, which is the
+    /// next expression evaluated.
+    reified_name: Option<(FileId, Span, String)>,
     pub errors_map: BTreeMap<String, u16>,
     pub hir_globals: Vec<HirGlobal>,
     pub hir_extern_fns: Vec<HirExternFn>,
     pub hir_fns: Vec<HirFn>,
     pub hir_tests: Vec<HirTest>,
     pub extern_fn_by_link: BTreeMap<String, ExternFnId>,
+    /// Where an external function is declared first.
+    extern_fn_decls: BTreeMap<ExternFnId, (FileId, Span)>,
     /// The variables `@extern` names, by name, type, and thread-locality.
     extern_globals: BTreeMap<(String, TypeId, bool), GlobalId>,
     pub const_slice_globals: BTreeMap<(TypeId, ComptimeKey), GlobalId>,
@@ -416,6 +547,9 @@ pub struct Sema {
     pub eval_quota: usize,
     /// The comptime calls and instantiations under way, outermost first.
     call_stack: Vec<CallSite>,
+    /// The file of the start code, whose call of the root's `main` is no
+    /// news to who reads an error.
+    start_file: Option<FileId>,
     /// What each `@compileLog` analyzed printed, at its call.
     pub compile_logs: Vec<(FileId, Span, String)>,
     /// The root's panic namespace once looked up.
@@ -430,10 +564,9 @@ pub struct Sema {
     export_aliases: Vec<crate::zig::hir::HirExportAlias>,
     /// The labeled switches under comptime evaluation, innermost last, with
     /// their operand types: the result type of a `continue` operand.
-    pub comptime_switches: Vec<ComptimeSwitch>,
-    /// The labeled blocks being evaluated, with the result type their
-    /// `break`s' operands take.
-    pub comptime_blocks: Vec<(String, Option<TypeId>)>,
+    comptime_switches: Vec<ComptimeSwitch>,
+    /// What `break`s can leave under comptime evaluation, innermost last.
+    comptime_exits: Vec<ComptimeExit>,
     /// `std.lang.Type`, once `@typeInfo` has looked it up.
     pub type_info_ty: Option<TypeId>,
     pub next_label_id: u32,
@@ -495,7 +628,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         fn_memo: BTreeMap::new(),
         fn_origins: BTreeMap::new(),
         call_nodes: BTreeMap::new(),
-        call_inline: BTreeMap::new(),
+        builtin_calls: BTreeMap::new(),
         comptime_fn_memo: BTreeMap::new(),
         fn_pending_bodies: Vec::new(),
         body_queue_index: BTreeMap::new(),
@@ -514,12 +647,15 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         unsettled: Vec::new(),
         tuple_types: BTreeMap::new(),
         anon_struct_types: BTreeMap::new(),
+        reified_types: BTreeMap::new(),
+        reified_name: None,
         errors_map: BTreeMap::new(),
         hir_globals: Vec::new(),
         hir_extern_fns: Vec::new(),
         hir_fns: Vec::new(),
         hir_tests: Vec::new(),
         extern_fn_by_link: BTreeMap::new(),
+        extern_fn_decls: BTreeMap::new(),
         extern_globals: BTreeMap::new(),
         const_slice_globals: BTreeMap::new(),
         decl_const_slots: BTreeMap::new(),
@@ -540,6 +676,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         eval_steps: 0,
         eval_quota: DEFAULT_EVAL_QUOTA,
         call_stack: Vec::new(),
+        start_file: None,
         compile_logs: Vec::new(),
         panic_ns: None,
         panic_handlers: PanicHandlers::default(),
@@ -548,7 +685,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         float_routines: BTreeMap::new(),
         export_aliases: Vec::new(),
         comptime_switches: Vec::new(),
-        comptime_blocks: Vec::new(),
+        comptime_exits: Vec::new(),
         type_info_ty: None,
         next_label_id: 1,
     };
@@ -563,20 +700,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
 
     let mut entry_fn = None;
     if !sema.config.test_mode || sema.config.main_module.is_some() {
-        // Resolve `main` if present in root container.
-        if let Some(binding) = sema.resolve_container_decl(root_cid, "main") {
-            match binding {
-                DeclBinding::FnTemplate(key) => {
-                    let site = CallSite::root(key.file, Span::DUMMY);
-                    if let Some(fid) = sema.instantiate_fn(&key, &[], site) {
-                        entry_fn = Some(fid);
-                    }
-                }
-                _ => {
-                    sema.err(root_file, Span::DUMMY, "`main` must be a function");
-                }
-            }
-        }
+        entry_fn = sema.entry_function(root_cid);
     }
 
     if matches!(
@@ -705,6 +829,56 @@ pub(crate) type InstanceParams = (
 );
 
 impl Sema {
+    /// The function that the program begins with, if its root file has a
+    /// `main`: `std.start.entry` of the bundled library, which calls that one
+    /// with what it asks for and reports its error. A C function is called as
+    /// it is, and so is one without a library, or with Zig's own `std`, whose
+    /// `std.start` exports its function itself.
+    fn entry_function(&mut self, root: ContainerId) -> Option<FnId> {
+        let binding = self.resolve_container_decl(root, "main")?;
+        let Some(key) = binding.fn_template(&self.types).cloned() else {
+            if self.config.output_mode == OutputMode::Exe {
+                let file = self.containers[root.0 as usize].file;
+                self.err(file, Span::DUMMY, "`main` must be a function");
+            }
+            return None;
+        };
+        let is_c = self.declared_callconv(&key)?.0 == CallConvKind::C;
+        let start = self.start_function().filter(|_| !is_c);
+        let site = CallSite::root(key.file, Span::DUMMY);
+        let Some(start) = start else {
+            let decl = self.files[key.file.0 as usize].ast.decl(key.decl);
+            if let DeclKind::Fn(f) = &decl.kind
+                && !f.proto.params.is_empty()
+                && !is_c
+                && !self.config.upstream_std
+            {
+                let span = decl.span;
+                self.err(key.file, span, "only `std` can pass an argument to `main`");
+                return None;
+            }
+            return self.instantiate_fn(&key, &[], site);
+        };
+        self.start_file = Some(start.file);
+        let entry = self.instantiate_fn(&start, &[], site)?;
+        self.hir_fns[entry.0 as usize].link_name = String::from(ENTRY_NAME);
+        Some(entry)
+    }
+
+    /// `std.start.entry`, when `std` is the bundled one.
+    fn start_function(&mut self) -> Option<FnTemplateKey> {
+        let std = (self.config.named_modules.get("std").copied())
+            .filter(|_| !self.config.upstream_std)?;
+        let mut namespace = self.ensure_file_container(std);
+        if !self.container_has_decl(namespace, "start") {
+            return None;
+        }
+        let start = self.resolve_container_decl(namespace, "start")?;
+        namespace = self.binding_container(&start)?;
+        let entry = self.resolve_container_decl(namespace, "entry")?;
+        entry.fn_template(&self.types).cloned()
+    }
+
     /// The safety tag of `u` (see [`UnionInfo::safety_tag`]): an enum of
     /// its fields for a bare union in the safe build modes, as Zig gives a
     /// union whose `runtime_tag` is `.safety`.
@@ -822,10 +996,7 @@ impl Sema {
 
     fn intern_tuple_laid_out(&mut self, fields: Vec<StructFieldInfo>, lay_out: bool) -> TypeId {
         let key: Vec<_> = (fields.iter())
-            .map(|f| {
-                let ct = f.comptime_val_idx.filter(|_| f.is_comptime);
-                (f.ty, ct.map(|i| self.comptime_defaults[i].val.to_key()))
-            })
+            .map(|f| (f.ty, self.comptime_field_key(f)))
             .collect();
         if let Some(&ty) = self.tuple_types.get(&key) {
             if lay_out {
@@ -841,7 +1012,7 @@ impl Sema {
             .collect();
         let mut sinfo = StructInfo {
             name: match names.is_empty() {
-                true => String::from("struct {}"),
+                true => String::from("@TypeOf(.{})"),
                 false => format!("struct {{ {} }}", names.join(", ")),
             },
             layout: ContainerLayout::Auto,
@@ -861,6 +1032,13 @@ impl Sema {
         ty
     }
 
+    /// The key of the value that `f` has in every value of its type.
+    fn comptime_field_key(&mut self, f: &StructFieldInfo) -> Option<ComptimeKey> {
+        let i = f.comptime_val_idx.filter(|_| f.is_comptime)?;
+        let v = self.comptime_defaults[i].clone();
+        Some(self.value_key(v.ty, &v.val))
+    }
+
     /// The type of the untyped struct literal at `span` of `file`, with
     /// `fields`: the same for each evaluation of the literal that gives the
     /// fields the same types and comptime values, as Zig keys the type by
@@ -871,20 +1049,10 @@ impl Sema {
         fields: Vec<StructFieldInfo>,
     ) -> TypeId {
         let EvalSite { file, cid, span } = site;
-        let field_key = |f: &StructFieldInfo| {
-            let ct = f.comptime_val_idx.filter(|_| f.is_comptime);
-            (
-                f.name.clone(),
-                f.ty,
-                ct.map(|i| self.comptime_defaults[i].val.to_key()),
-            )
-        };
-        let key = (
-            file.0,
-            span.start,
-            span.end,
-            fields.iter().map(field_key).collect(),
-        );
+        let shape = (fields.iter())
+            .map(|f| (f.name.clone(), f.ty, self.comptime_field_key(f)))
+            .collect();
+        let key = (file.0, span.start, span.end, shape);
         if let Some(&ty) = self.anon_struct_types.get(&key) {
             return ty;
         }
@@ -935,6 +1103,36 @@ impl Sema {
     }
 
     pub fn err(&mut self, file: FileId, span: Span, msg: impl Into<String>) {
+        self.err_under(file, span, msg, 0);
+    }
+
+    /// Reports a `@compileError`. What one of the bundled library says is
+    /// about the program's call into it, so the error is there.
+    pub(crate) fn err_to_caller(&mut self, file: FileId, span: Span, msg: impl Into<String>) {
+        let is_std = |f: FileId| stdlib::is_bundled_std(&self.files[f.0 as usize].path);
+        let caller = is_std(file)
+            .then(|| {
+                self.calls_under_way()
+                    .enumerate()
+                    .find(|(_, s)| !is_std(s.file))
+            })
+            .flatten();
+        match caller {
+            Some((inner, site)) => self.err_under(site.file, site.span, msg, inner + 1),
+            None => self.err(file, span, msg),
+        }
+    }
+
+    /// The calls in the program that led to the code under analysis, the last
+    /// one first.
+    fn calls_under_way(&self) -> impl Iterator<Item = CallSite> {
+        let is_call = |s: &&CallSite| s.is_call && Some(s.file) != self.start_file;
+        self.call_stack.iter().rev().filter(is_call).copied()
+    }
+
+    /// Reports an error with the calls that led to it, without the last
+    /// `skipped` ones.
+    fn err_under(&mut self, file: FileId, span: Span, msg: impl Into<String>, skipped: usize) {
         self.reports += 1;
         match self.unit_failed {
             Some(true) => return,
@@ -947,10 +1145,7 @@ impl Sema {
                 e = e.with_file(f.path.clone());
             }
             let path = |s: &Self, f: FileId| s.files.get(f.0 as usize).map(|f| f.path.clone());
-            let calls: Vec<CallSite> = (self.call_stack.iter().rev())
-                .filter(|s| s.is_call)
-                .copied()
-                .collect();
+            let calls: Vec<CallSite> = self.calls_under_way().skip(skipped).collect();
             for site in calls.iter().take(MAX_CALL_NOTES) {
                 e.notes.push(ZigNote {
                     span: site.span,
@@ -1382,6 +1577,11 @@ impl Sema {
         self.option_tag(file, span, cv, ("CallModifier", &tags))
     }
 
+    pub(crate) fn call_form(&self, file: FileId, call: ExprId) -> CallForm {
+        let form = self.builtin_calls.get(&(file, call));
+        form.copied().unwrap_or(CallForm::Plain)
+    }
+
     /// The call `@call(modifier, callee, tuple)` stands for: `callee` applied
     /// to a tuple literal's fields, or to the `len` fields of `tuple` or, with
     /// `bound`, of the tuple named `CALL_ARGS`. Under `.compile_time` the call
@@ -1428,11 +1628,13 @@ impl Sema {
         } else {
             call
         };
-        match modifier {
-            CallModifier::AlwaysInline => self.call_inline.insert((file, call), true),
-            CallModifier::NeverInline => self.call_inline.insert((file, call), false),
+        let inline = match modifier {
+            CallModifier::AlwaysInline => Some(true),
+            CallModifier::NeverInline => Some(false),
             _ => None,
         };
+        self.builtin_calls
+            .insert((file, call), CallForm::Builtin { inline });
         self.call_nodes.insert(key, node);
         node
     }
@@ -1542,13 +1744,13 @@ impl Sema {
     /// float or vector of floats under its optionals and error unions. A
     /// rounding builtin's other result types give none, and a float
     /// operation reports them, as Zig's `float_op_result_ty`.
-    fn float_operand_loc(
+    fn float_operand_loc<P>(
         &mut self,
         file: FileId,
         span: Span,
         name: &str,
         ty: Option<TypeId>,
-    ) -> Result<ResultLoc, ()> {
+    ) -> Result<ResultLoc<P>, ()> {
         let Some(base) = ty.map(|t| self.types.opt_eu_base(t)) else {
             return Ok(ResultLoc::None);
         };
@@ -1635,7 +1837,7 @@ impl Sema {
     pub fn const_slot(&mut self, v: &TypedComptime) -> Option<u32> {
         let val = v.val.clone();
         self.const_representable(v)
-            .then(|| self.heap.intern_const(v.ty, val))
+            .then(|| self.intern_const(v.ty, val))
     }
 
     /// The constant slot of the container-level constant `name` of `cid`:
@@ -1773,12 +1975,12 @@ impl Sema {
         span: Span,
     ) -> GlobalId {
         let arr_ty = self.types.intern_array(len as u64, elem_ty, sentinel);
-        let key = (arr_ty, val.to_key());
+        let key = (arr_ty, self.value_key(arr_ty, val));
         if let Some(&gid) = self.const_slice_globals.get(&key) {
             return gid;
         }
         let elems = self.extract_val_list(val).unwrap_or_default();
-        let arr_val = ComptimeVal::Array(elems);
+        let arr_val = ComptimeVal::Array(elems.into());
         let (bytes, relocs) = self.serialize_value(arr_ty, &arr_val, file, span);
         let gid = GlobalId(self.hir_globals.len() as u32);
         let align = self.align_of(elem_ty).max(1);
@@ -1844,7 +2046,7 @@ impl Sema {
                     self.ensure_container_fields(cid);
                 }
                 if let TypeKind::Struct(s2) = self.types.get(ty).clone() {
-                    for f in s2.fields {
+                    for f in &s2.fields {
                         if f.ty != ty {
                             self.ensure_type_fields_deep(f.ty);
                         }
@@ -1871,7 +2073,7 @@ impl Sema {
     /// Resolve `@import("target")` from `from_file` to a `FileId`, as Zig's
     /// `doImport` does: `root`, `std` and `builtin`, then the dependencies
     /// of the file's module, then a file relative to it.
-    pub fn resolve_import(&self, from_file: FileId, target: &str) -> Option<FileId> {
+    pub fn resolve_import(&mut self, from_file: FileId, target: &str) -> Option<FileId> {
         if let Some(&fid) = self.config.named_modules.get(target) {
             return Some(fid);
         }
@@ -1895,7 +2097,44 @@ impl Sema {
         {
             return Some(fid);
         }
-        None
+        self.import_std_file(from_file, target)
+    }
+
+    /// The file that `from_file` imports as `target` where both are of the
+    /// bundled `std`. The first import parses it.
+    fn import_std_file(&mut self, from_file: FileId, target: &str) -> Option<FileId> {
+        let from = &self.files[from_file.0 as usize];
+        if !stdlib::is_bundled_std(&from.path) {
+            return None;
+        }
+        let sub_path = module_sub_path(&from.sub_path, target);
+        let &(_, path, source) = (stdlib::BUNDLED_STD_FILES.iter()).find(|f| f.0 == sub_path)?;
+        let fid = match self.files.iter().position(|f| f.path == path) {
+            Some(i) => FileId(i as u32),
+            None => {
+                let ast = match parse_own_module(source) {
+                    Ok(ast) => ast,
+                    Err(errs) => {
+                        let what = errs.first().map_or("does not parse", |e| &*e.message);
+                        self.err(from_file, Span::DUMMY, format!("{path}: {what}"));
+                        return None;
+                    }
+                };
+                let stem = target.rsplit('/').next().unwrap_or(target);
+                self.files.push(SourceFile {
+                    name: String::from(stem.strip_suffix(".zig").unwrap_or(stem)),
+                    path: String::from(path),
+                    sub_path,
+                    ast,
+                    line_map: LineMap::new(source),
+                });
+                FileId(self.files.len() as u32 - 1)
+            }
+        };
+        let module = self.module_root_of(from_file);
+        self.config.file_modules.insert(fid, module);
+        (self.config.relative_imports).insert((from_file, String::from(target)), fid);
+        Some(fid)
     }
 }
 

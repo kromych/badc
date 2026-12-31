@@ -5,45 +5,36 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
                	brk	#0x1
                	brk	#0x1
-               	brk	#0x1
 
 <main>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	mov	x0, #0x0                // =0
-               	fmov	d16, x0
-               	fmov	d17, x0
-               	fdiv	d0, d16, d17
-               	fmov	d17, x0
-               	fcmpe	d0, d17
-               	mov	x16, #0x1               // =1
-               	csel	x1, x16, x0, mi
-               	orr	x2, x1, #0x2
-               	fmov	d17, x0
-               	fcmpe	d0, d17
-               	csel	x1, x2, x1, gt
-               	orr	x2, x1, #0x4
-               	fmov	d17, x0
-               	fcmpe	d0, d17
-               	csel	x1, x2, x1, ls
-               	orr	x2, x1, #0x8
-               	fmov	d17, x0
-               	fcmpe	d0, d17
-               	csel	x1, x2, x1, ge
-               	orr	x2, x1, #0x10
-               	fmov	d17, x0
-               	fcmp	d0, d17
-               	csel	x1, x2, x1, eq
-               	fmov	d17, x0
-               	fcmp	d0, d17
-               	orr	x2, x1, #0x20
-               	csel	x0, x1, x2, ne
+               	movi	d1, #0000000000000000
+               	fdiv	d0, d1, d1
+               	fcmpe	d0, d1
+               	cset	x0, mi
+               	orr	x1, x0, #0x2
+               	fcmpe	d0, d1
+               	csel	x0, x1, x0, gt
+               	orr	x1, x0, #0x4
+               	fcmpe	d0, d1
+               	csel	x0, x1, x0, ls
+               	orr	x1, x0, #0x8
+               	fcmpe	d0, d1
+               	csel	x0, x1, x0, ge
+               	orr	x1, x0, #0x10
+               	fcmp	d0, d1
+               	csel	x0, x1, x0, eq
+               	fcmp	d0, d1
+               	orr	x2, x0, #0x20
+               	csel	x0, x0, x2, ne
                	orr	x1, x0, #0x40
                	fcmpe	d0, d0
                	csel	x0, x1, x0, mi

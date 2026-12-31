@@ -27,6 +27,16 @@ const SRC: &str = "
         }
         return i;
     }
+    __attribute__((noinline)) int masked(double *dst, const double *src) {
+        unsigned i = 1;
+        for (unsigned left = 63; left; --left, ++i) dst[i] = src[i + 1] + 1.0;
+        return i;
+    }
+    __attribute__((noinline)) unsigned wraps(double *dst, const double *src) {
+        unsigned i = -20u;
+        for (unsigned left = 63; left; --left, ++i) dst[i + 20] = src[i + 21] + 1.0;
+        return i;
+    }
     __attribute__((noinline)) int stops(double *dst, const double *src) {
         unsigned i = 1;
         for (unsigned left = 63; left; --left, ++i) {
@@ -52,6 +62,8 @@ const SRC: &str = "
         for (int j = 5; j < 36; ++j) if (b[j] != j + 7) return 6;
         if (stops(b, a) != 56 || b[56] != 167) return 7;
         if (checked(b, a) != 64 || b[63] != 65) return 8;
+        if (masked(b, a) != 64 || b[1] != 3 || b[63] != 65) return 11;
+        if (wraps(b, a) != 43 || b[0] != 2 || b[62] != 64) return 12;
         if (update(a, a, 33) != 34) return 9;
         double prev = 0;
         for (int j = 1; j <= 33; ++j) {
@@ -64,7 +76,7 @@ const SRC: &str = "
 #[test]
 fn countdown_vectorizes_bounded_loops_and_preserves_reachable_exits() {
     for &target in super::super::ELF_TARGETS {
-        for name in ["update", "fixed", "checked", "stops"] {
+        for name in ["update", "fixed", "checked", "masked", "wraps", "stops"] {
             let dump = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
                 usize::MAX,
                 usize::MAX,
@@ -73,7 +85,7 @@ fn countdown_vectorizes_bounded_loops_and_preserves_reachable_exits() {
             assert_eq!(
                 dump.lines()
                     .any(|l| l.contains("Store {") && l.contains("kind=V")),
-                name != "stops",
+                !matches!(name, "stops" | "wraps"),
                 "{target:?} {name}: {dump}"
             );
         }

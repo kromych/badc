@@ -43,8 +43,8 @@ Disassembly of section .text:
                	leal	(%rdx,%rdx,2), %r9d
                	movl	%eax, %edx
                	subl	%r9d, %edx
-               	cmpl	$0x1, %edx
-               	jb	<addr>
+               	testl	%edx, %edx
+               	je	<addr>
                	cmpl	$0x1, %edx
                	je	<addr>
                	movq	%rax, %rdx

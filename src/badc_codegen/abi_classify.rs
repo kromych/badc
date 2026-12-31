@@ -13,12 +13,12 @@
 //! registers. This module only encodes the size / field-class rules.
 
 use super::Abi;
-use crate::badc_codegen::ir::AggDesc;
-use crate::badc_codegen::target::Arch;
+use crate::badc_codegen::ir::{AggDesc, AggKind};
+use crate::badc_codegen::target::{Arch, Target};
 
 /// Leaf kind, after flattening nested structs / arrays / bitfields.
 /// Width is carried separately in [`FlatField`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScalarKind {
     Int,
     F32,
@@ -49,7 +49,7 @@ impl ScalarKind {
 /// One flattened leaf field of an aggregate: its byte offset from
 /// the aggregate's start, its byte width, and its scalar kind.
 /// Produced by [`super::aggregate::flatten_struct_fields`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FlatField {
     pub offset: u32,
     pub size: u32,
@@ -69,7 +69,7 @@ pub struct FlatField {
 /// A homogeneous aggregate (AAPCS64 5.9.5): one to four elements of one
 /// base type, element `k` at `k * width` -- a floating-point type (HFA) or
 /// a 64- or 128-bit short vector, vectors of one width being one type (HVA).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct HomogeneousAggregate {
     kind: ScalarKind,
     width: u8,
@@ -104,9 +104,13 @@ impl HomogeneousAggregate {
         usize::from(self.count)
     }
 
+    pub(crate) fn width(self) -> u32 {
+        u32::from(self.width)
+    }
+
     /// `(byte_offset, byte_size)` of each element, in register order.
     pub(crate) fn members(self) -> alloc::vec::Vec<(u32, u32)> {
-        let width = u32::from(self.width);
+        let width = self.width();
         (0..u32::from(self.count))
             .map(|k| (k * width, width))
             .collect()
@@ -229,19 +233,20 @@ fn vector_reg_class(width: u32) -> Option<RegClass> {
     }
 }
 
-/// Whether the calling conventions have a vector rule at `width`. The
-/// flattening keeps a vector of such a width whole; at any other width
-/// neither ABI names a vector, so its lanes stand as the members they
-/// are and the composite rules decide.
-pub fn is_abi_vector_width(width: u32) -> bool {
-    vector_reg_class(width).is_some()
+/// Whether the calling conventions of `target` have a vector rule at
+/// `width`: 8 and 16 bytes (System V AMD64 3.2.3, AAPCS64 6.4.2 Stage C.1),
+/// and on x86-64 the 32 bytes of `__m256`. The flattening keeps a vector of
+/// such a width whole; at any other width neither ABI names a vector, so its
+/// lanes stand as the members they are and the composite rules decide.
+pub fn is_abi_vector_width(width: u32, target: Target) -> bool {
+    vector_reg_class(width).is_some() || width == 32 && target.is_x86_64()
 }
 
 /// A GNU vector narrower than the 8- and 16-byte Short Vectors, for which
 /// AAPCS64 6.4.2 has no rule. It passes as a 32-bit integer argument, the
 /// form clang-compiled callers use on every AArch64 target, and returns in v0.
 pub(crate) fn is_narrow_vector(desc: &AggDesc) -> bool {
-    desc.vector && desc.size < 8
+    desc.is_vector() && desc.size < 8
 }
 
 /// `(element, lane)` byte widths of a narrow vector returned with its
@@ -270,7 +275,7 @@ pub fn classify_aggregate(desc: &AggDesc, abi: Abi, is_return: bool) -> AggClass
     match abi.arch {
         Arch::X86_64 => {
             if abi.position_indexed_args {
-                classify_win64(desc.size, is_return)
+                classify_win64(desc, is_return)
             } else {
                 classify_sysv(desc, is_return)
             }
@@ -298,7 +303,7 @@ fn classify_wasm32(desc: &AggDesc, is_return: bool) -> AggClass {
     if desc.size == 0 {
         return AggClass::Regs(alloc::vec::Vec::new());
     }
-    if desc.vector && desc.size == 16 {
+    if desc.is_vector() && desc.size == 16 {
         return AggClass::Regs(alloc::vec![RegClass::Vector]);
     }
     if let [f] = desc.fields.as_slice()
@@ -332,27 +337,30 @@ fn classify_wasm32(desc: &AggDesc, is_return: bool) -> AggClass {
 /// Win64 (x64): an aggregate whose size is exactly 1, 2, 4, or 8
 /// bytes is passed / returned by value in a single GPR; every
 /// other size goes by implicit reference (argument) or hidden
-/// pointer (return).
-fn classify_win64(size: u32, is_return: bool) -> AggClass {
-    if matches!(size, 1 | 2 | 4 | 8) {
-        AggClass::Regs(alloc::vec![RegClass::Integer])
-    } else if is_return {
-        AggClass::ReturnIndirect
-    } else {
-        AggClass::ByRef
-    }
+/// pointer (return), but for the results `__m128`, `__m256`, and, as gcc and
+/// clang return it, `__int128`, which are in xmm0 or ymm0.
+fn classify_win64(desc: &AggDesc, is_return: bool) -> AggClass {
+    let class = match (desc.size, desc.kind) {
+        (1 | 2 | 4 | 8, _) => RegClass::Integer,
+        _ if !is_return => return AggClass::ByRef,
+        (16, AggKind::Vector | AggKind::Int128) => RegClass::Vector,
+        (32, AggKind::Vector) => RegClass::Vector256,
+        _ => return AggClass::ReturnIndirect,
+    };
+    AggClass::Regs(alloc::vec![class])
 }
 
-/// System V AMD64 (3.2.3): aggregates larger than 16 bytes, or with a field
+/// System V AMD64 (3.2.3): aggregates larger than 32 bytes, or with a field
 /// off the alignment its `align` names, are MEMORY class, and so is one
 /// holding a leaf of no class: a floating-point vector of one element, which
 /// the psABI does not classify and gcc-compiled code passes in memory, or
-/// data gcc's array rule leaves unclassified. Otherwise each of the one
-/// or two eightbytes starts NO_CLASS and merges the classes of the fields
-/// overlapping it, the high half of a 16-byte vector being SSEUP and of an
-/// x87 value X87UP. SSE followed by SSEUP is one vector register, X87
+/// data gcc's array rule leaves unclassified. Otherwise each eightbyte
+/// starts NO_CLASS and merges the classes of the fields overlapping it,
+/// those of a vector past its first being SSEUP and the second of an x87
+/// value X87UP. SSE followed by SSEUP is one vector register, X87
 /// followed by X87UP the x87 register stack's top, which only a return
-/// value takes, and an eightbyte left NO_CLASS takes no register.
+/// value takes, and an eightbyte left NO_CLASS takes no register. More than
+/// two eightbytes are in memory unless SSEUP follows SSE in all of them.
 fn classify_sysv(desc: &AggDesc, is_return: bool) -> AggClass {
     let (size, fields) = (desc.size, desc.fields.as_slice());
     let memory = if is_return {
@@ -376,19 +384,18 @@ fn classify_sysv(desc: &AggDesc, is_return: bool) -> AggClass {
     {
         return AggClass::Regs(alloc::vec![RegClass::X87, RegClass::X87]);
     }
-    // A 32-byte vector, bare or the only member of a structure or union.
-    if (desc.vector && size == 32) || sole_vector_width(size, fields) == Some(32) {
+    if desc.is_vector() && size == 32 {
         return AggClass::Regs(alloc::vec![RegClass::Vector256]);
     }
-    if size > 16
+    if size > 32
         || fields
             .iter()
             .any(|f| f.no_class || f.offset % f.align.max(1) != 0)
     {
         return memory;
     }
-    let n = size.div_ceil(8) as usize; // 1 or 2 eightbytes
-    let mut eightbytes = [Eightbyte::NoClass; 2];
+    let n = size.div_ceil(8) as usize;
+    let mut eightbytes = [Eightbyte::NoClass; 4];
     for f in fields {
         for (k, eb) in eightbytes.iter_mut().enumerate().take(n) {
             let lo = 8 * k as u32;
@@ -406,6 +413,13 @@ fn classify_sysv(desc: &AggDesc, is_return: bool) -> AggClass {
             };
             *eb = eb.merge(class);
         }
+    }
+    if n > 2 {
+        use Eightbyte::{Sse, SseUp};
+        return match eightbytes {
+            [Sse, SseUp, SseUp, SseUp] => AggClass::Regs(alloc::vec![RegClass::Vector256]),
+            _ => memory,
+        };
     }
     let eightbytes = &eightbytes[..n];
     // Rule 5: MEMORY anywhere, an X87UP not after X87 or an X87 not before
@@ -641,7 +655,6 @@ pub(crate) fn register_parts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::badc_codegen::target::Target;
 
     fn ff(offset: u32, size: u32, kind: ScalarKind) -> FlatField {
         FlatField {
@@ -661,7 +674,7 @@ mod tests {
             member_align: 8,
             fields: fields.to_vec(),
             homogeneous: None,
-            vector: false,
+            kind: AggKind::Composite,
         }
     }
 
@@ -1090,12 +1103,12 @@ mod tests {
         // The flattening keeps a vector whole exactly where a calling
         // convention has a rule for it. Below 64 bits neither does, so a
         // 4-byte vector reaches the classifier as its lanes and takes a
-        // general-purpose register; above 128 bits neither does either, and
-        // the size rules send it to memory.
-        assert!(is_abi_vector_width(16));
-        assert!(is_abi_vector_width(8));
-        assert!(!is_abi_vector_width(4));
-        assert!(!is_abi_vector_width(32));
+        // general-purpose register; above 128 bits only x86-64 has one, for
+        // 256 bits, and the size rules send any other vector to memory.
+        for target in [Target::LinuxX64, Target::WindowsX64, Target::LinuxAarch64] {
+            let named = [4, 8, 16, 32, 64].map(|width| is_abi_vector_width(width, target));
+            assert_eq!(named, [false, true, true, target.is_x86_64(), false]);
+        }
         let lanes: alloc::vec::Vec<FlatField> = (0..4).map(|i| ff(i, 1, ScalarKind::Int)).collect();
         for abi in [sysv(), aapcs()] {
             assert_eq!(
@@ -1149,7 +1162,7 @@ mod tests {
             (0..n).map(|i| ff(i * w, w, ScalarKind::Int)).collect()
         };
         let bare = |fields: &[FlatField]| AggDesc {
-            vector: true,
+            kind: AggKind::Vector,
             ..desc(fields.iter().map(|f| f.size).sum(), fields)
         };
         // (element count, element bytes, widened (element, lane) bytes); no
@@ -1203,7 +1216,7 @@ mod tests {
         let lanes: alloc::vec::Vec<FlatField> =
             (0..32).map(|i| ff(i, 1, ScalarKind::Int)).collect();
         let vector = AggDesc {
-            vector: true,
+            kind: AggKind::Vector,
             ..desc(32, &lanes)
         };
         for is_return in [false, true] {
@@ -1236,6 +1249,35 @@ mod tests {
                 AggClass::ReturnIndirect
             );
         }
+    }
+
+    #[test]
+    fn a_union_with_a_32_byte_vector_is_one_ymm_register_on_system_v() {
+        // 3.2.3 rule 5: SSE and three SSEUP eightbytes, which other members
+        // keep where their eightbytes have the classes of the vector's.
+        let vector = ff(0, 32, ScalarKind::Vector);
+        let class = |fields: &[FlatField], is_return| {
+            classify_aggregate(&desc(32, fields), sysv(), is_return)
+        };
+        let (double, float) = (ff(0, 8, ScalarKind::F64), ff(0, 4, ScalarKind::F32));
+        for other in [vector, ff(0, 16, ScalarKind::Vector), double, float] {
+            for is_return in [false, true] {
+                let found = class(&[vector, other], is_return);
+                let whole = AggClass::Regs(alloc::vec![RegClass::Vector256]);
+                assert_eq!(found, whole, "{other:?}");
+            }
+        }
+        // SSEUP beside SSE is SSE, and beside INTEGER it is INTEGER.
+        let upper = ff(8, 8, ScalarKind::F64);
+        for other in [upper, ff(0, 4, ScalarKind::Int), ff(24, 8, ScalarKind::Int)] {
+            assert_eq!(class(&[vector, other], false), AggClass::ByStack);
+            assert_eq!(class(&[vector, other], true), AggClass::ReturnIndirect);
+        }
+        let halves = [
+            ff(0, 16, ScalarKind::Vector),
+            ff(16, 16, ScalarKind::Vector),
+        ];
+        assert_eq!(class(&halves, true), AggClass::ReturnIndirect);
     }
 
     #[test]
@@ -1283,17 +1325,29 @@ mod tests {
     }
 
     #[test]
-    fn vector16_by_reference_on_win64() {
+    fn wide_values_by_reference_on_win64() {
         // Win64 passes a 16-byte value by an implicit reference whatever
-        // its type; only 1, 2, 4 and 8 bytes ride a register.
-        assert_eq!(
-            classify_aggregate(&desc(16, &vec(16)), win64(), false),
-            AggClass::ByRef
-        );
-        assert_eq!(
-            classify_aggregate(&desc(16, &vec(16)), win64(), true),
-            AggClass::ReturnIndirect
-        );
+        // its type; only 1, 2, 4 and 8 bytes ride a register. The results
+        // `__m128`, `__int128`, and `__m256` are in xmm0 or ymm0, and a
+        // structure of one through the hidden pointer as any structure of its
+        // size. TODO: `__m512` in zmm0.
+        for (kind, size, register) in [
+            (AggKind::Composite, 16, None),
+            (AggKind::Vector, 16, Some(RegClass::Vector)),
+            (AggKind::Int128, 16, Some(RegClass::Vector)),
+            (AggKind::Composite, 32, None),
+            (AggKind::Vector, 32, Some(RegClass::Vector256)),
+            (AggKind::Vector, 64, None),
+        ] {
+            let d = AggDesc {
+                kind,
+                ..desc(size, &vec(size))
+            };
+            let result =
+                register.map_or(AggClass::ReturnIndirect, |r| AggClass::Regs(alloc::vec![r]));
+            assert_eq!(classify_aggregate(&d, win64(), false), AggClass::ByRef);
+            assert_eq!(classify_aggregate(&d, win64(), true), result, "{kind:?}");
+        }
         assert_eq!(
             classify_aggregate(&desc(8, &vec(8)), win64(), false),
             AggClass::Regs(alloc::vec![RegClass::Integer])

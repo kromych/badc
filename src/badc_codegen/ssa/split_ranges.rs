@@ -103,7 +103,11 @@ fn plan(func: &FunctionSsa, alloc: &Allocation) -> Vec<Run> {
     let preds = super::mem2reg::predecessors(func);
     // Blocks in tape order, so a chain link is a neighboring pair.
     let mut order: Vec<usize> = (0..func.blocks.len()).collect();
-    order.sort_unstable_by_key(|&b| func.blocks[b].inst_range.start);
+    // Empty blocks share their start with another one.
+    order.sort_unstable_by_key(|&b| {
+        let range = &func.blocks[b].inst_range;
+        (range.start, range.end, b)
+    });
     // Per value, the run it was last seen in plus that run's first and
     // last use, so a run is closed without re-scanning the block.
     let mut seen: Vec<u32> = vec![u32::MAX; n];
@@ -123,7 +127,10 @@ fn plan(func: &FunctionSsa, alloc: &Allocation) -> Vec<Run> {
             func.blocks[p].inst_range.end == block.inst_range.start
                 && preds[b].len() == 1
                 && preds[b][0] as usize == p
-                && !matches!(func.blocks[p].terminator, Terminator::AsmGoto { .. })
+                && !matches!(
+                    func.blocks[p].terminator,
+                    Terminator::AsmGoto { .. } | Terminator::Invoke { .. }
+                )
         });
         prev = Some(b);
         if !chains {
@@ -590,7 +597,7 @@ mod tests {
                 low_word_args: 0,
                 arg_widths: crate::badc_codegen::ir::ArgWidths::default(),
                 fp_return: false,
-                arg_aggs: Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 ..Default::default()
@@ -712,6 +719,7 @@ mod tests {
                 operands: Vec::new(),
                 clobber_regs: 0,
                 clobber_fp_regs: 0,
+                late_clobbers: (0, 0),
                 clobber_memory: false,
                 basic: false,
                 volatile: true,
@@ -1192,5 +1200,44 @@ mod tests {
             vec![block(0..3, Terminator::Return(None))],
         );
         assert!(plan_heads(&f, &alloc_spilling_v0(3)).is_empty());
+    }
+
+    /// The order of an empty block and the block that starts where it does is not left to the sort.
+    #[test]
+    fn empty_block_tie_order_is_deterministic() {
+        let f_after = func_with(
+            vec![load(), store_of(0), store_of(0)],
+            vec![
+                block(
+                    0..2,
+                    Terminator::Bz {
+                        cond: 0,
+                        target: 2,
+                        fall_through: 1,
+                    },
+                ),
+                block(2..3, Terminator::Return(None)),
+                block(2..2, Terminator::Return(None)),
+            ],
+        );
+        let f_before = func_with(
+            vec![load(), store_of(0), store_of(0)],
+            vec![
+                block(
+                    0..2,
+                    Terminator::Bz {
+                        cond: 0,
+                        target: 1,
+                        fall_through: 2,
+                    },
+                ),
+                block(2..2, Terminator::Return(None)),
+                block(2..3, Terminator::Return(None)),
+            ],
+        );
+        assert_eq!(
+            plan(&f_after, &alloc_spilling_v0(3)).len(),
+            plan(&f_before, &alloc_spilling_v0(3)).len(),
+        );
     }
 }

@@ -20,8 +20,9 @@ use super::reloc::{WasmReloc, WasmSym, reloc_type, sym_flag, sym_kind};
 use super::{GLOBAL_STACK_POINTER, GLOBAL_TLS_BASE, WasmImport};
 use crate::badc_codegen::diag::Code;
 use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::init_table::InitTable;
 use crate::badc_codegen::ir::{BlockId, FunctionSsa, Inst, ValueId};
-use crate::badc_codegen::program::Program;
+use crate::badc_codegen::program::{CodeReloc, Program};
 use crate::badc_codegen::target::Target;
 
 /// One `setjmp` call site inside a function lowered under `-fwasm-exceptions`.
@@ -322,6 +323,43 @@ impl<'a> ModuleCtx<'a> {
         self.table_elems.push(wasm_func_idx);
         self.table_slots.insert(wasm_func_idx, slot);
         slot
+    }
+
+    /// The function whose address `r` puts into the active unit's data.
+    pub(crate) fn function_of(&self, r: &CodeReloc) -> Option<u32> {
+        let mut trampolines = self.program.sys_trampolines.iter();
+        let Some(&(_, binding)) = trampolines.find(|t| t.0 == r.target_ent_pc) else {
+            return self.resolve_code_pc(r.target_ent_pc as usize);
+        };
+        let import = self.import_by_binding.get(&(self.unit_idx, binding));
+        import.map(|&(idx, _)| idx)
+    }
+
+    /// The functions that the active unit lists to run at the start and at
+    /// the end: those in its data, then its constructors and destructors.
+    pub(crate) fn init_entries(&self) -> Vec<(InitTable, u32)> {
+        let named = |name: &String| {
+            let own = self.func_by_name.get(name).map(|f| f.0);
+            own.or_else(|| self.import_by_name.get(name).map(|f| f.0))
+        };
+        let program = self.program;
+        let listed = program.table_slots().into_iter().filter_map(|slot| {
+            let is_here = |at: u64| at == slot.offset as u64;
+            let own = program.code_relocs.iter().find(|r| is_here(r.data_offset));
+            let mut others = program.extern_data_relocs.iter();
+            let function = match own {
+                Some(r) => self.function_of(r),
+                None => {
+                    (others.find(|r| is_here(r.data_offset))).and_then(|r| named(&r.symbol_name))
+                }
+            };
+            Some((slot.table, function?))
+        });
+        let marked = program.init_funcs.iter().filter_map(|f| {
+            let idx = self.func_by_ent_pc.get(&(self.unit_idx, f.ent_pc))?;
+            Some((f.table(), *idx))
+        });
+        listed.chain(marked).collect()
     }
 
     /// Resolve a defined `ent_pc` or extern placeholder `ent_pc` in the active

@@ -17,7 +17,9 @@ fn shouldTerminate(self: ?*anyopaque, cmd: ?*anyopaque, sender: ?*anyopaque) cal
 }
 
 pub fn main() u8 {
-    const out = std.io.getStdOut().writer();
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var stdout = std.Io.File.stdout().writerStreaming(io, &.{});
+    const out = &stdout.interface;
     var o: objc.Objc = undefined;
     if (!objc.load(&o)) {
         out.print("AppKit or libobjc does not load\n", .{}) catch {};

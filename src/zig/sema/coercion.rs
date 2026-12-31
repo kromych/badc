@@ -291,10 +291,12 @@ impl Sema {
                     let some = ComptimeVal::Optional(Some(alloc::boxed::Box::new(inner_c.val)));
                     return TypedComptime::new(dst_ty, some);
                 }
-                if matches!(src.val, ComptimeVal::Null) {
+                // The null of a C pointer is a value of it.
+                let c_ptr = self.types.is_c_ptr(src.ty);
+                if !c_ptr && matches!(src.val, ComptimeVal::Null) {
                     return TypedComptime::new(dst_ty, ComptimeVal::Optional(None));
                 }
-                if let ComptimeVal::Optional(opt) = src.val {
+                if !c_ptr && let ComptimeVal::Optional(opt) = src.val {
                     let coerced = opt.map(|v| {
                         let inner_src_ty = match self.types.get(src.ty) {
                             TypeKind::Optional(c) => *c,
@@ -471,9 +473,9 @@ impl Sema {
                             return TypedComptime::new(
                                 dst_ty,
                                 ComptimeVal::Ptr(ComptimePtr::Const {
-                                    val: alloc::boxed::Box::new(ComptimeVal::Array(alloc::vec![
-                                        *val
-                                    ])),
+                                    val: alloc::boxed::Box::new(ComptimeVal::Array(
+                                        alloc::vec![*val].into(),
+                                    )),
                                     ty: dp.child,
                                 }),
                             );
@@ -567,9 +569,11 @@ impl Sema {
                             if dst_s.is_tuple
                                 && df.is_comptime
                                 && let Some(ci) = df.comptime_val_idx
-                                && self.comptime_defaults[ci].val.to_key() != c.val.to_key()
                             {
-                                self.err(file, span, "value stored in comptime field does not match the default value of the field");
+                                let own = self.comptime_defaults[ci].val.clone();
+                                if !self.same_value(df.ty, &own, &c.val) {
+                                    self.err(file, span, "value stored in comptime field does not match the default value of the field");
+                                }
                             }
                             out_vals.push(c.val);
                         } else if let Some(ci) = df.comptime_val_idx {
@@ -582,7 +586,7 @@ impl Sema {
                             out_vals.push(comptime_val::default_undef_val(&self.types, df.ty));
                         }
                     }
-                    return TypedComptime::new(dst_ty, ComptimeVal::Struct(out_vals));
+                    return TypedComptime::new(dst_ty, ComptimeVal::Struct(out_vals.into()));
                 }
             }
             TypeKind::Array(a) => {
@@ -609,7 +613,7 @@ impl Sema {
                                 .val
                         })
                         .collect();
-                    return TypedComptime::new(dst_ty, ComptimeVal::Array(coerced));
+                    return TypedComptime::new(dst_ty, ComptimeVal::Array(coerced.into()));
                 }
             }
             TypeKind::Vector(v) => {
@@ -643,7 +647,7 @@ impl Sema {
                                 .val
                         })
                         .collect();
-                    return TypedComptime::new(dst_ty, ComptimeVal::Vector(coerced));
+                    return TypedComptime::new(dst_ty, ComptimeVal::Vector(coerced.into()));
                 }
                 return TypedComptime::new(dst_ty, src_val);
             }

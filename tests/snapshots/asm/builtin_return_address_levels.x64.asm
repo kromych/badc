@@ -137,14 +137,14 @@ Disassembly of section .text:
                	movl	$0x7, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rcx # <addr>
                	movq	<rip>, %rax # <addr>
-               	cmpq	%rax, %rcx
-               	je	<addr>
                	movq	<rip>, %rcx # <addr>
                	cmpq	%rcx, %rax
                	je	<addr>
-               	cmpq	%rcx, <rip> # <addr>
+               	movq	<rip>, %rdx # <addr>
+               	cmpq	%rdx, %rcx
+               	je	<addr>
+               	cmpq	%rdx, %rax
                	jne	<addr>
                	movl	$0x8, %eax
                	popq	%r11

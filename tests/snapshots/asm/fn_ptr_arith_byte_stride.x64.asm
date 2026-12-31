@@ -57,15 +57,14 @@ Disassembly of section .text:
                	addq	$0x28, %rsp
                	retq
                	leaq	-<rip>, %rax # <addr>
-               	incq	%rax
-               	decq	%rax
-               	leaq	-<rip>, %rcx # <addr>
-               	cmpq	%rcx, %rax
+               	leaq	0x1(%rax), %rcx
+               	decq	%rcx
+               	cmpq	%rax, %rcx
                	je	<addr>
                	movl	$0xb, %eax
                	addq	$0x28, %rsp
                	retq
-               	addq	$0x3, %rax
+               	leaq	0x3(%rcx), %rax
                	leaq	-<rip>, %rcx # <addr>
                	addq	$0x3, %rcx
                	cmpq	%rcx, %rax

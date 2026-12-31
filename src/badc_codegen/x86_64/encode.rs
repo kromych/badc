@@ -2445,7 +2445,7 @@ impl<'p> X64Lower<'p> {
             .map(|s| (s.val as usize, s.link_name()))
             .collect();
         let x87_routines = match program.target {
-            Target::LinuxX64 => (fn_name_by_pc.iter())
+            Target::ElfX64(_) => (fn_name_by_pc.iter())
                 .filter_map(|(&pc, name)| Some((pc, super::x87_routines::body(name)?)))
                 .collect(),
             _ => alloc::collections::BTreeMap::new(),
@@ -2595,6 +2595,28 @@ impl super::ssa::emit_common::LowerTarget for X64Lower<'_> {
         if !native.profiling.record_mcount {
             st.mcount_sites.clear();
         }
+    }
+
+    /// `rsp`, at which the return address is.
+    const FRAME_AT_ENTRY: (u64, i64) = (7, 8);
+
+    fn described<'s>(
+        &'s self,
+        st: &'s super::ssa::emit_common::LowerState,
+    ) -> alloc::collections::BTreeMap<usize, super::ssa::frame_table::Described<'s>> {
+        let framed = self.fn_unwind.iter().filter(|u| !u.leaf);
+        let of = |u: &'s super::FnUnwind| {
+            let early = st.early_return_at(u.begin).map(|e| e.exit);
+            let ops = super::ssa::cfi::x64_frame_ops(u, early);
+            let (begin, landings) = (u.begin as usize, u.landings.as_slice());
+            let described = super::ssa::frame_table::Described {
+                ops,
+                landings,
+                early,
+            };
+            (begin, described)
+        };
+        framed.map(of).collect()
     }
 
     fn take_fixups(&mut self) -> Vec<Fixup> {

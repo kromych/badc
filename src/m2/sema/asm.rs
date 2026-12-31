@@ -157,7 +157,7 @@ impl Sema {
                 value: scalar_fp && !is_output,
                 volatile_object: false,
                 early_clobber: rules::asm_early_clobber(cstr),
-                fp_regs: rules::asm_fp_regs(target, constraint, cstr),
+                regs: rules::asm_register_mask(target, constraint, cstr),
             });
             names.push(el.name.as_ref().map(|n| n.name.clone()));
             args.push(arg);
@@ -188,6 +188,7 @@ impl Sema {
             clobber_regs: clobbers.regs | rules::fixed_operand_registers(&operands),
             operands,
             clobber_fp_regs: clobbers.fp_regs,
+            late_clobbers: (0, 0),
             clobber_memory: clobbers.memory,
             basic: asm.basic,
             volatile: true,

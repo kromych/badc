@@ -57,8 +57,43 @@ pub(crate) fn run_script_link(cli: &Cli, script: &std::path::Path, inputs: Vec<L
     }
     let defined_names =
         |o: &badc::LdsObject| -> Vec<String> { o.defined_globals().map(String::from).collect() };
+    let read = |label: &str, bytes: Vec<u8>| match badc::parse_lds_object(label, bytes) {
+        Ok(o) => o,
+        Err(e) => fail(format!("{e}")),
+    };
+    // The members of the archive `path`; those of a thin one are in `dir`.
+    let members_of = |path: &str, blob: &[u8], dir: Option<&std::path::Path>, whole: bool| {
+        let ar = match badc::read_indexed_archive_at(blob, dir) {
+            Ok(a) => a,
+            Err(e) => fail(format!("error: {path}: {e}")),
+        };
+        let mut index = ar.symbols.map(Vec::into_iter);
+        let mut members = Vec::new();
+        for m in ar.members {
+            let label = format!("{path}({})", m.name);
+            let names = index.as_mut().map(|x| x.next().unwrap_or_default());
+            members.push(match (whole, names) {
+                (false, Some(names)) => Lazy {
+                    label,
+                    bytes: m.bytes,
+                    names,
+                    read: None,
+                },
+                _ => {
+                    let o = read(&label, m.bytes);
+                    let names = defined_names(&o);
+                    Lazy {
+                        label,
+                        bytes: Vec::new(),
+                        names,
+                        read: Some(o),
+                    }
+                }
+            });
+        }
+        members
+    };
     let mut slots: Vec<Slot> = Vec::new();
-    let mut have_lazy = false;
     let mut libs: Vec<badc::SharedInput> = Vec::new();
     for input in &inputs {
         match input {
@@ -92,49 +127,13 @@ pub(crate) fn run_script_link(cli: &Cli, script: &std::path::Path, inputs: Vec<L
                     Ok(b) => b,
                     Err(e) => missing(path, &e),
                 };
-                // Thin archive members resolve against the archive's
-                // directory.
-                let ar =
-                    match badc::read_indexed_archive_at(&blob, std::path::Path::new(path).parent())
-                    {
-                        Ok(a) => a,
-                        Err(e) => fail(format!("error: {path}: {e}")),
-                    };
-                let read = |label: &str, bytes: Vec<u8>| match badc::parse_lds_object(label, bytes)
-                {
-                    Ok(o) => o,
-                    Err(e) => fail(format!("{e}")),
-                };
-                let mut index = ar.symbols.map(Vec::into_iter);
-                let mut members = Vec::new();
-                for m in ar.members {
-                    let label = format!("{path}({})", m.name);
-                    let names = index.as_mut().map(|x| x.next().unwrap_or_default());
-                    members.push(match (*whole, names) {
-                        (false, Some(names)) => Lazy {
-                            label,
-                            bytes: m.bytes,
-                            names,
-                            read: None,
-                        },
-                        _ => {
-                            let o = read(&label, m.bytes);
-                            let names = defined_names(&o);
-                            Lazy {
-                                label,
-                                bytes: Vec::new(),
-                                names,
-                                read: Some(o),
-                            }
-                        }
-                    });
-                }
+                let dir = std::path::Path::new(path).parent();
+                let members = members_of(path, &blob, dir, *whole);
                 if *whole {
                     slots.push(Slot::Ready(
                         members.into_iter().filter_map(|m| m.read).collect(),
                     ));
                 } else {
-                    have_lazy = true;
                     slots.push(Slot::Lazy {
                         members: members.into_iter().map(Some).collect(),
                         pulled: Vec::new(),
@@ -143,60 +142,74 @@ pub(crate) fn run_script_link(cli: &Cli, script: &std::path::Path, inputs: Vec<L
             }
         }
     }
-    if have_lazy {
-        let mut defined: badc::hash::HashSet<String> = badc::hash::HashSet::default();
-        // `-u` names a reference ahead of every input.
-        let mut undefined: badc::hash::HashSet<String> =
-            cli.link.required.iter().cloned().collect();
-        let account = |o: &badc::LdsObject,
-                       defined: &mut badc::hash::HashSet<String>,
-                       undefined: &mut badc::hash::HashSet<String>| {
-            for name in o.defined_globals() {
-                undefined.remove(name);
-                defined.insert(name.to_string());
+    let mut defined: badc::hash::HashSet<String> = badc::hash::HashSet::default();
+    // `-u` names a reference ahead of every input.
+    let mut undefined: badc::hash::HashSet<String> = cli.link.required.iter().cloned().collect();
+    let account = |o: &badc::LdsObject,
+                   defined: &mut badc::hash::HashSet<String>,
+                   undefined: &mut badc::hash::HashSet<String>| {
+        for name in o.defined_globals() {
+            undefined.remove(name);
+            defined.insert(name.to_string());
+        }
+        for name in o.strong_undefs() {
+            if !defined.contains(name) {
+                undefined.insert(name.to_string());
             }
-            for name in o.strong_undefs() {
-                if !defined.contains(name) {
-                    undefined.insert(name.to_string());
+        }
+    };
+    for slot in &slots {
+        if let Slot::Ready(objs) = slot {
+            for o in objs {
+                account(o, &mut defined, &mut undefined);
+            }
+        }
+    }
+    let mut has_runtime = false;
+    loop {
+        let mut progress = false;
+        for slot in slots.iter_mut() {
+            let Slot::Lazy { members, pulled } = slot else {
+                continue;
+            };
+            for m in members.iter_mut() {
+                let wanted = m
+                    .as_ref()
+                    .is_some_and(|l| l.names.iter().any(|n| undefined.contains(n)));
+                if wanted {
+                    let l = m.take().expect("wanted member is occupied");
+                    let o = match l.read {
+                        Some(o) => o,
+                        None => match badc::parse_lds_object(&l.label, l.bytes) {
+                            Ok(o) => o,
+                            Err(e) => fail(format!("{e}")),
+                        },
+                    };
+                    account(&o, &mut defined, &mut undefined);
+                    pulled.push(o);
+                    progress = true;
                 }
             }
+        }
+        if progress {
+            continue;
+        }
+        // The support functions of the compiler are the last archive.
+        if undefined.is_empty() || has_runtime || !cli.target.is_corgos() {
+            break;
+        }
+        has_runtime = true;
+        let set = match badc::generate_runtime_set(cli.target, cli.front.optimize) {
+            Ok(set) => set,
+            Err(e) => fail(format!("{e}")),
         };
-        for slot in &slots {
-            if let Slot::Ready(objs) = slot {
-                for o in objs {
-                    account(o, &mut defined, &mut undefined);
-                }
-            }
-        }
-        loop {
-            let mut progress = false;
-            for slot in slots.iter_mut() {
-                let Slot::Lazy { members, pulled } = slot else {
-                    continue;
-                };
-                for m in members.iter_mut() {
-                    let wanted = m
-                        .as_ref()
-                        .is_some_and(|l| l.names.iter().any(|n| undefined.contains(n)));
-                    if wanted {
-                        let l = m.take().expect("wanted member is occupied");
-                        let o = match l.read {
-                            Some(o) => o,
-                            None => match badc::parse_lds_object(&l.label, l.bytes) {
-                                Ok(o) => o,
-                                Err(e) => fail(format!("{e}")),
-                            },
-                        };
-                        account(&o, &mut defined, &mut undefined);
-                        pulled.push(o);
-                        progress = true;
-                    }
-                }
-            }
-            if !progress {
-                break;
-            }
-        }
+        slots.push(Slot::Lazy {
+            members: members_of("<runtime>", &set, None, false)
+                .into_iter()
+                .map(Some)
+                .collect(),
+            pulled: Vec::new(),
+        });
     }
     let mut inputs: Vec<badc::LdsObject> = Vec::new();
     for slot in slots {
@@ -213,8 +226,10 @@ pub(crate) fn run_script_link(cli: &Cli, script: &std::path::Path, inputs: Vec<L
         .output_path
         .clone()
         .unwrap_or_else(|| std::path::PathBuf::from("a.out"));
+    // An image for CorgOS is a PIE, whose loader applies the relocations.
+    let pie = cli.link.pie.unwrap_or(cli.target.is_corgos());
     let mut opts = badc::LdsOptions {
-        emit: if shared || cli.link.pie == Some(true) {
+        emit: if shared || pie {
             badc::LdsEmit::Dyn
         } else {
             badc::LdsEmit::Exec
@@ -222,11 +237,12 @@ pub(crate) fn run_script_link(cli: &Cli, script: &std::path::Path, inputs: Vec<L
         map: cli.link.map_path.is_some() || cli.link.print_map,
         shared,
         entry_override: cli.link.entry.clone(),
-        // The defaults: 2 MiB on x86-64, 64 KiB on aarch64, 4 KiB
-        // on i386; `-z max-page-size=` replaces it below.
+        // The defaults: 2 MiB on x86-64 -- for CorgOS a page --, 64 KiB on
+        // aarch64, 4 KiB on i386; `-z max-page-size=` replaces it below.
         max_page_size: match machine {
             183 => 0x10000,
             3 => 0x1000,
+            _ if cli.target.is_corgos() => 0x1000,
             _ => 0x200000,
         },
         orphan_handling: cli.link.orphan_handling,
@@ -250,6 +266,8 @@ pub(crate) fn run_script_link(cli: &Cli, script: &std::path::Path, inputs: Vec<L
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default(),
         undefined: cli.link.required.clone(),
+        rpath: cli.link.rpath.clone(),
+        new_dtags: true,
         shared_libs: libs,
         ..Default::default()
     };

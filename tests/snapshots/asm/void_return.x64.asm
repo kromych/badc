@@ -72,8 +72,7 @@ Disassembly of section .text:
                	testl	%edi, %edi
                	je	<addr>
                	addl	%edi, (%rsi)
-               	decl	%edi
-               	testl	%edi, %edi
+               	subl	$0x1, %edi
                	jne	<addr>
                	retq
 

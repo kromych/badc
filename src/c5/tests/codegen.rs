@@ -224,7 +224,7 @@ fn output_marker_is_version_only_and_present_in_every_target() {
         // `.comment`, `__TEXT,__const`, `.rdata`): decoders walking
         // the code section must never reach it.
         match target {
-            Target::LinuxAarch64 | Target::LinuxX64 => {
+            Target::ElfAarch64(_) | Target::ElfX64(_) => {
                 for &(flags, off, len) in &elf_load_file_ranges(&bytes) {
                     assert!(
                         !contains(&bytes[off..off + len], needle),
@@ -246,7 +246,7 @@ fn output_marker_is_version_only_and_present_in_every_target() {
                     "marker not in __TEXT,__const"
                 );
             }
-            Target::WindowsX64 | Target::WindowsAarch64 => {
+            Target::PeX64(_) | Target::PeAarch64(_) => {
                 let (_, toff, tlen) = pe_section(&bytes, ".text").expect(".text section");
                 assert!(
                     !contains(&bytes[toff..toff + tlen], needle),
@@ -505,7 +505,7 @@ fn string_literals_land_read_only_in_every_target() {
         )
         .unwrap_or_else(|e| panic!("emit_native({target:?}): {e}"));
         match target {
-            Target::LinuxAarch64 | Target::LinuxX64 => {
+            Target::ElfAarch64(_) | Target::ElfX64(_) => {
                 let loads = elf_load_file_ranges(&bytes);
                 use crate::badc_backend::object::elf_abi::PF_R;
                 let ro = loads
@@ -538,7 +538,7 @@ fn string_literals_land_read_only_in_every_target() {
                     "literal also present in writable __DATA,__data"
                 );
             }
-            Target::WindowsX64 | Target::WindowsAarch64 => {
+            Target::PeX64(_) | Target::PeAarch64(_) => {
                 const MEM_READ: u32 = 0x4000_0000;
                 const MEM_WRITE: u32 = 0x8000_0000;
                 let (chars, off, len) = pe_section(&bytes, ".rdata").expect(".rdata section");
@@ -641,7 +641,7 @@ fn relocated_const_lands_in_relro_region_in_every_target() {
         let holds =
             |off: usize, len: usize, needle: &[u8]| contains(&image[off..off + len], needle);
         match target {
-            Target::LinuxAarch64 | Target::LinuxX64 => {
+            Target::ElfAarch64(_) | Target::ElfX64(_) => {
                 let (_, off, len) =
                     elf_phdr_file_range(&image, PT_GNU_RELRO).expect("PT_GNU_RELRO");
                 assert!(
@@ -669,7 +669,7 @@ fn relocated_const_lands_in_relro_region_in_every_target() {
                     "relocated const also present in writable __DATA,__data"
                 );
             }
-            Target::WindowsX64 | Target::WindowsAarch64 => {
+            Target::PeX64(_) | Target::PeAarch64(_) => {
                 let (chars, off, len) = pe_section(&image, ".rdata").expect(".rdata section");
                 assert_eq!(
                     chars & MEM_READ,
@@ -782,7 +782,7 @@ fn relro_const_leaves_the_rodata_prefix_intact_in_every_target() {
         let holds =
             |off: usize, len: usize, needle: &[u8]| contains(&image[off..off + len], needle);
         match target {
-            Target::LinuxAarch64 | Target::LinuxX64 => {
+            Target::ElfAarch64(_) | Target::ElfX64(_) => {
                 let loads = elf_load_file_ranges(&image);
                 assert!(
                     loads
@@ -819,7 +819,7 @@ fn relro_const_leaves_the_rodata_prefix_intact_in_every_target() {
                     "pure const demoted into __DATA_CONST"
                 );
             }
-            Target::WindowsX64 | Target::WindowsAarch64 => {
+            Target::PeX64(_) | Target::PeAarch64(_) => {
                 let (chars, off, len) = pe_section(&image, ".rdata").expect(".rdata section");
                 assert_eq!(chars & MEM_WRITE, 0, "{target:?}: .rdata is writable");
                 assert!(
@@ -1057,7 +1057,7 @@ fn single_tu_const_storage_splits_into_regions_in_every_target() {
         let holds =
             |off: usize, len: usize, needle: &[u8]| contains(&image[off..off + len], needle);
         match target {
-            Target::LinuxAarch64 | Target::LinuxX64 => {
+            Target::ElfAarch64(_) | Target::ElfX64(_) => {
                 use crate::badc_backend::object::elf_abi::PF_W;
                 let loads = elf_load_file_ranges(&image);
                 assert!(
@@ -1107,7 +1107,7 @@ fn single_tu_const_storage_splits_into_regions_in_every_target() {
                     "const storage also present in writable __DATA,__data"
                 );
             }
-            Target::WindowsX64 | Target::WindowsAarch64 => {
+            Target::PeX64(_) | Target::PeAarch64(_) => {
                 let (chars, off, len) = pe_section(&image, ".rdata").expect(".rdata section");
                 assert_eq!(
                     chars & MEM_READ,
@@ -3958,12 +3958,12 @@ fn import_slot_layout(
 ) -> Option<(u64, alloc::vec::Vec<u8>, core::ops::Range<u64>)> {
     use crate::Target;
     match target {
-        Target::WindowsX64 | Target::WindowsAarch64 => {
+        Target::PeX64(_) | Target::PeAarch64(_) => {
             let (text_rva, text) = pe_text_section(image)?;
             let slot = pe_iat_slot_rva(image, pe_import)? as u64;
             Some((text_rva as u64, text.to_vec(), slot..slot + 8))
         }
-        Target::LinuxX64 | Target::LinuxAarch64 => {
+        Target::ElfX64(_) | Target::ElfAarch64(_) => {
             let (text_addr, text) = elf_section_addr_bytes(image, b".text")?;
             let (got_addr, got) = elf_section_addr_bytes(image, b".got")?;
             Some((text_addr, text, got_addr..got_addr + got.len() as u64))
@@ -3991,7 +3991,7 @@ fn count_slot_references(
     use crate::Target;
     let (mut through, mut addressed) = (0usize, 0usize);
     match target {
-        Target::LinuxX64 | Target::WindowsX64 => {
+        Target::ElfX64(_) | Target::PeX64(_) => {
             // `REX.W 8B /r` loads and `REX.W 8D /r` takes the address;
             // both are 7 bytes with a RIP-relative modrm (mod 00, rm 101).
             for i in 0..code.len().saturating_sub(7) {
@@ -4007,7 +4007,7 @@ fn count_slot_references(
                 }
             }
         }
-        Target::LinuxAarch64 | Target::WindowsAarch64 | Target::MacOSAarch64 => {
+        Target::ElfAarch64(_) | Target::PeAarch64(_) | Target::MacOSAarch64 => {
             let word = |i: usize| u32::from_le_bytes(code[i..i + 4].try_into().unwrap());
             for i in (0..code.len().saturating_sub(7)).step_by(4) {
                 let adrp = word(i);
@@ -4994,7 +4994,7 @@ fn builtin_overflow_on_128bit_operand_lowers_inline() {
     }
 }
 
-/// An x86 `x` (xmm) inline-asm operand is a 16-byte vector or a `float` /
+/// An x86 `x` (xmm) inline-asm operand is a vector or a `float` /
 /// `double` in the low lane; one of another type, such as `int`, is rejected
 /// at parse rather than moved at a width its storage does not have.
 #[cfg(feature = "inline-asm")]
@@ -5013,8 +5013,9 @@ fn x_inline_asm_operand_is_a_vector_or_a_floating_scalar() {
     )
     .expect_err("an int `x` operand");
     assert!(
-        err.to_string()
-            .contains("an `x` operand is a 16-byte vector, a `float` or a `double`"),
+        err.to_string().contains(
+            "an `x` operand is a vector of 16, 32, or 64 bytes, a `float`, or a `double`"
+        ),
         "{err}"
     );
 }
@@ -6161,6 +6162,45 @@ fn a_by_reference_argument_is_the_address_of_a_copy() {
         assert_eq!(copy(f, 0).map(|c| c.1), big, "{target:?} h(s)");
         let g = funcs.iter().find(|f| f.name == "g").expect("g");
         assert_eq!(copy(g, 1).map(|c| c.1), hfa, "{target:?} v(1, x)");
+    }
+}
+
+/// A parameter has the alignment of its type (C17 6.7.5). AAPCS64 promises the
+/// copy of a by-reference argument 16 bytes of it (6.8.2, stage B.6), so a
+/// callee on Linux may not use a more aligned one in place, and gcc aligns the
+/// copy for an `ms_abi` function to 32 at most. Elsewhere the copy has the
+/// alignment of the type.
+#[cfg(feature = "optimizer")]
+#[test]
+fn a_by_reference_parameter_is_used_in_place_where_its_copy_is_aligned() {
+    use crate::{CompileOptions, Target};
+    let src = "#ifdef __x86_64__\n\
+        #define MS __attribute__((ms_abi))\n\
+        #else\n\
+        #define MS\n\
+        #endif\n\
+        struct a16 { _Alignas(16) long long v[4]; };\n\
+        struct a32 { _Alignas(32) long long v[4]; };\n\
+        struct a64 { _Alignas(64) long long v[8]; };\n\
+        MS long long f(struct a16 a, struct a32 b, struct a64 c) { return a.v[1] + b.v[1] + c.v[1]; }\n";
+    for (target, in_place) in [
+        (Target::LinuxAarch64, 1),
+        (Target::LinuxX64, 2),
+        (Target::MacOSAarch64, 3),
+        (Target::WindowsAarch64, 3),
+        (Target::WindowsX64, 3),
+    ] {
+        let opts = CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true);
+        let program = crate::Compiler::with_options(src.into(), target, opts)
+            .compile()
+            .unwrap_or_else(|e| panic!("compile: {e}"));
+        let funcs =
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, true, true)
+                .expect("ssa");
+        let f = funcs.iter().find(|f| f.name == "f").expect("f");
+        assert_eq!(f.owned_params.len(), in_place, "{target:?}");
     }
 }
 
@@ -7689,10 +7729,11 @@ fn int_const_cast_to_float_folds_to_imm() {
             "{name}: a constant cast must not leave a runtime FpCast"
         );
         // The returned value is an f32-marked (float) / plain (double)
-        // Imm carrying the converted bit pattern.
-        let found = f.insts.iter().enumerate().any(|(i, inst)| {
-            matches!(inst, Inst::Imm(_)) && f.f32_values.get(i) == Some(&want_f32)
-        });
+        // Imm carrying the converted bit pattern. A function without marked
+        // values has no marks.
+        let is_f32 = |i: usize| f.f32_values.get(i) == Some(&true);
+        let mut insts = f.insts.iter().enumerate();
+        let found = insts.any(|(i, inst)| matches!(inst, Inst::Imm(_)) && is_f32(i) == want_f32);
         assert!(found, "{name}: expected a folded floating Imm constant");
     }
 }
@@ -11811,6 +11852,48 @@ fn no_builtin_stops_the_library_name_folds_but_not_the_builtin_spellings() {
     );
 }
 
+/// C17 7.1.4p1 lets instructions take the place of a library call. The
+/// sizes here are constants only once the calls are inlined.
+#[test]
+#[cfg(feature = "linker")]
+fn copies_whose_sizes_inlining_makes_constant_are_no_calls() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    const SRC: &str = "typedef __SIZE_TYPE__ size_t;\n\
+         void *memcpy(void *, const void *, size_t);\n\
+         void *memmove(void *, const void *, size_t);\n\
+         void *memset(void *, int, size_t);\n\
+         static void copy(void *d, const void *s, size_t n) { memcpy(d, s, n); }\n\
+         static void shift(void *d, const void *s, size_t n) { memmove(d, s, n); }\n\
+         static void fill(void *d, size_t n) { memset(d, 7, n); }\n\
+         void f(char *d, const char *s) { copy(d, s, 4); shift(d + 1, d, 12); fill(d, 3); }\n";
+    const NAMES: [&str; 3] = ["memcpy", "memmove", "memset"];
+    let base = || {
+        CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true)
+    };
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        optimize: true,
+        ..NativeOptions::default()
+    };
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let calls = |co: CompileOptions| -> alloc::vec::Vec<&str> {
+            let prog = Compiler::with_options(SRC.to_string(), target, co)
+                .compile()
+                .unwrap_or_else(|e| panic!("compile: {e}"));
+            let bytes = crate::emit_native_with_options(&prog, target, opts.clone()).expect("emit");
+            let undefined = elf_undefined_names(&bytes);
+            let is_called = |name: &&str| undefined.iter().any(|u| u == name);
+            NAMES.into_iter().filter(is_called).collect()
+        };
+        assert_eq!(calls(base()), [""; 0], "{target:?}");
+        assert_eq!(calls(base().with_no_builtin(true)), NAMES, "{target:?}");
+        let one = base().with_no_builtin_fns(alloc::vec!["memmove".to_string()]);
+        assert_eq!(calls(one), ["memmove"], "{target:?}");
+    }
+}
+
 /// The header operations no library defines stay inline under
 /// `-fno-builtin` and `-ffreestanding` on every target: the C11 7.17
 /// generic functions, `alloca`, and the frame a Windows `setjmp` records.
@@ -11946,6 +12029,64 @@ fn a_freestanding_unit_takes_the_isdigit_builtin_it_probes() {
     Compiler::with_options(src.to_string(), Target::LinuxAarch64, opts)
         .compile()
         .expect("__builtin_isdigit needs no library function");
+}
+
+/// Outside strict ISO C mode gcc handles `alloca` as the builtin by its name
+/// (gcc, "Other Builtins"), also where a header only declares it.
+#[cfg(all(feature = "native-emit", badc_x86_64))]
+#[test]
+fn alloca_is_a_builtin_by_its_name_in_the_gnu_dialect() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    let src = "typedef __SIZE_TYPE__ size_t;\n\
+        void *alloca(size_t);\n\
+        int f(int n) { char *p = alloca(n); p[0] = 1; return p[0]; }\n";
+    let calls_function = |opts: CompileOptions| {
+        let target = Target::LinuxX64;
+        let opts = opts.with_no_entry_point(true);
+        let program = Compiler::with_options(src.to_string(), target, opts).compile();
+        let native = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..NativeOptions::new()
+        };
+        let obj = crate::emit_native_with_options(&program.expect("compile"), target, native);
+        let symbols = elf_symbol_shndx(&obj.expect("emit"));
+        symbols.iter().any(|(name, _)| name == "alloca")
+    };
+    let gnu = CompileOptions::default().with_gnu(true);
+    let dialect = gnu.clone().with_gnu_dialect(true);
+    assert!(!calls_function(dialect.clone()));
+    assert!(calls_function(dialect.with_no_builtin(true)));
+    assert!(calls_function(gnu));
+}
+
+/// A fortified header of another C library calls the checking builtins and
+/// does not declare the functions they stand for, which gcc and clang know
+/// by themselves. An undeclared function that is no builtin stays an error.
+#[test]
+fn a_builtin_declares_what_another_librarys_header_does_not() {
+    use crate::{CompileOptions, Compiler, Target};
+    let header = "#pragma once\nvoid *memcpy(void *, const void *, unsigned long);
+        void *memset(void *, int, unsigned long);
+        #define memcpy(d, s, n) __builtin___memcpy_chk(d, s, n, __builtin_object_size(d, 0))
+        #define memset(d, c, n) __builtin___memset_chk(d, c, n, __builtin_object_size(d, 0))\n";
+    let compile = |body: &str| {
+        let files = [(String::from("other/string.h"), header.as_bytes().to_vec())];
+        let opts = CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_isystem_paths(alloc::vec!["other".into()])
+            .with_files(files.into_iter().collect());
+        let src = format!("#include <string.h>\nchar d[8];\n{body}\n");
+        Compiler::with_options(src, Target::MacOSAarch64, opts).compile()
+    };
+    let prog = compile("void f(const char *s, int n) { memcpy(d, s, n); memset(d, n, n); }")
+        .expect("the builtins declare their functions");
+    assert!(prog.auto_includes.is_empty(), "{:?}", prog.auto_includes);
+    assert!(prog.notes.is_empty(), "{:?}", prog.notes);
+    let err = compile("void f(const char *s) { stpcpy(d, s); }").expect_err("undeclared");
+    assert!(
+        format!("{err:?}").contains("unknown function `stpcpy`"),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -13236,6 +13377,72 @@ pub(super) fn optimized_function_with(
     (String::from(body), insts)
 }
 
+/// A register of an aggregate argument that holds one constant at every call
+/// is that constant in the function: a length bounds a loop, which is unrolled.
+/// A register that two calls fill differently is read.
+#[cfg(feature = "optimizer")]
+#[test]
+fn a_constant_in_a_register_of_an_aggregate_reaches_the_function() {
+    use crate::Target;
+    let pair = "struct s { const long *at; unsigned long long len; };
+        __attribute__((noinline)) static long sum(struct s v) {
+            long s = 0;
+            for (unsigned long long i = 0; i < v.len; i++) s = s * 3 + v.at[i];
+            return s;
+        }
+        long f(const long *p) { return sum((struct s){p, 4}); }
+        long g(const long *p, unsigned long long n) { return sum((struct s){p, LEN}); }";
+    let one = "struct s { unsigned long long len; };
+        __attribute__((noinline)) static long sum(const long *at, struct s v) {
+            long s = 0;
+            for (unsigned long long i = 0; i < v.len; i++) s = s * 3 + at[i];
+            return s;
+        }
+        long f(const long *p) { return sum(p, (struct s){4}); }
+        long g(const long *p, unsigned long long n) { return sum(p, (struct s){LEN}); }";
+    for (src, part, target) in [
+        (pair, "ParamPart(0, part=1", Target::LinuxX64),
+        (pair, "ParamPart(0, part=1", Target::LinuxAarch64),
+        (one, "ParamPart(1, part=0", Target::LinuxX64),
+        (one, "ParamPart(1, part=0", Target::LinuxAarch64),
+        (one, "ParamPart(1, part=0", Target::WindowsX64),
+    ] {
+        for (len, is_constant) in [("4", true), ("5", false), ("n", false)] {
+            let (body, _) = optimized_function(&src.replace("LEN", len), "sum", target);
+            let is_read = body.contains(part) || body.contains("Phi {");
+            assert_eq!(is_read, !is_constant, "{target:?} {len}: {body}");
+        }
+    }
+}
+
+/// The end of a block-scope object's lifetime is no effect once the objects
+/// have their slots: of two stores around it the first one goes, and an arm
+/// that it ends becomes a select.
+#[cfg(feature = "optimizer")]
+#[test]
+fn the_end_of_a_lifetime_keeps_no_store_and_no_branch() {
+    let src = "struct p { long a, b; };
+        void twice(struct p *p, long k) {
+            p->a = k;
+            { long t[2]; (void)t; }
+            p->b = k + 1;
+            { long t[2]; (void)t; }
+            p->a = k + 2;
+        }
+        long pick(long a, long b) {
+            long r = a;
+            if (a < b) { long t[2]; (void)t; r = b + 1; }
+            return r;
+        }";
+    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+        let (body, insts) = optimized_function(src, "twice", target);
+        let stores = insts.iter().filter(|(_, i)| i.starts_with("Store {"));
+        assert_eq!(stores.count(), 2, "{target:?}: {body}");
+        let (body, _) = optimized_function(src, "pick", target);
+        assert!(body.contains("Select {"), "{target:?}: {body}");
+    }
+}
+
 /// A `long double` member is copied as its image, 16 bytes wide, and
 /// never converted through the F80 / F128 load and store kinds.
 #[cfg(feature = "optimizer")]
@@ -14402,49 +14609,41 @@ fn an_object_passed_by_value_splits_into_the_argument_copy() {
     }
 }
 
-/// A split object returned through an x86-64 indirect result pointer writes
-/// its fields through it; AArch64 hands the object's address to the return,
-/// which copies it into the caller's x8 destination, so the object stays.
-/// The inlined returns -- one word wide, which `passes::struct_return_reg`
-/// forwards, and three words -- leave no memory access.
+/// A split object returned in memory of the caller, whose address comes as
+/// the first argument on x86-64 and in x8 on AArch64, writes its fields
+/// there. The inlined returns -- one word wide, which
+/// `passes::struct_return_reg` forwards, and three words -- leave no memory
+/// access.
 #[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn struct_returns_of_split_objects_leave_no_block_copy() {
     for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
         let (body, insts) = optimized_function_full_pool(BLOCK_COPY_SHAPES, "make_large", target);
-        if matches!(target, crate::Target::LinuxX64) {
-            let result = insts
-                .iter()
-                .find_map(|(_, i)| {
-                    i.strip_prefix("Store { addr=v")?
-                        .split(',')
-                        .next()?
-                        .parse::<u32>()
-                        .ok()
-                })
-                .unwrap_or_else(|| panic!("{target:?}: no store: {body}"));
-            let stores = stores_through(&insts, result);
-            assert_eq!(
-                store_shape(&stores),
-                [(0, "I64"), (8, "I64"), (16, "I64")],
-                "{target:?}: {body}"
-            );
-            assert!(
-                !has_inst(&insts, &["Mcpy", "LocalAddr"])
-                    && insts
-                        .iter()
-                        .filter(|(_, i)| i.starts_with("Store {"))
-                        .count()
-                        == 3,
-                "{target:?}: {body}"
-            );
-        } else {
-            let object = inst_id(&insts, "LocalAddr(", &body);
-            assert!(
-                body.contains(&alloc::format!("Return(v{object})")),
-                "{target:?}: {body}"
-            );
-        }
+        let result = insts
+            .iter()
+            .find_map(|(_, i)| {
+                i.strip_prefix("Store { addr=v")?
+                    .split(',')
+                    .next()?
+                    .parse::<u32>()
+                    .ok()
+            })
+            .unwrap_or_else(|| panic!("{target:?}: no store: {body}"));
+        let stores = stores_through(&insts, result);
+        assert_eq!(
+            store_shape(&stores),
+            [(0, "I64"), (8, "I64"), (16, "I64")],
+            "{target:?}: {body}"
+        );
+        assert!(
+            !has_inst(&insts, &["Mcpy", "LocalAddr"])
+                && insts
+                    .iter()
+                    .filter(|(_, i)| i.starts_with("Store {"))
+                    .count()
+                    == 3,
+            "{target:?}: {body}"
+        );
         for name in ["large_return_inlined", "use_wrap"] {
             let (body, insts) = optimized_function_full_pool(BLOCK_COPY_SHAPES, name, target);
             assert!(
@@ -18536,7 +18735,9 @@ fn a_zero_literal_assignment_through_a_pointer_keeps_no_frame() {
 /// and dead after its copy, so each call's result temporary shares
 /// storage with the next one's. Thirty pairs of such calls, each result
 /// copied into an object whose address escapes, keep a frame of a few
-/// temporaries rather than one per call.
+/// temporaries rather than one per call. So do calls of an inline function
+/// that returns what the callee does: the call in its place writes the
+/// temporary of the caller, and names a cell of the caller's frame.
 #[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn out_pointer_result_temporaries_share_their_storage() {
@@ -18558,7 +18759,12 @@ fn out_pointer_result_temporaries_share_their_storage() {
          int f(void *d, int k) {{ struct rec r; struct hpd h = {{0, 0}};\n\
          switch (k) {{\n{cases}}}\n return 0; }}\n"
     );
-    for target in [Target::LinuxX64, Target::WindowsX64] {
+    let wrapped = src.replace("r = mk(", "r = by(").replace(
+        "int f(",
+        "static inline struct rec by(void *d, int i) { return mk(d, i); }\nint f(",
+    );
+    let targets = [Target::LinuxX64, Target::WindowsX64];
+    for (target, src) in targets.iter().flat_map(|&t| [(t, &src), (t, &wrapped)]) {
         let program = Compiler::with_options(
             src.clone(),
             target,
@@ -18570,9 +18776,9 @@ fn out_pointer_result_temporaries_share_their_storage() {
         .expect("compile");
         let mut opts = NativeOptions {
             output_kind: OutputKind::Relocatable,
-            ..NativeOptions::new().with_optimize()
+            ..NativeOptions::new().with_optimize().with_verify_ssa()
         };
-        opts.frame_larger_than = Some(512);
+        opts.frame_larger_than = Some(192);
         let build = crate::badc_codegen::lower_for(&program, target, opts).expect("lower");
         assert!(
             build
@@ -18582,6 +18788,83 @@ fn out_pointer_result_temporaries_share_their_storage() {
             "{target:?}: {:?}",
             build.diagnostics
         );
+    }
+}
+
+/// A function that returns the structure that another call returns is spliced
+/// into its callers, for a structure in registers and for one in memory.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_function_that_returns_what_a_call_does_is_spliced() {
+    use crate::Target;
+    for members in [
+        "long a, b;",
+        "double a; int b;",
+        "double a, b, c, d;",
+        "long a, b[8];",
+    ] {
+        let src = alloc::format!(
+            "struct v {{ {members} }};
+            struct v made(int);
+            static inline struct v next(int i) {{ return made(i + 5); }}
+            static inline struct v at(struct v (*f)(int), int i) {{ return f(i + 7); }}
+            long f(int i) {{ return (long)next(i).a; }}
+            long g(int i) {{ return (long)at(made, i).a; }}"
+        );
+        for target in [Target::LinuxAarch64, Target::LinuxX64, Target::WindowsX64] {
+            for (name, step) in [("f", "rhs_imm=5 "), ("g", "rhs_imm=7 ")] {
+                let (body, insts) = optimized_function(&src, name, target);
+                let has = |what: &str| insts.iter().any(|(_, i)| i.contains(what));
+                let is_spliced = has(step) && !has("CallIndirect");
+                assert!(is_spliced, "{target:?} {members}: {body}");
+            }
+        }
+    }
+}
+
+/// An object that is copied before anything writes it takes no storage, as its
+/// bytes have no value (C17 6.2.4p6), also where an inline function returns it.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn an_object_that_is_only_copied_from_takes_no_frame() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    let src = "struct Buffer { unsigned char at[4096]; };\n\
+         void use(void *p);\n\
+         static inline struct Buffer empty(void) { struct Buffer b; return b; }\n\
+         static inline struct Buffer passed(struct Buffer b) { return b; }\n\
+         void copied(void) { struct Buffer a, b; b = a; use(&b); }\n\
+         void returned(void) { struct Buffer b = empty(); use(&b); }\n\
+         void on(void) { struct Buffer b = passed(passed(empty())); use(&b); }\n\
+         void both(void) { struct Buffer a, b; use(&a); b = a; use(&b); }\n";
+    for target in [Target::LinuxAarch64, Target::LinuxX64] {
+        let options = CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true);
+        let program = Compiler::with_options(src.into(), target, options);
+        let program = program.compile().expect("compile");
+        let mut opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..NativeOptions::new().with_optimize()
+        };
+        opts.frame_larger_than = Some(4096 + 64);
+        let build = crate::badc_codegen::lower_for(&program, target, opts).expect("lower");
+        let large = |name: &str| {
+            let name = alloc::format!("function `{name}`");
+            build.diagnostics.iter().any(|d| d.text.contains(&name))
+        };
+        for (name, want) in [
+            ("copied", false),
+            ("returned", false),
+            ("on", false),
+            ("both", true),
+        ] {
+            assert_eq!(
+                large(name),
+                want,
+                "{target:?} {name}: {:?}",
+                build.diagnostics
+            );
+        }
     }
 }
 
@@ -19087,6 +19370,27 @@ fn a_void_function_returns_no_value() {
     let funcs = ssa("void main(void) { }\n");
     let main = funcs.iter().find(|f| f.name == "main").expect("main");
     assert!(returns_zero(main), "a void `main` returns 0 at its end");
+}
+
+/// A signed load whose only reader masks off its sign is an unsigned load
+/// without a mask, also where no pass has changed the function since the
+/// first run of the one that does this, which leaves narrow loads alone.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_narrow_load_under_a_mask_is_unsigned() {
+    use crate::Target;
+    let src = "unsigned f(const short *p) { return *p & 0xffff; }
+        unsigned g(const signed char *p, unsigned x) { return (*p & 0xff) + x; }";
+    for target in [Target::LinuxAarch64, Target::LinuxX64] {
+        for (name, kind) in [("f", "kind=U16"), ("g", "kind=U8")] {
+            let (body, _) = optimized_function(src, name, target);
+            let emitted = |what: &str| {
+                let mut lines = body.lines().filter(|l| !l.trim_end().ends_with("-> -"));
+                lines.any(|l| l.contains(what))
+            };
+            assert!(emitted(kind) && !emitted("op=and"), "{target:?}: {body}");
+        }
+    }
 }
 
 /// The narrowing read of a join -- a phi, or the select a short branch
@@ -19794,6 +20098,32 @@ pub(super) fn function_bytes(obj: &[u8], name: &str) -> alloc::vec::Vec<u8> {
         .find(|(n, _)| n == name)
         .unwrap_or_else(|| panic!("no size for `{name}`"));
     text[start..start + size as usize].to_vec()
+}
+
+/// `%kN` in an address names the operand's 32-bit register, so the address has
+/// 32 bits, which takes the 67 prefix; `%N` and `%qN` name the 64-bit one.
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
+#[test]
+fn an_x86_address_takes_the_width_of_its_operand_registers() {
+    const SRC: &str = "int near(long c) { int r; __asm__(\"leal 1(%k1), %0\" : \"=a\"(r) : \"c\"(c)); return r; }\n\
+        int far(long c) { int r; __asm__(\"leal 1(%q1), %0\" : \"=a\"(r) : \"c\"(c)); return r; }\n\
+        int sum(long c, long d) { int r;\n\
+          __asm__(\"leal 5(%k1,%k2,2), %0\" : \"=a\"(r) : \"c\"(c), \"d\"(d)); return r; }\n";
+    let obj = relocatable_object(SRC, crate::Target::LinuxX64);
+    for (name, code) in [
+        ("near", &[0x67, 0x8d, 0x41, 0x01][..]),
+        ("far", &[0x8d, 0x41, 0x01]),
+        ("sum", &[0x67, 0x8d, 0x44, 0x51, 0x05]),
+    ] {
+        let bytes = function_bytes(&obj, name);
+        let at = bytes.windows(code.len()).position(|w| w == code);
+        let at = at.unwrap_or_else(|| panic!("{name}: {bytes:02x?}"));
+        let is_near = code[0] == 0x67;
+        assert!(
+            is_near || at == 0 || bytes[at - 1] != 0x67,
+            "{name}: {bytes:02x?}"
+        );
+    }
 }
 
 /// With no modifier an AArch64 general-register operand prints as its `x`
@@ -21102,7 +21432,7 @@ fn a_block_typedef_leaves_the_outer_convention_after_its_block() {
 
 /// A member of an aggregate nested in a packed one, or of an element of a
 /// packed one's array, is only as aligned as the packed aggregate: each such
-/// load records the one-byte bound.
+/// load records the one-byte bound under `-mstrict-align`.
 #[test]
 fn a_member_reached_through_a_packed_aggregate_records_its_alignment() {
     use crate::badc_codegen::ir::{Inst, LoadKind};
@@ -21117,13 +21447,14 @@ fn a_member_reached_through_a_packed_aggregate_records_its_alignment() {
     let program = crate::Compiler::new(src.to_string())
         .compile()
         .expect("compile");
-    let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(
-        &program,
-        crate::Target::host(),
-        true,
-        true,
-    )
-    .expect("ssa");
+    let options = crate::badc_codegen::ssa::bodies::BodyOptions {
+        target: crate::Target::host(),
+        optimize: true,
+        jump_tables: true,
+        strict_align: true,
+    };
+    let funcs =
+        crate::badc_codegen::ssa::shadow::produce_ssa_funcs_with(&program, options).expect("ssa");
     let f = funcs.iter().find(|f| f.name == "f").expect("f");
     let aligns: Vec<u8> = (f.insts.iter())
         .filter_map(|i| match i {
@@ -21811,7 +22142,10 @@ fn a_reference_to_dso_handle_links_on_linux() {
     use crate::{CompileOptions, Compiler, NativeOptions};
     let src = "extern void *__dso_handle;\n\
                int main(void) { return __dso_handle != &__dso_handle; }\n";
-    for &target in super::ELF_TARGETS {
+    for &target in [&crate::Target::MacOSAarch64]
+        .into_iter()
+        .chain(super::ELF_TARGETS)
+    {
         let program = Compiler::with_options(src.into(), target, CompileOptions::default())
             .compile()
             .unwrap_or_else(|e| panic!("{target:?}: {e}"));
@@ -21979,4 +22313,105 @@ fn ssa_dump_lines_name_their_source_lines() {
     assert_eq!(line_of("op=add"), Some(5));
     assert_eq!(line_of("terminator Return(v4)"), Some(6));
     assert_eq!(line_of("fn ent_pc="), None);
+}
+
+/// A call that copies a large structure takes as long to compile as any other: neither the
+/// description of the argument nor the cells of the temporary grow with its elements.
+#[test]
+fn a_large_aggregate_does_not_list_its_fields() {
+    use crate::badc_codegen::aggregate::host_abi_agg_desc;
+    let target = crate::Target::LinuxX64;
+    let src = "struct small { char a[200]; } few;\n\
+               struct large { char a[1 << 30]; } many;\n\
+               struct large made(void);\n\
+               int take(struct large);\n\
+               int main(void) { return take(made()); }\n";
+    let program = super::compile_str_bare_for(src, target);
+    let fields = |name: &str| {
+        let symbol = program.symbols.iter().find(|s| s.name == name).unwrap();
+        let desc = host_abi_agg_desc(&program.structs, target, symbol.type_).unwrap();
+        desc.fields.len()
+    };
+    assert_eq!((fields("few"), fields("many")), (200, 0));
+}
+
+/// A constant of any size can be added to the integer value of an address, and
+/// a copy or a fill can name any number of bytes. What no object reaches is
+/// undefined only when it runs, so each access has to be translated.
+#[cfg(feature = "optimizer")]
+#[test]
+fn an_access_that_no_object_reaches_is_translated() {
+    use super::perf_codegen::object_at;
+    const SRC: &str = "struct fields { long long a, b, c; };\n\
+void *memcpy(void *, const void *, unsigned long long);\n\
+void *memset(void *, int, unsigned long long);\n\
+static long long ends(long long *p) { return p[0] + p[2]; }\n\
+static void store(long long *p, long long v) { p[1] = p[2] = v; }\n\
+static struct fields make(long long v) { struct fields f = {v, v + 1, v + 2}; return f; }\n\
+long long far(int way, long long x) {\n\
+    struct fields f = {x, x + 1, x + 2};\n\
+    long long other[4] = {x, x, x, x};\n\
+    unsigned long long p = (unsigned long long)&f;\n\
+    switch (way) {\n\
+    case 1: other[1] = ((long long *)(p + OFFSET))[7]; break;\n\
+    case 2: *(struct fields *)(p - OFFSET) = make(x); break;\n\
+    case 3: memcpy((void *)(p + OFFSET), other, 24); break;\n\
+    case 4: memcpy(other, (void *)(p + OFFSET), sizeof other); break;\n\
+    case 5: store((long long *)(p + OFFSET), x); break;\n\
+    case 6: other[2] = ends((long long *)(p + OFFSET)); break;\n\
+    }\n\
+    return f.b + other[1] + other[2];\n\
+}\n\
+long long past(int way, long long x) {\n\
+    long long f[4] = {x, x, x, x};\n\
+    if (way) *(long long *)((unsigned long long)f + OFFSET) = x;\n\
+    return f[2];\n\
+}\n\
+long long large(int way, long long x) {\n\
+    long long f[4] = {x, x + 1, x + 2, x + 3}, other[4] = {x, x, x, x};\n\
+    if (way == 1) memset(f, 0, OFFSET);\n\
+    if (way == 2) memcpy(f + 1, other, OFFSET);\n\
+    if (way == 3) memcpy(other + 1, f, OFFSET);\n\
+    return f[1] + other[1] + other[2];\n\
+}\n\
+static long long third(long long x) { return (x - (long long)OFFSET) / 3; }\n\
+long long value(long long x, long long y) { return third(x) + third(y); }\n";
+    let offsets = [
+        "0x7fffffffffffffffull",
+        "0x7ffffffffffffffcull",
+        "0x7ffffffffffffff0ull",
+        "0x8000000000000000ull",
+        "0x8000000000000010ull",
+        "0xffffffffffffffe0ull",
+        "0x1000000000000000ull",
+        "0x0ffffffffffffff8ull",
+        "0x10000000000ull",
+        "0x7ffffff8ull",
+    ];
+    for offset in offsets {
+        for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+            object_at(&SRC.replace("OFFSET", offset), target, true);
+        }
+    }
+}
+
+/// The constants added to an address are summed modulo 2^64: an object whose
+/// accesses are inside of it once they are summed needs no storage.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
+#[test]
+fn constants_added_to_an_address_are_summed_modulo_2_64() {
+    const SRC: &str = "long back(long x) {\n\
+    long f[4] = {x, x + 1, x + 2, x + 3};\n\
+    unsigned long p = (unsigned long)f + 0x7fffffffffffffffUL;\n\
+    p += 0x7fffffffffffffffUL;\n\
+    *(long *)(p + 10) = x + 7;\n\
+    p -= 0x8000000000000000UL;\n\
+    return *(long *)(p - 0x7ffffffffffffff6UL) - *(long *)(p - 0x7fffffffffffffeeUL);\n\
+}\n";
+    let insns = super::perf_codegen::x64_at(SRC, "back", true);
+    // The stored `x + 7` less the element behind it, `x + 2`; `lea` has a
+    // memory operand that it does not read.
+    let mut accesses = insns.iter().filter(|i| i.op != 0x8D);
+    assert!(accesses.all(|i| i.mem_base().is_none()), "{insns:x?}");
+    assert!(insns.len() < 8, "{insns:x?}");
 }

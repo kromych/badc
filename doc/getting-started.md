@@ -20,19 +20,24 @@ builds need. `badc --help` describes the rest.
 Each [release](https://github.com/kromych/badc/releases/latest) packages
 [one archive per driver](languages.md) for Linux x86-64, Linux ARM64, macOS
 ARM64, Windows x64, and Windows ARM64. The archive name gives the driver,
-tag, and Rust target triple, for example `badz-v0.6.1-aarch64-apple-darwin.tar.gz`.
-Each archive holds the executable, `README.md`, and `LICENSE`. The all-language
-driver is called `badx` starting in 0.6.1 and `badc-x` in 0.6.0. The headers and the C runtime are built
-into the binary. A release also carries `SHA256SUMS`, and every archive and
-binary has a build-provenance attestation that ties it to the release
-workflow's run: `gh attestation verify <file> --repo kromych/badc` checks
-it.
+tag, and Rust target triple, for example `badz-v0.7.0-aarch64-apple-darwin.tar.gz`.
+Each archive holds the executable, `README.md`, and `LICENSE`; those of `badr` and
+`badx` also have `badr_cargo.py`, which [builds Cargo packages](../src/rust/README.md#use).
+The all-language driver is called `badx` starting in 0.6.1 and `badc-x` in 0.6.0. The
+headers, the C runtime, and the libraries of the other languages are built into the
+binary; only Hare's standard library comes from its own tree.
+
+The binaries run on Linux with glibc 2.34 or later (RHEL 9, Debian 12, Ubuntu 22.04),
+on macOS 11 or later, and on Windows 10 or later. A release also carries `SHA256SUMS`,
+and every archive and binary has a build-provenance attestation that ties it to the
+release workflow's run: `gh attestation verify <file> --repo kromych/badc` checks it.
 
 With Rust installed, build from a clone or from crates.io:
 
 ```sh
 cargo install --path . --features full   # from a clone of this repository
 cargo install badc --features full       # from crates.io
+cargo install badc --features "full rust"
 ```
 
 The `badc` binary requires the `full` feature. The default feature set builds
@@ -45,7 +50,7 @@ for example `python3 scripts/build_drivers.py badz badm2`.
 
 ## First run
 
-`hello.c`:
+`hello.c`, which is in the root of the repository:
 
 ```c
 #include <stdio.h>
@@ -53,6 +58,7 @@ for example `python3 scripts/build_drivers.py badz badm2`.
 
 int main() {
     int a = 123;
+
     printf("Hello %d\n", a);
     return 0;
 }
@@ -120,7 +126,7 @@ export fn add(a: i32, b: i32) i32 {
 }
 ```
 
-Use the release's `badx` for [Zig](../src/zig/README.md), or use
+Use the release's `badz` or `badx` for [Zig](../src/zig/README.md), or use
 `target/release/badc` after `cargo build --release --features "full zig"`.
 
 ```sh
@@ -163,7 +169,7 @@ that run the program.
 
 | option | effect |
 |---|---|
-| `--target=<target>` | `macos-aarch64`, `linux-aarch64`, `linux-x64`, `windows-x64`, `windows-arm64`, `wasm32`, `wasm32-wasi`, `wasm64`, or `wasm64-wasi`; the default is the host |
+| `--target=<target>` | `macos-aarch64`, `linux-aarch64`, `linux-x64`, `windows-x64`, `windows-arm64`, `corgos-aarch64`, `corgos-x64`, `uefi-aarch64`, `uefi-x64`, `wasm32`, `wasm32-wasi`, `wasm64`, or `wasm64-wasi`; the default is the host |
 | `-O` | run the SSA optimizer and define `__OPTIMIZE__`, not `NDEBUG`; `-O1` to `-O3`, `-Os`, `-Oz`, `-Ofast` and `-Og` mean the same, `-O0` turns it off |
 | `-g` | write DWARF debug information |
 | `-fsanitize=<checks>` | insert run-time checks for undefined behavior; `undefined` names every check badc implements ([the list](std-conformance.md#command-line-compatibility)) |
@@ -173,6 +179,7 @@ that run the program.
 | `-I <dir>`, `-iquote <dir>`, `-isystem <dir>`, `-include <file>` | header search and forced includes |
 | `-L <dir>`, `-l <name>` | library search path and library |
 | `-F <dir>`, `-framework <name>` | Search `<dir>/Name.framework/Headers` then `PrivateHeaders` for `#include <Name/Header.h>` after `-I`. The linker uses the same framework roots for `-framework`. |
+| `-Wl,-rpath,<dir>` | name `<dir>` to the loader of an ELF or a Mach-O image, which looks there for the libraries |
 | `-M`, `-MM`, `-MD`, `-MMD`, `-MF`, `-MT`, `-MQ`, `-MP` | make dependency rules; also `-Wp,-MD,<file>` and `-Wp,-MMD,<file>` |
 | `-H`, `--show-includes` | print the path of every included header to stderr |
 | `--gnu` | define the GNU C identity macros (`__GNUC__` and the rest); off by default |
@@ -233,23 +240,23 @@ lldb ./hello
 
 ```console
 (lldb) b main
-Breakpoint 1: where = hello`main + 12 at hello.c:5, address = 0x00000001000007bc
+Breakpoint 1: where = hello`main + 12 at hello.c:5, address = 0x00000001000005fc
 (lldb) run
-Process 52314 stopped
+Process 73937 stopped
 * thread #1, queue = 'com.apple.main-thread', stop reason = breakpoint 1.1
-    frame #0: 0x00000001000007bc hello`main at hello.c:5
+    frame #0: 0x00000001000005fc hello`main at hello.c:5
    2    #include <stdlib.h>
    3
    4    int main() {
 -> 5        int a = 123;
-   6        printf("Hello %d\n", a);
-   7        return 0;
-   8    }
+   6
+   7        printf("Hello %d\n", a);
+   8        return 0;
 (lldb) n
-Process 52314 stopped
+Process 73937 stopped
 * thread #1, queue = 'com.apple.main-thread', stop reason = step over
-    frame #0: 0x00000001000007c4 hello`main at hello.c:6
--> 6        printf("Hello %d\n", a);
+    frame #0: 0x0000000100000604 hello`main at hello.c:7
+-> 7        printf("Hello %d\n", a);
 (lldb) v
 (int) a = 123
 ```
@@ -291,7 +298,10 @@ These help when badc itself is the suspect:
 * A badc built with the `codegen_test` feature prints each function's SSA
   after every pass whose name contains `BADC_DUMP_AFTER` (`all` for every
   pass), for the functions `BADC_DUMP_FN` names, comma-separated: the first
-  pass whose output is wrong.
+  pass whose output is wrong. With `BADC_CHECK_MARKS=<pass>`, by the end of
+  the name, the program traps where a value does not fit its type although
+  the pass leaves it marked as one that does. Either the program overflows,
+  or a pass up to there is wrong.
 
 ## C as a script
 
@@ -311,13 +321,15 @@ everything after the interpreter path as a single argument (execve(2)), so
 
 ## Headers on disk
 
-The bundled headers and the C runtime source are built into the binary.
+The bundled headers, the C runtime source, and the sources of the Rust
+library are built into the binary.
 `badc --install [<dir>]` writes them under `<dir>`: by default
 `$BADC_HOME`, else `~/.badc`.
 
 A build reads the installed copies only when `--badc-home=<dir>` or
-`$BADC_HOME` names the tree. An edit to an installed header or to
-`lib/runtime.c` then takes effect without rebuilding badc. badc reads no
+`$BADC_HOME` names the tree. An edit to an installed header, to
+`lib/runtime.c`, or to a file in `lib/rust` then takes effect without
+rebuilding badc. badc reads no
 other location on its own, neither `~/.badc` nor the directory of the
 executable, so the output depends only on the command line and the
 environment. `--badc-home=` with an empty value ignores `$BADC_HOME`.

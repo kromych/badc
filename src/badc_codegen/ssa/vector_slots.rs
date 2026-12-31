@@ -16,8 +16,9 @@ use alloc::vec::Vec;
 
 use super::super::ir::{
     AsmBlock, AsmConstraint, AsmSeg, BinOp, FunctionSsa, Inst, LoadKind, StoreKind, Terminator,
-    ValueId,
+    ValueId, VecBits,
 };
+use super::operands::Readers;
 use super::tape::{At, Insertion, insert};
 
 /// One rewritten access, by its tape index before the rewrite.
@@ -166,7 +167,7 @@ fn through_copy(func: &FunctionSsa, uses: &[u32], v: ValueId) -> ValueId {
 /// The bottom of a run of lane or 128-bit part inserts that `inst` tops and
 /// that writes every byte of its vector, each insert below `inst` read by
 /// the next alone: the vector under that bottom insert is overwritten
-/// everywhere.
+/// everywhere. A run is followed through a bounded number of inserts.
 pub(crate) fn covered_bottom(func: &FunctionSsa, uses: &[u32], inst: &Inst) -> Option<ValueId> {
     let &Inst::VecInsert {
         vec,
@@ -190,7 +191,7 @@ pub(crate) fn covered_bottom(func: &FunctionSsa, uses: &[u32], inst: &Inst) -> O
     let lanes = |off: u8, kind| width(kind).map(|n| ((1u64 << n) - 1) << off);
     let mut covered = lanes(off, kind)?;
     let mut below = through_copy(func, uses, vec);
-    loop {
+    for _ in 0..256 {
         let &Inst::VecInsert {
             vec,
             off,
@@ -210,6 +211,7 @@ pub(crate) fn covered_bottom(func: &FunctionSsa, uses: &[u32], inst: &Inst) -> O
         }
         below = through_copy(func, uses, vec);
     }
+    None
 }
 
 /// [`run_for_target`] with 8-byte vector cells promoted.
@@ -226,7 +228,7 @@ pub(crate) fn run_for_target(func: &mut FunctionSsa, allow_8byte: bool) -> BTree
         return BTreeSet::new();
     }
     let mut slots = BTreeSet::new();
-    for w in [QUAD].into_iter().chain(WIDE) {
+    for w in widths(func) {
         let s = eligible(func, false, w);
         if !s.is_empty() {
             rewrite(func, &s, w);
@@ -431,7 +433,10 @@ pub(crate) fn form_splats(func: &mut FunctionSsa, max: u8) {
                 };
                 // A constant's splat needs no register for the constant.
                 func.insts[i] = match func.insts[value as usize] {
-                    Inst::Imm(imm) if kind_is_int(kind) => Inst::VecConst { imm, kind, bytes },
+                    Inst::Imm(imm) if kind_is_int(kind) => Inst::VecConst {
+                        bits: VecBits::splat(imm, kind.bytes()),
+                        bytes,
+                    },
                     _ => Inst::VecSplat { value, kind, bytes },
                 };
                 while let Some(u) = uses.get_mut(vec as usize) {
@@ -447,6 +452,114 @@ pub(crate) fn form_splats(func: &mut FunctionSsa, max: u8) {
                 }
                 break;
             }
+        }
+    }
+}
+
+/// The vector under each run of inserts that writes every byte of it
+/// ([`covered_bottom`]) as one of no value, without the phis that only such
+/// runs read.
+pub(crate) fn drop_covered_vectors(func: &mut FunctionSsa) {
+    if !(func.insts.iter()).any(|i| matches!(i, Inst::VecInsert { .. })) {
+        return;
+    }
+    let uses = super::operands::compute_use_counts(func);
+    // The counts leave out what an unread insert reads.
+    let read = (func.insts.iter().zip(uses.iter())).filter(|&(_, &n)| n > 0);
+    let reads_value = |&v: &ValueId| match func.insts[v as usize] {
+        Inst::VecInsert { vec, .. } => {
+            !matches!(func.insts[vec as usize], Inst::Undef | Inst::Imm(0))
+        }
+        _ => false,
+    };
+    let bottoms: BTreeSet<ValueId> = read
+        .filter_map(|(inst, _)| covered_bottom(func, &uses, inst))
+        .filter(reads_value)
+        .collect();
+    if bottoms.is_empty() {
+        return;
+    }
+    let undefined = |&v: &ValueId| Insertion {
+        at: At::Before(v),
+        inst: Inst::Undef,
+        is_f32: false,
+        copy_of: None,
+    };
+    let rw = insert(func, &bottoms.iter().map(undefined).collect::<Vec<_>>());
+    for (&v, &nothing) in bottoms.iter().zip(&rw.ids) {
+        if let Inst::VecInsert { vec, .. } = &mut func.insts[rw.remap[v as usize] as usize] {
+            *vec = nothing;
+        }
+    }
+    super::tape::drop_idle_phis(func);
+}
+
+/// Each chain of lane inserts writing every lane of a vector, some of them
+/// with zero, as the inserts of its other lanes into the zero vector: the
+/// first of them clears the lanes that it does not write (`movd`).
+pub(crate) fn clear_zero_lanes(func: &mut FunctionSsa) {
+    let n = func.insts.len();
+    let (mut uses, mut inner) = (alloc::vec![0u32; n], alloc::vec![false; n]);
+    let mut count = |a: ValueId| {
+        if let Some(u) = uses.get_mut(a as usize) {
+            *u += 1;
+        }
+    };
+    for inst in &func.insts {
+        inst.for_each_operand(&mut count);
+        if let Inst::VecInsert { vec, .. } = *inst {
+            inner[vec as usize] = true;
+        }
+    }
+    for b in &func.blocks {
+        b.terminator.for_each_operand(&mut count);
+    }
+    for i in (0..n).filter(|&i| !inner[i]) {
+        let Inst::VecInsert { kind, bytes, .. } = func.insts[i] else {
+            continue;
+        };
+        let Some(width) = lane_store_bytes(kind) else {
+            continue;
+        };
+        let all = u64::MAX >> (64 - u32::from(bytes / width));
+        let (mut chain, mut lanes) = (Vec::new(), Vec::new());
+        let (mut seen, mut at) = (0u64, i as ValueId);
+        while seen != all {
+            match func.insts[at as usize] {
+                Inst::VecInsert {
+                    vec,
+                    value,
+                    off,
+                    kind: k,
+                    bytes: b,
+                } if (k, b) == (kind, bytes) && (chain.is_empty() || uses[at as usize] == 1) => {
+                    let lane = 1 << (off / width);
+                    // A lane written later wins over one written before it.
+                    if seen & lane == 0 && !matches!(func.insts[value as usize], Inst::Imm(0)) {
+                        lanes.push((value, off));
+                    }
+                    seen |= lane;
+                    chain.push(at);
+                    at = vec;
+                }
+                _ => break,
+            }
+        }
+        if seen != all || lanes.is_empty() || lanes.len() == chain.len() {
+            continue;
+        }
+        let (last, unused) = chain.split_at(lanes.len());
+        unused.iter().for_each(|&v| func.blank(v as usize));
+        let mut vec = unused[0];
+        for (&v, &(value, off)) in last.iter().zip(&lanes).rev() {
+            func.insts[v as usize] = Inst::VecInsert {
+                vec,
+                value,
+                off,
+                kind,
+                bytes,
+            };
+            vec = v;
         }
     }
 }
@@ -554,6 +667,100 @@ pub(crate) fn form_parts(func: &mut FunctionSsa) {
             vec = next;
         }
     }
+}
+
+/// Each vector that is loaded for reads of its lanes alone, all in its block,
+/// as loads of those lanes in its place.
+pub(crate) fn load_lanes(func: &mut FunctionSsa) {
+    let is_vector = |k| {
+        matches!(
+            k,
+            LoadKind::F64 | LoadKind::V128 | LoadKind::V256 | LoadKind::V512
+        )
+    };
+    let mut reads: BTreeMap<ValueId, Vec<ValueId>> = BTreeMap::new();
+    for b in &func.blocks {
+        for v in b.inst_range.clone() {
+            match func.insts[v as usize] {
+                Inst::Load {
+                    kind,
+                    volatile: false,
+                    pc_rel: false,
+                    ..
+                } if is_vector(kind) => {
+                    reads.insert(v, Vec::new());
+                }
+                Inst::VecExtract { vec, .. } if b.inst_range.contains(&vec) => {
+                    if let Some(lanes) = reads.get_mut(&vec) {
+                        lanes.push(v);
+                    }
+                }
+                ref inst => inst.for_each_operand(|a| {
+                    reads.remove(&a);
+                }),
+            }
+        }
+    }
+    for b in &func.blocks {
+        b.terminator.for_each_operand(|a| {
+            reads.remove(&a);
+        });
+    }
+    let mut ins: Vec<Insertion> = Vec::new();
+    let mut load_of: Vec<(ValueId, usize)> = Vec::new();
+    for (&v, lanes) in &reads {
+        let Inst::Load {
+            addr,
+            disp: base,
+            kind: whole,
+            align,
+            ..
+        } = func.insts[v as usize]
+        else {
+            unreachable!("only loads are recorded");
+        };
+        let align = if align == 0 { whole.bytes() } else { align };
+        let first = ins.len();
+        for &lane in lanes {
+            let Inst::VecExtract { off, kind, .. } = func.insts[lane as usize] else {
+                unreachable!("only reads of lanes are recorded");
+            };
+            let disp = base + i32::from(off);
+            let is_same = |i: &Insertion| matches!(i.inst, Inst::Load { disp: d, kind: k, .. } if (d, k) == (disp, kind));
+            if let Some(at) = ins[first..].iter().position(is_same) {
+                load_of.push((lane, first + at));
+                continue;
+            }
+            let at = crate::badc_codegen::offset_align(align.into(), off.into());
+            load_of.push((lane, ins.len()));
+            ins.push(Insertion {
+                at: At::Before(v),
+                inst: Inst::Load {
+                    addr,
+                    disp,
+                    kind,
+                    volatile: false,
+                    align: if at >= kind.bytes().into() {
+                        0
+                    } else {
+                        at as u8
+                    },
+                    pc_rel: false,
+                },
+                is_f32: kind == LoadKind::F32,
+                copy_of: None,
+            });
+        }
+    }
+    if ins.is_empty() {
+        return;
+    }
+    let rw = insert(func, &ins);
+    let mut value: Vec<ValueId> = (0..func.insts.len() as ValueId).collect();
+    for (lane, i) in load_of {
+        value[rw.remap[lane as usize] as usize] = rw.ids[i];
+    }
+    func.map_operands(|v| value.get(v as usize).copied().unwrap_or(v));
 }
 
 /// The reads half of [`split_wide_lanes`].
@@ -803,11 +1010,8 @@ pub(crate) fn applies(func: &FunctionSsa) -> bool {
 /// [`run_for_target`]'s slots once `callee` is spliced: its aggregate parameters are
 /// ordinary objects there, and a vector return is read back whole.
 pub(crate) fn spliced_slots(callee: &FunctionSsa) -> BTreeSet<i64> {
-    let mut slots = BTreeSet::new();
-    for w in [QUAD].into_iter().chain(WIDE) {
-        slots.extend(eligible(callee, true, w));
-    }
-    slots
+    let of = |w| eligible(callee, true, w);
+    widths(callee).flat_map(of).collect()
 }
 
 fn slot_load(off: i64, w: Whole) -> Inst {
@@ -828,6 +1032,26 @@ fn slot_store(off: i64, value: ValueId, w: Whole) -> Inst {
         volatile: false,
         nsw: false,
     }
+}
+
+/// The sizes a slot of `func` can have that holds a vector: none where nothing
+/// is accessed as one, no asm statement takes an address, and no type is one.
+fn widths(func: &FunctionSsa) -> impl Iterator<Item = Whole> + use<> {
+    let is_wide = |inst: &Inst| match *inst {
+        Inst::Load { kind, .. } | Inst::LoadLocal { kind, .. } => {
+            matches!(kind, LoadKind::V128 | LoadKind::V256 | LoadKind::V512)
+        }
+        Inst::Store { kind, .. } | Inst::StoreLocal { kind, .. } => {
+            matches!(kind, StoreKind::V128 | StoreKind::V256 | StoreKind::V512)
+        }
+        Inst::InlineAsm { .. } => true,
+        _ => false,
+    };
+    let has_vectors = !func.vector_objects.is_empty()
+        || func.agg_descs.iter().any(|d| d.is_vector())
+        || func.insts.iter().any(is_wide);
+    let widths = has_vectors.then_some([QUAD].into_iter().chain(WIDE));
+    widths.into_iter().flatten()
 }
 
 /// The slots of `w`'s size accessed whole at its kinds or by lane. With
@@ -1036,8 +1260,7 @@ fn eligible(func: &FunctionSsa, spliced: bool, w: Whole) -> BTreeSet<i64> {
                     let op = asm.operands.get(i);
                     let ok = op.is_some_and(|o| {
                         matches!(o.constraint, AsmConstraint::Fp)
-                            && o.width == 16
-                            && bytes == 16
+                            && i64::from(o.width) == bytes
                             && !o.value
                             && (!o.is_output || !goto)
                     });
@@ -1056,7 +1279,7 @@ fn eligible(func: &FunctionSsa, spliced: bool, w: Whole) -> BTreeSet<i64> {
     }
     let is_vector = |i: u32| {
         let d = &func.agg_descs[i as usize];
-        d.vector && d.size as i64 == bytes
+        d.is_vector() && d.size as i64 == bytes
     };
     let vector_return = spliced && func.ret_agg.is_some_and(is_vector);
     // Spliced, a vector parameter's object is filled whole from the argument.
@@ -1080,10 +1303,17 @@ fn eligible(func: &FunctionSsa, spliced: bool, w: Whole) -> BTreeSet<i64> {
             }
         });
     }
-    // An object of a 16-byte vector type is a vector whatever reads it.
-    if w.cells == 2 {
-        simd.extend(func.vector_objects.iter().copied());
+    // An object of a vector type is a vector whatever reads it. Objects of two
+    // sizes can share a base slot, whose size no list then names.
+    let mut sizes: BTreeMap<i64, Option<i64>> = BTreeMap::new();
+    if w.cells != 2 && !func.vector_objects.is_empty() {
+        for &(slot, cells) in &func.multi_cell_slots {
+            let size = sizes.entry(slot).or_insert(Some(cells));
+            *size = size.filter(|&c| c == cells);
+        }
     }
+    let of_width = |s: &i64| w.cells == 2 || sizes.get(s) == Some(&Some(w.cells));
+    simd.extend(func.vector_objects.iter().copied().filter(of_width));
     let addressed: BTreeSet<i64> = addr.values().copied().collect();
     slots.retain(|s| !reject.contains(s) && reads.contains(s) && addressed.contains(s));
     // A copy between two of them makes both vectors when either is one: the
@@ -1555,12 +1785,6 @@ fn slot_write(func: &FunctionSsa, inst: &Inst) -> Option<(i64, ValueId, StoreKin
     }
 }
 
-/// One-cell objects an 8-byte SIMD operand reads or writes: accessed whole
-/// or by lane, every value read whole from one going to such an operand, into another
-/// such object or to memory, every value written to one a constant or read
-/// from such an object or memory. `F64` accesses carry their bits in the
-/// SIMD file. Objects joined by a value take part together, when one of
-/// them meets an operand.
 /// Whether an access of `n` bytes at byte `at` is a lane of a one-cell
 /// object: narrower than it, inside its 8 bytes, at an offset its width
 /// divides.
@@ -1571,16 +1795,25 @@ fn cell_lane(at: i64, n: Option<u8>) -> bool {
     })
 }
 
+/// One-cell objects an 8-byte SIMD operand reads or writes: accessed whole
+/// or by lane, every value read whole from one going to such an operand, into another
+/// such object or to memory, every value written to one a constant or read
+/// from such an object or memory. `F64` accesses carry their bits in the
+/// SIMD file. Objects joined by a value take part together, when one of
+/// them meets an operand.
 fn cell_slots(func: &FunctionSsa) -> (BTreeSet<i64>, BTreeSet<ValueId>) {
-    let n = func.insts.len();
-    let mut by: Vec<Vec<ValueId>> = alloc::vec![Vec::new(); n];
-    for (v, inst) in func.insts.iter().enumerate() {
-        inst.for_each_operand(|a| {
-            if let Some(u) = by.get_mut(a as usize) {
-                u.push(v as ValueId);
-            }
-        });
+    // What an object meets that is one of them.
+    let meets = |inst: &Inst| match inst {
+        Inst::ParamPart { kind, .. } | Inst::RetPart { kind, .. } => *kind == LoadKind::F64,
+        Inst::VecBinop { bytes, .. } => *bytes == 8,
+        Inst::SimdVal { .. } | Inst::InlineAsm { .. } | Inst::AggParts { .. } => true,
+        _ => false,
+    };
+    if func.vector_objects.is_empty() && !func.insts.iter().any(meets) {
+        return Default::default();
     }
+    let n = func.insts.len();
+    let by = Readers::of_function(func);
     let mut ends = alloc::vec![false; n];
     let mut covered = alloc::vec![false; n];
     for b in &func.blocks {
@@ -1593,7 +1826,7 @@ fn cell_slots(func: &FunctionSsa) -> (BTreeSet<i64>, BTreeSet<ValueId>) {
             covered[v as usize] = true;
         }
     }
-    let unread = |v: ValueId| by[v as usize].is_empty() && !ends[v as usize];
+    let unread = |v: ValueId| by.of(v).is_empty() && !ends[v as usize];
     let goto_asm: BTreeSet<ValueId> = func
         .blocks
         .iter()
@@ -1627,7 +1860,7 @@ fn cell_slots(func: &FunctionSsa) -> (BTreeSet<i64>, BTreeSet<ValueId>) {
             lhs,
             rhs_imm,
         } if lhs == a && (0..8).contains(&rhs_imm) => {
-            !ends[u as usize] && by[u as usize].iter().all(|&x| lane_access(x, u, rhs_imm))
+            !ends[u as usize] && by.of(u).iter().all(|&x| lane_access(x, u, rhs_imm))
         }
         Inst::InlineAsm { asm, args } => {
             !goto_asm.contains(&u)
@@ -1675,7 +1908,9 @@ fn cell_slots(func: &FunctionSsa) -> (BTreeSet<i64>, BTreeSet<ValueId>) {
         let (off, ok) = match *inst {
             Inst::LocalAddr(off) => (
                 off,
-                covered[v] && !ends[v] && by[v].iter().all(|&u| addr_use(u, v as ValueId)),
+                covered[v]
+                    && !ends[v]
+                    && (by.of(v as ValueId).iter()).all(|&u| addr_use(u, v as ValueId)),
             ),
             Inst::LoadLocal {
                 off,
@@ -1791,7 +2026,7 @@ fn cell_slots(func: &FunctionSsa) -> (BTreeSet<i64>, BTreeSet<ValueId>) {
     // object with one and no whole `F64` access is not a vector.
     for (v, inst) in func.insts.iter().enumerate() {
         if let Inst::LocalAddr(off) = *inst
-            && by[v].iter().any(|&u| {
+            && by.of(v as ValueId).iter().any(|&u| {
                 lane_access(u, v as ValueId, 0) || matches!(func.insts[u as usize], Inst::BinopI { op: BinOp::Add, lhs, .. } if lhs == v as ValueId)
             })
         {
@@ -1821,7 +2056,7 @@ fn cell_slots(func: &FunctionSsa) -> (BTreeSet<i64>, BTreeSet<ValueId>) {
         },
     };
     let bits = |v: ValueId, slots: &BTreeSet<i64>| {
-        !ends[v as usize] && by[v as usize].iter().all(|&u| load_use(u, v, slots))
+        !ends[v as usize] && by.of(v).iter().all(|&u| load_use(u, v, slots))
     };
     let source = |value: ValueId, slots: &BTreeSet<i64>| {
         let inst = &func.insts[value as usize];
@@ -1928,7 +2163,7 @@ fn cell_slots(func: &FunctionSsa) -> (BTreeSet<i64>, BTreeSet<ValueId>) {
                 o.value && o.is_output && o.width == 8 && o.constraint == AsmConstraint::Fp
             }),
             // An argument part, or a SIMD instruction's 8-byte operand.
-            _ => by[value as usize].iter().any(|&u| {
+            _ => by.of(value).iter().any(|&u| {
                 matches!(
                     func.insts[u as usize],
                     Inst::AggParts { .. } | Inst::SimdVal { .. } | Inst::VecBinop { bytes: 8, .. }
@@ -2022,6 +2257,146 @@ mod tests {
         assert!(same_value(&f, 1, 2, 3));
         f.cmp32 = alloc::vec![false, true, false].into();
         assert!(!same_value(&f, 1, 2, 3));
+    }
+
+    /// A run of inserts over every lane does not read the vector it starts
+    /// from, here the one of the iteration before. A run over some lanes does.
+    #[test]
+    fn a_vector_written_in_every_lane_starts_from_nothing() {
+        use crate::badc_codegen::ir::{Block, Terminator};
+        let start = |second_lane| {
+            let insert = |vec, value, off| Inst::VecInsert {
+                vec,
+                value,
+                off,
+                kind: StoreKind::I64,
+                bytes: 16,
+            };
+            let block = |inst_range, terminator| Block {
+                start_pc: 0,
+                term_src: Default::default(),
+                inst_range,
+                terminator,
+            };
+            let mut f = FunctionSsa {
+                insts: alloc::vec![
+                    Inst::VecConst {
+                        bits: VecBits::splat(1, 8),
+                        bytes: 16,
+                    },
+                    Inst::ParamRef {
+                        idx: 0,
+                        kind: LoadKind::I64,
+                    },
+                    Inst::Phi {
+                        incoming: alloc::vec![(0, 0), (1, 4)],
+                        kind: LoadKind::V128,
+                    },
+                    insert(2, 1, 0),
+                    insert(3, 1, second_lane),
+                    Inst::VecExtract {
+                        vec: 4,
+                        off: 8,
+                        kind: LoadKind::I64,
+                        bytes: 16,
+                    },
+                ]
+                .into(),
+                blocks: alloc::vec![
+                    block(0..2, Terminator::Jmp(1)),
+                    block(
+                        2..6,
+                        Terminator::Bz {
+                            cond: 5,
+                            target: 1,
+                            fall_through: 2,
+                        },
+                    ),
+                    block(6..6, Terminator::Return(Some(5))),
+                ]
+                .into(),
+                ..Default::default()
+            };
+            drop_covered_vectors(&mut f);
+            let start = f.insts.iter().find_map(|i| match i {
+                Inst::VecInsert { vec, off: 0, .. } => Some(f.insts[*vec as usize].clone()),
+                _ => None,
+            });
+            let phis = (f.insts.iter()).filter(|i| matches!(i, Inst::Phi { .. }));
+            (start, phis.count())
+        };
+        let (every, some) = (start(8), start(0));
+        assert!(matches!(every, (Some(Inst::Undef), 0)), "{every:?}");
+        assert!(matches!(some, (Some(Inst::Phi { .. }), 1)), "{some:?}");
+    }
+
+    /// The lanes read of a loaded vector are loads of their own, each lane
+    /// once. A vector that something else reads, or one read in another block,
+    /// stays whole.
+    #[test]
+    fn lanes_of_a_loaded_vector_are_loaded() {
+        use crate::badc_codegen::ir::{Block, Terminator};
+        let extract = |off, kind| Inst::VecExtract {
+            vec: 1,
+            off,
+            kind,
+            bytes: 32,
+        };
+        let insts = [
+            Inst::ImmData(0),
+            Inst::Load {
+                addr: 0,
+                disp: 8,
+                kind: LoadKind::V256,
+                volatile: false,
+                align: 8,
+                pc_rel: false,
+            },
+            extract(20, LoadKind::I32),
+            extract(16, LoadKind::V128),
+            extract(20, LoadKind::I32),
+            Inst::Binop {
+                op: BinOp::Add,
+                lhs: 2,
+                rhs: 4,
+            },
+        ];
+        let block = |inst_range, terminator| Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range,
+            terminator,
+        };
+        let loads = |blocks: Vec<Block>| {
+            let mut f = FunctionSsa {
+                insts: insts.to_vec().into(),
+                blocks: blocks.into(),
+                ..Default::default()
+            };
+            load_lanes(&mut f);
+            let sum = (f.insts.iter()).find_map(|i| match i {
+                Inst::Binop { lhs, rhs, .. } => Some((*lhs, *rhs)),
+                _ => None,
+            });
+            let loads = f.insts.iter().filter_map(|i| match i {
+                Inst::Load {
+                    disp, kind, align, ..
+                } => Some((*disp, *kind, *align)),
+                _ => None,
+            });
+            (loads.collect::<Vec<_>>(), sum)
+        };
+        let whole = (8, LoadKind::V256, 8);
+        let (found, sum) = loads(alloc::vec![block(0..6, Terminator::Return(Some(5)))]);
+        let lanes = [(28, LoadKind::I32, 0), (24, LoadKind::V128, 8), whole];
+        assert_eq!((&found[..], sum), (&lanes[..], Some((1, 1))));
+        let (found, _) = loads(alloc::vec![block(0..6, Terminator::Return(Some(1)))]);
+        assert_eq!(found, [whole]);
+        let two = [
+            block(0..2, Terminator::Jmp(1)),
+            block(2..6, Terminator::Return(Some(5))),
+        ];
+        assert_eq!(loads(two.to_vec()).0, [whole]);
     }
 
     /// A lane load an insert takes as a double is read by no instruction as

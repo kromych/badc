@@ -5,8 +5,11 @@ use alloc::vec::Vec;
 
 use crate::badc_codegen::target::Target;
 use crate::zig::hir::HirProgram;
+use crate::zig::sema::comptime_val::{ComptimeVal, Elems, Shared};
 use crate::zig::types::TypeId;
-use crate::zig::{BuildMode, FileId, LineMap, SemaConfig, SourceFile, ZigError, analyze, parse};
+use crate::zig::{
+    BuildMode, FileId, LineMap, OutputMode, SemaConfig, SourceFile, ZigError, analyze, parse,
+};
 
 extern crate std;
 
@@ -27,6 +30,7 @@ fn config() -> SemaConfig {
         test_mode: false,
         test_filter: None,
         build_mode: BuildMode::Debug,
+        output_mode: OutputMode::Exe,
         named_modules: BTreeMap::new(),
         module_deps: BTreeMap::new(),
         file_modules: BTreeMap::new(),
@@ -35,6 +39,49 @@ fn config() -> SemaConfig {
         embed_loader: None,
         main_module: None,
         upstream_std: false,
+    }
+}
+
+/// A copy of a constant's elements costs nothing until one of the two is
+/// written, and its elements are read without a list of them.
+#[test]
+fn copies_of_a_list_share_it_until_a_write() {
+    let list: Shared<ComptimeVal> = (0..4).map(ComptimeVal::Int).collect();
+    let mut copy = list.clone();
+    assert!(core::ptr::eq(list.as_slice(), copy.as_slice()));
+    copy[1] = ComptimeVal::Undef;
+    assert!(matches!(
+        (&list[1], &copy[1]),
+        (ComptimeVal::Int(1), ComptimeVal::Undef)
+    ));
+
+    let part = Elems::of(list).part(1, 2);
+    assert_eq!(part.len(), 2);
+    assert!(matches!(part.get(1), Some(ComptimeVal::Int(2))));
+    assert!(part.get(2).is_none());
+    assert_eq!(Elems::of(Shared::from(vec![7u8])).part(3, 9).len(), 0);
+}
+
+/// `@intFromPtr` takes what is one address at run time, as Zig's
+/// `isPtrAtRuntime` has it.
+#[test]
+fn int_from_ptr_takes_an_address() {
+    let program = |ty| format!("export fn f(x: *const {ty}) usize {{ return @intFromPtr(x.*); }}");
+    for ty in ["[]u8", "?[]u8", "?[*c]u8", "?*allowzero u8", "u32", "?u32"] {
+        let errors = analyze_source(&program(ty)).unwrap_err();
+        let message = format!("expected pointer, found `{ty}`");
+        assert_eq!(errors[0].message, message);
+    }
+    for ty in [
+        "*u8",
+        "?*u8",
+        "[*]u8",
+        "?[*]u8",
+        "[*c]u8",
+        "*allowzero u8",
+        "?*const fn () void",
+    ] {
+        assert!(analyze_source(&program(ty)).is_ok(), "{ty}");
     }
 }
 

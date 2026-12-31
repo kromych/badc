@@ -1,0 +1,3 @@
+DEFINITION MODULE Kernel;
+PROCEDURE bench(n: INTEGER): REAL;
+END Kernel.

@@ -332,7 +332,7 @@ fn regions<'a>(
     let graph = SuccGraph::current(func);
     let idom = dominators(func);
     let preds = graph.preds();
-    let loops = natural_loops(func, &idom, &preds, &rpo);
+    let loops = natural_loops(func);
     let shapes = loop_shapes(&loops, &preds, &graph);
     let forest = LoopForest::build(nb, &loops);
     let nest = Nesting::build(&idom, &rpo, &forest);
@@ -609,7 +609,7 @@ fn preorder(n: usize, roots: &[usize], kids: &[Vec<usize>]) -> (Vec<usize>, Vec<
 }
 
 /// The heads of the arms: a reachable block whose one predecessor has
-/// another successor and does not end in `asm goto`.
+/// another successor and does not end in `asm goto` or a call with a cleanup.
 fn arm_heads(
     func: &FunctionSsa,
     order: &[BlockId],
@@ -626,7 +626,11 @@ fn arm_heads(
         };
         let p = p as usize;
         let branches = succs.of(p as BlockId).iter().any(|&s| s != h);
-        if branches && !matches!(func.blocks[p].terminator, Terminator::AsmGoto { .. }) {
+        let leaves_inside = matches!(
+            func.blocks[p].terminator,
+            Terminator::AsmGoto { .. } | Terminator::Invoke { .. }
+        );
+        if branches && !leaves_inside {
             out.push(h);
         }
     }
@@ -976,7 +980,7 @@ mod tests {
             if is_irreducible(&f, &idom, &rpo) {
                 continue;
             }
-            let loops = natural_loops(&f, &idom, &preds, &rpo);
+            let loops = natural_loops(&f);
             let forest = LoopForest::build(nb as usize, &loops);
             let nest = Nesting::build(&idom, &rpo, &forest);
             let mut of_arm = alloc::vec![NO_REGION; nb as usize];

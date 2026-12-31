@@ -3,6 +3,7 @@
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -12,7 +13,7 @@ use crate::zig::span::Span;
 use crate::zig::types::*;
 
 use super::comptime_val::*;
-use crate::zig::hir::HirReduceOp;
+use crate::zig::hir::{GlobalId, HirReduceOp};
 
 /// A sequence's typed elements and, when they share one, the element type
 /// and sentinel.
@@ -40,6 +41,13 @@ pub(crate) fn cast_unwraps(name: &str) -> Option<(bool, bool)> {
         "errorCast" => (false, true),
         _ => return None,
     })
+}
+
+/// The object that a known pointer points into.
+#[derive(PartialEq)]
+enum Pointed {
+    Slot(u32),
+    Global(GlobalId),
 }
 
 impl Sema {
@@ -74,17 +82,32 @@ impl Sema {
         Some(TypedComptime::new(dst, bits))
     }
 
-    pub(super) fn int_from_ptr_type(&mut self, ty: TypeId) -> TypeId {
-        match self.types.get(ty) {
-            TypeKind::Vector(v) => self.types.intern_vector(v.len, TypeId::USIZE),
-            _ => TypeId::USIZE,
+    /// The type of `@intFromPtr` for the operand of type `ty` at `at`; `None`
+    /// after an error.
+    pub(super) fn int_from_ptr_type(
+        &mut self,
+        file: FileId,
+        at: Span,
+        ty: TypeId,
+    ) -> Option<TypeId> {
+        let (lane, len) = match self.types.get(ty) {
+            TypeKind::Vector(v) => (v.child, Some(v.len)),
+            _ => (ty, None),
+        };
+        if !self.types.is_address(lane) {
+            let found = self.types.type_name(lane);
+            self.err(file, at, format!("expected pointer, found `{found}`"));
+            return None;
         }
+        Some(match len {
+            Some(len) => self.types.intern_vector(len, TypeId::USIZE),
+            None => TypeId::USIZE,
+        })
     }
 
-    /// Only integer addresses are known at comptime. An absent optional
-    /// pointer has address zero.
-    pub(super) fn int_from_ptr(&mut self, val: TypedComptime) -> Option<TypedComptime> {
-        let ty = self.int_from_ptr_type(val.ty);
+    /// `val` as the address of type `ty`. Only integer addresses are known at
+    /// comptime. An absent optional pointer has address zero.
+    pub(super) fn int_from_ptr(&self, val: TypedComptime, ty: TypeId) -> Option<TypedComptime> {
         let address = |v| {
             let addr = match v {
                 ComptimeVal::Optional(Some(p)) => *p,
@@ -187,7 +210,7 @@ impl Sema {
         let val = match &v.val {
             val if val.holds_runtime() => ComptimeVal::RuntimeValue,
             ComptimeVal::Vector(es) => {
-                ComptimeVal::Vector(es.iter().map(one).collect::<Option<Vec<_>>>()?)
+                ComptimeVal::Vector(es.iter().map(one).collect::<Option<_>>()?)
             }
             val => one(val)?,
         };
@@ -246,25 +269,135 @@ impl Sema {
         false
     }
 
-    pub(super) fn memset_element(&mut self, file: FileId, at: Span, ty: TypeId) -> Option<TypeId> {
-        let types = &self.types;
-        let message = match types.get(ty) {
-            TypeKind::Pointer(p) if p.size == PtrSize::One && !types.is_array_ptr(ty) => None,
-            TypeKind::Pointer(p) if p.is_const => Some("cannot memset constant pointer"),
-            TypeKind::Pointer(p) if matches!(p.size, PtrSize::Many | PtrSize::C) => {
-                Some("unknown @memset length")
-            }
-            TypeKind::Pointer(_) => return types.memory_elem(ty),
-            _ => None,
-        };
-        match message {
-            Some(msg) => self.err(file, at, msg),
-            None => {
-                let ty = types.type_name(ty);
-                self.err(file, at, format!("type `{ty}` is not an indexable pointer"));
-            }
+    /// The element type of the operand at `at` of a memory builtin, which has
+    /// the type `ty`, as Zig's `checkMemOperand` asks for.
+    fn mem_operand(&mut self, file: FileId, at: Span, ty: TypeId) -> Option<TypeId> {
+        if let TypeKind::Pointer(p) = self.types.get(ty)
+            && (p.size != PtrSize::One || self.types.is_array_ptr(ty))
+        {
+            return self.types.memory_elem(ty);
         }
+        let msg = format!(
+            "type `{}` is not an indexable pointer",
+            self.types.type_name(ty)
+        );
+        let note = "operand must be a slice, a many pointer or a pointer to an array";
+        self.err_with_notes(file, at, &msg, vec![(at, String::from(note))]);
         None
+    }
+
+    pub(super) fn memset_element(&mut self, file: FileId, at: Span, ty: TypeId) -> Option<TypeId> {
+        let elem = self.mem_operand(file, at, ty)?;
+        let message = match self.types.get(ty) {
+            TypeKind::Pointer(p) if p.is_const => "cannot memset constant pointer",
+            TypeKind::Pointer(p) if matches!(p.size, PtrSize::Many | PtrSize::C) => {
+                "unknown @memset length"
+            }
+            _ => return Some(elem),
+        };
+        self.err(file, at, message);
+        None
+    }
+
+    /// The operands of `@memcpy`, or with `overlap` of `@memmove`, where the
+    /// call at `span` states them, as Zig's `zirMemcpy` checks them. `false`
+    /// when an error is reported.
+    pub(super) fn check_copy(
+        &mut self,
+        (file, span): (FileId, Span),
+        [(dst_at, dst), (src_at, src)]: [(Span, &TypedComptime); 2],
+        overlap: bool,
+    ) -> bool {
+        let Some(dst_elem) = self.mem_operand(file, dst_at, dst.ty) else {
+            return false;
+        };
+        let Some(src_elem) = self.mem_operand(file, src_at, src.ty) else {
+            return false;
+        };
+        if matches!(self.types.get(dst.ty), TypeKind::Pointer(p) if p.is_const) {
+            self.err(file, dst_at, "cannot copy to constant pointer");
+            return false;
+        }
+        let no_len = |s: &Self, ty| {
+            matches!(s.types.get(ty), TypeKind::Pointer(p)
+                if matches!(p.size, PtrSize::Many | PtrSize::C))
+        };
+        if no_len(self, dst.ty) && no_len(self, src.ty) {
+            let name = |ty| self.types.type_name(ty);
+            let notes = vec![
+                (
+                    dst_at,
+                    format!("destination type `{}` provides no length", name(dst.ty)),
+                ),
+                (
+                    src_at,
+                    format!("source type `{}` provides no length", name(src.ty)),
+                ),
+            ];
+            self.err_with_notes(file, span, "unknown copy length", notes);
+            return false;
+        }
+        if !self.in_memory(dst_elem, src_elem, false) {
+            let [d, s] = [dst_elem, src_elem].map(|t| self.types.type_name(t));
+            let msg = format!("pointer element type `{s}` cannot coerce into element type `{d}`");
+            self.err(file, span, msg);
+            return false;
+        }
+        let lens = [dst, src].map(|v| self.copy_operand_len(v));
+        if let [Some(d), Some(s)] = lens
+            && d != s
+        {
+            let notes = [(dst_at, d), (src_at, s)].map(|(at, n)| (at, format!("length {n} here")));
+            self.err_with_notes(file, span, "non-matching copy lengths", notes.into());
+            return false;
+        }
+        let bytes = (lens[0].or(lens[1])).map(|n| n as i64 * self.size_of(dst_elem) as i64);
+        if !overlap
+            && let (Some(n), Some(d), Some(s)) =
+                (bytes, self.pointed_object(dst), self.pointed_object(src))
+            && d.0 == s.0
+            && (d.1 - s.1).abs() < n
+        {
+            self.err(file, span, "'@memcpy' arguments alias");
+            return false;
+        }
+        true
+    }
+
+    /// What the known pointer or slice `v` points into, and where in bytes.
+    fn pointed_object(&mut self, v: &TypedComptime) -> Option<(Pointed, i64)> {
+        let (ComptimeVal::Ptr(ptr) | ComptimeVal::Slice { ptr, .. }) = &v.val else {
+            return None;
+        };
+        if let ComptimePtr::Global { id, offset } = ptr {
+            return Some((Pointed::Global(*id), *offset));
+        }
+        let (slot, offset) = self.pointer_place(ptr)?;
+        Some((Pointed::Slot(slot), offset))
+    }
+
+    /// `@memcpy` of the operands `args` with the values `dst` and `src` at
+    /// comptime, or with `overlap` `@memmove`.
+    pub(super) fn eval_copy(
+        &mut self,
+        EvalSite { file, span, .. }: EvalSite,
+        frame: &EvalFrame,
+        args: &[ExprId],
+        [dst, src]: [&TypedComptime; 2],
+        overlap: bool,
+    ) -> bool {
+        let operands = [
+            (self.expr_span(file, args[0]), dst),
+            (self.expr_span(file, args[1]), src),
+        ];
+        let reports = self.reports;
+        if !self.check_copy((file, span), operands, overlap) {
+            return false;
+        }
+        if !(frame.mode.type_only && dst.val.holds_runtime()) {
+            self.exec_comptime_memcpy((file, span), dst, src);
+        }
+        self.reports == reports
     }
 
     /// The destination the cast builtin `name` takes from its result type
@@ -447,7 +580,7 @@ impl Sema {
             }
             "import" => {
                 let path_cv = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let bytes = path_cv.val.as_bytes(&self.heap, &self.types)?;
+                let bytes = path_cv.as_bytes(&self.heap, &self.types)?;
                 let path_str = core::str::from_utf8(&bytes).ok()?;
                 let Some(fid) = self.resolve_import(file, path_str) else {
                     let msg = match path_str.ends_with(".zig") || path_str.ends_with(".zon") {
@@ -484,13 +617,13 @@ impl Sema {
                 });
                 let mut peers = Vec::new();
                 for (cv, &a) in vals?.into_iter().zip(args) {
-                    let ty = match cv.val {
-                        ComptimeVal::FnTemplate(key) if cv.ty == TypeId::TYPE => {
-                            self.fn_template_value(key).ty
-                        }
-                        _ => cv.ty,
-                    };
-                    peers.push((ty, Some(self.expr_span(file, a))));
+                    let mut peer = Peer::valued(&cv, Some(self.expr_span(file, a)));
+                    if let ComptimeVal::FnTemplate(key) = cv.val
+                        && cv.ty == TypeId::TYPE
+                    {
+                        peer.ty = self.fn_template_value(key).ty;
+                    }
+                    peers.push(peer);
                 }
                 let res_ty = self.peer_types_at(file, span, &peers);
                 Some(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(res_ty)))
@@ -549,7 +682,7 @@ impl Sema {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
                 self.ensure_fields(ty);
                 let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let fname_bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
+                let fname_bytes = name_cv.as_bytes(&self.heap, &self.types)?;
                 let fname = core::str::from_utf8(&fname_bytes).ok()?;
                 if let TypeKind::Struct(s) = self.types.get(ty)
                     && let Some(f) = s.fields.iter().find(|f| f.name == fname)
@@ -576,7 +709,7 @@ impl Sema {
             "hasDecl" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
                 let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
+                let bytes = name_cv.as_bytes(&self.heap, &self.types)?;
                 let dname = core::str::from_utf8(&bytes).ok()?;
                 let has = self
                     .types
@@ -588,7 +721,7 @@ impl Sema {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
                 self.ensure_fields(ty);
                 let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
+                let bytes = name_cv.as_bytes(&self.heap, &self.types)?;
                 let fname = core::str::from_utf8(&bytes).ok()?;
                 let has = match self.types.get(ty) {
                     TypeKind::Struct(s) => s.fields.iter().any(|f| f.name == fname),
@@ -602,7 +735,7 @@ impl Sema {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
                 self.ensure_fields(ty);
                 let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
+                let bytes = name_cv.as_bytes(&self.heap, &self.types)?;
                 let fname = core::str::from_utf8(&bytes).ok()?;
                 let fty = match self.types.get(ty) {
                     TypeKind::Struct(s) => s.fields.iter().find(|f| f.name == fname).map(|f| f.ty),
@@ -619,7 +752,7 @@ impl Sema {
             }
             "fieldParentPtr" => {
                 let name_cv = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
+                let bytes = name_cv.as_bytes(&self.heap, &self.types)?;
                 let fname = String::from_utf8(bytes).ok()?;
                 let ptr = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
                 let Some(dst) =
@@ -635,7 +768,7 @@ impl Sema {
             "field" => {
                 let base = self.arg_operand(file, cid, frame, *args.first()?, &ResultLoc::None)?;
                 let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
+                let bytes = name_cv.as_bytes(&self.heap, &self.types)?;
                 let fname = core::str::from_utf8(&bytes).ok()?;
                 let ty = base.ty;
                 let v = self.eval_field_in(file, base, fname, span, frame.mode);
@@ -661,7 +794,7 @@ impl Sema {
                 let uty = self.arg_type(file, cid, frame, *args.first()?)?;
                 self.ensure_fields(uty);
                 let fname_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let bytes = fname_cv.val.as_bytes(&self.heap, &self.types)?;
+                let bytes = fname_cv.as_bytes(&self.heap, &self.types)?;
                 let fname = core::str::from_utf8(&bytes).ok()?;
                 let TypeKind::Union(uinfo) = self.types.get(uty).clone() else {
                     return None;
@@ -721,13 +854,9 @@ impl Sema {
                 ComptimeVal::Bool(!frame.mode.folding_runtime),
             )),
             "setEvalBranchQuota" => {
-                if let Some(q) = args
-                    .first()
-                    .and_then(|&a| self.arg_u32(file, cid, frame, a))
-                {
-                    // Cap at 2M steps so buggy comptime loops terminate cleanly.
-                    self.eval_quota = self.eval_quota.max((q as usize).min(2_000_000));
-                }
+                let q = self.arg_u32(file, cid, frame, *args.first()?)?;
+                // Cap at 2M steps so buggy comptime loops terminate cleanly.
+                self.eval_quota = self.eval_quota.max((q as usize).min(2_000_000));
                 Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
             "setRuntimeSafety" | "setFloatMode" | "branchHint" | "prefetch" | "export" => {
@@ -773,8 +902,9 @@ impl Sema {
                             format!(
                                 "@as({}, {})",
                                 self.types.type_name(v.ty),
-                                (self.types).value_text(&v.val, v.ty, &|p| {
-                                    p.as_bytes(&self.heap, &self.types)
+                                (self.types).value_text(&v.val, v.ty, &|p, ty| {
+                                    TypedComptime::new(ty, p.clone())
+                                        .as_bytes(&self.heap, &self.types)
                                 })
                             )
                         }
@@ -789,15 +919,15 @@ impl Sema {
                 let msg = args
                     .first()
                     .and_then(|&a| self.arg_val(file, cid, frame, a, None))
-                    .and_then(|cv| cv.val.as_bytes(&self.heap, &self.types))
+                    .and_then(|cv| cv.as_bytes(&self.heap, &self.types))
                     .and_then(|b| String::from_utf8(b).ok())
                     .unwrap_or_else(|| String::from("compile error"));
-                self.err(file, span, msg);
+                self.err_to_caller(file, span, msg);
                 None
             }
             "embedFile" => {
                 let p = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let bytes = p.val.as_bytes(&self.heap, &self.types)?;
+                let bytes = p.as_bytes(&self.heap, &self.types)?;
                 let key = (file, String::from_utf8(bytes).ok()?);
                 if !self.config.embedded_files.contains_key(&key)
                     && let Some(data) =
@@ -820,7 +950,7 @@ impl Sema {
                 Some(TypedComptime::new(
                     ptr_ty,
                     ComptimeVal::Ptr(ComptimePtr::Bytes {
-                        bytes: data,
+                        bytes: data.into(),
                         offset: 0,
                         nul_terminated: true,
                         within: None,
@@ -832,8 +962,9 @@ impl Sema {
                 // first, so an overlap copies as `@memmove` does.
                 let dst = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let src = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                self.exec_comptime_memcpy(&dst, &src);
-                Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
+                let site = EvalSite { file, cid, span };
+                self.eval_copy(site, frame, args, [&dst, &src], name == "memmove")
+                    .then(|| TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
             "memset" => {
                 let dst = self.arg_val(file, cid, frame, *args.first()?, None)?;
@@ -841,7 +972,9 @@ impl Sema {
                 let elem = self.memset_element(file, at, dst.ty)?;
                 let val = self.arg_val(file, cid, frame, *args.get(1)?, Some(elem))?;
                 let val = self.coerce_comptime(file, span, val, elem);
-                self.exec_comptime_memset(&dst, &val);
+                if !(frame.mode.type_only && dst.val.holds_runtime()) {
+                    self.exec_comptime_memset((file, span), &dst, &val);
+                }
                 Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
             "src" => self.eval_comptime_src(file, span),
@@ -856,7 +989,7 @@ impl Sema {
                 let msg = args
                     .first()
                     .and_then(|&a| self.arg_val(file, cid, frame, a, None))
-                    .and_then(|cv| cv.val.as_bytes(&self.heap, &self.types))
+                    .and_then(|cv| cv.as_bytes(&self.heap, &self.types))
                     .and_then(|b| String::from_utf8(b).ok())
                     .unwrap_or_else(|| String::from("comptime panic"));
                 self.err(file, span, format!("comptime panic: {msg}"));
@@ -1207,14 +1340,17 @@ impl Sema {
             }
             "intFromPtr" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                self.int_from_ptr(val)
+                let at = self.expr_span(file, args[0]);
+                let ty = self.int_from_ptr_type(file, at, val.ty)?;
+                self.int_from_ptr(val, ty)
             }
             "addWithOverflow" | "subWithOverflow" | "mulWithOverflow" => {
                 let &[lhs, rhs] = args else { return None };
                 let a = self.arg_val(file, cid, frame, lhs, None)?;
                 let b = self.arg_val(file, cid, frame, rhs, None)?;
                 let (a_at, b_at) = (self.expr_span(file, lhs), self.expr_span(file, rhs));
-                let ty = self.peer_type_at(file, span, (a.ty, Some(a_at)), (b.ty, Some(b_at)));
+                let (pa, pb) = (Peer::valued(&a, Some(a_at)), Peer::valued(&b, Some(b_at)));
+                let ty = self.peer_type_at(file, span, pa, pb);
                 let a = self.coerce_comptime(file, span, a, ty);
                 let b = self.coerce_comptime(file, span, b, ty);
                 if !self.check_overflow_type(file, span, ty) {
@@ -1289,7 +1425,8 @@ impl Sema {
                 // Zig gives the operands no result type: they resolve as peers.
                 let a = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let b = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                self.comptime_div_builtin(file, span, name, a, b)
+                let at = [args[0], args[1]].map(|e| self.expr_span(file, e));
+                self.comptime_div_builtin(file, (span, at), name, a, b)
             }
             "popCount" | "clz" | "ctz" | "bitReverse" | "byteSwap" => {
                 let v = self.arg_val(file, cid, frame, *args.first()?, None)?;
@@ -1337,7 +1474,7 @@ impl Sema {
                 };
                 let elem = self.arg_val(file, cid, frame, *args.first()?, Some(elem_ty))?;
                 let coerced = self.coerce_comptime(file, span, elem, elem_ty);
-                let elems = vec![coerced.val; len];
+                let elems = vec![coerced.val; len].into();
                 let v = if is_vec {
                     ComptimeVal::Vector(elems)
                 } else {
@@ -1596,7 +1733,7 @@ impl Sema {
             vals.push(self.coerce_comptime(file, span, lit, str_ty).val);
         }
         vals.extend([lc.line, lc.col].map(|n| ComptimeVal::Int(i128::from(n))));
-        Some(TypedComptime::new(ty, ComptimeVal::Struct(vals)))
+        Some(TypedComptime::new(ty, ComptimeVal::Struct(vals.into())))
     }
 
     /// The name of `file`'s namespace: its module-relative path with `.` for
@@ -1622,8 +1759,11 @@ impl Sema {
         span: Span,
         vars: bool,
     ) -> String {
-        let base = self.types.type_name(self.containers[cid.0 as usize].ty);
-        match enclosing_decl(&self.files[file.0 as usize].ast, span, vars) {
+        let container = &self.containers[cid.0 as usize];
+        let base = self.types.type_name(container.ty);
+        // A declaration that holds `cid` itself is part of `base` already.
+        let within = container.parent.map(|_| container.span);
+        match enclosing_decl(&self.files[file.0 as usize].ast, span, vars, within) {
             Some((name, true)) => format!("{base}.test.{name}"),
             Some((name, false)) => format!("{base}.{name}"),
             None => base,
@@ -1659,8 +1799,21 @@ impl Sema {
         expr: ExprId,
         var: &str,
     ) -> TypedComptime {
+        let name = self.local_type_name(file, cid, expr, var);
+        self.named_container(file, cid, env, expr, name)
+    }
+
+    /// The name of the type that `expr`, the initializer of the local `var`,
+    /// makes.
+    pub(super) fn local_type_name(
+        &self,
+        file: FileId,
+        cid: ContainerId,
+        expr: ExprId,
+        var: &str,
+    ) -> String {
         let scope = self.scope_name(file, cid, self.expr_span(file, expr), false);
-        self.named_container(file, cid, env, expr, format!("{scope}.{var}"))
+        format!("{scope}.{var}")
     }
 
     /// `Fn(arg,...)`, the name of a container a call of `name` in `cid` with
@@ -1824,23 +1977,12 @@ impl Sema {
                     }
                 }
                 TypeKind::Union(u) => {
-                    // A field of a tagged union type names its tag value;
-                    // one with no payload is also a value of the union.
-                    if let Some((idx, f)) =
-                        u.fields.iter().enumerate().find(|(_, f)| f.name == fname)
+                    // A field of a tagged union type names its tag, which
+                    // coerces to the union when the field has no payload.
+                    if let Some(tag) = u.tag_ty
+                        && let Some(f) = u.fields.iter().find(|f| f.name == fname)
                     {
-                        if f.ty == TypeId::VOID {
-                            return Some(TypedComptime::new(
-                                target_t,
-                                ComptimeVal::Union {
-                                    field_idx: idx,
-                                    payload: Box::new(ComptimeVal::Void),
-                                },
-                            ));
-                        }
-                        if let Some(tag) = u.tag_ty {
-                            return Some(TypedComptime::new(tag, f.tag().clone()));
-                        }
+                        return Some(TypedComptime::new(tag, f.tag().clone()));
                     }
                 }
                 TypeKind::ErrorSet(_) => {
@@ -1888,8 +2030,8 @@ impl Sema {
                     {
                         return Some(self.comptime_defaults[ci].clone());
                     }
-                    if matches!(cur_val, ComptimeVal::RuntimeValue) {
-                        return Some(TypedComptime::new(f.ty, ComptimeVal::RuntimeValue));
+                    if matches!(cur_val, ComptimeVal::RuntimeValue | ComptimeVal::Undef) {
+                        return Some(TypedComptime::new(f.ty, cur_val));
                     }
                     if let ComptimeVal::Struct(ref vals) = cur_val
                         && let Some(v) = vals.get(idx)
@@ -1903,6 +2045,10 @@ impl Sema {
                 if let Some((idx, f)) = u.fields.iter().enumerate().find(|(_, f)| f.name == fname) {
                     if matches!(cur_val, ComptimeVal::RuntimeValue) {
                         return Some(TypedComptime::new(f.ty, ComptimeVal::RuntimeValue));
+                    }
+                    if matches!(cur_val, ComptimeVal::Undef) {
+                        let msg = "use of undefined value here causes illegal behavior";
+                        self.err(file, span, msg);
                     }
                     if let ComptimeVal::Union {
                         field_idx,
@@ -1929,7 +2075,12 @@ impl Sema {
         }
     }
 
-    pub fn exec_comptime_memcpy(&mut self, dst: &TypedComptime, src: &TypedComptime) {
+    pub fn exec_comptime_memcpy(
+        &mut self,
+        at: (FileId, Span),
+        dst: &TypedComptime,
+        src: &TypedComptime,
+    ) {
         let (slot, path, offset) = match &dst.val {
             ComptimeVal::Slice {
                 ptr: ComptimePtr::Slot { slot, path, offset },
@@ -1938,7 +2089,7 @@ impl Sema {
             | ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) => {
                 (*slot, path.clone(), *offset)
             }
-            _ => return,
+            _ => return self.err_copied_at_run_time(at, dst),
         };
         let len = self
             .copy_operand_len(dst)
@@ -1948,7 +2099,9 @@ impl Sema {
             for (i, elem) in elems.into_iter().take(len).enumerate() {
                 let mut p = path.clone();
                 p.push(ComptimePathStep::Index(offset + i));
-                self.heap.write_path(&self.types, slot, &p, elem);
+                if !self.store_slot(at, slot, &p, elem) {
+                    return;
+                }
             }
         }
     }
@@ -1979,7 +2132,7 @@ impl Sema {
         });
         Some(TypedComptime::new(
             dst,
-            ComptimeVal::Vector(lanes.collect::<Option<Vec<_>>>()?),
+            ComptimeVal::Vector(lanes.collect::<Option<_>>()?),
         ))
     }
 
@@ -2203,7 +2356,7 @@ impl Sema {
             let len = if d_elem == s_elem { s_count? } else { 0 };
             if sp.size == PtrSize::One && !matches!(self.types.get(sp.child), TypeKind::Array(_)) {
                 if let ComptimePtr::Const { ty, val } = ptr {
-                    let slot = self.heap.intern_const(ty, *val);
+                    let slot = self.intern_const(ty, *val);
                     ptr = ComptimePtr::Slot {
                         slot,
                         path: Vec::new(),
@@ -2229,23 +2382,8 @@ impl Sema {
         if !regroup && (s_elem == d_elem && !many || d_size == 0 || s_size == 0) {
             return None;
         }
-        let (slot, path, offset) = match ptr {
-            ComptimePtr::Slot { slot, path, offset } => (slot, path, offset),
-            ComptimePtr::Const { val, ty } => (self.heap.intern_const(ty, *val), Vec::new(), 0),
-            ComptimePtr::Bytes { bytes, offset, .. } => {
-                let ty = self
-                    .types
-                    .intern_array(bytes.len() as u64, TypeId::U8, None);
-                (
-                    self.heap.intern_const(ty, ComptimeVal::Bytes(bytes)),
-                    Vec::new(),
-                    offset,
-                )
-            }
-            _ => return None,
-        };
+        let (slot, mut path, offset) = self.pointed_slot(&ptr)?;
         // A value seen as a one-element array has the value's bytes.
-        let mut path = path;
         if path.last() == Some(&ComptimePathStep::Single) {
             path.pop();
         }
@@ -2307,7 +2445,7 @@ impl Sema {
     fn copy_operand_len(&self, v: &TypedComptime) -> Option<usize> {
         match (&v.val, self.types.get(v.ty)) {
             (ComptimeVal::Slice { len, .. }, _) => Some(*len),
-            (ComptimeVal::Ptr(_), TypeKind::Pointer(p)) => match self.types.get(p.child) {
+            (_, TypeKind::Pointer(p)) if p.size == PtrSize::One => match self.types.get(p.child) {
                 TypeKind::Array(a) => Some(a.len as usize),
                 _ => None,
             },
@@ -2315,7 +2453,20 @@ impl Sema {
         }
     }
 
-    pub fn exec_comptime_memset(&mut self, dst: &TypedComptime, val: &TypedComptime) {
+    /// Reports `dst`, where `@memcpy` or `@memset` stores at comptime, when it
+    /// is memory that only the run time has.
+    fn err_copied_at_run_time(&mut self, (file, at): (FileId, Span), dst: &TypedComptime) {
+        if self.copy_operand_len(dst) != Some(0) {
+            self.err(file, at, "unable to evaluate comptime expression");
+        }
+    }
+
+    pub fn exec_comptime_memset(
+        &mut self,
+        at: (FileId, Span),
+        dst: &TypedComptime,
+        val: &TypedComptime,
+    ) {
         let (slot, path, offset, len) = match &dst.val {
             ComptimeVal::Slice {
                 ptr: ComptimePtr::Slot { slot, path, offset },
@@ -2332,12 +2483,14 @@ impl Sema {
                 );
                 (*slot, path.clone(), *offset, n)
             }
-            _ => return,
+            _ => return self.err_copied_at_run_time(at, dst),
         };
         for i in 0..len {
             let mut p = path.clone();
             p.push(ComptimePathStep::Index(offset + i));
-            self.heap.write_path(&self.types, slot, &p, val.val.clone());
+            if !self.store_slot(at, slot, &p, val.val.clone()) {
+                return;
+            }
         }
     }
 
@@ -2394,8 +2547,8 @@ impl Sema {
         if self.types.is_int(scalar) || self.types.is_float(scalar) {
             return Some(ty);
         }
-        let l = self.types.type_name(lhs.0);
-        let r = self.types.type_name(rhs.0);
+        let l = self.types.type_name(lhs.ty);
+        let r = self.types.type_name(rhs.ty);
         self.err(
             file,
             span,
@@ -2410,12 +2563,14 @@ impl Sema {
     pub(crate) fn comptime_div_builtin(
         &mut self,
         file: FileId,
-        span: Span,
+        (span, at): (Span, [Span; 2]),
         name: &str,
         a: TypedComptime,
         b: TypedComptime,
     ) -> Option<TypedComptime> {
-        let pty = self.division_builtin_type(file, span, (a.ty, None), (b.ty, None))?;
+        let (pa, pb) = (Peer::valued(&a, None), Peer::valued(&b, None));
+        let pty = self.division_builtin_type(file, span, pa, pb)?;
+        let (a, b) = self.coerce_operands(file, at, a, b)?;
         if matches!(a.val, ComptimeVal::RuntimeValue) || matches!(b.val, ComptimeVal::RuntimeValue)
         {
             return Some(TypedComptime::new(pty, ComptimeVal::RuntimeValue));
@@ -2433,9 +2588,9 @@ impl Sema {
             let (xs, ys) = (lanes(self, &a)?, lanes(self, &b)?);
             let mut out = Vec::with_capacity(xs.len());
             for (x, y) in xs.into_iter().zip(ys) {
-                out.push(self.comptime_div_builtin(file, span, name, x, y)?.val);
+                out.push(self.comptime_div_builtin(file, (span, at), name, x, y)?.val);
             }
-            return Some(TypedComptime::new(pty, ComptimeVal::Vector(out)));
+            return Some(TypedComptime::new(pty, ComptimeVal::Vector(out.into())));
         }
         if let (Some(x), Some(y)) = (
             int_value(&self.types, &a.val, a.ty),
@@ -2558,7 +2713,7 @@ impl Sema {
                 let yv = TypedComptime::new(yt, y);
                 lanes.push(self.comptime_exact_shift(file, span, name, xv, yv)?.val);
             }
-            return Some(TypedComptime::new(a.ty, ComptimeVal::Vector(lanes)));
+            return Some(TypedComptime::new(a.ty, ComptimeVal::Vector(lanes.into())));
         }
         let x = int_value(&self.types, &a.val, a.ty)?;
         let s = int_value(&self.types, &b.val, b.ty)?.to_i128()?;
@@ -2601,7 +2756,7 @@ impl Sema {
         }
         let lanes = |v: &ComptimeVal| match v {
             ComptimeVal::Vector(e) => e.clone(),
-            v => vec![v.clone()],
+            v => vec![v.clone()].into(),
         };
         let (mut vals, mut ovs) = (Vec::new(), Vec::new());
         for (x, y) in lanes(a).iter().zip(&lanes(&b.val)) {
@@ -2618,10 +2773,10 @@ impl Sema {
             ovs.push(ComptimeVal::Int(i128::from(ov)));
         }
         let pack = |mut v: Vec<ComptimeVal>| match is_vec {
-            true => Some(ComptimeVal::Vector(v)),
+            true => Some(ComptimeVal::Vector(v.into())),
             false => v.pop(),
         };
-        let val = ComptimeVal::Struct(vec![pack(vals)?, pack(ovs)?]);
+        let val = ComptimeVal::Struct(vec![pack(vals)?, pack(ovs)?].into());
         Some(TypedComptime::new(res_ty, val))
     }
 
@@ -2638,20 +2793,20 @@ impl Sema {
             true => core::cmp::Ordering::Greater,
             false => core::cmp::Ordering::Less,
         };
-        let ((first, first_at), rest) = vals.split_first()?;
-        let mut best = first.clone();
-        for (cur, cur_at) in rest {
-            let val = self.pick_min_max(&best, cur, want);
-            let ty = self.peer_type_at(
-                file,
-                span,
-                (best.ty, Some(*first_at)),
-                (cur.ty, Some(*cur_at)),
-            );
-            best = TypedComptime::new(ty, val);
-        }
         let ops: Vec<_> = vals.iter().map(|(v, _)| (v.ty, Some(&v.val))).collect();
-        let ty = self.min_max_types(&ops, is_max).map_or(best.ty, |(r, _)| r);
+        let ty = match self.min_max_types(&ops, is_max) {
+            Some((ty, _)) => ty,
+            None => {
+                let peer = |(v, at): &(TypedComptime, Span)| Peer::valued(v, Some(*at));
+                let peers: Vec<Peer> = vals.iter().map(peer).collect();
+                self.peer_types_at(file, span, &peers)
+            }
+        };
+        let ((first, _), rest) = vals.split_first()?;
+        let mut best = first.clone();
+        for (cur, _) in rest {
+            best = TypedComptime::new(ty, self.pick_min_max(&best, cur, want));
+        }
         Some(TypedComptime::new(ty, best.val))
     }
 
@@ -2730,7 +2885,7 @@ impl Sema {
                     Some(ComptimeVal::Int(i128::from(b)))
                 } else {
                     Some(ComptimeVal::Bytes(
-                        bytes.get(*offset..).unwrap_or(&[]).to_vec(),
+                        bytes.get(*offset..).unwrap_or(&[]).to_vec().into(),
                     ))
                 }
             }
@@ -2769,7 +2924,7 @@ impl Sema {
             .intern_array(bytes.len() as u64, TypeId::U8, Some(Sentinel::ZERO));
         let ptr_ty = self.types.intern_one_ptr(arr_ty, true);
         let ptr = ComptimePtr::Bytes {
-            bytes,
+            bytes: bytes.into(),
             offset: 0,
             nul_terminated: true,
             within: None,
@@ -2827,53 +2982,37 @@ impl Sema {
         Some(vec![ComptimeVal::Undef; len])
     }
 
+    /// The elements of an array, a vector, or a tuple, or of the one that a
+    /// pointer or a slice points to.
     pub fn extract_val_list(&self, val: &ComptimeVal) -> Option<Vec<ComptimeVal>> {
+        Some(self.elems(val)?.to_vec())
+    }
+
+    /// [`Self::extract_val_list`] without a copy of the elements.
+    pub(super) fn elems(&self, val: &ComptimeVal) -> Option<Elems> {
+        let pointee = |ptr: &ComptimePtr| match ptr {
+            ComptimePtr::Const { val, .. } => Some((self.elems(val)?, 0)),
+            ComptimePtr::Slot { slot, path, offset } => {
+                let held = self.heap.read_path(&self.types, *slot, path)?;
+                Some((self.elems(&held)?, *offset))
+            }
+            ComptimePtr::Bytes { bytes, offset, .. } => Some((Elems::of(bytes.clone()), *offset)),
+            _ => None,
+        };
         match val {
             ComptimeVal::Array(v) | ComptimeVal::Vector(v) | ComptimeVal::Struct(v) => {
-                Some(v.clone())
+                Some(Elems::of(v.clone()))
             }
-            ComptimeVal::Bytes(b) => {
-                Some(b.iter().map(|&x| ComptimeVal::Int(i128::from(x))).collect())
+            ComptimeVal::Bytes(b) => Some(Elems::of(b.clone())),
+            ComptimeVal::Ptr(ptr) => {
+                let (all, offset) = pointee(ptr)?;
+                Some(all.part(offset, usize::MAX))
             }
-            ComptimeVal::Ptr(ComptimePtr::Const { val: inner, .. }) => self.extract_val_list(inner),
-            ComptimeVal::Ptr(ComptimePtr::Bytes { bytes, offset, .. }) => Some(
-                bytes
-                    .get(*offset..)
-                    .unwrap_or(&[])
-                    .iter()
-                    .map(|&x| ComptimeVal::Int(i128::from(x)))
-                    .collect(),
-            ),
-            ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) => {
-                let inner = self.heap.read_path(&self.types, *slot, path)?;
-                let v = self.extract_val_list(&inner)?;
-                Some(v.get(*offset..).unwrap_or(&[]).to_vec())
-            }
-            ComptimeVal::Slice { ptr, len } => match ptr {
-                ComptimePtr::Const { val: inner, .. } => {
-                    if let Some(mut v) = self.extract_val_list(inner) {
-                        v.truncate(*len);
-                        Some(v)
-                    } else if *len == 1 {
-                        Some(vec![(**inner).clone()])
-                    } else {
-                        None
-                    }
-                }
-                ComptimePtr::Slot { slot, path, offset } => {
-                    let inner = self.heap.read_path(&self.types, *slot, path)?;
-                    let v = self.extract_val_list(&inner)?;
-                    let end = (*offset + *len).min(v.len());
-                    Some(v.get(*offset..end).unwrap_or(&[]).to_vec())
-                }
-                ComptimePtr::Bytes { bytes, offset, .. } => {
-                    let end = (*offset + *len).min(bytes.len());
-                    Some(
-                        bytes[*offset..end]
-                            .iter()
-                            .map(|&x| ComptimeVal::Int(i128::from(x)))
-                            .collect(),
-                    )
+            // A slice of one element may point to the element.
+            ComptimeVal::Slice { ptr, len } => match (pointee(ptr), ptr) {
+                (Some((all, offset)), _) => Some(all.part(offset, *len)),
+                (None, ComptimePtr::Const { val, .. }) if *len == 1 => {
+                    Some(Elems::of(Shared::from(vec![(**val).clone()])))
                 }
                 _ => None,
             },
@@ -2891,10 +3030,11 @@ impl Sema {
     }
 
     pub(crate) fn extract_string_list(&mut self, v: &TypedComptime) -> Option<Vec<String>> {
+        let elem = self.list_elem_ty(v.ty).unwrap_or(TypeId::VOID);
         let vals = self.seq_elems(v)?;
         let mut out = Vec::with_capacity(vals.len());
         for v in vals {
-            let b = v.as_bytes(&self.heap, &self.types)?;
+            let b = TypedComptime::new(elem, v).as_bytes(&self.heap, &self.types)?;
             out.push(String::from_utf8_lossy(&b).into_owned());
         }
         Some(out)
@@ -3124,11 +3264,10 @@ impl Sema {
                 }
             })
             .collect();
-        let mut cap_key: Vec<(String, TypeId, ComptimeKey)> = captured
-            .iter()
-            .map(|(k, v)| (k.clone(), v.ty, v.val.to_key()))
-            .collect();
-        cap_key.sort();
+        let mut cap_key = Vec::with_capacity(captured.len());
+        for (k, v) in &captured {
+            cap_key.push((k.clone(), v.ty, self.value_key(v.ty, &v.val)));
+        }
         let memo_key = (file, parent_cid, expr_id, cap_key);
         if let Some(&existing) = self.container_memo.get(&memo_key) {
             return existing;
@@ -3186,9 +3325,8 @@ impl Sema {
                 safety_tag: None,
                 backing_ty: None,
                 fields: Vec::new(),
-                tag_offset: 0,
+                tag_offset: None,
                 payload_offset: 0,
-                payload_size: 0,
                 size: 0,
                 align: 1,
                 container_id: Some(new_cid),
@@ -3232,13 +3370,16 @@ impl Sema {
             UnionTag::Explicit(te) => self.eval_type_expr(file, new_cid, env, *te),
         };
         match self.types.get_mut(ty) {
-            TypeKind::Struct(s) => s.backing_ty = backing_ty,
+            TypeKind::Struct(s) => Rc::make_mut(s).backing_ty = backing_ty,
             TypeKind::Enum(e) => {
+                let e = Rc::make_mut(e);
                 e.tag_explicit = backing_ty.is_some();
                 e.backing_ty = backing_ty.unwrap_or(TypeId::VOID);
             }
-            TypeKind::Union(u) if u.layout == ContainerLayout::Packed => u.backing_ty = union_tag,
-            TypeKind::Union(u) => u.tag_ty = union_tag,
+            TypeKind::Union(u) if u.layout == ContainerLayout::Packed => {
+                Rc::make_mut(u).backing_ty = union_tag
+            }
+            TypeKind::Union(u) => Rc::make_mut(u).tag_ty = union_tag,
             _ => {}
         }
 
@@ -3251,16 +3392,24 @@ impl Sema {
 
 /// The name of the innermost function or test of `ast` whose body holds `span`.
 fn enclosing_fn_name(ast: &AstFile, span: Span) -> Option<String> {
-    enclosing_decl(ast, span, false).map(|(name, _)| name)
+    enclosing_decl(ast, span, false, None).map(|(name, _)| name)
 }
 
 /// The name of the innermost function or test of `ast` whose body holds
 /// `span`, or, with `vars`, a container-level variable whose initializer
-/// does, and whether it is a test.
-fn enclosing_decl(ast: &AstFile, span: Span, vars: bool) -> Option<(String, bool)> {
+/// does, and whether it is a test. With `within`, the container there holds
+/// the declaration.
+fn enclosing_decl(
+    ast: &AstFile,
+    span: Span,
+    vars: bool,
+    within: Option<Span>,
+) -> Option<(String, bool)> {
+    let covers = |outer: Span, s: Span| outer.start <= s.start && s.end <= outer.end;
     let holds = |b: ExprId| {
         let s = ast.expr(b).span;
-        (s.start <= span.start && span.end <= s.end).then_some(s.end - s.start)
+        (covers(s, span) && within.is_none_or(|c| c != s && covers(c, s)))
+            .then_some(s.end - s.start)
     };
     let fns = ast.decls.iter().filter_map(|d| match &d.kind {
         DeclKind::Fn(f) => Some((

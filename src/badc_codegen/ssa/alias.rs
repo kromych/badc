@@ -17,7 +17,6 @@
 use crate::badc_codegen::ir::{
     BinOp, BlockId, FunctionSsa, IndexExt, Inst, LoadKind, NO_VALUE, Terminator, ValueId,
 };
-use crate::badc_codegen::op::Intrinsic;
 use crate::badc_codegen::passes::value_range::{self, Ranges};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
@@ -40,6 +39,16 @@ pub(crate) enum Term {
     /// The low word of a value, sign-extended (`true`) or zero-extended,
     /// as an AArch64 indexed access reads its index.
     Ext(ValueId, bool),
+}
+
+/// The bytes of the object that each call passes the address of for `v`, a
+/// parameter of `func`.
+fn param_object(func: &FunctionSsa, v: ValueId) -> Option<i64> {
+    let Some(&Inst::ParamRef { idx, .. }) = func.insts.get(v as usize) else {
+        return None;
+    };
+    let size = *func.param_objects.get(idx as usize)?;
+    i64::try_from(size).ok().filter(|&size| size > 0)
 }
 
 /// `c + sum(k * x)` modulo 2^64; terms sorted, coefficients non-zero.
@@ -293,10 +302,52 @@ pub(crate) struct CallSummaries {
     ext_sized_arg0: BTreeSet<i64>,
 }
 
+/// How far an address is from a value that it is formed from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Distance {
+    Bytes(i64),
+    /// Not one number of bytes.
+    Any,
+}
+
+impl Distance {
+    fn plus(self, k: Option<i64>) -> Self {
+        match (self, k) {
+            (Distance::Bytes(d), Some(k)) => {
+                d.checked_add(k).map_or(Distance::Any, Distance::Bytes)
+            }
+            _ => Distance::Any,
+        }
+    }
+
+    fn or(self, other: Self) -> Self {
+        if self == other { self } else { Distance::Any }
+    }
+}
+
+/// The phis that lead to an address, each with its distance on all the ways met
+/// so far: where a loop steps the address, on that of the next iteration as
+/// well. A distance only goes from one number of bytes to any, so that a phi is
+/// followed at most twice. Each cycle of values goes through a phi, and other
+/// values are followed on each way to them.
+#[derive(Default)]
+struct FollowedPhis(BTreeMap<ValueId, Distance>);
+
+impl FollowedPhis {
+    /// The distance at which `phi`, met at `d`, is to be followed; `None` if that
+    /// has been done.
+    fn meet(&mut self, phi: ValueId, d: Distance) -> Option<Distance> {
+        let old = self.0.get(&phi).copied();
+        let all = old.map_or(d, |old| old.or(d));
+        self.0.insert(phi, all);
+        (old != Some(all)).then_some(all)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AddrRoot {
     OwnFrame,
-    Param(usize, Option<i64>),
+    Param(usize, Distance),
     Object(i64),
     ExternGlobal,
     Unknown,
@@ -320,9 +371,13 @@ fn trace_addr_roots(
     variable_off: bool,
 ) -> Vec<AddrRoot> {
     let mut roots: Vec<AddrRoot> = Vec::new();
-    let mut work: Vec<(ValueId, Option<i64>, u8)> =
-        alloc::vec![(v, if variable_off { None } else { Some(0) }, 0)];
-    let mut visited: Vec<(ValueId, bool)> = Vec::new();
+    let start = match variable_off {
+        true => Distance::Any,
+        false => Distance::Bytes(0),
+    };
+    let mut work: Vec<(ValueId, Distance, u8)> = alloc::vec![(v, start, 0)];
+    let mut phis = FollowedPhis::default();
+    let mut steps = 0;
     let push_root = |roots: &mut Vec<AddrRoot>, r: AddrRoot| -> bool {
         if r == AddrRoot::Unknown || roots.len() >= MAX_ROOTS {
             roots.clear();
@@ -335,14 +390,10 @@ fn trace_addr_roots(
         true
     };
     while let Some((cur, off, depth)) = work.pop() {
-        if depth > 12 || visited.len() > 32 {
+        steps += 1;
+        if depth > 12 || steps > 64 {
             return alloc::vec![AddrRoot::Unknown];
         }
-        let key = (cur, off.is_some());
-        if visited.contains(&key) {
-            continue;
-        }
-        visited.push(key);
         match func.insts.get(cur as usize) {
             Some(&Inst::LocalAddr(_)) => {
                 if !push_root(&mut roots, AddrRoot::OwnFrame) {
@@ -380,14 +431,14 @@ fn trace_addr_roots(
                 lhs,
                 rhs_imm,
             }) => {
-                work.push((lhs, off.and_then(|o| o.checked_add(rhs_imm)), depth + 1));
+                work.push((lhs, off.plus(Some(rhs_imm)), depth + 1));
             }
             Some(&Inst::BinopI {
                 op: BinOp::Sub,
                 lhs,
                 rhs_imm,
             }) => {
-                work.push((lhs, off.and_then(|o| o.checked_sub(rhs_imm)), depth + 1));
+                work.push((lhs, off.plus(rhs_imm.checked_neg()), depth + 1));
             }
             Some(&Inst::Binop {
                 op: BinOp::Add,
@@ -395,9 +446,9 @@ fn trace_addr_roots(
                 rhs,
             }) => {
                 if looks_like_ptr_base(func, lhs) && is_definite_int(func, rhs, 4) {
-                    work.push((lhs, None, depth + 1));
+                    work.push((lhs, Distance::Any, depth + 1));
                 } else if looks_like_ptr_base(func, rhs) && is_definite_int(func, lhs, 4) {
-                    work.push((rhs, None, depth + 1));
+                    work.push((rhs, Distance::Any, depth + 1));
                 } else {
                     return alloc::vec![AddrRoot::Unknown];
                 }
@@ -408,7 +459,7 @@ fn trace_addr_roots(
                 rhs,
             }) => {
                 if looks_like_ptr_base(func, lhs) && is_definite_int(func, rhs, 4) {
-                    work.push((lhs, None, depth + 1));
+                    work.push((lhs, Distance::Any, depth + 1));
                 } else {
                     return alloc::vec![AddrRoot::Unknown];
                 }
@@ -420,7 +471,7 @@ fn trace_addr_roots(
                 amount,
                 ..
             }) if amount > 0 && amount < 64 => {
-                work.push((lhs, None, depth + 1));
+                work.push((lhs, Distance::Any, depth + 1));
             }
             Some(&Inst::Select { a, b, .. }) => {
                 work.push((a, off, depth + 1));
@@ -430,6 +481,9 @@ fn trace_addr_roots(
                 if incoming.is_empty() || incoming.len() > 8 {
                     return alloc::vec![AddrRoot::Unknown];
                 }
+                let Some(off) = phis.meet(cur, off) else {
+                    continue;
+                };
                 for &(_, inc) in incoming {
                     if inc == NO_VALUE {
                         return alloc::vec![AddrRoot::Unknown];
@@ -515,39 +569,47 @@ fn is_definite_int(func: &FunctionSsa, v: ValueId, depth: u32) -> bool {
     }
 }
 
-/// A stack allocation and an object in the data image cannot be the
-/// same array. Require a single base and integer subscripts on both
-/// sides. A pointer-sized unknown must not be treated as an index.
-fn frame_or_data(func: &FunctionSsa, form: &Form) -> Option<bool> {
-    let mut frame = None;
+/// The term of an address that the others, integers, are added to: an object,
+/// or what a parameter points to. A pointer-sized unknown must not be treated as
+/// an index.
+fn base_term(func: &FunctionSsa, form: &Form) -> Option<Term> {
+    let is_induction = |v: ValueId| {
+        let Inst::Phi { incoming, .. } = &func.insts[v as usize] else {
+            return false;
+        };
+        let seed =
+            |&(_, x): &(BlockId, ValueId)| matches!(func.insts.get(x as usize), Some(Inst::Imm(_)));
+        let step = |&(_, x): &(BlockId, ValueId)| {
+            matches!(func.insts.get(x as usize),
+                Some(Inst::BinopI { op: BinOp::Add | BinOp::Sub, lhs, .. }) if *lhs == v)
+        };
+        incoming.len() == 2 && incoming.iter().any(seed) && incoming.iter().any(step)
+    };
+    let mut base = None;
     for &(t, k) in &form.terms {
         match t {
-            Term::Slot(_) | Term::Object(_) | Term::DataAt(_) if k == 1 && frame.is_none() => {
-                frame = Some(matches!(t, Term::Slot(_)));
+            Term::Ext(..) => continue,
+            Term::Value(v) if is_induction(v) || is_definite_int(func, v, 4) => continue,
+            Term::Value(v) if !matches!(func.insts[v as usize], Inst::ParamRef { .. }) => {
+                return None;
             }
-            Term::Ext(..) => {}
-            Term::Value(v) => {
-                let induction = || {
-                    let Inst::Phi { incoming, .. } = &func.insts[v as usize] else {
-                        return false;
-                    };
-                    let seed = |&(_, x): &(BlockId, ValueId)| {
-                        matches!(func.insts.get(x as usize), Some(Inst::Imm(_)))
-                    };
-                    let step = |&(_, x): &(BlockId, ValueId)| {
-                        matches!(func.insts.get(x as usize),
-                            Some(Inst::BinopI { op: BinOp::Add | BinOp::Sub, lhs, .. }) if *lhs == v)
-                    };
-                    incoming.len() == 2 && incoming.iter().any(seed) && incoming.iter().any(step)
-                };
-                if !induction() && !is_definite_int(func, v, 4) {
-                    return None;
-                }
-            }
-            _ => return None,
+            _ => {}
+        }
+        if k != 1 || base.replace(t).is_some() {
+            return None;
         }
     }
-    frame
+    base
+}
+
+/// A stack allocation and an object in the data image cannot be the
+/// same array.
+fn frame_or_data(func: &FunctionSsa, form: &Form) -> Option<bool> {
+    match base_term(func, form)? {
+        Term::Slot(_) => Some(true),
+        Term::Object(_) | Term::DataAt(_) => Some(false),
+        Term::Value(_) | Term::Ext(..) => None,
+    }
 }
 
 fn sole_object_root(func: &FunctionSsa, form: &Form) -> (Option<i64>, Option<i64>) {
@@ -579,14 +641,57 @@ fn sole_object_root(func: &FunctionSsa, form: &Form) -> (Option<i64>, Option<i64
     (slot, obj)
 }
 
-fn same_multi_cell(func: &FunctionSsa, a: i64, b: i64) -> bool {
-    if a == b {
-        return true;
+/// The storage an address is in, as far as its form tells.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Storage {
+    /// The local object whose first cell this is.
+    Local(i64),
+    Argument,
+    /// What a parameter points to.
+    Passed,
+    Data,
+    Unknown,
+}
+
+impl Storage {
+    /// Whether no byte is in both. An address stays in the object it is
+    /// computed from (C17 6.5.6p8), and gcc documents the same for arithmetic
+    /// on one that was converted to an integer. Of two objects in the data
+    /// image this is not assumed: programs walk from one to the next where
+    /// they share a section. A local object does not exist yet when the
+    /// parameters get their values, so none of them points to it.
+    pub(crate) fn is_apart(self, other: Self) -> bool {
+        use Storage::{Argument, Data, Local, Passed};
+        match (self, other) {
+            (Local(a), Local(b)) => a != b,
+            (Local(_) | Argument, Data) | (Data, Local(_) | Argument) => true,
+            (Local(_), Passed) | (Passed, Local(_)) => true,
+            _ => false,
+        }
     }
-    func.multi_cell_slots.iter().any(|&(base, cells)| {
-        let end = base.saturating_add(cells);
-        (base..end).contains(&a) && (base..end).contains(&b)
-    })
+}
+
+/// The cells of the local objects of more than one, as spans in order. Those
+/// that share storage, as objects do whose lifetimes exclude each other, are
+/// one span; members of the over-aligned region, by the slots that name them.
+fn local_spans(func: &FunctionSsa) -> Vec<(i64, i64)> {
+    let end = |&(base, cells): &(i64, i64)| (base, base.saturating_add(cells));
+    let mut spans: Vec<(i64, i64)> = func.multi_cell_slots.iter().map(end).collect();
+    let mut region: BTreeMap<i64, (i64, i64)> = BTreeMap::new();
+    for m in &func.over_aligned {
+        let named = region.entry(m.off).or_insert((m.slot, m.slot + 1));
+        *named = (named.0.min(m.slot), named.1.max(m.slot + 1));
+    }
+    spans.extend(region.into_values());
+    spans.sort_unstable();
+    spans.dedup_by(|next, last| {
+        let shares = next.0 < last.1;
+        if shares {
+            last.1 = last.1.max(next.1);
+        }
+        shares
+    });
+    spans
 }
 
 fn looks_like_ptr_base(func: &FunctionSsa, v: ValueId) -> bool {
@@ -751,7 +856,7 @@ impl CallSummaries {
                     for &r in roots {
                         match r {
                             AddrRoot::OwnFrame => {}
-                            AddrRoot::Param(idx, Some(off)) => {
+                            AddrRoot::Param(idx, Distance::Bytes(off)) => {
                                 if let Some(w) = width
                                     && w > 0
                                     && let Some(lo) = off.checked_add(disp)
@@ -762,7 +867,7 @@ impl CallSummaries {
                                     sum.set_param_any(idx);
                                 }
                             }
-                            AddrRoot::Param(idx, None) => {
+                            AddrRoot::Param(idx, Distance::Any) => {
                                 sum.set_param_any(idx);
                             }
                             AddrRoot::Object(start) => {
@@ -862,8 +967,7 @@ impl CallSummaries {
                     | Inst::Phi { .. }
                     | Inst::AllocaInit(0)
                     | Inst::LifetimeEnd(_) => {}
-                    Inst::Intrinsic { kind, .. }
-                        if Intrinsic::from_i64(*kind).is_some_and(|i| i.is_fp_unary()) => {}
+                    inst if inst.is_fp_unary() => {}
                     Inst::InlineAsm { asm, .. } if asm.is_pure_value() => {}
                     Inst::Call {
                         target_pc, call, ..
@@ -973,7 +1077,7 @@ impl CallSummaries {
                         for &r in roots {
                             match r {
                                 AddrRoot::OwnFrame => {}
-                                AddrRoot::Param(q, Some(delta)) => match pw {
+                                AddrRoot::Param(q, Distance::Bytes(delta)) => match pw {
                                     ParamWrite::None => {}
                                     ParamWrite::Any => {
                                         edge_changed |= caller.set_param_any(q);
@@ -990,7 +1094,7 @@ impl CallSummaries {
                                         }
                                     }
                                 },
-                                AddrRoot::Param(q, None) => {
+                                AddrRoot::Param(q, Distance::Any) => {
                                     edge_changed |= caller.set_param_any(q);
                                 }
                                 AddrRoot::Object(start) => {
@@ -1056,6 +1160,13 @@ impl CallSummaries {
     }
 }
 
+/// What the displacement of an access counts from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Base {
+    Address(ValueId),
+    Slot(i64),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum SweepRel {
     Disjoint,
@@ -1098,6 +1209,8 @@ pub(crate) struct Alias<'o> {
     summaries: Option<&'o CallSummaries>,
     call_syms: BTreeMap<u32, u32>,
     private_slots: Option<BTreeSet<i64>>,
+    /// [`local_spans`] of the function.
+    locals: Vec<(i64, i64)>,
 }
 
 impl<'o> Alias<'o> {
@@ -1139,7 +1252,37 @@ impl<'o> Alias<'o> {
             summaries,
             call_syms,
             private_slots: None,
+            locals: local_spans(func),
         }
+    }
+
+    /// The first cell of the local object that slot `off` is in.
+    pub(crate) fn local_of(&self, off: i64) -> i64 {
+        let i = self.locals.partition_point(|s| s.0 <= off);
+        let span = self.locals[..i].last().filter(|s| off < s.1);
+        span.map_or(off, |s| s.0)
+    }
+
+    pub(crate) fn storage_of_slot(&self, off: i64) -> Storage {
+        if off < 0 {
+            Storage::Local(self.local_of(off))
+        } else {
+            Storage::Argument
+        }
+    }
+
+    fn storage_of(&self, func: &FunctionSsa, form: &Form) -> Storage {
+        match base_term(func, form) {
+            Some(Term::Slot(off)) => self.storage_of_slot(off),
+            Some(Term::Object(_) | Term::DataAt(_)) => Storage::Data,
+            Some(Term::Value(_)) => Storage::Passed,
+            Some(Term::Ext(..)) | None => Storage::Unknown,
+        }
+    }
+
+    /// The storage that `access` is in.
+    pub(crate) fn storage(&self, func: &FunctionSsa, access: &Access) -> Storage {
+        self.storage_of(func, &access.form)
     }
 
     /// The object holding data image offset `k`.
@@ -1411,13 +1554,8 @@ impl<'o> Alias<'o> {
             | Inst::VecExtract { .. }
             | Inst::Select { .. }
             | Inst::Phi { .. } => Effect::None,
-            // One instruction on both targets: no library fallback, no
-            // `errno`.
-            Inst::Intrinsic { kind, .. }
-                if Intrinsic::from_i64(*kind).is_some_and(|i| i.is_fp_unary()) =>
-            {
-                Effect::None
-            }
+            // No library fallback, no `errno`.
+            inst if inst.is_fp_unary() => Effect::None,
             Inst::InlineAsm { asm, .. } if asm.is_pure_value() => Effect::None,
             Inst::Call {
                 target_pc, call, ..
@@ -1508,9 +1646,7 @@ impl<'o> Alias<'o> {
         if call.ret_slot_local != 0 {
             let disjoint_ret = acc_obj.is_some()
                 || acc_slot.is_some_and(|s| {
-                    s < 0
-                        && s != call.ret_slot_local
-                        && !same_multi_cell(func, s, call.ret_slot_local)
+                    s < 0 && self.local_of(s) != self.local_of(call.ret_slot_local)
                 });
             if !disjoint_ret {
                 return true;
@@ -1522,15 +1658,6 @@ impl<'o> Alias<'o> {
             let private = self.private_slots.get_or_insert_with(|| {
                 let mut slots = super::mem2reg::address_free_slots(func);
                 if !slots.is_empty() {
-                    for inst in &func.insts {
-                        if let Inst::Call { call, .. }
-                        | Inst::CallExt { call, .. }
-                        | Inst::CallIndirect { call, .. } = inst
-                            && call.ret_slot_local != 0
-                        {
-                            slots.remove(&call.ret_slot_local);
-                        }
-                    }
                     for &(base, cells) in &func.multi_cell_slots {
                         for off in base..base.saturating_add(cells) {
                             slots.remove(&off);
@@ -1643,7 +1770,7 @@ impl<'o> Alias<'o> {
             (Some(s), None) => {
                 acc_obj.is_some()
                     || acc_slot
-                        .is_some_and(|a| s < 0 && a < 0 && a != s && !same_multi_cell(func, a, s))
+                        .is_some_and(|a| s < 0 && a < 0 && self.local_of(a) != self.local_of(s))
             }
             (None, Some(o)) => acc_slot.is_some() || acc_obj.is_some_and(|a| a != o),
             _ => false,
@@ -1683,10 +1810,7 @@ impl<'o> Alias<'o> {
         {
             return true;
         }
-        if let (Some(left), Some(right)) =
-            (frame_or_data(func, &a.form), frame_or_data(func, &b.form))
-            && left != right
-        {
+        if (self.storage_of(func, &a.form)).is_apart(self.storage_of(func, &b.form)) {
             return true;
         }
         let diff = a.form.plus(&b.form.clone().scale(-1));
@@ -1965,32 +2089,42 @@ impl<'o> Alias<'o> {
         }
     }
 
-    /// Whether every byte `a` covers lies in the file-scope object its
-    /// base names, for every value its terms take where it executes.
+    /// Whether every byte `a` covers lies in the object its base names, for
+    /// every value its terms take where it executes: a file-scope object, or
+    /// the one that each call passes for a parameter
+    /// ([`FunctionSsa::param_objects`]).
     pub(crate) fn in_object(&mut self, func: &FunctionSsa, a: &Access) -> bool {
         let mut span: Vec<(i64, (i128, i128))> = Vec::new();
-        let mut base = None;
+        let mut size = None;
         for &(t, k) in &a.form.terms {
+            let object = match t {
+                Term::Object(start) => (self.object_of(start)).map(|(start, end)| end - start),
+                Term::Value(v) => param_object(func, v),
+                _ => None,
+            };
             match t {
-                Term::Object(start) if k == 1 => base = Some(start),
+                _ if k == 1 && size.is_none() && object.is_some() => size = object,
                 Term::Value(_) | Term::Ext(..) => span.push((k, self.bounds(func, a.block, t))),
                 _ => return false,
             }
         }
-        let Some((start, end)) = base.and_then(|start| self.object_of(start)) else {
+        let (Some(size), Some((lo, hi))) = (size, sum_bounds(a.form.c, &span)) else {
             return false;
         };
-        let size = (end - start) as i128;
-        sum_bounds(a.form.c, &span).is_some_and(|(lo, hi)| lo >= 0 && hi + a.width as i128 <= size)
+        lo >= 0 && hi + a.width as i128 <= i128::from(size)
     }
 
     pub(crate) fn sweep_rel(
         &self,
         func: &FunctionSsa,
-        (ba, disp_a, block_a, write_a): (ValueId, i64, BlockId, bool),
-        (bb, disp_b, block_b, write_b): (ValueId, i64, BlockId, bool),
+        (ba, disp_a, block_a, write_a): (Base, i64, BlockId, bool),
+        (bb, disp_b, block_b, write_b): (Base, i64, BlockId, bool),
     ) -> SweepRel {
-        let peel = |mut v: ValueId, mut off: i128| -> (ValueId, i128) {
+        let peel = |base: Base, disp: i64| -> (Base, i128) {
+            let mut off = i128::from(disp);
+            let Base::Address(mut v) = base else {
+                return (base, off);
+            };
             for _ in 0..MAX_DEPTH {
                 match func.insts.get(v as usize) {
                     Some(&Inst::Copy {
@@ -2013,33 +2147,38 @@ impl<'o> Alias<'o> {
                         off -= i128::from(rhs_imm);
                         v = lhs;
                     }
+                    Some(&Inst::LocalAddr(slot)) => return (Base::Slot(slot), off),
                     _ => break,
                 }
             }
-            (v, off)
+            (Base::Address(v), off)
         };
-        let (ra, oa) = peel(ba, i128::from(disp_a));
-        let (rb, ob) = peel(bb, i128::from(disp_b));
+        let (ra, oa) = peel(ba, disp_a);
+        let (rb, ob) = peel(bb, disp_b);
         if ra == rb {
             return SweepRel::SameObjectDiff(ob - oa);
         }
-        match (func.insts.get(ra as usize), func.insts.get(rb as usize)) {
-            (Some(&Inst::LocalAddr(sa)), Some(&Inst::LocalAddr(sb))) => {
-                return if sa == sb {
-                    SweepRel::SameObjectDiff(ob - oa)
-                } else {
-                    SweepRel::Disjoint
-                };
+        let data = |v: ValueId| match func.insts.get(v as usize) {
+            Some(&Inst::ImmData(k)) => Some(k),
+            _ => None,
+        };
+        let bound = |v: ValueId| self.bound.get(v as usize).copied().unwrap_or(true);
+        match (ra, rb) {
+            (Base::Slot(sa), Base::Slot(sb)) if self.local_of(sa) == self.local_of(sb) => {
+                return SweepRel::Unknown;
             }
-            (Some(&Inst::LocalAddr(_)), Some(&Inst::ImmData(_)))
-            | (Some(&Inst::ImmData(_)), Some(&Inst::LocalAddr(_))) => {
-                return SweepRel::Disjoint;
+            (Base::Slot(_), Base::Slot(_)) => return SweepRel::Disjoint,
+            (Base::Slot(_), Base::Address(v)) | (Base::Address(v), Base::Slot(_)) => {
+                if data(v).is_some() {
+                    return SweepRel::Disjoint;
+                }
             }
-            (Some(&Inst::ImmData(ka)), Some(&Inst::ImmData(kb)))
-                if !self.bound.get(ra as usize).copied().unwrap_or(true)
-                    && !self.bound.get(rb as usize).copied().unwrap_or(true) =>
-            {
-                if let (Some(obj_a), Some(obj_b)) = (self.object_of(ka), self.object_of(kb)) {
+            (Base::Address(va), Base::Address(vb)) => {
+                if let (Some(ka), Some(kb)) = (data(va), data(vb))
+                    && !bound(va)
+                    && !bound(vb)
+                    && let (Some(obj_a), Some(obj_b)) = (self.object_of(ka), self.object_of(kb))
+                {
                     return if obj_a != obj_b {
                         SweepRel::Disjoint
                     } else {
@@ -2047,11 +2186,14 @@ impl<'o> Alias<'o> {
                     };
                 }
             }
-            _ => {}
         }
         if (write_a || write_b) && !self.restrict_sets.is_empty() {
-            let sa = self.slice(func, ba, disp_a, 1, block_a, write_a);
-            let sb = self.slice(func, bb, disp_b, 1, block_b, write_b);
+            let slice = |base, disp, block, is_write| match base {
+                Base::Address(v) => self.slice(func, v, disp, 1, block, is_write),
+                Base::Slot(slot) => self.slot_slice(slot, disp, 1, block),
+            };
+            let sa = slice(ba, disp_a, block_a, write_a);
+            let sb = slice(bb, disp_b, block_b, write_b);
             if self.is_restrict_apart(func, &sa, &sb) || self.is_restrict_apart(func, &sb, &sa) {
                 return SweepRel::Disjoint;
             }
@@ -2340,6 +2482,7 @@ fn bounded_meets(c: i64, g: u128, span: &[(i64, (i128, i128))], lo: i128, hi: i1
 mod tests {
     use super::*;
     use crate::badc_codegen::ir::{AsmBlock, Block, LoadKind, MemOrder, StoreKind, Terminator};
+    use crate::badc_codegen::op::Intrinsic;
 
     fn func(insts: Vec<Inst>) -> FunctionSsa {
         let n = insts.len() as u32;
@@ -2581,6 +2724,71 @@ mod tests {
         assert!(!q.in_object(&f, &a));
     }
 
+    /// A local object is not what a parameter points to. A sum of two
+    /// parameters may have either as its pointer, and one that is read from
+    /// memory may point anywhere.
+    #[test]
+    fn a_parameter_points_to_no_local_object() {
+        let f = func(alloc::vec![
+            param(0),
+            param(1),
+            Inst::LocalAddr(-4),
+            store(2, 8, StoreKind::I64),
+            load(0, 8),
+            add(0, 1),
+            load(5, 0),
+            load(4, 0),
+            Inst::LocalAddr(2),
+            store(8, 0, StoreKind::I64),
+        ]);
+        assert!(apart(&f, 3, 4));
+        assert!(!apart(&f, 3, 6) && !apart(&f, 3, 7) && !apart(&f, 9, 4));
+    }
+
+    /// An address with subscripts stays in its local object. Objects that
+    /// share cells may meet, as may members of the over-aligned region that
+    /// share bytes of it, and so may a local object and one behind a pointer
+    /// from memory.
+    #[test]
+    fn two_local_objects_are_apart_unless_they_share_storage() {
+        let mut f = func(alloc::vec![
+            param(0),
+            binop_i(BinOp::And, 0, 7),
+            binop_i(BinOp::Shl, 1, 3),
+            Inst::LocalAddr(-8),
+            Inst::LocalAddr(-4),
+            Inst::LocalAddr(-3),
+            add(3, 2),
+            add(4, 2),
+            store(6, 0, StoreKind::I64),
+            load(7, 0),
+            load(5, 0),
+            load(0, 0),
+            load(11, 0),
+        ]);
+        f.multi_cell_slots = alloc::vec![(-8, 4), (-4, 4)];
+        assert!(apart(&f, 8, 9));
+        assert!(apart(&f, 8, 10));
+        assert!(!apart(&f, 8, 12));
+        let q = Alias::new(&f, &[]);
+        let of = |v| q.storage(&f, &q.access(&f, v, 0).unwrap());
+        assert_eq!([9, 10].map(of), [Storage::Local(-4); 2]);
+        f.multi_cell_slots = alloc::vec![(-8, 6), (-4, 4)];
+        assert!(!apart(&f, 8, 9));
+        // The slots of members of the region name bytes that they do not hold.
+        f.multi_cell_slots.clear();
+        let member = |slot, off| crate::badc_codegen::ir::RegionMember {
+            slot,
+            off,
+            align: 64,
+            size: 64,
+        };
+        f.over_aligned = alloc::vec![member(-8, 0), member(-4, 64)].into();
+        assert!(apart(&f, 8, 9));
+        f.over_aligned = alloc::vec![member(-8, 0), member(-4, 0)].into();
+        assert!(!apart(&f, 8, 9));
+    }
+
     /// Offsets compare within one object; two objects may always meet.
     #[test]
     fn data_offsets_compare_within_one_object_only() {
@@ -2616,6 +2824,7 @@ mod tests {
                 operands: Vec::new(),
                 clobber_regs: 0,
                 clobber_fp_regs: 0,
+                late_clobbers: (0, 0),
                 clobber_memory,
                 basic: false,
                 volatile: true,
@@ -2894,6 +3103,98 @@ mod tests {
         assert!(alias.disjoint(&f, &ai, &aj));
     }
 
+    /// A store through a phi writes at the distance of each way to the phi, and
+    /// at any where a loop steps the address.
+    #[test]
+    fn a_summary_covers_each_iteration_that_steps_a_pointer() {
+        let phi = |of: &[ValueId]| Inst::Phi {
+            incoming: (0..).zip(of.iter().copied()).collect(),
+            kind: LoadKind::I64,
+        };
+        let by = |lhs, k: i64| binop_i(BinOp::Add, lhs, k);
+        let ranges = |of: &[(i64, i64)]| ParamWrite::Ranges(of.to_vec());
+        for (what, insts, at, written) in [
+            // Phi 1 starts at the parameter, and its next value is 2.
+            ("up", vec![phi(&[0, 2]), by(1, 4)], 1, ParamWrite::Any),
+            ("down", vec![phi(&[0, 2]), by(1, -4)], 1, ParamWrite::Any),
+            (
+                "by a subtraction",
+                vec![phi(&[0, 2]), binop_i(BinOp::Sub, 1, 4)],
+                2,
+                ParamWrite::Any,
+            ),
+            // Phi 1 is the outer loop's and phi 2 the inner one's.
+            (
+                "in the inner loop",
+                vec![phi(&[0, 2]), phi(&[1, 3]), by(2, 4)],
+                2,
+                ParamWrite::Any,
+            ),
+            (
+                "around the inner loop",
+                vec![phi(&[0, 4]), phi(&[1, 2]), by(2, 8), by(1, 4)],
+                3,
+                ParamWrite::Any,
+            ),
+            // The loop swaps two pointers, and steps one of them or none.
+            (
+                "from one phi to the other",
+                vec![by(0, 16), phi(&[0, 3]), phi(&[1, 4]), by(2, 4)],
+                3,
+                ParamWrite::Any,
+            ),
+            (
+                "none, swapped",
+                vec![by(0, 16), phi(&[0, 3]), phi(&[1, 2])],
+                2,
+                ranges(&[(0, 4), (16, 20)]),
+            ),
+            (
+                "none, one of two",
+                vec![by(0, 8), phi(&[0, 1])],
+                2,
+                ranges(&[(0, 4), (8, 12)]),
+            ),
+            (
+                "none, the same",
+                vec![phi(&[0, 2]), by(1, 0)],
+                2,
+                ranges(&[(0, 4)]),
+            ),
+        ] {
+            let mut insts = [vec![param(0)], insts].concat();
+            insts.push(store(at, 0, StoreKind::I32));
+            let mut callee = func(insts);
+            (callee.ent_pc, callee.n_params) = (10, 1);
+            // The same through a call, 32 bytes on.
+            let mut through = func(vec![
+                param(0),
+                by(0, 32),
+                Inst::Call {
+                    target_pc: 10,
+                    call: alloc::boxed::Box::new(crate::badc_codegen::ir::CallOperands {
+                        args: vec![1],
+                        fixed_args: 1,
+                        ..Default::default()
+                    }),
+                },
+            ]);
+            (through.ent_pc, through.n_params) = (20, 1);
+            let sums = CallSummaries::compute_unit(&[callee, through], &[]);
+            let moved = match &written {
+                ParamWrite::Ranges(of) => {
+                    ranges(&of.iter().map(|r| (r.0 + 32, r.1 + 32)).collect::<Vec<_>>())
+                }
+                any => any.clone(),
+            };
+            for (entry, written) in [(10, written), (20, moved)] {
+                let sum = sums.for_call(entry, None).unwrap();
+                assert!(!sum.any_mem, "{what}");
+                assert_eq!(sum.param_writes, [written], "{what}, {entry}");
+            }
+        }
+    }
+
     #[test]
     fn call_summaries_track_disjoint_fields_transitivity_and_pointer_chasing() {
         use crate::badc_codegen::ir::CallOperands;
@@ -2908,14 +3209,16 @@ mod tests {
                 low_word_args: 0,
                 arg_widths: Default::default(),
                 callee_conv: crate::badc_codegen::target::CallConv::Target,
-                arg_aggs: Vec::new(),
+                arg_aggs: Default::default(),
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack: false,
-                extra_arg_widths: alloc::vec::Vec::new(),
+                extra_arg_widths: Default::default(),
                 ret_type_tag: None,
                 must_tail: false,
+                on_panic: Default::default(),
+                cells_around: 0,
             })
         };
         let mut f_ro = func(alloc::vec![

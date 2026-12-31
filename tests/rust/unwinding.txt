@@ -1,0 +1,1977 @@
+== a panic drops the live values of each frame
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+
+struct D(&'static str);
+impl Drop for D {
+    fn drop(&mut self) {
+        println!("  drop {}, panicking: {}", self.0, std::thread::panicking());
+    }
+}
+
+trait Act {
+    fn act(&self, value: D);
+}
+struct Actor;
+impl Act for Actor {
+    fn act(&self, _value: D) {
+        panic!("in a method")
+    }
+}
+
+/// Catches a panic of its own while another one runs its destructor.
+struct Nested;
+impl Drop for Nested {
+    fn drop(&mut self) {
+        let caught = catch_unwind(|| {
+            let _inside = D("inside");
+            panic!("nested")
+        });
+        println!("  nested panic caught: {}", caught.is_err());
+    }
+}
+
+fn boxed() -> Box<dyn FnOnce(D) -> D> {
+    let captured = D("captured");
+    Box::new(move |_value| {
+        let _captured = captured;
+        panic!("in a closure")
+    })
+}
+
+fn call<T>(value: T, f: fn(T)) {
+    let _around = D("around");
+    f(value)
+}
+
+fn recurse(depth: u32) -> u32 {
+    let _frame = D("frame");
+    if depth == 0 {
+        panic!("deep")
+    }
+    recurse(depth - 1) + 1
+}
+
+fn large(numbers: [u64; 100]) -> [u64; 100] {
+    let _large = D("large");
+    if numbers[3] == 7 {
+        panic!("{}", numbers[99])
+    }
+    numbers
+}
+
+fn run(name: &str, f: impl FnOnce()) {
+    println!("{name}");
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(()) => println!("  returned"),
+        Err(e) => match (e.downcast_ref::<&str>(), e.downcast_ref::<String>()) {
+            (Some(text), _) => println!("  {text}"),
+            (_, Some(text)) => println!("  {text}"),
+            _ => println!("  a value"),
+        },
+    }
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    run("closure", || {
+        boxed()(D("argument"));
+    });
+    run("method", || {
+        let actor: Box<dyn Act> = Box::new(Actor);
+        let _local = D("local");
+        actor.act(D("argument"));
+    });
+    run("function pointer", || call(D("argument"), |_| panic!("called")));
+    run("nested", || {
+        let _nested = Nested;
+        let _local = D("local");
+        panic!("outer")
+    });
+    run("resumed", || {
+        let _first = D("first");
+        let caught = catch_unwind(|| {
+            let _inside = D("inside");
+            panic!("again")
+        });
+        let _second = D("second");
+        resume_unwind(caught.unwrap_err())
+    });
+    run("index", || {
+        let _local = D("local");
+        let numbers = vec![1, 2, 3];
+        println!("{}", numbers[numbers.len()])
+    });
+    run("division", || {
+        let _local = D("local");
+        println!("{}", 1 / std::hint::black_box(0))
+    });
+    run("loop", || {
+        for i in 0..5 {
+            let _turn = D("turn");
+            if i == 2 {
+                panic!("in a loop")
+            }
+        }
+    });
+    run("recursion", || {
+        recurse(2);
+    });
+    run("large", || {
+        println!("{}", large([7; 100])[0]);
+    });
+    run("match", || match (D("matched"), 5) {
+        (ref d, n) if n > 3 => {
+            let _arm = D("arm");
+            let _ = d;
+            panic!("in an arm")
+        }
+        _ => {}
+    });
+    run("let else", || {
+        let Some(_x) = Some(D("found")) else { return };
+        let None::<D> = Some(D("other")) else {
+            panic!("no match")
+        };
+    });
+    run("label", || {
+        let _value = 'a: {
+            let _local = D("local");
+            if std::hint::black_box(true) {
+                break 'a D("value");
+            }
+            D("other")
+        };
+        panic!("behind a label")
+    });
+    println!("panicking: {}", std::thread::panicking());
+}
+-- wasm lacks unwinding
+-- prints
+closure
+  drop captured, panicking: true
+  drop argument, panicking: true
+  in a closure
+method
+  drop argument, panicking: true
+  drop local, panicking: true
+  in a method
+function pointer
+  drop argument, panicking: true
+  drop around, panicking: true
+  called
+nested
+  drop local, panicking: true
+  drop inside, panicking: true
+  nested panic caught: true
+  outer
+resumed
+  drop inside, panicking: true
+  drop second, panicking: true
+  drop first, panicking: true
+  again
+index
+  drop local, panicking: true
+  index out of bounds: the len is 3 but the index is 3
+division
+  drop local, panicking: true
+  attempt to divide by zero
+loop
+  drop turn, panicking: false
+  drop turn, panicking: false
+  drop turn, panicking: true
+  in a loop
+recursion
+  drop frame, panicking: true
+  drop frame, panicking: true
+  drop frame, panicking: true
+  deep
+large
+  drop large, panicking: true
+  7
+match
+  drop arm, panicking: true
+  drop matched, panicking: true
+  in an arm
+let else
+  drop other, panicking: false
+  drop found, panicking: true
+  no match
+label
+  drop local, panicking: false
+  drop value, panicking: true
+  behind a label
+panicking: false
+== a panic in a destructor goes on with the values that are left
+use std::panic::{catch_unwind, set_hook, AssertUnwindSafe};
+
+struct D(&'static str);
+impl Drop for D {
+    fn drop(&mut self) {
+        print!(" {}", self.0);
+    }
+}
+struct Bad(&'static str);
+impl Drop for Bad {
+    fn drop(&mut self) {
+        print!(" {}!", self.0);
+        panic!()
+    }
+}
+enum Either {
+    Bad(Bad),
+    Good(D),
+}
+struct Fields {
+    first: D,
+    second: Bad,
+    third: (D, Box<D>),
+}
+struct Outer(D, D);
+impl Drop for Outer {
+    fn drop(&mut self) {
+        print!(" outer!");
+        panic!()
+    }
+}
+
+fn run(name: &str, f: impl FnOnce()) {
+    print!("{name}:");
+    let caught = catch_unwind(AssertUnwindSafe(f)).is_err();
+    println!(" caught {caught}");
+}
+fn fails() -> D {
+    panic!()
+}
+fn two(_: D, _: D) {}
+
+fn main() {
+    set_hook(Box::new(|_| {}));
+    run("fields", || {
+        let _before = D("before");
+        let _value = Fields { first: D("1"), second: Bad("2"), third: (D("3"), Box::new(D("4"))) };
+    });
+    run("destructor of its own", || drop(Outer(D("1"), D("2"))));
+    run("box", || drop(Box::new((D("1"), Bad("2"), D("3")))));
+    run("object", || {
+        let _value: Box<dyn std::any::Any> = Box::new((Bad("1"), D("2")));
+    });
+    run("array", || drop([Either::Good(D("1")), Either::Bad(Bad("2")), Either::Good(D("3"))]));
+    run("vector", || drop(vec![Either::Bad(Bad("1")), Either::Good(D("2")), Either::Good(D("3"))]));
+    run("boxed slice", || {
+        let _value: Box<[Either]> = Box::new([Either::Bad(Bad("1")), Either::Good(D("2"))]);
+    });
+    run("rest of a value", || {
+        let value = Fields { first: D("1"), second: Bad("2"), third: (D("3"), Box::new(D("4"))) };
+        drop(value.first);
+        let (_a, _) = value.third;
+        print!(" moved");
+    });
+    run("assignment", || {
+        let mut value = Either::Bad(Bad("old"));
+        let _later = D("later");
+        value = Either::Good(D("new"));
+    });
+    run("assignment to a field", || {
+        let mut value = (D("0"), Either::Bad(Bad("old")));
+        value.1 = Either::Good(D("new"));
+    });
+    run("operands", || two(D("1"), fails()));
+    run("elements", || drop([D("1"), D("2"), fails()]));
+    run("temporaries", || {
+        let _value = (Bad("1"), D("2")).1;
+    });
+    run("closure", || {
+        let captured = (D("1"), Bad("2"), D("3"));
+        drop(move || drop(captured));
+    });
+}
+-- wasm lacks unwinding
+-- prints
+fields: 1 2! 3 4 before caught true
+destructor of its own: outer! 1 2 caught true
+box: 1 2! 3 caught true
+object: 1! 2 caught true
+array: 1 2! 3 caught true
+vector: 1! 2 3 caught true
+boxed slice: 1! 2 caught true
+rest of a value: 1 moved 3 2! 4 caught true
+assignment: old! later new caught true
+assignment to a field: old! 0 new caught true
+operands: 1 caught true
+elements: 2 1 caught true
+temporaries: 1! 2 caught true
+closure: 1 2! 3 caught true
+== locks and cells after a panic
+use std::cell::{OnceCell, RefCell};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::{Mutex, Once, OnceLock, RwLock};
+
+fn fails(f: impl FnOnce()) {
+    assert!(catch_unwind(AssertUnwindSafe(f)).is_err());
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    let mutex = Mutex::new(5);
+    fails(|| {
+        let mut guard = mutex.lock().unwrap();
+        *guard = 6;
+        panic!()
+    });
+    println!("mutex {} {:?}", mutex.is_poisoned(), mutex.lock().map(|_| ()).is_err());
+    println!("{}", mutex.lock().unwrap_or_else(|e| e.into_inner()));
+    mutex.clear_poison();
+    println!("{:?} {}", mutex.lock().map(|g| *g).ok(), mutex.is_poisoned());
+
+    let lock = RwLock::new(1);
+    fails(|| {
+        let _guard = lock.read().unwrap();
+        panic!()
+    });
+    println!("reader {}", lock.is_poisoned());
+    fails(|| {
+        let _guard = lock.write().unwrap();
+        panic!()
+    });
+    println!("writer {}", lock.is_poisoned());
+
+    let cell = RefCell::new(1);
+    fails(|| {
+        let _guard = cell.borrow_mut();
+        panic!()
+    });
+    println!("cell {:?}", cell.try_borrow().is_ok());
+
+    let once = Once::new();
+    fails(|| once.call_once(|| panic!()));
+    fails(|| once.call_once(|| {}));
+    once.call_once_force(|state| println!("once {}", state.is_poisoned()));
+
+    let cell = OnceLock::new();
+    fails(|| {
+        cell.get_or_init(|| panic!());
+    });
+    println!("once lock {:?} {}", cell.get(), cell.get_or_init(|| 7));
+    let cell = OnceCell::new();
+    fails(|| {
+        cell.get_or_init(|| panic!());
+    });
+    println!("once cell {:?} {}", cell.get(), cell.get_or_init(|| 8));
+}
+-- wasm lacks unwinding
+-- prints
+mutex true true
+6
+Some(6) false
+reader false
+writer true
+cell true
+once true
+once lock None 7
+once cell None 8
+== a panic ends a thread and not the others
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+
+struct D(&'static str);
+impl Drop for D {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    let mutex = Arc::new(Mutex::new(5));
+    let shared = mutex.clone();
+    let result = thread::spawn(move || {
+        let _guard = shared.lock().unwrap();
+        let _local = D("local");
+        panic!("in a thread")
+    });
+    let result: Result<(), _> = result.join();
+    println!("{:?}", result.unwrap_err().downcast_ref::<&str>());
+    println!("{} {}", mutex.is_poisoned(), Arc::strong_count(&mutex));
+
+    let (sender, receiver) = mpsc::channel::<i32>();
+    let thread = thread::spawn(move || {
+        sender.send(1).unwrap();
+        let _sender = sender;
+        panic!()
+    });
+    println!("{:?} {:?}", receiver.recv(), receiver.recv());
+    println!("{}", thread.join().is_err());
+
+    let caught = std::panic::catch_unwind(|| {
+        thread::scope(|s| {
+            let first = s.spawn(|| panic!("first"));
+            println!("{}", first.join().is_err());
+            s.spawn(|| {
+                let _local = D("scoped");
+                panic!("second")
+            });
+        })
+    });
+    println!("{:?}", caught.unwrap_err().downcast_ref::<&str>());
+}
+-- wasm lacks unwinding
+-- prints
+drop local
+Some("in a thread")
+true 1
+Ok(1) Err(RecvError)
+true
+true
+drop scoped
+Some("a scoped thread panicked")
+== futures after a panic
+use std::future::{poll_fn, Future};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
+
+struct D(&'static str);
+impl Drop for D {
+    fn drop(&mut self) {
+        print!(" ~{}", self.0);
+    }
+}
+
+async fn turn(value: D) {
+    let _value = value;
+    let mut is_second = false;
+    poll_fn(move |_| match std::mem::replace(&mut is_second, true) {
+        true => Poll::Ready(()),
+        false => Poll::Pending,
+    })
+    .await
+}
+
+async fn steps(captured: D, at: u32) -> u32 {
+    let _first = D("first");
+    if at == 0 {
+        panic!("0")
+    }
+    turn(D("awaited")).await;
+    let _second = D("second");
+    if at == 1 {
+        panic!("1")
+    }
+    let nested = async {
+        let _nested = D("nested");
+        turn(D("inner")).await;
+        if at == 2 {
+            panic!("2")
+        }
+        drop(captured);
+        at
+    };
+    nested.await
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut context = Context::from_waker(Waker::noop());
+    for at in 0..4 {
+        print!("{at}:");
+        let mut future = Box::pin(steps(D("captured"), at));
+        for _ in 0..5 {
+            let polled = catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(&mut context)));
+            match polled {
+                Ok(Poll::Pending) => print!(" pending"),
+                Ok(Poll::Ready(n)) => print!(" ready {n}"),
+                Err(e) => {
+                    let text = e.downcast_ref::<&str>().copied();
+                    let text = text.or(e.downcast_ref::<String>().map(|s| s.as_str()));
+                    print!(" [{}]", text.unwrap());
+                }
+            }
+        }
+        print!(" |");
+        drop(future);
+        println!();
+    }
+}
+-- wasm lacks unwinding
+-- prints
+0: ~first ~captured [0] [`async fn` resumed after panicking] [`async fn` resumed after panicking] [`async fn` resumed after panicking] [`async fn` resumed after panicking] |
+1: pending ~awaited ~second ~first ~captured [1] [`async fn` resumed after panicking] [`async fn` resumed after panicking] [`async fn` resumed after panicking] |
+2: pending ~awaited pending ~inner ~nested ~captured ~second ~first [2] [`async fn` resumed after panicking] [`async fn` resumed after panicking] |
+3: pending ~awaited pending ~inner ~captured ~nested ~second ~first ready 3 [`async fn` resumed after completion] [`async fn` resumed after completion] |
+== a value that leaves a scope is dropped when a destructor panics
+use std::panic::{catch_unwind, set_hook, AssertUnwindSafe};
+
+struct D(&'static str);
+impl Drop for D {
+    fn drop(&mut self) {
+        print!(" {}", self.0);
+    }
+}
+struct Bad;
+impl Drop for Bad {
+    fn drop(&mut self) {
+        print!(" !");
+        panic!()
+    }
+}
+
+fn returned() -> D {
+    let _first = D("first");
+    let _bad = Bad;
+    let _last = D("last");
+    D("value")
+}
+fn returned_early(is_early: bool) -> Result<Box<D>, D> {
+    let _first = D("first");
+    let _bad = Bad;
+    if is_early {
+        return Err(D("early"));
+    }
+    Ok(Box::new(D("late")))
+}
+fn with_parameters(_bad: Bad, _other: D) -> D {
+    D("value")
+}
+
+fn run(name: &str, f: impl FnOnce()) {
+    print!("{name}:");
+    let _ = catch_unwind(AssertUnwindSafe(f));
+    println!();
+}
+
+fn main() {
+    set_hook(Box::new(|_| {}));
+    run("return", || drop(returned()));
+    run("early return", || drop(returned_early(true)));
+    run("late return", || drop(returned_early(false)));
+    run("parameters", || drop(with_parameters(Bad, D("other"))));
+    run("block", || {
+        let _around = D("around");
+        let _value = {
+            let _bad = Bad;
+            D("value")
+        };
+    });
+    run("loop", || {
+        let _around = D("around");
+        let _value = loop {
+            let _bad = Bad;
+            break D("value");
+        };
+    });
+    run("branch", || {
+        let _value = if std::hint::black_box(true) {
+            let _bad = Bad;
+            Some(D("value"))
+        } else {
+            None
+        };
+    });
+    run("arm", || {
+        let _value = match (Bad, D("value")) {
+            (_bad, value) => value,
+        };
+    });
+    run("closure", || {
+        let _value = Some(D("value")).map(|value| {
+            let _bad = Bad;
+            value
+        });
+    });
+}
+-- wasm lacks unwinding
+-- prints
+return: last ! first value
+early return: ! first early
+late return: ! first late
+parameters: other ! value
+block: ! value around
+loop: ! value around
+branch: ! value
+arm: ! value
+closure: ! value
+== what callbacks of collections leave when they panic is dropped once
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, LinkedList, VecDeque};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::rc::Rc;
+
+thread_local! {
+    static CALLS_LEFT: Cell<u32> = const { Cell::new(0) };
+    static ALIVE: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Panics at the call to which the counter leads.
+fn call() {
+    let left = CALLS_LEFT.get();
+    CALLS_LEFT.set(left.saturating_sub(1));
+    if left == 1 {
+        panic!()
+    }
+}
+
+/// A value that notes how often it is dropped.
+struct V(u32, usize);
+impl V {
+    fn new(n: u32) -> V {
+        let id = ALIVE.with_borrow_mut(|a| {
+            a.push(1);
+            a.len() - 1
+        });
+        V(n, id)
+    }
+}
+impl Drop for V {
+    fn drop(&mut self) {
+        ALIVE.with_borrow_mut(|a| a[self.1] = a[self.1].wrapping_sub(1));
+        if !std::thread::panicking() {
+            call();
+        }
+    }
+}
+impl Clone for V {
+    fn clone(&self) -> V {
+        call();
+        V::new(self.0)
+    }
+}
+impl PartialEq for V {
+    fn eq(&self, other: &V) -> bool {
+        call();
+        self.0 == other.0
+    }
+}
+impl Eq for V {}
+impl PartialOrd for V {
+    fn partial_cmp(&self, other: &V) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for V {
+    fn cmp(&self, other: &V) -> std::cmp::Ordering {
+        call();
+        self.0.cmp(&other.0)
+    }
+}
+impl std::hash::Hash for V {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        call();
+        self.0.hash(state)
+    }
+}
+
+fn values(n: u32) -> Vec<V> {
+    (0..n).map(|i| V::new(i * 7 % 11)).collect()
+}
+
+/// Runs `f` with a panic at each of its calls in turn.
+fn check<T>(name: &str, make: impl Fn() -> T, f: impl Fn(&mut T)) {
+    let mut panics = 0;
+    for at in 1.. {
+        ALIVE.take();
+        let mut of = make();
+        CALLS_LEFT.set(at);
+        let caught = catch_unwind(AssertUnwindSafe(|| f(&mut of))).is_err();
+        CALLS_LEFT.set(0);
+        drop(of);
+        let left = ALIVE.take();
+        assert!(left.iter().all(|&n| n == 0), "{name} at call {at}: {left:?}");
+        if !caught {
+            break;
+        }
+        panics += 1;
+    }
+    assert!(panics > 0, "{name}");
+    println!("{name}");
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    let vec = || values(12);
+    check("retain", vec, |v| v.retain(|e| e.clone().0 % 3 != 0));
+    check("dedup", vec, |v| v.dedup());
+    check("sort", vec, |v| v.sort());
+    check("sort_unstable", || values(40), |v| v.sort_unstable());
+    check("drain", vec, |v| drop(v.drain(2..7)));
+    check("splice", vec, |v| drop(v.splice(2..5, values(3).into_iter().inspect(|_| call()))));
+    check("extend", vec, |v| v.extend(values(4).into_iter().map(|e| e.clone())));
+    check("resize", vec, |v| v.resize(20, V::new(1)));
+    check("truncate", vec, |v| v.truncate(5));
+    check("clone_from", vec, |v| v.clone_from(&values(5)));
+    check("fill", vec, |v| v.fill(V::new(3)));
+    check("collect in place", vec, |v| {
+        let all = std::mem::take(v).into_iter().inspect(|_| call());
+        v.extend(all.collect::<Vec<V>>())
+    });
+    check("boxed slice", vec, |v| drop(v.clone().into_boxed_slice().clone()));
+    check("shared slice", vec, |v| drop(Rc::<[V]>::from(&v[..])));
+    check("array", vec, |v| {
+        let array: [V; 4] = std::array::from_fn(|i| v[i].clone());
+        drop(array.clone().map(|e| e.clone()));
+    });
+    check("deque", || VecDeque::from(values(12)), |v| {
+        v.rotate_left(5);
+        v.retain(|e| e.clone().0 % 2 == 0);
+        v.extend(values(9));
+        v.clear();
+    });
+    check("list", || LinkedList::from_iter(values(5)), |v| {
+        let mut other = v.clone();
+        v.append(&mut other);
+        v.clear();
+    });
+    check("heap", || values(12), |v| {
+        let mut heap = BinaryHeap::from(std::mem::take(v));
+        heap.push(V::new(5));
+        heap.pop();
+        drop(heap.into_sorted_vec());
+    });
+    check("ordered map", || values(20), |v| {
+        let mut map = BTreeMap::from_iter(v.iter().map(|e| (V::new(e.0), e.clone())));
+        map.insert(V::new(50), V::new(1));
+        map.remove(&V::new(3));
+        map.retain(|k, _| k.clone().0 % 2 == 0);
+        drop(map.clone());
+    });
+    check("hash map", || values(20), |v| {
+        let mut map = HashMap::new();
+        map.extend(v.iter().map(|e| (V::new(e.0), e.clone())));
+        map.insert(V::new(50), V::new(1));
+        map.remove(&V::new(3));
+        map.retain(|k, _| k.clone().0 % 2 == 0);
+        map.clear();
+    });
+    check("hash set", || values(20), |v| drop(HashSet::<V>::from_iter(v.drain(..))));
+}
+-- wasm lacks unwinding
+-- prints
+retain
+dedup
+sort
+sort_unstable
+drain
+splice
+extend
+resize
+truncate
+clone_from
+fill
+collect in place
+boxed slice
+shared slice
+array
+deque
+list
+heap
+ordered map
+hash map
+hash set
+== a panic goes through functions in sections of their own
+use std::panic::{catch_unwind, resume_unwind};
+
+struct Note(&'static str);
+impl Drop for Note {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+#[cfg_attr(target_vendor = "apple", unsafe(link_section = "__TEXT,__own_a"))]
+#[cfg_attr(not(target_vendor = "apple"), unsafe(link_section = ".own.a"))]
+#[inline(never)]
+fn first(n: i32) -> i32 {
+    let _note = Note("first");
+    second(n) + 1
+}
+#[cfg_attr(target_vendor = "apple", unsafe(link_section = "__TEXT,__own_b"))]
+#[cfg_attr(not(target_vendor = "apple"), unsafe(link_section = ".own.b"))]
+#[inline(never)]
+fn second(n: i32) -> i32 {
+    let _note = Note("second");
+    third(n) + 1
+}
+#[inline(never)]
+fn third(n: i32) -> i32 {
+    let _note = Note("third");
+    if n > 1 {
+        resume_unwind(Box::new(n));
+    }
+    n
+}
+fn main() {
+    println!("{:?}", catch_unwind(|| first(1)).ok());
+    println!("{:?}", catch_unwind(|| first(2)).unwrap_err().downcast_ref::<i32>());
+}
+-- wasm lacks unwinding
+-- prints
+drop third
+drop second
+drop first
+Some(3)
+drop third
+drop second
+drop first
+Some(2)
+== a call whose result is known at compile time leaves its cleanup to no other call
+struct Loud(&'static str, u32);
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("drop {} {}", self.0, self.1)
+    }
+}
+#[inline(never)]
+fn first(n: u32) -> u32 {
+    if n > 3 {
+        panic!("first {n}")
+    }
+    n
+}
+#[inline(never)]
+fn second(x: u32) -> u32 {
+    if x > 100 {
+        panic!("second {x}")
+    }
+    x.wrapping_mul(7)
+}
+#[inline(never)]
+fn both(n: u32) -> u32 {
+    let a = first(n);
+    let d = Loud("d", a);
+    let c = second(5);
+    a + c + d.1
+}
+#[inline(never)]
+fn between(n: u32) -> u32 {
+    let _outer = Loud("outer", n);
+    let a = first(n);
+    let inner = Loud("inner", a);
+    let b = second(6) + first(a + 1);
+    let last = Loud("last", b);
+    second(7) + inner.1 + last.1
+}
+fn main() {
+    for n in [2, 3, 9] {
+        println!("both({n}): {:?}", std::panic::catch_unwind(|| both(n)).ok());
+        println!("between({n}): {:?}", std::panic::catch_unwind(|| between(n)).ok());
+    }
+}
+-- wasm lacks unwinding
+-- prints
+drop d 2
+both(2): Some(39)
+drop last 45
+drop inner 2
+drop outer 2
+between(2): Some(96)
+drop d 3
+both(3): Some(41)
+drop inner 3
+drop outer 3
+between(3): None
+both(9): None
+drop outer 9
+between(9): None
+== temporaries in the head of a branch are dropped when the branch panics
+use std::panic::catch_unwind;
+struct D(&'static str, u32);
+impl Drop for D {
+    fn drop(&mut self) {
+        print!("-{} ", self.0);
+    }
+}
+impl D {
+    fn part(&mut self) -> &mut u32 {
+        &mut self.1
+    }
+    fn found(&self) -> Option<&u32> {
+        (self.1 > 0).then_some(&self.1)
+    }
+}
+fn d(name: &'static str) -> D {
+    D(name, 1)
+}
+fn fails(n: u32) -> u32 {
+    if n < 9 {
+        panic!()
+    }
+    n
+}
+fn call(f: impl FnOnce(&mut u32) -> u32) -> u32 {
+    match d("a").part() {
+        n => f(n),
+    }
+}
+fn nested() -> u32 {
+    match d("a").part() {
+        1 => match d("b").part() {
+            n => fails(*n),
+        },
+        _ => 0,
+    }
+}
+fn guard() {
+    let _outer = d("outer");
+    match d("a").found() {
+        None => {}
+        Some(n) if fails(*n) > 0 => {}
+        Some(_) => {}
+    }
+}
+fn both() {
+    match (d("a").part(), d("b").part()) {
+        (1, n) => {
+            let _own = d("own");
+            fails(*n);
+        }
+        _ => {}
+    }
+}
+fn otherwise() {
+    if let Some(2) = d("a").found() {
+    } else {
+        fails(1);
+    }
+}
+fn chain() {
+    if let Some(m) = d("a").found()
+        && let Some(n) = d("b").found()
+    {
+        fails(m + n);
+    }
+}
+fn each() {
+    for n in d("a").found() {
+        fails(*n);
+    }
+}
+fn again() {
+    while let Some(n) = d("a").found() {
+        fails(*n);
+    }
+}
+fn left() {
+    'out: {
+        match d("a").part() {
+            1 => break 'out,
+            _ => {}
+        }
+    }
+    fails(1);
+}
+fn after() {
+    match d("a").part() {
+        1 => {}
+        _ => {}
+    }
+    fails(1);
+}
+fn main() {
+    let all: [(&str, fn()); 10] = [
+        ("call", || {
+            call(|n| fails(*n));
+        }),
+        ("nested", || {
+            nested();
+        }),
+        ("guard", guard),
+        ("both", both),
+        ("otherwise", otherwise),
+        ("chain", chain),
+        ("each", each),
+        ("again", again),
+        ("left", left),
+        ("after", after),
+    ];
+    for (name, f) in all {
+        print!("{name}: ");
+        println!("{}", catch_unwind(f).is_err());
+    }
+    // A cell that stays borrowed shows that its guard was lost.
+    let cell = std::cell::RefCell::new(Some(1));
+    let twice = std::panic::AssertUnwindSafe(|| match &mut *cell.borrow_mut() {
+        Some(_) => cell.borrow_mut().is_some(),
+        None => false,
+    });
+    println!("{} {}", catch_unwind(twice).is_err(), cell.try_borrow_mut().is_ok());
+}
+-- wasm lacks unwinding
+-- prints
+call: -a true
+nested: -b -a true
+guard: -a -outer true
+both: -own -b -a true
+otherwise: -a true
+chain: -b -a true
+each: -a true
+again: -a true
+left: -a true
+after: -a true
+true true
+== a boxed object that is called by value is dropped and freed when the call panics
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+
+/// Counts the blocks with the alignment of a `Loud`.
+struct Counting;
+
+static BLOCKS: AtomicIsize = AtomicIsize::new(0);
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        BLOCKS.fetch_add((layout.align() == 64).into(), Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        BLOCKS.fetch_sub((layout.align() == 64).into(), Relaxed);
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+#[repr(align(64))]
+struct Loud(&'static str);
+
+impl Loud {
+    fn name(&self) -> &'static str {
+        self.0
+    }
+}
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("  drop {}", self.0);
+        if self.0 == "loudly" && !std::thread::panicking() {
+            panic!("in a destructor");
+        }
+    }
+}
+
+fn call<F: FnOnce(u32) -> Option<Loud>>(f: F, n: u32) {
+    let _result = f(n);
+    println!("  returned");
+}
+
+fn run(name: &str, f: impl FnOnce()) {
+    println!("{name}, blocks: {}", BLOCKS.load(Relaxed));
+    let message = catch_unwind(AssertUnwindSafe(f)).err().and_then(|e| e.downcast::<&str>().ok());
+    println!("  {message:?}, blocks: {}", BLOCKS.load(Relaxed));
+}
+
+macro_rules! each {
+    ($($object:ty),+) => {$({
+        println!("{}", stringify!($object));
+        let boxed = |name| -> Box<$object> {
+            let captured = Loud(name);
+            Box::new(move |n| {
+                if n == 1 {
+                    panic!("in a closure");
+                }
+                (captured.name() == "quietly").then(|| Loud("the result"))
+            })
+        };
+        run("no panic", || call(boxed("quietly"), 0));
+        run("a panic in the closure", || call(boxed("quietly"), 1));
+        run("a panic in a destructor", || call(boxed("loudly"), 0));
+        run("a panic in both", || call(boxed("loudly"), 1));
+    })+};
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    each!(
+        dyn Fn(u32) -> Option<Loud>,
+        dyn FnMut(u32) -> Option<Loud> + Send,
+        dyn FnOnce(u32) -> Option<Loud>
+    );
+}
+-- wasm lacks unwinding
+-- prints
+dyn Fn(u32) -> Option<Loud>
+no panic, blocks: 0
+  drop quietly
+  returned
+  drop the result
+  None, blocks: 0
+a panic in the closure, blocks: 0
+  drop quietly
+  Some("in a closure"), blocks: 0
+a panic in a destructor, blocks: 0
+  drop loudly
+  Some("in a destructor"), blocks: 0
+a panic in both, blocks: 0
+  drop loudly
+  Some("in a closure"), blocks: 0
+dyn FnMut(u32) -> Option<Loud> + Send
+no panic, blocks: 0
+  drop quietly
+  returned
+  drop the result
+  None, blocks: 0
+a panic in the closure, blocks: 0
+  drop quietly
+  Some("in a closure"), blocks: 0
+a panic in a destructor, blocks: 0
+  drop loudly
+  Some("in a destructor"), blocks: 0
+a panic in both, blocks: 0
+  drop loudly
+  Some("in a closure"), blocks: 0
+dyn FnOnce(u32) -> Option<Loud>
+no panic, blocks: 0
+  drop quietly
+  returned
+  drop the result
+  None, blocks: 0
+a panic in the closure, blocks: 0
+  drop quietly
+  Some("in a closure"), blocks: 0
+a panic in a destructor, blocks: 0
+  drop loudly
+  Some("in a destructor"), blocks: 0
+a panic in both, blocks: 0
+  drop loudly
+  Some("in a closure"), blocks: 0
+== a destructor panics on a way out that others share
+use std::cell::RefCell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+thread_local!(static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) });
+
+struct D(&'static str, bool);
+
+impl Drop for D {
+    fn drop(&mut self) {
+        LOG.with(|l| l.borrow_mut().push(self.0.to_string()));
+        if self.1 {
+            panic!("{}", self.0);
+        }
+    }
+}
+
+fn leave(at: u32, bad: u32) -> Option<&'static str> {
+    let _a = D("a", bad == 1);
+    if at == 1 {
+        return Some("value 1");
+    }
+    let _b = D("b", bad == 2);
+    if at == 2 {
+        return Some("value 2");
+    }
+    let _c = D("c", bad == 3);
+    let inner = 'block: {
+        let _d = D("d", bad == 4);
+        if at == 3 {
+            break 'block "value 3";
+        }
+        let _e = D("e", bad == 5);
+        if at == 4 {
+            break 'block "value 4";
+        }
+        return None;
+    };
+    Some(inner)
+}
+
+fn turns(at: u32, bad: u32) -> u32 {
+    for i in 0..3 {
+        let _x = D("x", bad == 1 && i == at);
+        if i == at {
+            continue;
+        }
+        let _y = D("y", bad == 2 && i == 2);
+        if i == 2 {
+            continue;
+        }
+    }
+    at
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    let show = |what: &str, ok: bool| {
+        let log = LOG.with(|l| std::mem::take(&mut *l.borrow_mut()));
+        println!("{what}: {ok} after {}", log.join(", "));
+    };
+    for at in 1..=5 {
+        for bad in 0..=5 {
+            let r = catch_unwind(AssertUnwindSafe(|| leave(at, bad)));
+            show(&format!("leave {at} {bad}"), r.is_ok());
+        }
+    }
+    for at in 0..3 {
+        for bad in 0..3 {
+            let r = catch_unwind(|| turns(at, bad));
+            show(&format!("turns {at} {bad}"), r.is_ok());
+        }
+    }
+}
+-- wasm lacks unwinding
+-- prints
+leave 1 0: true after a
+leave 1 1: false after a
+leave 1 2: true after a
+leave 1 3: true after a
+leave 1 4: true after a
+leave 1 5: true after a
+leave 2 0: true after b, a
+leave 2 1: false after b, a
+leave 2 2: false after b, a
+leave 2 3: true after b, a
+leave 2 4: true after b, a
+leave 2 5: true after b, a
+leave 3 0: true after d, c, b, a
+leave 3 1: false after d, c, b, a
+leave 3 2: false after d, c, b, a
+leave 3 3: false after d, c, b, a
+leave 3 4: false after d, c, b, a
+leave 3 5: true after d, c, b, a
+leave 4 0: true after e, d, c, b, a
+leave 4 1: false after e, d, c, b, a
+leave 4 2: false after e, d, c, b, a
+leave 4 3: false after e, d, c, b, a
+leave 4 4: false after e, d, c, b, a
+leave 4 5: false after e, d, c, b, a
+leave 5 0: true after e, d, c, b, a
+leave 5 1: false after e, d, c, b, a
+leave 5 2: false after e, d, c, b, a
+leave 5 3: false after e, d, c, b, a
+leave 5 4: false after e, d, c, b, a
+leave 5 5: false after e, d, c, b, a
+turns 0 0: true after x, y, x, y, x
+turns 0 1: false after x
+turns 0 2: false after x, y, x, y, x
+turns 1 0: true after y, x, x, y, x
+turns 1 1: false after y, x, x
+turns 1 2: false after y, x, x, y, x
+turns 2 0: true after y, x, y, x, x
+turns 2 1: false after y, x, y, x, x
+turns 2 2: true after y, x, y, x, x
+== boxes and vectors with an allocator after a panic
+use std::alloc::{AllocError, Allocator, Global, Layout};
+use std::cell::Cell;
+use std::ptr::NonNull;
+
+thread_local! {
+    static LEFT: Cell<isize> = const { Cell::new(0) };
+    static ROOM: Cell<usize> = const { Cell::new(usize::MAX) };
+}
+
+/// Logs what it does, and its own end. It has no memory for more than `ROOM` bytes. A name with
+/// `*` is that of one for pointers, whose sizes are left out.
+struct Logging(&'static str);
+
+impl Logging {
+    fn note(&self, what: &str, layout: Layout) {
+        match self.0.contains('*') {
+            true => println!("    {}: {what}", self.0),
+            false => println!("    {}: {what} {}/{}", self.0, layout.size(), layout.align()),
+        }
+    }
+}
+
+impl Clone for Logging {
+    fn clone(&self) -> Self {
+        println!("    {}: cloned", self.0);
+        Logging("clone")
+    }
+}
+
+impl Default for Logging {
+    fn default() -> Self {
+        Logging("default")
+    }
+}
+
+impl Drop for Logging {
+    fn drop(&mut self) {
+        println!("    {}: dropped", self.0);
+    }
+}
+
+unsafe impl Allocator for Logging {
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        self.note("allocate", layout);
+        if layout.size() > ROOM.get() {
+            return Err(AllocError);
+        }
+        LEFT.set(LEFT.get() + 1);
+        Global.allocate(layout)
+    }
+    fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        self.note("allocate zeroed", layout);
+        LEFT.set(LEFT.get() + 1);
+        Global.allocate_zeroed(layout)
+    }
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+        self.note("deallocate", layout);
+        LEFT.set(LEFT.get() - 1);
+        unsafe { Global.deallocate(ptr, layout) }
+    }
+    unsafe fn grow(
+        &self,
+        ptr: NonNull<u8>,
+        old: Layout,
+        new: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        self.note("grow from", old);
+        self.note("grow to", new);
+        if new.size() > ROOM.get() {
+            return Err(AllocError);
+        }
+        unsafe { Global.grow(ptr, old, new) }
+    }
+    unsafe fn shrink(
+        &self,
+        ptr: NonNull<u8>,
+        old: Layout,
+        new: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        self.note("shrink from", old);
+        self.note("shrink to", new);
+        unsafe { Global.shrink(ptr, old, new) }
+    }
+}
+
+/// Logs its end.
+#[derive(Debug)]
+struct Loud(u32);
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("    drop {}", self.0);
+    }
+}
+
+impl Clone for Loud {
+    fn clone(&self) -> Self {
+        println!("    clone {}", self.0);
+        Loud(self.0 + 100)
+    }
+}
+
+fn show(name: &str, f: impl FnOnce()) {
+    println!("{name}");
+    f();
+    println!("  left: {}", LEFT.replace(0));
+}
+
+/// Panics at its end, unless a panic is on its way.
+struct Bomb(u32);
+
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        println!("    bomb {}, panicking: {}", self.0, std::thread::panicking());
+        if !std::thread::panicking() {
+            panic!("bomb");
+        }
+    }
+}
+
+fn id<T>(x: &T) -> *const T {
+    x
+}
+
+fn call<R>(f: impl FnOnce(bool) -> R, fails: bool) -> R {
+    let result = f(fails);
+    println!("  returned");
+    result
+}
+
+fn caught(name: &str, f: impl FnOnce()) {
+    show(name, || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        let message = result.err().and_then(|e| e.downcast::<&str>().ok());
+        println!("  {message:?}");
+    });
+}
+
+fn fails() -> Loud {
+    panic!("no value")
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    caught("a panic in the destructor of the value", || {
+        let _b = Box::new_in((Loud(1), Bomb(2), Loud(3)), Logging("a"));
+        println!("  end");
+    });
+    caught("a panic while a box is there", || {
+        let _b = Box::new_in((Loud(1), Bomb(2)), Logging("a"));
+        fails();
+    });
+    caught("a panic after a part has moved", || {
+        let b = Box::new_in((Loud(1), Loud(2)), Logging("a"));
+        let _part = b.0;
+        fails();
+    });
+    caught("a panic after the value has moved", || {
+        let b = Box::new_in(Loud(1), Logging("a"));
+        let _value = *b;
+        fails();
+    });
+    for (kind, is_boxed) in [("called", false), ("failing", true)] {
+        caught(&format!("a {kind} function that is called once"), || {
+            let (x, y) = (Loud(1), Loud(2));
+            let f: Box<dyn FnOnce(bool) -> Loud, _> = Box::new_in(
+                move |fails: bool| {
+                    id(&x);
+                    if fails { self::fails() } else { y }
+                },
+                Logging("once"),
+            );
+            call(f, is_boxed);
+        });
+        caught(&format!("a {kind} function"), || {
+            let x = Loud(1);
+            let f: Box<dyn Fn(bool) -> Loud, _> = Box::new_in(
+                move |fails| {
+                    id(&x);
+                    if fails { self::fails() } else { Loud(2) }
+                },
+                Logging("shared"),
+            );
+            call(f, is_boxed);
+        });
+        caught(&format!("a {kind} closure"), || {
+            let x = Loud(1);
+            let f = Box::new_in(
+                move |fails: bool| {
+                    id(&x);
+                    if fails { self::fails() } else { Loud(2) }
+                },
+                Logging("plain"),
+            );
+            call(f, is_boxed);
+        });
+    }
+    caught("a function whose own value fails to end", || {
+        let x = Bomb(1);
+        let f: Box<dyn FnOnce(bool), _> = Box::new_in(
+            move |_| {
+                id(&x);
+            },
+            Logging("once"),
+        );
+        call(f, false);
+    });
+    caught("a conversion that fails", || {
+        let b = Box::new_in(Loud(1), Logging("a"));
+        let _ = Box::map(b, |_x| -> u32 { panic!("no value") });
+    });
+    caught("a conversion to another size that fails", || {
+        let b = Box::new_in(Loud(1), Logging("a"));
+        let _ = Box::map(b, |_x| -> u64 { panic!("no value") });
+    });
+    caught("a clone that fails", || {
+        struct Once(Cell<u32>, Loud);
+        impl Clone for Once {
+            fn clone(&self) -> Self {
+                self.0.set(self.0.get() + 1);
+                assert!(self.0.get() < 2);
+                Once(Cell::new(1), self.1.clone())
+            }
+        }
+        let mut v = Vec::new_in(Logging("a"));
+        v.push(Once(Cell::new(0), Loud(1)));
+        v.push(Once(Cell::new(1), Loud(2)));
+        let _ = v.clone();
+    });
+    caught("a clone in a box that fails", || {
+        struct Never;
+        impl Clone for Never {
+            fn clone(&self) -> Self {
+                panic!("no value")
+            }
+        }
+        let b = Box::new_in(Never, Logging("a"));
+        let _ = b.clone();
+    });
+    caught("elements that fail to end", || {
+        let mut v = Vec::with_capacity_in(3, Logging("a"));
+        v.push(Ok(Loud(1)));
+        v.push(Err(Bomb(2)));
+        v.push(Ok(Loud(3)));
+        println!("  {}", v.len());
+    });
+    caught("an iterator over elements that fail to end", || {
+        let mut v = Vec::with_capacity_in(4, Logging("a"));
+        v.push(Ok(Loud(0)));
+        v.push(Ok(Loud(1)));
+        v.push(Err(Bomb(2)));
+        v.push(Ok(Loud(3)));
+        let mut i = v.into_iter();
+        println!("  {}", i.next().is_some());
+    });
+    caught("a filter that fails", || {
+        let mut v = Vec::new_in(Logging("a"));
+        v.extend((0..5).map(Loud));
+        v.retain(|x| {
+            assert!(x.0 != 3);
+            x.0 % 2 == 0
+        });
+    });
+    caught("too many elements", || {
+        let _: Vec<u64, _> = Vec::with_capacity_in(usize::MAX / 2, Logging("a"));
+    });
+}
+-- wasm lacks unwinding
+-- prints
+a panic in the destructor of the value
+    a: allocate 12/4
+  end
+    drop 1
+    bomb 2, panicking: false
+    drop 3
+    a: deallocate 12/4
+    a: dropped
+  Some("bomb")
+  left: 0
+a panic while a box is there
+    a: allocate 8/4
+    drop 1
+    bomb 2, panicking: true
+    a: deallocate 8/4
+    a: dropped
+  Some("no value")
+  left: 0
+a panic after a part has moved
+    a: allocate 8/4
+    drop 1
+    drop 2
+    a: deallocate 8/4
+    a: dropped
+  Some("no value")
+  left: 0
+a panic after the value has moved
+    a: allocate 4/4
+    drop 1
+    a: deallocate 4/4
+    a: dropped
+  Some("no value")
+  left: 0
+a called function that is called once
+    once: allocate 8/4
+    drop 1
+    once: deallocate 8/4
+    once: dropped
+  returned
+    drop 2
+  None
+  left: 0
+a called function
+    shared: allocate 4/4
+    drop 1
+    shared: deallocate 4/4
+    shared: dropped
+  returned
+    drop 2
+  None
+  left: 0
+a called closure
+    plain: allocate 4/4
+    drop 1
+    plain: deallocate 4/4
+    plain: dropped
+  returned
+    drop 2
+  None
+  left: 0
+a failing function that is called once
+    once: allocate 8/4
+    drop 1
+    drop 2
+    once: deallocate 8/4
+    once: dropped
+  Some("no value")
+  left: 0
+a failing function
+    shared: allocate 4/4
+    drop 1
+    shared: deallocate 4/4
+    shared: dropped
+  Some("no value")
+  left: 0
+a failing closure
+    plain: allocate 4/4
+    drop 1
+    plain: deallocate 4/4
+    plain: dropped
+  Some("no value")
+  left: 0
+a function whose own value fails to end
+    once: allocate 4/4
+    bomb 1, panicking: false
+    once: deallocate 4/4
+    once: dropped
+  Some("bomb")
+  left: 0
+a conversion that fails
+    a: allocate 4/4
+    drop 1
+    a: deallocate 4/4
+    a: dropped
+  Some("no value")
+  left: 0
+a conversion to another size that fails
+    a: allocate 4/4
+    a: deallocate 4/4
+    drop 1
+    a: dropped
+  Some("no value")
+  left: 0
+a clone that fails
+    a: allocate 32/4
+    a: cloned
+    clone: allocate 16/4
+    clone 1
+    drop 101
+    clone: deallocate 16/4
+    clone: dropped
+    drop 1
+    drop 2
+    a: deallocate 32/4
+    a: dropped
+  Some("assertion failed: self.0.get() < 2")
+  left: 0
+a clone in a box that fails
+    a: cloned
+    clone: dropped
+    a: dropped
+  Some("no value")
+  left: 0
+elements that fail to end
+    a: allocate 24/4
+  3
+    drop 1
+    bomb 2, panicking: false
+    drop 3
+    a: deallocate 24/4
+    a: dropped
+  Some("bomb")
+  left: 0
+an iterator over elements that fail to end
+    a: allocate 32/4
+  true
+    drop 0
+    drop 1
+    bomb 2, panicking: false
+    drop 3
+    a: deallocate 32/4
+    a: dropped
+  Some("bomb")
+  left: 0
+a filter that fails
+    a: allocate 20/4
+    drop 1
+    drop 0
+    drop 2
+    drop 3
+    drop 4
+    a: deallocate 20/4
+    a: dropped
+  Some("assertion failed: x.0 != 3")
+  left: 0
+too many elements
+    a: dropped
+  Some("capacity overflow")
+  left: 0
+== values of the library are dropped when a clone or a destructor panics
+use std::mem::{DropGuard, MaybeUninit};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+struct Item(u8);
+impl Clone for Item {
+    fn clone(&self) -> Item {
+        if self.0 == 3 { panic!("no clone of {}", self.0) }
+        Item(self.0 + 10)
+    }
+}
+impl Drop for Item {
+    fn drop(&mut self) { println!("drop {}", self.0); }
+}
+struct Bomb;
+impl Drop for Bomb {
+    fn drop(&mut self) { panic!("the function is dropped") }
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|info| println!("{}", info.payload_as_str().unwrap())));
+    // The clones that are there are dropped, and nothing behind them.
+    let from = [Item(1), Item(2), Item(3), Item(4)];
+    let mut to = [const { MaybeUninit::uninit() }; 4];
+    println!("{}", catch_unwind(AssertUnwindSafe(|| { to.write_clone_of_slice(&from); })).is_err());
+    let copy = to[..2].write_clone_of_slice(&from[..2]);
+    println!("{} {}", copy[0].0, copy[1].0);
+    unsafe { to[..2].assume_init_drop() };
+
+    // The value of a guard is dropped, though its function panics in its own drop.
+    let bomb = Bomb;
+    let guard = DropGuard::new(Item(5), move |item: Item| { let _ = &bomb; println!("run with {}", item.0); });
+    println!("{}", catch_unwind(AssertUnwindSafe(|| { DropGuard::dismiss(guard); })).is_err());
+    let item = DropGuard::dismiss(DropGuard::new(Item(6), |_| ()));
+    println!("{}", item.0);
+}
+-- wasm lacks unwinding
+-- prints
+no clone of 3
+drop 11
+drop 12
+true
+11 12
+drop 11
+drop 12
+the function is dropped
+drop 5
+true
+6
+drop 6
+drop 1
+drop 2
+drop 3
+drop 4
+== the cleanups in a body stay with its calls where the body takes the place of a call
+use std::cell::Cell;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+/// Writes its number behind the others when it is dropped.
+struct Note<'a>(&'a Cell<u64>, u64);
+impl Drop for Note<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() * 100 + self.1)
+    }
+}
+#[inline(never)]
+fn checked(x: u64) -> u64 {
+    if x == 3 {
+        std::panic::resume_unwind(Box::new(x))
+    }
+    x * 2
+}
+/// Each caller leaves one arm of the `match`, with calls of its own or none.
+fn turn(kind: u32, v: u64, log: &Cell<u64>) -> u64 {
+    let _turn = Note(log, 10 + v);
+    match kind {
+        0 => checked(v),
+        1 => (0..v).fold(v, |a, x| a.wrapping_mul(31) + x),
+        2 => v.wrapping_mul(v).rotate_left(5) ^ (v << 3) ^ (v >> 2),
+        _ => {
+            let first = Note(log, 20 + checked(v + 1));
+            first.1 ^ checked(v + 2)
+        }
+    }
+}
+fn sum(values: &[u64], log: &Cell<u64>) -> u64 {
+    let _whole = Note(log, 30);
+    let of_one = |&v| {
+        let _one = Note(log, 10 + v);
+        checked(v)
+    };
+    values.iter().map(of_one).sum()
+}
+fn main() {
+    let log = Cell::new(0);
+    let run = |name: &str, values: &[u64], f: &dyn Fn(u64) -> u64| {
+        for &v in values {
+            let result = catch_unwind(AssertUnwindSafe(|| f(v)));
+            println!("{name} {v}: {:?}, dropped {}", result.ok(), log.take());
+        }
+    };
+    run("one call", &[2, 3], &|v| turn(0, v, &log));
+    run("a loop", &[3], &|v| turn(1, v, &log));
+    run("no call", &[3], &|v| turn(2, v, &log));
+    run("two calls", &[5, 2, 1], &|v| turn(3, v, &log));
+    run("a sum", &[4, 3], &|v| sum(&[1, v, 2], &log));
+}
+-- wasm lacks unwinding
+-- prints
+one call 2: Some(4), dropped 12
+one call 3: None, dropped 13
+a loop 3: Some(89406), dropped 13
+no call 3: Some(312), dropped 13
+two calls 5: Some(46), dropped 3215
+two calls 2: None, dropped 12
+two calls 1: None, dropped 2411
+a sum 4: Some(14), dropped 11141230
+a sum 3: None, dropped 111330
+== a panic leaves a body that never returns, behind a test that returns ahead of its frame
+use std::cell::Cell;
+use std::hint::black_box;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+
+struct Note<'a>(&'a Cell<u64>, u64);
+impl Drop for Note<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() * 10 + self.1)
+    }
+}
+#[inline(never)]
+fn step(n: u64, log: &Cell<u64>) -> u64 {
+    log.set(log.get() + 1);
+    if n > 5 {
+        resume_unwind(Box::new(n))
+    }
+    n + 2
+}
+/// Goes on until a call panics.
+#[inline(never)]
+fn endless(x: u64, log: &Cell<u64>) -> u64 {
+    if x == 0 {
+        return 7;
+    }
+    let mut n = x;
+    loop {
+        n = step(n, log) + step(n, log) % 2;
+    }
+}
+/// Refuses one value.
+#[inline(never)]
+fn refusing(x: u64) -> u64 {
+    if x == 3 {
+        resume_unwind(Box::new(x))
+    }
+    x * 2
+}
+fn caller(f: &dyn Fn(u64) -> u64, x: u64, log: &Cell<u64>) -> u64 {
+    let _note = Note(log, 9);
+    f(x) + 1
+}
+fn main() {
+    let log = Cell::new(0);
+    let run = |f: &dyn Fn(u64) -> u64, x: u64| {
+        let result = catch_unwind(AssertUnwindSafe(|| caller(f, black_box(x), &log)));
+        let result = result.map_err(|payload| *payload.downcast::<u64>().unwrap());
+        println!("{result:?}, noted {}", log.take());
+    };
+    run(&|x| endless(x, &log), 0);
+    run(&|x| endless(x, &log), 1);
+    run(&refusing, 2);
+    run(&refusing, 3);
+}
+-- wasm lacks unwinding
+-- prints
+Ok(8), noted 9
+Err(6), noted 59
+Ok(5), noted 9
+Err(3), noted 9
+
+== a cleanup does not have the value of the call that panicked
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+static PANICS: AtomicU32 = AtomicU32::new(0);
+
+#[inline(never)]
+fn small(x: usize) -> usize {
+    if x > 3 {
+        panic!("too large");
+    }
+    x * 7 % 5
+}
+
+/// Its destructor makes the call again.
+struct Again(usize);
+impl Drop for Again {
+    fn drop(&mut self) {
+        println!("again");
+        println!("again {}", small(self.0));
+    }
+}
+
+#[inline(never)]
+fn run(x: usize) -> usize {
+    let _again = Again(x);
+    small(x)
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {
+        if PANICS.fetch_add(1, Relaxed) == 1 {
+            println!("a second panic");
+            std::process::exit(0);
+        }
+    }));
+    let one = std::env::args().count();
+    println!("{}", run(one));
+    println!("{}", run(one + 3));
+}
+-- wasm lacks unwinding
+-- prints
+again
+again 2
+2
+again
+a second panic
+
+== a check in loops over a few values panics in any round
+use std::cell::RefCell;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+/// Says when it goes.
+struct Mark<'a>(&'a RefCell<String>, usize);
+impl Drop for Mark<'_> {
+    fn drop(&mut self) {
+        *self.0.borrow_mut() += &format!("{} ", self.1);
+    }
+}
+
+/// The panic of a check comes in any round of two loops over a few values. What is left of the
+/// arrays goes then, and the value that the round has made.
+#[inline(never)]
+fn rounds(log: &RefCell<String>, v: &[u32], a: usize, h: usize, w: usize) -> u32 {
+    let mut sum = 0u32;
+    for r in [Mark(log, a), Mark(log, 0), Mark(log, 1)] {
+        for c in [Mark(log, 10 + a), Mark(log, 10), Mark(log, 11)] {
+            if r.1 == 0 && c.1 == 10 {
+                continue;
+            }
+            let at = (r.1 % h) * w + c.1 % w;
+            let _made = Mark(log, 100 + at);
+            sum = sum.wrapping_mul(3).wrapping_add(v[at]);
+        }
+    }
+    sum
+}
+
+/// The same with numbers, whose arrays are gone once the loops have copies.
+#[inline(never)]
+fn numbers(v: &[u32], h: usize, w: usize, r: usize, c: usize) -> u32 {
+    let mut sum = 0;
+    'rows: for dr in [h - 1, 0, 1] {
+        for dc in [w - 1, 0, 1] {
+            if dr == 0 && dc == 0 {
+                continue;
+            }
+            if dr == 1 && c > 5 {
+                break 'rows;
+            }
+            sum = sum * 3 + v[(r + dr) % h * w + (c + dc) % w];
+        }
+    }
+    sum
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| ()));
+    let v: Vec<u32> = (1..=12).collect();
+    for (a, h, w) in [(2, 3, 4), (2, 3, 5), (5, 4, 4), (3, 0, 4), (4, 2, 0)] {
+        let log = RefCell::new(String::new());
+        let sum = catch_unwind(AssertUnwindSafe(|| rounds(&log, &v, a, h, w)));
+        println!("{:?}: {}", sum.ok(), log.borrow());
+    }
+    for (h, w, r, c) in [(3, 4, 0, 0), (3, 4, 2, 3), (3, 5, 1, 1), (4, 4, 1, 6), (1, 0, 0, 0)] {
+        println!("{:?}", catch_unwind(|| numbers(&v, h, w, r, c)).ok());
+    }
+}
+-- wasm lacks unwinding
+-- prints
+Some(30881): 108 12 110 10 111 11 2 100 12 10 103 11 0 104 12 106 10 107 11 1 
+None: 112 12 10 11 2 0 1 
+Some(25076): 107 15 106 10 107 11 5 103 15 10 103 11 0 107 15 106 10 107 11 1 
+None: 13 10 11 3 0 1 
+None: 14 10 11 4 0 1 
+Some(35706)
+Some(23530)
+None
+Some(305)
+None

@@ -2028,3 +2028,83 @@ end program
 "#;
     assert_eq!(run_all(src), 79);
 }
+
+/// TRANSFER copies the bytes of its source in the order of the elements,
+/// wherever these lie, and clears what the source leaves of the result.
+#[test]
+#[cfg(feature = "std")]
+fn transfer_of_arrays_in_one_piece_and_of_sections() {
+    let src = r#"
+program p
+  use iso_fortran_env, only: int8, int16, int32, int64
+  implicit none
+  type :: rec
+    integer(int32) :: tag
+    integer(int16) :: part(4)
+  end type
+  integer(int8) :: b(16), c(3, 4)
+  integer(int64) :: w(2), long(3)
+  integer(int32) :: four(4), i
+  integer(int32), allocatable, target :: held(:)
+  integer(int32), pointer :: back(:)
+  character(2) :: names(4)
+  type(rec) :: r
+  b = [(int(i, int8), i = 1, 16)]
+  w = transfer(b, w)
+  if (w(1) /= int(z'0807060504030201', int64)) stop 1
+  if (w(2) /= int(z'100F0E0D0C0B0A09', int64)) stop 2
+  ! The source ends before the result, and the result before the source.
+  long = transfer(b, long, 3)
+  if (any(long(1:2) /= w) .or. long(3) /= 0) stop 3
+  if (any(transfer(b, four, 2) /= transfer(b(1:8), four))) stop 4
+  ! Elements that lie apart, one behind the other backwards, or in columns.
+  if (transfer(b(1:15:2), 0_int64) /= int(z'0F0D0B0907050301', int64)) stop 5
+  held = [1, 2, 3, 4]
+  back => held(4:1:-2)
+  if (any(transfer(held, w) /= [int(z'0000000200000001', int64), int(z'0000000400000003', int64)])) stop 6
+  if (transfer(back, 0_int64) /= int(z'0000000200000004', int64)) stop 7
+  r%tag = -1
+  r%part = [1_int16, 2_int16, 3_int16, 4_int16]
+  if (transfer(r%part, 0_int64) /= int(z'0004000300020001', int64)) stop 8
+  names = ['ab', 'cd', 'ef', 'gh']
+  if (any(transfer(names, 'abcd', 2) /= ['abcd', 'efgh'])) stop 9
+  c = reshape(b(1:12), [3, 4])
+  if (any(transfer(c, four, 3) /= transfer(b, four, 3))) stop 10
+  if (transfer(c(2, :), 0) /= int(z'0B080502')) stop 11
+  call words(b, w)
+  if (any(w /= long(1:2))) stop 12
+contains
+  subroutine words(from, to)
+    integer(int8), intent(in) :: from(16)
+    integer(int64), intent(out) :: to(2)
+    to = transfer(from, to)
+  end subroutine
+end program
+"#;
+    assert_eq!(run_all(src), 0);
+}
+
+/// A whole array lies in one piece, so its bytes go into the result with one
+/// copy, and the result is the only allocation.
+#[test]
+#[cfg(all(feature = "optimizer", feature = "std", badc_aarch64))]
+fn transfer_of_a_whole_array_allocates_its_result_only() {
+    let src = r#"
+subroutine words(b, w)
+  use iso_fortran_env, only: int8, int64
+  integer(int8), intent(in) :: b(128)
+  integer(int64), intent(out) :: w(16)
+  w = transfer(b, w)
+end subroutine
+"#;
+    let target = Target::LinuxAarch64;
+    let opts = CompileOptions::default().with_target(target);
+    let prog = compile_source_with_options(src, &opts).unwrap();
+    let native = crate::NativeOptions::new().with_optimize().with_dump_ssa();
+    let dump = crate::badc_codegen::lower_for(&prog, target, native)
+        .unwrap()
+        .ssa_dump;
+    let calls = dump.lines().filter(|l| l.contains(" CallExt ")).count();
+    // `malloc`, `memcpy`, and `free`.
+    assert!(calls <= 3, "{dump}");
+}

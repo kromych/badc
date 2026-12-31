@@ -111,6 +111,102 @@ end program
     }
 }
 
+/// The next value of a DO variable does not overflow (F2018 10.1.5), so
+/// a subscript takes the variable as it is, without an extension of its own in
+/// each iteration.
+#[test]
+#[cfg(all(feature = "optimizer", feature = "std", badc_x86_64))]
+fn a_do_variable_is_not_extended_in_the_loop() {
+    let src = r#"
+subroutine sum_y(b, n, first)
+  implicit none
+  type :: point
+    real(8) :: x, y, z
+  end type point
+  integer, intent(in) :: n, first
+  type(point), intent(inout) :: b(n)
+  integer :: j
+  do j = first, n
+    b(1)%x = b(1)%x + b(j)%y
+  end do
+end subroutine
+"#;
+    let target = Target::LinuxX64;
+    let opts = CompileOptions::default().with_target(target);
+    let prog = compile_source_with_options(src, &opts).unwrap();
+    let native = crate::NativeOptions::new().with_optimize().with_dump_ssa();
+    let dump = crate::badc_codegen::lower_for(&prog, target, native)
+        .unwrap()
+        .ssa_dump;
+    let body = dump.split("  block ").find(|b| b.contains("op=fadd"));
+    // A result that nothing reads has no register.
+    let mut read = body.unwrap().lines().filter(|l| !l.ends_with("-> -"));
+    assert!(!read.any(|l| l.contains("Extend {")), "{dump}");
+}
+
+/// A scalar dummy that is not optional is present (F2018 15.5.2.12p2), and a
+/// procedure that changes `a` does so through `a` alone (15.5.2.13), so the
+/// scalars are read ahead of the loop, whether it runs or not.
+#[test]
+#[cfg(all(feature = "optimizer", feature = "std", badc_x86_64))]
+fn scalar_dummies_are_read_ahead_of_a_loop() {
+    let source = |attribute: &str| {
+        format!(
+            r#"
+subroutine rows(n, a, p, q, f)
+  implicit none
+  integer, intent(in) :: n, p, q
+  real(8), intent(inout) :: a(n,n)
+  real(8), intent(in){attribute} :: f
+  integer :: r
+  do r = 1, n
+    a(p,r) = a(p,r) * f + a(q,r)
+  end do
+end subroutine
+"#
+        )
+    };
+    let read_in_loop = |src: &str| {
+        let target = Target::LinuxX64;
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(src, &opts).unwrap();
+        let native = crate::NativeOptions::new().with_optimize().with_dump_ssa();
+        let lowered = crate::badc_codegen::lower_for(&prog, target, native).unwrap();
+        let dump = lowered.ssa_dump;
+        let body = dump.split("  block ").find(|b| b.contains("op=fmul"));
+        // A load that nothing reads has no register.
+        let is_load = |l: &&str| l.contains(" Load {") && !l.ends_with("-> -");
+        body.expect("the loop").lines().filter(is_load).count()
+    };
+    assert_eq!(read_in_loop(&source("")), 0);
+    assert_eq!(read_in_loop(&source(", optional")), 1);
+}
+
+/// Every use of a named constant reads one place, so the uses in a loop share
+/// the address of a row.
+#[test]
+#[cfg(feature = "std")]
+fn uses_of_a_constant_array_read_one_place() {
+    let src = r#"
+program p
+  implicit none
+  integer, parameter :: t(4,3) = reshape([11,22,33,44,55,66,77,88,99,110,121,132], [4,3])
+  integer :: i, s
+  s = 0
+  do i = 1, 3
+    s = s + t(1,i) - t(2,i) * t(3,i) + t(4,i)
+  end do
+  if (s /= -18689) stop 1
+  if (sum(t) /= 858) stop 2
+end program
+"#;
+    assert_eq!(run_all(src), 0);
+    let table: Vec<u8> = (1..=12).flat_map(|k| (k * 11i32).to_le_bytes()).collect();
+    let prog = compile_source(src).unwrap();
+    let places = prog.data.windows(table.len()).filter(|w| *w == table);
+    assert_eq!(places.count(), 1);
+}
+
 #[test]
 #[cfg(feature = "std")]
 fn arrays_sections_where_forall_and_allocatable() {

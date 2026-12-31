@@ -426,3 +426,12 @@ fn host_target() -> Result<Target, C5Error> {
     ),
 ))]
 mod jit_impl;
+#[cfg(all(
+    feature = "std",
+    any(
+        target_os = "linux",
+        all(target_os = "macos", target_arch = "aarch64"),
+        target_os = "windows",
+    ),
+))]
+mod tls;

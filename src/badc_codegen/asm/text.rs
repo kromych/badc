@@ -248,6 +248,12 @@ pub(crate) fn duplicate_label_name(text: &str) -> Option<&str> {
     None
 }
 
+/// Whether an inline statement describes the frame to unwinders. It has no code
+/// bytes, and the bodies of inline assembly get no unwind information.
+pub(crate) fn describes_frame(stmt: &str) -> bool {
+    stmt.starts_with(".cfi_")
+}
+
 /// Split a template into statements at `;` and newlines, with `;` inside a
 /// double-quoted run kept (a quoted macro argument carries whole
 /// instruction sequences: `M "a; b", ...`). A newline always
@@ -687,7 +693,7 @@ pub(crate) fn rewrite_multidef_local_labels(text: &str) -> Option<alloc::string:
 ///   (`mov x0, #1`) and starts a comment only as the first token of a
 ///   statement, which is where the `#`-prefixed line markers appear.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum AsmComments {
+pub enum AsmComments {
     X86,
     A64,
 }
@@ -1066,11 +1072,12 @@ mod asm_noop_tests {
                     value: false,
                     volatile_object: false,
                     early_clobber: false,
-                    fp_regs: 0,
+                    regs: 0,
                 })
                 .collect(),
             clobber_regs: 0x8,
             clobber_fp_regs: 0,
+            late_clobbers: (0, 0),
             clobber_memory: true,
             basic: false,
             volatile: true,

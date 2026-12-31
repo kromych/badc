@@ -34,10 +34,10 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x38, %rsp
-               	leaq	0x18(%rsp), %rax
+               	leaq	0x18(%rsp), %rdi
                	xorps	%xmm14, %xmm14
-               	movups	%xmm14, (%rax)
-               	movq	$0x0, 0x10(%rax)
+               	movups	%xmm14, (%rdi)
+               	movq	$0x0, 0x10(%rdi)
                	leaq	<rip>, %rax # <addr>
                	movl	<rip>, %ecx # <addr>
                	movl	%ecx, 0x18(%rsp)
@@ -45,7 +45,6 @@ Disassembly of section .text:
                	movl	$0x0, 0x20(%rsp)
                	movw	$0x0, 0x24(%rsp)
                	movq	%rax, 0x28(%rsp)
-               	leaq	0x18(%rsp), %rdi
                	callq	<addr>
                	cmpl	$0x3, (%rax)
                	je	<addr>

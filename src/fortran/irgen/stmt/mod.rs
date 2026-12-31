@@ -64,8 +64,9 @@ pub(crate) enum LocalRep {
     Common { block: CommonId, offset: u64 },
     /// Member of a local `EQUIVALENCE` stack buffer.
     EquivMember { group_slot: i64, offset: u64 },
-    /// Host-associated variable in enclosing `CONTAINS` procedure.
-    HostCaptured { capture_idx: usize },
+    /// Host-associated variable in enclosing `CONTAINS` procedure: its address, and its descriptor or
+    /// its length, as the table of the host has them at the entry.
+    HostCaptured { ptr_slot: i64, meta_slot: i64 },
 }
 
 /// Active loop/block branch targets and unwind state for `EXIT`, `CYCLE`, and label jumps.
@@ -274,6 +275,30 @@ pub(crate) fn src_at(
     })
 }
 
+/// What every call of `proc` promises for the parameters that hold the address
+/// of a dummy argument's object. In the mask are those whose object only the
+/// dummy reaches while the procedure runs: it is no pointer, target, or volatile
+/// variable. The sizes, by parameter, are of the scalars that have to be present.
+fn dummy_objects(proc: &HirProc, abi: &ProcAbi, types: &TypeTable) -> (u64, Vec<u64>) {
+    let mut unaliased = 0;
+    let mut sizes = alloc::vec![0; abi.slots.len()];
+    let dummies = proc.params.iter().filter(|p| !p.is_alt_return);
+    for (p, &slot) in dummies.zip(&abi.user_param_slots) {
+        let by_address = !p.is_value
+            && !p.is_allocatable
+            && !p.is_pointer
+            && !p.ty.uses_descriptor()
+            && p.ty.base != BaseType::Procedure;
+        if by_address && !p.is_shared && slot < 64 {
+            unaliased |= 1 << slot;
+        }
+        if by_address && !p.is_optional && p.ty.is_scalar() {
+            sizes[slot] = types.base_size_of(p.ty.base);
+        }
+    }
+    (unaliased, sizes)
+}
+
 /// Lower one defined [`HirProc`] into a [`FunctionSsa`](crate::badc_codegen::ir::FunctionSsa) and push it to `m.ssa_funcs`.
 pub(crate) fn lower_proc<'a>(m: &mut ModuleIrGen<'a>, pid: ProcId) {
     let proc: &'a HirProc = &m.hir.procs[pid.0 as usize];
@@ -295,6 +320,9 @@ pub(crate) fn lower_proc<'a>(m: &mut ModuleIrGen<'a>, pid: ProcId) {
         }
     }
     let _ = configure_builder_ret_abi(&mut b, &abi.ret, m.target, m.hir.main_proc == Some(pid));
+    let (unaliased, sizes) = dummy_objects(proc, &abi, &m.hir.types);
+    b.set_restrict_params(unaliased);
+    b.set_param_objects(sizes);
 
     // Reserve an alloca frame slot for automatic arrays, VLAs, and dynamic strings.
     let alloca_slot = b.alloc_synthetic_local();
@@ -497,8 +525,18 @@ pub(crate) fn lower_proc<'a>(m: &mut ModuleIrGen<'a>, pid: ProcId) {
                 });
             }
             LocalStorage::HostVar { host_capture_idx } => {
+                let link = static_link_slot.expect("internal proc static link");
+                let table = b.load_local(link, LoadKind::I64);
+                let mut word = |at: usize| {
+                    let p = b.binop_imm(BinOp::Add, table, at as i64);
+                    let v = b.load(p, LoadKind::I64);
+                    let s = b.alloc_synthetic_local();
+                    b.store_local(s, v, StoreKind::I64);
+                    s
+                };
                 local_reps.push(LocalRep::HostCaptured {
-                    capture_idx: *host_capture_idx,
+                    ptr_slot: word(host_capture_idx * 16),
+                    meta_slot: word(host_capture_idx * 16 + 8),
                 });
             }
             LocalStorage::Stack => {
@@ -1194,17 +1232,6 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 .is_some_and(|a| a.const_len().is_none())
     }
 
-    pub(crate) fn load_host_captured_second_word(&mut self, capture_idx: usize) -> ValueId {
-        let sl = self.b.load_local(
-            self.static_link_slot.expect("internal proc static link"),
-            LoadKind::I64,
-        );
-        let p = self
-            .b
-            .binop_imm(BinOp::Add, sl, (capture_idx * 16 + 8) as i64);
-        self.b.load(p, LoadKind::I64)
-    }
-
     /// Build/return the host capture pointer+meta table (16 bytes per slot) for an internal `CONTAINS` proc.
     pub(crate) fn build_static_link_for_child(&mut self, child_pid: ProcId) -> ValueId {
         let captures = self.m.hir.procs[child_pid.0 as usize].host_captures.clone();
@@ -1250,7 +1277,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             }
             LocalRep::MemoryBuf { slot, .. } => self.b.local_addr(slot),
             LocalRep::DynamicBuf { ptr_slot, .. } => self.b.load_local(ptr_slot, LoadKind::I64),
-            LocalRep::ByRefParam { ptr_slot, .. } => self.b.load_local(ptr_slot, LoadKind::I64),
+            LocalRep::ByRefParam { ptr_slot, .. } | LocalRep::HostCaptured { ptr_slot, .. } => {
+                self.b.load_local(ptr_slot, LoadKind::I64)
+            }
             LocalRep::Global { id } => self.eval_global_addr(id),
             LocalRep::Common { block, offset } => self.eval_common_addr(block, offset),
             LocalRep::EquivMember { group_slot, offset } => {
@@ -1260,14 +1289,6 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 } else {
                     self.b.binop_imm(BinOp::Add, base, offset as i64)
                 }
-            }
-            LocalRep::HostCaptured { capture_idx } => {
-                let sl = self.b.load_local(
-                    self.static_link_slot.expect("internal proc static link"),
-                    LoadKind::I64,
-                );
-                let p = self.b.binop_imm(BinOp::Add, sl, (capture_idx * 16) as i64);
-                self.b.load(p, LoadKind::I64)
             }
         }
     }
@@ -1361,8 +1382,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 char_len_slot: Some(ls),
                 ..
             } => self.b.load_local(ls, LoadKind::I64),
-            LocalRep::HostCaptured { capture_idx } => {
-                let w = self.load_host_captured_second_word(capture_idx);
+            LocalRep::HostCaptured { meta_slot, .. } => {
+                let w = self.b.load_local(meta_slot, LoadKind::I64);
                 if self.local_has_captured_desc(lid) {
                     self.load_i64_if_nonnull(w, DESC_OFF_ELEM_SIZE)
                 } else {
@@ -1419,6 +1440,17 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
     }
 
     pub(crate) fn store_local_i64(&mut self, lid: LocalId, val: ValueId) {
+        self.store_local_marked(lid, val, false);
+    }
+
+    /// Store the next value of a DO variable. Its type holds the sum, the last
+    /// one included: an operation without a defined result is prohibited
+    /// (F2018 10.1.5, 11.1.7.4.3).
+    pub(crate) fn store_next_i64(&mut self, lid: LocalId, val: ValueId) {
+        self.store_local_marked(lid, val, true);
+    }
+
+    fn store_local_marked(&mut self, lid: LocalId, val: ValueId, nsw: bool) {
         let loc = &self.proc.locals[lid.0 as usize];
         let bt = loc.ty.base;
         let (_, sk, _, _, _) = load_store_for_scalar(bt);
@@ -1429,7 +1461,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
         match self.local_reps[lid.0 as usize].clone() {
             LocalRep::DirectScalar { slot, .. } | LocalRep::ByValParam { slot, .. } => {
-                self.b.store_local(slot, val, sk);
+                self.b.store_local_marked(slot, val, sk, false, nsw);
             }
             _ => {
                 let ptr = self.eval_local_addr(lid);
@@ -2033,13 +2065,13 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
         self.emit_close_units(is_error);
         let exit_b = self.m.ensure_libc_fn("exit", &[Ty::Int as i64], 0, false);
-        let call = self
+        let c = self
             .b
-            .call_c(exit_b, alloc::vec![exit_code], FpMask::EMPTY, false);
+            .c_call(exit_b, alloc::vec![exit_code], FpMask::EMPTY, false);
         let mut w = ArgWidths::default();
         w.set(0, 4);
-        self.b.set_call_arg_widths(call, w);
-        self.b.set_call_low_word_args(call, 1);
+        self.b.set_call_arg_widths(c.call, w);
+        self.b.set_call_low_word_args(c.call, 1);
         self.b.unreachable();
         self.terminated = true;
     }
@@ -2354,7 +2386,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     let cur = self.load_local_i64(*var);
                     let st = self.b.load_local(step_slot, LoadKind::I64);
                     let next = self.b.binop(BinOp::Add, cur, st);
-                    self.store_local_i64(*var, next);
+                    self.store_next_i64(*var, next);
                     let t2 = self.b.load_local(trip_slot, LoadKind::I64);
                     let nt = self.b.binop_imm(BinOp::Sub, t2, 1);
                     self.b.store_local(trip_slot, nt, StoreKind::I64);
@@ -2610,7 +2642,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     ret_dst = Some(dst);
                 }
                 self.emit_cleanup_stack_allocatables();
-                if self.m.target == Target::WindowsX64 {
+                if matches!(self.m.target, Target::PeX64(_)) {
                     let rv = ret_dst
                         .or_else(|| {
                             self.ret_ptr_slot

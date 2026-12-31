@@ -1,7 +1,7 @@
 //! Overflow arithmetic and other builtins.
 
+use super::super::addr::Addr;
 use super::super::panic::STR_OPERAND;
-use super::super::store_kind_for;
 use super::super::wide_int::*;
 use super::{FnIrGen, IrVal};
 use crate::badc_codegen::bigint::BigInt;
@@ -124,13 +124,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let b_vector = b_child != rhs.ty;
             let (aa, ba) = (self.as_addr(lv, lhs.ty), self.as_addr(rv, rhs.ty));
             let dst = self.alloc_temp_addr(tuple_ty);
-            let size = self.types().size_of(tuple_ty) as i64;
-            self.b
-                .mzero(dst, size, self.types().align_of(tuple_ty).max(1) as u32);
-            let [ra, oa] = [f0.offset, f1.offset].map(|off| match off {
-                0 => dst,
-                off => self.b.binop_imm(BinOp::Add, dst, off as i64),
-            });
+            self.clear(dst, tuple_ty);
+            let [ra, oa] = [f0.offset, f1.offset].map(|off| dst.at(&mut self.b, off));
             for i in 0..vi.len {
                 let va = self.load_lane(aa, lhs.ty, i);
                 let vb = match b_vector {
@@ -149,15 +144,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
         let (res, ov) = self.overflow_val(op, lv, lhs.ty, rv, rhs.ty);
         let dst = self.alloc_temp_addr(tuple_ty);
-        let a0 = self.b.binop_imm(BinOp::Add, dst, f0.offset as i64);
+        let a0 = dst.at(&mut self.b, f0.offset);
         match res[..] {
-            [r] => {
-                self.b.store(a0, r, store_kind_for(self.types(), f0.ty));
-            }
+            [r] => self.store_scalar(a0, r, f0.ty),
             _ => store_limbs(&mut self.b, a0, &res),
         }
-        let a1 = self.b.binop_imm(BinOp::Add, dst, f1.offset as i64);
-        self.b.store(a1, ov, StoreKind::I8);
+        let a1 = dst.at(&mut self.b, f1.offset);
+        a1.store(&mut self.b, ov, StoreKind::I8);
         IrVal::Addr(dst)
     }
 
@@ -311,10 +304,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     return IrVal::Void;
                 }
                 if op == HirBuiltinOp::Memcpy && self.safety {
-                    let dst_end = self.b.binop(BinOp::Add, dst_ptr, nbytes);
-                    let src_end = self.b.binop(BinOp::Add, src_ptr, nbytes);
-                    let before = self.b.binop(BinOp::Ule, src_end, dst_ptr);
-                    let after = self.b.binop(BinOp::Ule, dst_end, src_ptr);
+                    let dst_end = self.b.binop(BinOp::Add, dst_ptr.ptr, nbytes);
+                    let src_end = self.b.binop(BinOp::Add, src_ptr.ptr, nbytes);
+                    let before = self.b.binop(BinOp::Ule, src_end, dst_ptr.ptr);
+                    let after = self.b.binop(BinOp::Ule, dst_end, src_ptr.ptr);
                     let apart = self.b.binop(BinOp::Or, before, after);
                     let alias = self.b.binop_imm(BinOp::Eq, apart, 0);
                     self.check_or_panic(alias, PanicFn::MemcpyAlias);
@@ -329,7 +322,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     cname,
                     &[TypeId::USIZE, TypeId::USIZE, TypeId::USIZE],
                     TypeId::USIZE,
-                    vec![dst_ptr, src_ptr, nbytes],
+                    vec![dst_ptr.ptr, src_ptr.ptr, nbytes],
                     FpMask::EMPTY,
                     None,
                 );
@@ -344,14 +337,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 IrVal::Void
             }
             HirBuiltinOp::Panic => {
-                let ptr_lk = self.m.ptr_load_kind();
                 let msg_v = self.lower_expr(&args[0]);
                 let maddr = self.as_addr(msg_v, args[0].ty);
-                let mptr = self.b.load(maddr, ptr_lk);
-                let mlen_addr = self
-                    .b
-                    .binop_imm(BinOp::Add, maddr, self.m.ptr_size() as i64);
-                let mlen = self.b.load(mlen_addr, ptr_lk);
+                let mptr = self.load_slice_ptr(maddr);
+                let mlen = self.load_slice_len(maddr);
                 self.emit_panic(mptr, mlen);
                 self.terminated = true;
                 IrVal::Void
@@ -456,8 +445,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 IrVal::Scalar(self.b.intrinsic(Intrinsic::FrameAddress as i64, Vec::new()))
             }
             HirBuiltinOp::ErrorName => {
-                let psz = self.m.ptr_size();
-                let stride = (2 * psz) as i64;
+                let stride = (2 * self.m.ptr_size()) as i64;
                 let ev = self.lower_expr(&args[0]);
                 let code = self.as_scalar(ev, args[0].ty);
                 let (toff, count) = self.m.ensure_error_name_table();
@@ -467,9 +455,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let off = self.b.binop_imm(BinOp::Mul, idx, stride);
                 let base = self.b.imm_data(toff);
                 let entry = self.b.binop(BinOp::Add, base, off);
-                let dst = self.alloc_temp_addr(ty);
-                self.b.mcpy(dst, entry, stride, psz as u32);
-                IrVal::Addr(dst)
+                IrVal::Addr(self.natural_addr(entry, ty))
             }
             HirBuiltinOp::UnwrapErrorPanic => {
                 let ev = self.lower_expr(&args[0]);
@@ -502,10 +488,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let (tag, signed) = match self.types().get(args[0].ty).clone() {
                     TypeKind::Union(u) => {
                         let addr = self.as_addr(ev, args[0].ty);
-                        let taddr = self.b.binop_imm(BinOp::Add, addr, u.tag_offset as i64);
-                        let tt = u.tag_ty.unwrap_or(TypeId::U32);
-                        let tv = self.load_val_from_addr(taddr, tt);
-                        self.int_words(tv, tt)
+                        let tv = self.union_tag(addr, args[0].ty);
+                        self.int_words(tv, u.tag_ty.unwrap_or(TypeId::U32))
                     }
                     _ => self.int_words(ev, args[0].ty),
                 };
@@ -526,8 +510,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 };
                 let dst = self.alloc_temp_addr(ty);
                 let bb_done = self.b.new_block();
-                let psz = self.m.ptr_size() as i64;
-                let ptr_sk = self.m.ptr_store_kind();
                 for (val, name) in variants {
                     let eq = self.words_match(&tag, &val, &val, signed);
                     let bb_hit = self.b.new_block();
@@ -537,9 +519,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let soff = self.m.intern_bytes(name.as_bytes(), true);
                     let sptr = self.b.imm_data(soff);
                     let slen = self.b.imm(name.len() as i64);
-                    self.b.store(dst, sptr, ptr_sk);
-                    let laddr = self.b.binop_imm(BinOp::Add, dst, psz);
-                    self.b.store(laddr, slen, ptr_sk);
+                    self.store_slice(dst, sptr, slen);
                     self.b.jmp(bb_done);
                     self.b.switch_to(bb_next);
                 }
@@ -724,15 +704,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         IrVal::Scalar(self.emit_scalar_builtin(op, &scalars, in_ty, ty))
     }
 
-    fn extract_ptr_and_len(&mut self, val: IrVal, ty: TypeId) -> (ValueId, Option<ValueId>) {
+    /// The address of the elements that the operand `val` of a memory builtin names, and their
+    /// number where the type `ty` tells it.
+    fn extract_ptr_and_len(&mut self, val: IrVal, ty: TypeId) -> (Addr, Option<ValueId>) {
         match self.types().get(ty).clone() {
             TypeKind::Pointer(p) if p.size == PtrSize::Slice => {
-                let ptr_lk = self.m.ptr_load_kind();
                 let addr = self.as_addr(val, ty);
-                let ptr = self.b.load(addr, ptr_lk);
-                let laddr = self.b.binop_imm(BinOp::Add, addr, self.m.ptr_size() as i64);
-                let len = self.b.load(laddr, ptr_lk);
-                (ptr, Some(len))
+                let ptr = self.load_slice_ptr(addr);
+                let len = self.load_slice_len(addr);
+                (self.pointee_addr(ptr, ty), Some(len))
             }
             TypeKind::Pointer(p) if p.size == PtrSize::One => {
                 let ptr = self.as_scalar(val, ty);
@@ -740,18 +720,19 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     TypeKind::Array(a) => Some(self.b.imm(a.len as i64)),
                     _ => None,
                 };
-                (ptr, len)
+                (self.pointee_addr(ptr, ty), len)
             }
             TypeKind::Array(a) => {
-                let ptr = self.as_addr(val, ty);
-                (ptr, Some(self.b.imm(a.len as i64)))
+                let addr = self.as_addr(val, ty);
+                (addr, Some(self.b.imm(a.len as i64)))
             }
-            _ => (self.as_scalar(val, ty), None),
+            _ => {
+                let ptr = self.as_scalar(val, ty);
+                (self.pointee_addr(ptr, ty), None)
+            }
         }
     }
 
-    /// `@popCount`, `@clz`, `@ctz`, `@byteSwap` or `@bitReverse` of the
-    /// `bits`-bit integer `(lo, hi)`, `64 < bits <= 128`.
     /// `@popCount`, `@clz`, `@ctz`, `@byteSwap` or `@bitReverse` of the
     /// integer `a` of `bits` bits, wider than 64.
     fn emit_bits_limbs(

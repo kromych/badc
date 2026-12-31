@@ -29,7 +29,7 @@ Disassembly of section .text:
                	pushq	%rbp
                	movq	%rsp, %rbp
                	subq	$0x60, %rsp
-               	subq	$0x40, %rsp
+               	subq	$0x20, %rsp
                	andq	$-0x20, %rsp
                	movabsq	$0x2545f4914f6cdd1d, %rsi # imm = 0x2545F4914F6CDD1D
                	leaq	<rip>, %r8 # <addr>
@@ -282,100 +282,267 @@ Disassembly of section .text:
                	vpextrb	$0x0, %xmm0, %eax
                	movslq	%eax, %rax
                	movq	%rax, -0x8(%rbp)
-               	movq	<rip>, %rcx # <addr>
-               	movabsq	$0x100000001b3, %rsi    # imm = 0x100000001B3
-               	xorl	%eax, %eax
-               	movzbq	-0x8(%rbp,%rax), %rdi
-               	xorq	%rdi, %rcx
-               	imulq	%rsi, %rcx
-               	incq	%rax
-               	cmpl	$0x8, %eax
-               	jl	<addr>
-               	movq	%rcx, <rip> # <addr>
+               	movq	<rip>, %rax # <addr>
+               	movzbq	-0x8(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x7(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x6(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x5(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x4(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x3(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x2(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x1(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movq	%rax, <rip> # <addr>
                	vextracti128	$0x1, %ymm0, %xmm2
                	vpextrb	$0x1, %xmm2, %eax
                	movslq	%eax, %rax
                	movq	%rax, -0x8(%rbp)
-               	movq	<rip>, %rcx # <addr>
-               	movabsq	$0x100000001b3, %rsi    # imm = 0x100000001B3
-               	xorl	%eax, %eax
-               	movzbq	-0x8(%rbp,%rax), %rdi
-               	xorq	%rdi, %rcx
-               	imulq	%rsi, %rcx
-               	incq	%rax
-               	cmpl	$0x8, %eax
-               	jl	<addr>
-               	movq	%rcx, <rip> # <addr>
+               	movq	<rip>, %rax # <addr>
+               	movzbq	-0x8(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x7(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x6(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x5(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x4(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x3(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x2(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x1(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movq	%rax, <rip> # <addr>
                	vextracti128	$0x1, %ymm0, %xmm2
                	vpextrb	$0xf, %xmm2, %eax
                	movslq	%eax, %rax
                	movq	%rax, -0x8(%rbp)
-               	movq	<rip>, %rcx # <addr>
-               	movabsq	$0x100000001b3, %rsi    # imm = 0x100000001B3
-               	xorl	%eax, %eax
-               	movzbq	-0x8(%rbp,%rax), %rdi
-               	xorq	%rdi, %rcx
-               	imulq	%rsi, %rcx
-               	incq	%rax
-               	cmpl	$0x8, %eax
-               	jl	<addr>
-               	movq	%rcx, <rip> # <addr>
+               	movq	<rip>, %rax # <addr>
+               	movzbq	-0x8(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x7(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x6(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x5(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x4(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x3(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x2(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x1(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movq	%rax, <rip> # <addr>
                	vpextrd	$0x2, %xmm0, %eax
                	movslq	%eax, %rax
                	movslq	%eax, %rax
                	movq	%rax, -0x8(%rbp)
-               	movq	<rip>, %rcx # <addr>
-               	movabsq	$0x100000001b3, %rsi    # imm = 0x100000001B3
-               	xorl	%eax, %eax
-               	movzbq	-0x8(%rbp,%rax), %rdi
-               	xorq	%rdi, %rcx
-               	imulq	%rsi, %rcx
-               	incq	%rax
-               	cmpl	$0x8, %eax
-               	jl	<addr>
-               	movq	%rcx, <rip> # <addr>
+               	movq	<rip>, %rax # <addr>
+               	movzbq	-0x8(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x7(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x6(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x5(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x4(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x3(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x2(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x1(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movq	%rax, <rip> # <addr>
                	vextracti128	$0x1, %ymm0, %xmm2
                	vpextrd	$0x3, %xmm2, %eax
                	movslq	%eax, %rax
                	movslq	%eax, %rax
                	movq	%rax, -0x8(%rbp)
-               	movq	<rip>, %rcx # <addr>
-               	movabsq	$0x100000001b3, %rsi    # imm = 0x100000001B3
-               	xorl	%eax, %eax
-               	movzbq	-0x8(%rbp,%rax), %rdi
-               	xorq	%rdi, %rcx
-               	imulq	%rsi, %rcx
-               	incq	%rax
-               	cmpl	$0x8, %eax
-               	jl	<addr>
-               	movq	%rcx, <rip> # <addr>
+               	movq	<rip>, %rax # <addr>
+               	movzbq	-0x8(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x7(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x6(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x5(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x4(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x3(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x2(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x1(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movq	%rax, <rip> # <addr>
                	vpextrq	$0x1, %xmm0, %rax
                	movq	%rax, -0x8(%rbp)
-               	movq	<rip>, %rcx # <addr>
-               	movabsq	$0x100000001b3, %rsi    # imm = 0x100000001B3
-               	xorl	%eax, %eax
-               	movzbq	-0x8(%rbp,%rax), %rdi
-               	xorq	%rdi, %rcx
-               	imulq	%rsi, %rcx
-               	incq	%rax
-               	cmpl	$0x8, %eax
-               	jl	<addr>
-               	movq	%rcx, <rip> # <addr>
+               	movq	<rip>, %rax # <addr>
+               	movzbq	-0x8(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x7(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x6(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x5(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x4(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x3(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x2(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x1(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movq	%rax, <rip> # <addr>
                	vextracti128	$0x1, %ymm0, %xmm2
                	vpextrq	$0x1, %xmm2, %rax
                	movq	%rax, -0x8(%rbp)
-               	movq	<rip>, %rcx # <addr>
-               	movabsq	$0x100000001b3, %rsi    # imm = 0x100000001B3
-               	xorl	%eax, %eax
-               	movzbq	-0x8(%rbp,%rax), %rdi
-               	xorq	%rdi, %rcx
-               	imulq	%rsi, %rcx
-               	incq	%rax
-               	cmpl	$0x8, %eax
-               	jl	<addr>
-               	movq	%rcx, <rip> # <addr>
+               	movq	<rip>, %rax # <addr>
+               	movzbq	-0x8(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x7(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x6(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x5(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x4(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x3(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x2(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movzbq	-0x1(%rbp), %rcx
+               	xorq	%rcx, %rax
+               	movabsq	$0x100000001b3, %r11    # imm = 0x100000001B3
+               	imulq	%r11, %rax
+               	movq	%rax, <rip> # <addr>
                	movl	-0x58(%rbp), %eax
-               	movsbq	%al, %rax
                	vmovdqa	%xmm0, %xmm2
                	vpinsrb	$0x5, %eax, %xmm2, %xmm2
                	vinserti128	$0x0, %xmm2, %ymm0, %ymm2
@@ -401,7 +568,6 @@ Disassembly of section .text:
                	jl	<addr>
                	movq	%rdi, <rip> # <addr>
                	movl	-0x58(%rbp), %eax
-               	movsbq	%al, %rax
                	vextracti128	$0x1, %ymm0, %xmm2
                	vpinsrb	$0xe, %eax, %xmm2, %xmm2
                	vinserti128	$0x1, %xmm2, %ymm0, %ymm2
@@ -451,7 +617,7 @@ Disassembly of section .text:
                	cmpl	$0x20, %eax
                	jl	<addr>
                	movq	%rdi, <rip> # <addr>
-               	movq	-0x48(%rbp), %rax
+               	movq	%cs:-0x48(%rbp), %rax
                	vextracti128	$0x1, %ymm0, %xmm2
                	vpinsrq	$0x0, %rax, %xmm2, %xmm2
                	vinserti128	$0x1, %xmm2, %ymm0, %ymm2
@@ -952,24 +1118,27 @@ Disassembly of section .text:
                	jl	<addr>
                	movq	%rcx, <rip> # <addr>
                	movzbq	-0x3d(%rbp), %rax
-               	movl	%eax, (%rsp)
-               	movl	$0x6, 0x4(%rsp)
-               	movabsq	$0x7fffffff80000000, %rax # imm = 0x7FFFFFFF80000000
-               	movq	%rax, 0x8(%rsp)
-               	movabsq	$-0x1fffffffd, %rax     # imm = 0xFFFFFFFE00000003
-               	movq	%rax, 0x10(%rsp)
-               	movl	$0x1, 0x18(%rsp)
+               	vmovd	%eax, %xmm0
+               	movl	$0x6, %eax
+               	vpinsrd	$0x1, %eax, %xmm0, %xmm0
+               	movq	$-0x80000000, %rax      # imm = 0x80000000
+               	vpinsrd	$0x2, %eax, %xmm0, %xmm0
+               	movl	$0x7fffffff, %eax       # imm = 0x7FFFFFFF
+               	vpinsrd	$0x3, %eax, %xmm0, %xmm0
+               	vmovq	<rip>, %xmm1 # <addr>
+               	movq	$-0x2, %rax
+               	vpinsrd	$0x1, %eax, %xmm1, %xmm1
+               	movl	$0x1, %eax
+               	vpinsrd	$0x2, %eax, %xmm1, %xmm1
                	movl	-0x58(%rbp), %eax
-               	movl	%eax, 0x1c(%rsp)
-               	leaq	(%rsp), %rax
-               	leaq	0x20(%rsp), %rdx
-               	vmovups	(%rax), %ymm14
-               	vmovups	%ymm14, (%rdx)
+               	vpinsrd	$0x3, %eax, %xmm1, %xmm1
+               	vinserti128	$0x1, %xmm1, %ymm0, %ymm0
+               	vmovups	%ymm0, (%rsp)
                	movq	<rip>, %rcx # <addr>
                	movabsq	$0x100000001b3, %rsi    # imm = 0x100000001B3
                	xorl	%eax, %eax
                	vzeroupper
-               	movzbq	0x20(%rsp,%rax), %rdi
+               	movzbq	(%rsp,%rax), %rdi
                	xorq	%rdi, %rcx
                	imulq	%rsi, %rcx
                	incq	%rax
@@ -977,24 +1146,27 @@ Disassembly of section .text:
                	jl	<addr>
                	movq	%rcx, <rip> # <addr>
                	movl	-0x58(%rbp), %eax
-               	leaq	(%rsp), %rcx
-               	movl	%eax, (%rsp)
-               	movl	$0x1, 0x4(%rsp)
-               	movabsq	$0x3fffffffe, %rax      # imm = 0x3FFFFFFFE
-               	movq	%rax, 0x8(%rsp)
-               	movabsq	$-0x7fffffff80000001, %rax # imm = 0x800000007FFFFFFF
-               	movq	%rax, 0x10(%rsp)
-               	movl	$0x6, 0x18(%rsp)
+               	vmovd	%eax, %xmm0
+               	movl	$0x1, %eax
+               	vpinsrd	$0x1, %eax, %xmm0, %xmm0
+               	movq	$-0x2, %rax
+               	vpinsrd	$0x2, %eax, %xmm0, %xmm0
+               	movl	$0x3, %eax
+               	vpinsrd	$0x3, %eax, %xmm0, %xmm0
+               	vmovq	<rip>, %xmm1 # <addr>
+               	movq	$-0x80000000, %rax      # imm = 0x80000000
+               	vpinsrd	$0x1, %eax, %xmm1, %xmm1
+               	movl	$0x6, %eax
+               	vpinsrd	$0x2, %eax, %xmm1, %xmm1
                	movzbq	-0x3d(%rbp), %rax
-               	movl	%eax, 0x1c(%rsp)
-               	leaq	0x20(%rsp), %rdx
-               	vmovups	(%rcx), %ymm14
-               	vmovups	%ymm14, (%rdx)
+               	vpinsrd	$0x3, %eax, %xmm1, %xmm1
+               	vinserti128	$0x1, %xmm1, %ymm0, %ymm0
+               	vmovups	%ymm0, (%rsp)
                	movq	<rip>, %rcx # <addr>
                	movabsq	$0x100000001b3, %rsi    # imm = 0x100000001B3
                	xorl	%eax, %eax
                	vzeroupper
-               	movzbq	0x20(%rsp,%rax), %rdi
+               	movzbq	(%rsp,%rax), %rdi
                	xorq	%rdi, %rcx
                	imulq	%rsi, %rcx
                	incq	%rax
@@ -1002,46 +1174,94 @@ Disassembly of section .text:
                	jl	<addr>
                	movq	%rcx, <rip> # <addr>
                	movslq	-0x58(%rbp), %rax
-               	leaq	(%rsp), %rcx
-               	movq	%rax, (%rsp)
-               	movq	$0x2, 0x8(%rsp)
-               	movq	$-0x1, 0x10(%rsp)
-               	movq	-0x48(%rbp), %rax
-               	movq	%rax, 0x18(%rsp)
-               	leaq	0x20(%rsp), %rdx
-               	vmovups	(%rcx), %ymm14
-               	vmovups	%ymm14, (%rdx)
+               	vmovq	%rax, %xmm0
+               	movl	$0x2, %eax
+               	vpinsrq	$0x1, %rax, %xmm0, %xmm0
+               	vmovq	<rip>, %xmm1 # <addr>
+               	movsd	-0x48(%rbp), %xmm2
+               	vunpcklpd	%xmm2, %xmm1, %xmm1 # xmm1 = xmm1[0],xmm2[0]
+               	vinserti128	$0x1, %xmm1, %ymm0, %ymm0
+               	vmovups	%ymm0, (%rsp)
                	movq	<rip>, %rcx # <addr>
                	movabsq	$0x100000001b3, %rsi    # imm = 0x100000001B3
                	xorl	%eax, %eax
                	vzeroupper
-               	movzbq	0x20(%rsp,%rax), %rdi
+               	movzbq	(%rsp,%rax), %rdi
                	xorq	%rdi, %rcx
                	imulq	%rsi, %rcx
                	incq	%rax
                	cmpl	$0x20, %eax
                	jl	<addr>
                	movq	%rcx, <rip> # <addr>
-               	movabsq	$0x18191a1b1c1d1e80, %rax # imm = 0x18191A1B1C1D1E80
-               	movq	%rax, (%rsp)
-               	movabsq	$0x1011121314151617, %rax # imm = 0x1011121314151617
-               	movq	%rax, 0x8(%rsp)
-               	movabsq	$0x8090a0b0c0d0e0f, %rax # imm = 0x8090A0B0C0D0E0F
-               	movq	%rax, 0x10(%rsp)
-               	leaq	(%rsp), %rax
-               	movl	$0x4050607, 0x18(%rsp)  # imm = 0x4050607
-               	movw	$0x203, 0x1c(%rsp)      # imm = 0x203
-               	movb	$0x1, 0x1e(%rsp)
-               	movzbq	-0x40(%rbp), %rcx
-               	movb	%cl, 0x1f(%rsp)
-               	leaq	0x20(%rsp), %rdx
-               	vmovups	(%rax), %ymm14
-               	vmovups	%ymm14, (%rdx)
+               	vmovq	<rip>, %xmm0 # <addr>
+               	movl	$0x1e, %ecx
+               	vpinsrb	$0x1, %ecx, %xmm0, %xmm0
+               	movl	$0x1d, %ecx
+               	vpinsrb	$0x2, %ecx, %xmm0, %xmm0
+               	movl	$0x1c, %ecx
+               	vpinsrb	$0x3, %ecx, %xmm0, %xmm0
+               	movl	$0x1b, %ecx
+               	vpinsrb	$0x4, %ecx, %xmm0, %xmm0
+               	movl	$0x1a, %ecx
+               	vpinsrb	$0x5, %ecx, %xmm0, %xmm0
+               	movl	$0x19, %ecx
+               	vpinsrb	$0x6, %ecx, %xmm0, %xmm0
+               	movl	$0x18, %ecx
+               	vpinsrb	$0x7, %ecx, %xmm0, %xmm0
+               	movl	$0x17, %ecx
+               	vpinsrb	$0x8, %ecx, %xmm0, %xmm0
+               	movl	$0x16, %ecx
+               	vpinsrb	$0x9, %ecx, %xmm0, %xmm0
+               	movl	$0x15, %ecx
+               	vpinsrb	$0xa, %ecx, %xmm0, %xmm0
+               	movl	$0x14, %ecx
+               	vpinsrb	$0xb, %ecx, %xmm0, %xmm0
+               	movl	$0x13, %ecx
+               	vpinsrb	$0xc, %ecx, %xmm0, %xmm0
+               	movl	$0x12, %ecx
+               	vpinsrb	$0xd, %ecx, %xmm0, %xmm0
+               	movl	$0x11, %ecx
+               	vpinsrb	$0xe, %ecx, %xmm0, %xmm0
+               	movl	$0x10, %ecx
+               	vpinsrb	$0xf, %ecx, %xmm0, %xmm0
+               	vmovq	<rip>, %xmm1 # <addr>
+               	movl	$0xe, %eax
+               	vpinsrb	$0x1, %eax, %xmm1, %xmm1
+               	movl	$0xd, %eax
+               	vpinsrb	$0x2, %eax, %xmm1, %xmm1
+               	movl	$0xc, %eax
+               	vpinsrb	$0x3, %eax, %xmm1, %xmm1
+               	movl	$0xb, %eax
+               	vpinsrb	$0x4, %eax, %xmm1, %xmm1
+               	movl	$0xa, %eax
+               	vpinsrb	$0x5, %eax, %xmm1, %xmm1
+               	movl	$0x9, %eax
+               	vpinsrb	$0x6, %eax, %xmm1, %xmm1
+               	movl	$0x8, %eax
+               	vpinsrb	$0x7, %eax, %xmm1, %xmm1
+               	movl	$0x7, %eax
+               	vpinsrb	$0x8, %eax, %xmm1, %xmm1
+               	movl	$0x6, %eax
+               	vpinsrb	$0x9, %eax, %xmm1, %xmm1
+               	movl	$0x5, %eax
+               	vpinsrb	$0xa, %eax, %xmm1, %xmm1
+               	movl	$0x4, %eax
+               	vpinsrb	$0xb, %eax, %xmm1, %xmm1
+               	movl	$0x3, %eax
+               	vpinsrb	$0xc, %eax, %xmm1, %xmm1
+               	movl	$0x2, %eax
+               	vpinsrb	$0xd, %eax, %xmm1, %xmm1
+               	movl	$0x1, %eax
+               	vpinsrb	$0xe, %eax, %xmm1, %xmm1
+               	movzbq	-0x40(%rbp), %rax
+               	vpinsrb	$0xf, %eax, %xmm1, %xmm1
+               	vinserti128	$0x1, %xmm1, %ymm0, %ymm0
+               	vmovups	%ymm0, (%rsp)
                	movq	<rip>, %rcx # <addr>
                	movabsq	$0x100000001b3, %rsi    # imm = 0x100000001B3
                	xorl	%eax, %eax
                	vzeroupper
-               	movzbq	0x20(%rsp,%rax), %rdi
+               	movzbq	(%rsp,%rax), %rdi
                	xorq	%rdi, %rcx
                	imulq	%rsi, %rcx
                	incq	%rax
@@ -1049,19 +1269,74 @@ Disassembly of section .text:
                	jl	<addr>
                	movq	%rcx, <rip> # <addr>
                	movzbq	-0x40(%rbp), %rax
-               	movb	%al, (%rsp)
-               	movb	$0x1, 0x1(%rsp)
-               	movw	$0x302, 0x2(%rsp)       # imm = 0x302
-               	movl	$0x7060504, 0x4(%rsp)   # imm = 0x7060504
-               	movabsq	$0xf0e0d0c0b0a0908, %rax # imm = 0xF0E0D0C0B0A0908
-               	movq	%rax, 0x8(%rsp)
-               	movabsq	$0x1716151413121110, %rax # imm = 0x1716151413121110
-               	movq	%rax, 0x10(%rsp)
-               	movabsq	$-0x7fe1e2e3e4e5e6e8, %rax # imm = 0x801E1D1C1B1A1918
-               	movq	%rax, 0x18(%rsp)
+               	vpinsrb	$0x0, %eax, %xmm0, %xmm0
+               	movl	$0x1, %eax
+               	vpinsrb	$0x1, %eax, %xmm0, %xmm0
+               	movl	$0x2, %eax
+               	vpinsrb	$0x2, %eax, %xmm0, %xmm0
+               	movl	$0x3, %eax
+               	vpinsrb	$0x3, %eax, %xmm0, %xmm0
+               	movl	$0x4, %eax
+               	vpinsrb	$0x4, %eax, %xmm0, %xmm0
+               	movl	$0x5, %eax
+               	vpinsrb	$0x5, %eax, %xmm0, %xmm0
+               	movl	$0x6, %eax
+               	vpinsrb	$0x6, %eax, %xmm0, %xmm0
+               	movl	$0x7, %eax
+               	vpinsrb	$0x7, %eax, %xmm0, %xmm0
+               	movl	$0x8, %eax
+               	vpinsrb	$0x8, %eax, %xmm0, %xmm0
+               	movl	$0x9, %eax
+               	vpinsrb	$0x9, %eax, %xmm0, %xmm0
+               	movl	$0xa, %eax
+               	vpinsrb	$0xa, %eax, %xmm0, %xmm0
+               	movl	$0xb, %eax
+               	vpinsrb	$0xb, %eax, %xmm0, %xmm0
+               	movl	$0xc, %eax
+               	vpinsrb	$0xc, %eax, %xmm0, %xmm0
+               	movl	$0xd, %eax
+               	vpinsrb	$0xd, %eax, %xmm0, %xmm0
+               	movl	$0xe, %eax
+               	vpinsrb	$0xe, %eax, %xmm0, %xmm0
+               	movl	$0xf, %eax
+               	vpinsrb	$0xf, %eax, %xmm0, %xmm0
+               	vmovq	<rip>, %xmm1 # <addr>
+               	movl	$0x11, %eax
+               	vpinsrb	$0x1, %eax, %xmm1, %xmm1
+               	movl	$0x12, %eax
+               	vpinsrb	$0x2, %eax, %xmm1, %xmm1
+               	movl	$0x13, %eax
+               	vpinsrb	$0x3, %eax, %xmm1, %xmm1
+               	movl	$0x14, %eax
+               	vpinsrb	$0x4, %eax, %xmm1, %xmm1
+               	movl	$0x15, %eax
+               	vpinsrb	$0x5, %eax, %xmm1, %xmm1
+               	movl	$0x16, %eax
+               	vpinsrb	$0x6, %eax, %xmm1, %xmm1
+               	movl	$0x17, %eax
+               	vpinsrb	$0x7, %eax, %xmm1, %xmm1
+               	movl	$0x18, %eax
+               	vpinsrb	$0x8, %eax, %xmm1, %xmm1
+               	movl	$0x19, %eax
+               	vpinsrb	$0x9, %eax, %xmm1, %xmm1
+               	movl	$0x1a, %eax
+               	vpinsrb	$0xa, %eax, %xmm1, %xmm1
+               	movl	$0x1b, %eax
+               	vpinsrb	$0xb, %eax, %xmm1, %xmm1
+               	movl	$0x1c, %eax
+               	vpinsrb	$0xc, %eax, %xmm1, %xmm1
+               	movl	$0x1d, %eax
+               	vpinsrb	$0xd, %eax, %xmm1, %xmm1
+               	movl	$0x1e, %eax
+               	vpinsrb	$0xe, %eax, %xmm1, %xmm1
+               	movq	$-0x80, %rax
+               	vpinsrb	$0xf, %eax, %xmm1, %xmm1
+               	vinserti128	$0x1, %xmm1, %ymm0, %ymm0
+               	vmovups	%ymm0, (%rsp)
                	movq	<rip>, %rcx # <addr>
                	movabsq	$0x100000001b3, %rsi    # imm = 0x100000001B3
                	xorl	%eax, %eax
+               	vzeroupper
                	movzbq	(%rsp,%rax), %rdi
                	xorq	%rdi, %rcx
                	imulq	%rsi, %rcx
@@ -1074,38 +1349,27 @@ Disassembly of section .text:
 
 <main>:
                	pushq	%rbx
-               	xorl	%eax, %eax
-               	movl	$0x15, %ecx
-               	movabsq	$-0x340d631b7bdddcdb, %rdx # imm = 0xCBF29CE484222325
-               	leaq	<rip>, %rsi # <addr>
-               	cmpl	$0x8, %ecx
-               	jl	<addr>
-               	movq	%rcx, %rax
-               	andq	$-0x4, %rax
-               	movq	%rax, %rdi
-               	shlq	$0x3, %rdi
-               	leaq	<rip>, %r8 # <addr>
+               	movl	$0x14, %eax
+               	leaq	<rip>, %rdx # <addr>
                	xorl	%ecx, %ecx
-               	movabsq	$-0x340d631b7bdddcdb, %r11 # imm = 0xCBF29CE484222325
-               	vmovq	%r11, %xmm0
-               	vpbroadcastq	%xmm0, %ymm0
-               	leaq	(%r8,%rcx), %r9
-               	vmovups	%ymm0, (%r9)
+               	vpbroadcastq	<rip>, %ymm0 # <addr>
+               	leaq	(%rdx,%rcx), %rsi
+               	vmovups	%ymm0, (%rsi)
                	addq	$0x20, %rcx
-               	cmpq	%rdi, %rcx
+               	cmpq	$0xa0, %rcx
                	jne	<addr>
                	vzeroupper
-               	nop
                	cmpl	$0x15, %eax
                	jge	<addr>
-               	movq	%rdx, (%rsi,%rax,8)
+               	leaq	<rip>, %rcx # <addr>
+               	movabsq	$-0x340d631b7bdddcdb, %rdx # imm = 0xCBF29CE484222325
+               	movq	%rdx, (%rcx,%rax,8)
                	incq	%rax
                	cmpl	$0x15, %eax
                	jl	<addr>
                	xorl	%ebx, %ebx
                	callq	<addr>
                	incl	%ebx
-               	nopw	(%rax,%rax)
                	cmpl	$0x190, %ebx            # imm = 0x190
                	jl	<addr>
                	xorl	%eax, %eax

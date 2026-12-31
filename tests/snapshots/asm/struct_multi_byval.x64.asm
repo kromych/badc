@@ -39,13 +39,11 @@ Disassembly of section .text:
                	movq	%r10, 0x28(%rsp)
                	movq	%rdi, %rax
                	shrq	$0x20, %rax
-               	movq	%rdx, %rsi
-               	shrq	$0x20, %rsi
                	addl	%edi, %eax
                	addl	$0x3e8, %eax            # imm = 0x3E8
-               	addl	%edx, %eax
-               	addl	%esi, %eax
-               	addl	%ecx, %eax
+               	addl	$0x3, %eax
+               	addl	$0x4, %eax
+               	addl	$0x5, %eax
                	addl	%r8d, %eax
                	addl	0x8(%rsp), %eax
                	addl	0xc(%rsp), %eax

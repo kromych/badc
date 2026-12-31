@@ -110,10 +110,12 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         match (rv, to) {
             (RVal::Scalar(v), BaseType::Integer(k)) => {
                 let i = self.to_i64(v, from);
+                let is_real = matches!(from, BaseType::Real(_));
                 let out = match k {
                     1 => self.b.extend(i, LoadKind::I8),
                     2 => self.b.extend(i, LoadKind::I16),
-                    4 => self.b.extend(i, LoadKind::I32),
+                    // 10.1.5: the result of a conversion has to fit.
+                    4 => self.b.extend_marked(i, LoadKind::I32, is_real),
                     _ => i,
                 };
                 RVal::Scalar(out)
@@ -1124,7 +1126,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 let al = self.m.hir.types.get_derived(*id).align.max(1) as usize;
                 let mut buf = alloc::vec![0u8; sz];
                 write_const_to_bytes(cv, ty, &self.m.hir.types, &mut buf);
-                let off = self.m.alloc_data(&buf, al, true);
+                let off = self.m.intern_const(buf, al);
                 RVal::Aggregate {
                     ptr: self.b.imm_data(off),
                     derived_id: *id,
@@ -1138,7 +1140,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 let al = self.m.hir.types.storage_align_of(ty, false).max(1) as usize;
                 let mut buf = alloc::vec![0u8; sz];
                 write_const_to_bytes(cv, ty, &self.m.hir.types, &mut buf);
-                let data_off = self.m.alloc_data(&buf, al, true);
+                let data_off = self.m.intern_const(buf, al);
                 let base_ptr = self.b.imm_data(data_off);
                 let esz = self.b.imm(self.elem_size_bytes(*elem_base));
                 let dim_vals: Vec<(ValueId, ValueId)> = dims

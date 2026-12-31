@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 
 use crate::badc_codegen::softfloat::{F128, Format};
 use crate::zig::hir::{HirBinOp, HirBuiltinOp, HirCastKind, HirExpr, HirExprKind, HirReduceOp};
-use crate::zig::parser::parse;
+use crate::zig::parser::parse_own_module;
 use crate::zig::rt_routines::{RtOp, conversion, routine};
 use crate::zig::span::{LineMap, Span};
 use crate::zig::stdlib::COMPILER_RT_SOURCE;
@@ -51,7 +51,7 @@ impl Sema {
             return file.clone();
         }
         let line_map = LineMap::new(COMPILER_RT_SOURCE);
-        let file = match parse(COMPILER_RT_SOURCE) {
+        let file = match parse_own_module(COMPILER_RT_SOURCE) {
             Ok(ast) => {
                 self.files.push(SourceFile {
                     name: String::from("compiler_rt"),

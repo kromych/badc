@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -147,9 +147,8 @@ Disassembly of section .text:
                	and	x1, x21, #0xfffffffffffffffe
                	lsl	x0, x1, #3
                	mov	x2, #0x0                // =0
-               	movi	v0.2d, #0000000000000000
-               	mov	x3, #0x1                // =1
-               	mov	v0.d[1], x3
+               	adrp	x16, <page>
+               	ldr	q0, [x16]
                	mov	x16, #0x2               // =2
                	dup	v1.2d, x16
                	dup	v2.2d, x22
@@ -279,8 +278,8 @@ Disassembly of section .text:
                	str	x22, [sp, #0x10]
                	stp	x29, x30, [sp, #0x30]
                	add	x29, sp, #0x30
-               	mov	x22, x0
-               	add	x0, x22, x22, lsl #1
+               	mov	x21, x0
+               	add	x0, x21, x21, lsl #1
                	lsl	x0, x0, #2
                	add	x17, x0, #0xf
                	and	x17, x17, #0xfffffffffffffff0
@@ -293,128 +292,100 @@ Disassembly of section .text:
                	subs	x17, x17, #0x1
                	b.ne	<addr>
                	mov	sp, x20
-               	add	x21, x22, x22, lsl #1
-               	mov	x1, #0x0                // =0
-               	mov	x5, #0xc                // =12
-               	cmp	x1, x22
+               	add	x22, x21, x21, lsl #1
+               	mov	x3, #0x0                // =0
+               	mov	x0, #0xc                // =12
+               	cmp	x3, x21
                	b.ge	<addr>
-               	mul	x4, x1, x5
-               	add	x2, x1, x21
-               	and	x0, x2, #0xff
-               	strb	w0, [x20, x4]
-               	add	x3, x20, x4
-               	add	x0, x2, #0x1
-               	and	x0, x0, #0xff
-               	strb	w0, [x3, #0x1]
-               	add	x0, x2, #0x2
-               	and	x0, x0, #0xff
-               	strb	w0, [x3, #0x2]
-               	add	x0, x2, #0x3
-               	and	x0, x0, #0xff
-               	strb	w0, [x3, #0x3]
-               	add	x0, x2, #0x4
-               	and	x0, x0, #0xff
-               	strb	w0, [x3, #0x4]
-               	add	x0, x2, #0x5
-               	and	x0, x0, #0xff
-               	strb	w0, [x3, #0x5]
-               	add	x0, x2, #0x6
-               	and	x0, x0, #0xff
-               	strb	w0, [x3, #0x6]
-               	add	x3, x20, x4
-               	add	x2, x1, x21
-               	add	x0, x2, #0x7
-               	and	x0, x0, #0xff
-               	strb	w0, [x3, #0x7]
-               	add	x0, x2, #0x8
-               	and	x0, x0, #0xff
-               	strb	w0, [x3, #0x8]
-               	madd	x3, x1, x5, x20
-               	add	x0, x2, #0x9
-               	and	x0, x0, #0xff
-               	strb	w0, [x3, #0x9]
-               	add	x0, x2, #0xa
-               	and	x0, x0, #0xff
-               	strb	w0, [x3, #0xa]
-               	add	x0, x2, #0xb
-               	and	x0, x0, #0xff
-               	strb	w0, [x3, #0xb]
-               	add	x1, x1, #0x1
-               	cmp	x1, x22
+               	mul	x2, x3, x0
+               	add	x1, x3, x22
+               	strb	w1, [x20, x2]
+               	add	x2, x20, x2
+               	add	x4, x1, #0x1
+               	strb	w4, [x2, #0x1]
+               	add	x4, x1, #0x2
+               	strb	w4, [x2, #0x2]
+               	add	x4, x1, #0x3
+               	strb	w4, [x2, #0x3]
+               	add	x4, x1, #0x4
+               	strb	w4, [x2, #0x4]
+               	add	x4, x1, #0x5
+               	strb	w4, [x2, #0x5]
+               	add	x4, x1, #0x6
+               	strb	w4, [x2, #0x6]
+               	add	x4, x1, #0x7
+               	strb	w4, [x2, #0x7]
+               	add	x4, x1, #0x8
+               	strb	w4, [x2, #0x8]
+               	add	x4, x1, #0x9
+               	strb	w4, [x2, #0x9]
+               	add	x4, x1, #0xa
+               	strb	w4, [x2, #0xa]
+               	add	x1, x1, #0xb
+               	strb	w1, [x2, #0xb]
+               	add	x3, x3, #0x1
+               	cmp	x3, x21
                	b.lt	<addr>
                	mov	x0, x20
                	bl	<addr>
-               	add	x0, x21, x22
+               	add	x0, x22, x21
                	ldrb	w1, [x20]
                	add	x1, x1, x0
                	and	x1, x1, #0xff
                	strb	w1, [x20]
-               	ldrb	w1, [x20, #0x1]
-               	add	x1, x1, x0
-               	and	x1, x1, #0xff
-               	strb	w1, [x20, #0x1]
-               	ldrb	w1, [x20, #0x2]
-               	add	x1, x1, x0
-               	and	x1, x1, #0xff
-               	strb	w1, [x20, #0x2]
-               	ldrb	w1, [x20, #0x3]
-               	add	x1, x1, x0
-               	and	x1, x1, #0xff
-               	strb	w1, [x20, #0x3]
-               	ldrb	w1, [x20, #0x4]
-               	add	x1, x1, x0
-               	and	x1, x1, #0xff
-               	strb	w1, [x20, #0x4]
-               	ldrb	w1, [x20, #0x5]
-               	add	x1, x1, x0
-               	and	x1, x1, #0xff
-               	strb	w1, [x20, #0x5]
-               	ldrb	w1, [x20, #0x6]
-               	add	x1, x1, x0
-               	and	x1, x1, #0xff
-               	strb	w1, [x20, #0x6]
-               	ldrb	w1, [x20, #0x7]
-               	add	x1, x1, x0
-               	and	x1, x1, #0xff
-               	strb	w1, [x20, #0x7]
-               	ldrb	w1, [x20, #0x8]
-               	add	x1, x1, x0
-               	and	x1, x1, #0xff
-               	strb	w1, [x20, #0x8]
-               	ldrb	w1, [x20, #0x9]
-               	add	x1, x1, x0
-               	and	x1, x1, #0xff
-               	strb	w1, [x20, #0x9]
-               	ldrb	w1, [x20, #0xa]
-               	add	x1, x1, x0
-               	and	x1, x1, #0xff
-               	strb	w1, [x20, #0xa]
-               	ldrb	w1, [x20, #0xb]
-               	add	x0, x1, x0
-               	and	x0, x0, #0xff
-               	strb	w0, [x20, #0xb]
-               	ldrb	w0, [x20]
-               	ldrb	w1, [x20, #0x1]
-               	orr	x0, x0, x1, lsl #8
-               	ldrb	w1, [x20, #0x2]
-               	orr	x0, x0, x1, lsl #16
-               	ldrb	w1, [x20, #0x3]
-               	orr	x0, x0, x1, lsl #24
-               	ldrb	w1, [x20, #0x4]
-               	orr	x0, x0, x1, lsl #32
-               	ldrb	w1, [x20, #0x5]
-               	orr	x0, x0, x1, lsl #40
-               	ldrb	w1, [x20, #0x6]
-               	orr	x0, x0, x1, lsl #48
-               	ldrb	w1, [x20, #0x7]
-               	orr	x0, x0, x1, lsl #56
-               	ldrb	w1, [x20, #0x8]
-               	ldrb	w2, [x20, #0x9]
-               	orr	x1, x1, x2, lsl #8
-               	ldrb	w2, [x20, #0xa]
-               	orr	x1, x1, x2, lsl #16
-               	ldrb	w2, [x20, #0xb]
-               	orr	x1, x1, x2, lsl #24
+               	ldrb	w2, [x20, #0x1]
+               	add	x2, x2, x0
+               	and	x2, x2, #0xff
+               	strb	w2, [x20, #0x1]
+               	ldrb	w3, [x20, #0x2]
+               	add	x3, x3, x0
+               	and	x3, x3, #0xff
+               	strb	w3, [x20, #0x2]
+               	ldrb	w4, [x20, #0x3]
+               	add	x4, x4, x0
+               	and	x4, x4, #0xff
+               	strb	w4, [x20, #0x3]
+               	ldrb	w5, [x20, #0x4]
+               	add	x5, x5, x0
+               	and	x5, x5, #0xff
+               	strb	w5, [x20, #0x4]
+               	ldrb	w6, [x20, #0x5]
+               	add	x6, x6, x0
+               	and	x6, x6, #0xff
+               	strb	w6, [x20, #0x5]
+               	ldrb	w7, [x20, #0x6]
+               	add	x7, x7, x0
+               	and	x7, x7, #0xff
+               	strb	w7, [x20, #0x6]
+               	ldrb	w8, [x20, #0x7]
+               	add	x8, x8, x0
+               	strb	w8, [x20, #0x7]
+               	ldrb	w9, [x20, #0x8]
+               	add	x9, x9, x0
+               	and	x9, x9, #0xff
+               	strb	w9, [x20, #0x8]
+               	ldrb	w10, [x20, #0x9]
+               	add	x10, x10, x0
+               	and	x10, x10, #0xff
+               	strb	w10, [x20, #0x9]
+               	ldrb	w11, [x20, #0xa]
+               	add	x11, x11, x0
+               	and	x11, x11, #0xff
+               	strb	w11, [x20, #0xa]
+               	ldrb	w12, [x20, #0xb]
+               	add	x0, x12, x0
+               	and	x12, x0, #0xff
+               	strb	w12, [x20, #0xb]
+               	orr	x0, x1, x2, lsl #8
+               	orr	x0, x0, x3, lsl #16
+               	orr	x0, x0, x4, lsl #24
+               	orr	x0, x0, x5, lsl #32
+               	orr	x0, x0, x6, lsl #40
+               	orr	x0, x0, x7, lsl #48
+               	orr	x0, x0, x8, lsl #56
+               	orr	x1, x9, x10, lsl #8
+               	orr	x1, x1, x11, lsl #16
+               	orr	x1, x1, x12, lsl #24
                	sub	sp, x29, #0x30
                	ldp	x29, x30, [sp, #0x30]
                	ldr	x22, [sp, #0x10]

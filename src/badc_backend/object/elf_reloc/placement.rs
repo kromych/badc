@@ -1,5 +1,6 @@
 //! Place named code, data, assembler sections and other writer payloads.
 
+use super::TablePlacement;
 use super::{
     BTreeMap, C5Error, CarveRange, Code, DATA_REL_RO_SECTION, ElfClass, Machine, NamedDataObj,
     NamedShape, RODATA_SECTION, RelocWriter, SHF_ALLOC, SHF_EXECINSTR, SHF_GROUP, SHF_MERGE,
@@ -189,7 +190,7 @@ impl<'a> RelocWriter<'a> {
                 continue;
             };
             let val = sym.val as u64;
-            let read_only = sym.storage_is_const && !sym.runtime_initialized;
+            let read_only = sym.storage_is_const;
             let shape = match sym.section_name.as_deref() {
                 Some(name) => {
                     let flags = match read_only {
@@ -197,6 +198,11 @@ impl<'a> RelocWriter<'a> {
                         false => SHF_ALLOC | SHF_WRITE,
                     };
                     self.named_shape(name, false, flags)?
+                }
+                None if build.data_sections && !read_only => {
+                    let kind = if val < data_file_len { ".data" } else { ".bss" };
+                    let name = alloc::format!("{kind}.{}", sym.def_link_name());
+                    NamedShape::plain(&name, SHF_ALLOC | SHF_WRITE)
                 }
                 None => {
                     if !read_only || val + size.extent > data_file_len {
@@ -210,7 +216,13 @@ impl<'a> RelocWriter<'a> {
                         true => (DATA_REL_RO_SECTION, SHF_ALLOC | SHF_WRITE),
                         false => (RODATA_SECTION, SHF_ALLOC),
                     };
-                    NamedShape::plain(name, flags)
+                    match build.data_sections {
+                        true => {
+                            let name = alloc::format!("{name}.{}", sym.def_link_name());
+                            NamedShape::plain(&name, flags)
+                        }
+                        false => NamedShape::plain(name, flags),
+                    }
                 }
             };
             let (sec, flags) = (shape.name.as_str(), shape.flags);
@@ -310,6 +322,41 @@ impl<'a> RelocWriter<'a> {
         )?;
         layout.attr_sizes = layout.sizes.clone();
         Ok(())
+    }
+
+    /// The switch tables, in ranges of the read-only blob that go into one
+    /// section each: all of them, or with sections per function those of a
+    /// function, and the end of its section's name.
+    fn table_ranges(&self) -> Vec<(core::ops::Range<u64>, Option<String>)> {
+        let (build, rodata) = (self.build, &self.build.rodata);
+        let end = rodata.tables_len();
+        if end == 0 {
+            return Vec::new();
+        }
+        if !build.function_sections {
+            return alloc::vec![(0..end, None)];
+        }
+        let relative = rodata.rel32.iter().map(|r| (r.slot_offset, r.text_offset));
+        let absolute = rodata.abs64.iter().map(|r| (r.slot_offset, r.text_offset));
+        let mut slots: Vec<(u64, u64)> = relative.chain(absolute).collect();
+        slots.sort_unstable();
+        let carve = &self.layout.carve;
+        let mut ranges: Vec<(core::ops::Range<u64>, Option<String>)> = Vec::new();
+        for (slot, text) in slots {
+            let section = carve.map_text(text).map(|(entry, _)| {
+                let name = carve.table.entries[entry].name.as_str();
+                String::from(name.strip_prefix(".text").unwrap_or(name))
+            });
+            match ranges.last_mut() {
+                Some((_, last)) if *last == section => {}
+                Some((range, _)) => {
+                    range.end = slot;
+                    ranges.push((slot..end, section));
+                }
+                None => ranges.push((0..end, section)),
+            }
+        }
+        ranges
     }
 
     /// Inline-asm `.pushsection` payloads join the same table.
@@ -433,16 +480,23 @@ impl<'a> RelocWriter<'a> {
             let base = self.place_in_entry(e, 1, body.len() as u64);
             self.layout.writer_bodies.push((e, base, body));
         }
-        let tables_len = build.rodata.tables_len();
-        if tables_len > 0 {
+        for (range, function) in self.table_ranges() {
+            let name = match function {
+                Some(name) => alloc::format!(".rodata.jump_tables{name}"),
+                None => String::from(".rodata.jump_tables"),
+            };
             let e = self
                 .layout
                 .carve
                 .table
-                .get_or_insert(".rodata.jump_tables", SHT_PROGBITS, SHF_ALLOC, 8)
+                .get_or_insert(&name, SHT_PROGBITS, SHF_ALLOC, 8)
                 .map_err(Self::internal)?;
-            let base = self.place_in_entry(e, 8, tables_len);
-            self.layout.jt_placement = Some((e, base));
+            let base = self.place_in_entry(e, 8, range.end - range.start);
+            self.layout.jt_placements.push(TablePlacement {
+                range,
+                entry: e,
+                base,
+            });
         }
         // Floating literals take the mergeable constant sections. An
         // x86-64 load reaches its literal through a displacement whose addend
@@ -462,6 +516,7 @@ impl<'a> RelocWriter<'a> {
             let name = match width {
                 4 => ".rodata.cst4",
                 16 => ".rodata.cst16",
+                32 => ".rodata.cst32",
                 _ => ".rodata.cst8",
             };
             let (_, len) = build.rodata.literals.spans[k];

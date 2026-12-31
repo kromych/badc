@@ -5,17 +5,16 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
                	brk	#0x1
                	brk	#0x1
-               	brk	#0x1
 
 <classify_u>:
-               	mov	x17, #0x100000          // =1048576
-               	cmp	w0, w17
+               	cmp	w0, #0x100, lsl #12     // =0x100000
                	b.hs	<addr>
                	cmp	w0, #0x7
                	b.hs	<addr>

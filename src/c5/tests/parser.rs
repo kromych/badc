@@ -7683,7 +7683,7 @@ fn a_mach_o_section_attribute_is_a_section_specifier() {
             "requires a section whose length",
         ),
         (
-            "__DATA,__init,mod_init_funcs",
+            "__DATA,__term,mod_term_funcs",
             "which badc's images do not model",
         ),
         (

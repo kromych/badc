@@ -1,8 +1,8 @@
 //! Compile-time evaluation and pointer provenance.
 
 use super::{
-    BinOp, C5Error, Frame, FunctionSsa, Host, Inst, MEMORY_LIMIT, Memory, Program, STDIO_BYTES,
-    ToString, Vec, engine, entry_index, format, host_index,
+    BinOp, C5Error, Frame, FunctionSsa, Host, Inst, LEAST_STACK_BYTES, MEMORY_LIMIT, Memory,
+    Program, STDIO_BYTES, ToString, Vec, engine, entry_index, format, host_index,
 };
 
 /// Track address provenance for SSA value `v` during CTFE so VM-internal
@@ -70,7 +70,7 @@ pub(super) fn ctfe_track_addr(
             );
             frame.is_addr[idx] = mem.ctfe_addr_slots.contains(&a);
         }
-        Inst::Copy { value, .. } | Inst::Extend { value, .. } => {
+        Inst::Copy { value, .. } | Inst::Extend { value, .. } | Inst::NonZero(value) => {
             frame.is_addr[idx] = frame.is_addr[*value as usize];
         }
         Inst::Select { cond, a, b, .. } => {
@@ -284,8 +284,15 @@ pub fn run_ctfe_call(
     target: crate::badc_codegen::target::Target,
     cfg: &CtfeConfig<'_>,
 ) -> Result<i64, C5Error> {
-    let index = entry_index(funcs);
-    let prog = ctfe_program(funcs, &index, entry_pc, target, cfg)?;
+    let own;
+    let index = match cfg.index {
+        Some(index) => index,
+        None => {
+            own = entry_index(funcs);
+            &own
+        }
+    };
+    let prog = ctfe_program(funcs, index, entry_pc, target, cfg)?;
     let mut mem = ctfe_memory(data, target, cfg)?;
     let ret = ctfe_run(
         &prog,
@@ -316,8 +323,15 @@ pub fn run_ctfe_agg_call(
     target: crate::badc_codegen::target::Target,
     cfg: &CtfeConfig<'_>,
 ) -> Result<Vec<u8>, C5Error> {
-    let index = entry_index(funcs);
-    let prog = ctfe_program(funcs, &index, entry_pc, target, cfg)?;
+    let own;
+    let index = match cfg.index {
+        Some(index) => index,
+        None => {
+            own = entry_index(funcs);
+            &own
+        }
+    };
+    let prog = ctfe_program(funcs, index, entry_pc, target, cfg)?;
     let mut mem = ctfe_memory(data, target, cfg)?;
     let base = if indirect_outptr {
         let out_addr = mem.alloc_frame(ret_size.max(8))?;
@@ -362,7 +376,7 @@ fn ctfe_program<'a>(
     index: &'a alloc::collections::BTreeMap<usize, usize>,
     entry_pc: usize,
     target: crate::badc_codegen::target::Target,
-    cfg: &CtfeConfig<'_>,
+    cfg: &CtfeConfig<'a>,
 ) -> Result<Program<'a>, C5Error> {
     let mut prog = Program::new(funcs, index, target);
     if prog.lookup(entry_pc).is_none() {
@@ -390,8 +404,15 @@ fn ctfe_memory(
             "CTFE: the static image passes the end of the address space".to_string(),
         ));
     };
-    let mut mem =
-        Memory::try_new(data, image_len, stdio, target, MEMORY_LIMIT)?.with_track_pointers(true);
+    let mut mem = Memory::try_new(
+        data,
+        image_len,
+        stdio,
+        target,
+        MEMORY_LIMIT,
+        LEAST_STACK_BYTES,
+    )?
+    .with_track_pointers(true);
     mem.ctfe_readonly_data = true;
     mem.ctfe_mutable_ranges = cfg.mutable_data_ranges.to_vec();
     Ok(mem)
@@ -423,5 +444,39 @@ fn ctfe_run(
         engine::Outcome::Stopped | engine::Outcome::Suspended(_) => {
             unreachable!("the evaluation does not stop")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::badc_codegen::ir::{Block, Terminator};
+    use crate::badc_codegen::target::Target;
+
+    /// `for (;;) {}` without an instruction in its body.
+    #[test]
+    fn a_loop_of_empty_blocks_uses_up_the_steps() {
+        let empty = Block {
+            start_pc: 0,
+            inst_range: 0..0,
+            terminator: Terminator::Jmp(0),
+            term_src: Default::default(),
+        };
+        let func = FunctionSsa {
+            blocks: alloc::vec![empty].into(),
+            ..FunctionSsa::default()
+        };
+        let cfg = CtfeConfig {
+            step_limit: 100,
+            call_depth_limit: 8,
+            mutable_data_ranges: &[],
+            arg_is_addr: &[],
+            opaque: &Default::default(),
+            static_end: 0,
+            undefined_callees: &Default::default(),
+            index: None,
+        };
+        let result = run_ctfe_call(&[func], &[], 0, &[], Target::LinuxX64, &cfg);
+        assert!(result.unwrap_err().to_string().contains("step limit"));
     }
 }

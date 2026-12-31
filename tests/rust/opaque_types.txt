@@ -1,0 +1,373 @@
+== a generic alias and its inverse
+#![feature(type_alias_impl_trait)]
+pub trait Erasable: Copy { type Storage: Copy; fn into(self) -> Self::Storage; fn from(s: Self::Storage) -> Self; }
+impl Erasable for u8 { type Storage = [u8; 1]; fn into(self) -> [u8; 1] { [self] } fn from(s: [u8; 1]) -> u8 { s[0] } }
+impl Erasable for char { type Storage = u32; fn into(self) -> u32 { self as u32 } fn from(s: u32) -> char { char::from_u32(s).unwrap() } }
+#[derive(Copy, Clone)] pub struct Data<T> { data: T }
+pub type Erased<T: Erasable> = impl Copy;
+#[define_opaque(Erased)] pub fn erase<T: Erasable>(value: T) -> Erased<T> { Data { data: value.into() } }
+#[define_opaque(Erased)] pub fn restore<T: Erasable>(value: Erased<T>) -> T { let value: Data<T::Storage> = value; T::from(value.data) }
+fn main() {
+    let (a, b) = (erase(7u8), erase('x')); let c = b;
+    println!("{} {} {} {} {}", restore::<u8>(a), restore::<char>(b), restore::<char>(c), size_of::<Erased<u8>>(), size_of::<Erased<char>>());
+}
+-- prints
+7 x x 1 4
+== an associated type
+#![feature(impl_trait_in_assoc_type)]
+struct Countdown(u32);
+impl IntoIterator for Countdown {
+    type Item = u32; type IntoIter = impl Iterator<Item = u32>;
+    fn into_iter(self) -> Self::IntoIter { let n = self.0; (0..n).map(move |i| n - i) }
+}
+trait Make { type Out<T: Clone>; fn make<T: Clone>(&self, t: T) -> Self::Out<T>; fn len(&self) -> usize { 1 } }
+impl Make for usize { type Out<T: Clone> = impl ExactSizeIterator<Item = T>; fn len(&self) -> usize { *self } fn make<T: Clone>(&self, t: T) -> Self::Out<T> { std::iter::repeat_n(t, self.len()) } }
+fn main() {
+    println!("{:?}", Countdown(3).into_iter().collect::<Vec<_>>());
+    for i in Countdown(2) { print!("{i} "); }
+    println!("{} {:?}", 4usize.make('a').len(), 2usize.make("b").collect::<String>());
+}
+-- prints
+[3, 2, 1]
+2 1 4 "bb"
+== an alias that no function defines
+#![feature(type_alias_impl_trait)]
+type Lost = impl Copy;
+fn f(x: Lost) -> Lost { x }
+fn main() { let _ = f; }
+-- error
+2:13 unconstrained opaque type
+== an alias that functions define
+#![feature(type_alias_impl_trait)]
+mod helper {
+    pub type Numbers<'a> = impl DoubleEndedIterator<Item = u32> + 'a;
+    #[define_opaque(Numbers)] pub fn all(v: &[u32], last: Option<u32>) -> Numbers<'_> { v.iter().copied().chain(last) }
+    #[define_opaque(Numbers)] pub fn none(v: &[u32]) -> Numbers<'_> { v[..0].iter().copied().chain(None) }
+    pub struct Holder<'a> { pub inner: Numbers<'a> }
+    pub fn hold(v: &[u32]) -> Holder<'_> { Holder { inner: all(v, None) } }
+}
+fn main() {
+    let v = [1, 2, 3];
+    println!("{:?} {}", helper::all(&v, Some(9)).rev().collect::<Vec<_>>(), helper::none(&v).count());
+    println!("{}", helper::hold(&v).inner.sum::<u32>());
+}
+-- prints
+[9, 3, 2, 1] 0
+6
+== opaque types in the result of async functions
+use std::future::Future; use std::pin::pin; use std::task::{Context, Poll, Waker};
+trait Name { fn name(&self) -> String; } impl Name for u8 { fn name(&self) -> String { format!("u8 {self}") } }
+async fn make(n: &u8) -> impl Name + Clone { let m = *n; m + 1 }
+async fn two(n: u8) -> (impl Name, Vec<impl Fn() -> u8>) { (n, vec![move || n]) }
+async fn wide(n: u8) -> Box<dyn Name> { if n > 1 { return Box::new(n); } Box::new(0) }
+fn run<F: Future>(f: F) -> F::Output { let mut f = pin!(f); loop { if let Poll::Ready(v) = f.as_mut().poll(&mut Context::from_waker(Waker::noop())) { return v; } } }
+fn main() { println!("{}", run(async { let a = make(&4).await; let b = a.clone(); let (c, d) = two(7).await; format!("{} {} {} {}", b.name(), c.name(), d[0](), wide(2).await.name()) })); }
+-- prints
+u8 5 u8 7 7 u8 2
+== places of `impl Trait` that cannot have it
+fn a() -> &'static dyn Fn() -> impl Sized { &|| () }
+fn b() -> impl Fn() -> impl Sized { || () }
+fn c(f: impl Fn() -> impl Sized) {}
+fn d(f: fn() -> impl Sized) {}
+fn e(f: &dyn Fn(impl Sized)) {}
+struct F { f: fn(impl Sized) }
+fn g() -> fn(impl Sized) { loop {} }
+fn h() where (): Into<impl Sized> {}
+fn i<T: Fn() -> impl Sized>(t: T) {}
+trait J { fn f() -> impl Fn() -> impl Sized; }
+fn k(x: impl Into<impl Sized>) {}
+fn l() -> impl Into<impl Sized> { 1u8 }
+fn m(x: impl Into<Vec<impl Sized>>) {}
+struct N<T: Into<impl Sized>>(T);
+trait O { type A: Into<impl Sized>; }
+impl P for impl Sized {} trait P {}
+fn q() { let x: impl Sized = 1; }
+static R: impl Sized = 1;
+fn s() { let x = |a: impl Sized| (); }
+fn u() { size_of::<impl Sized>(); }
+enum V { A(impl Sized) }
+fn w<T>(x: T) where T: Iterator<Item = impl Sized> {}
+fn main() {}
+-- errors
+1:* `impl Trait` is not allowed
+2:* `impl Trait` is not allowed
+3:* `impl Trait` is not allowed
+4:* `impl Trait` is not allowed
+5:* `impl Trait` is not allowed
+6:* `impl Trait` is not allowed
+7:* `impl Trait` is not allowed
+8:* `impl Trait` is not allowed
+9:* `impl Trait` is not allowed
+10:* `impl Trait` is not allowed
+11:* nested `impl Trait` is not allowed
+12:* nested `impl Trait` is not allowed
+13:* nested `impl Trait` is not allowed
+14:* `impl Trait` is not allowed
+15:* `impl Trait` is not allowed
+16:* `impl Trait` is not allowed
+17:* `impl Trait` is not allowed
+18:* `impl Trait` is not allowed
+19:* `impl Trait` is not allowed
+20:* `impl Trait` is not allowed
+21:* `impl Trait` is not allowed
+22:* `impl Trait` is not allowed
+== places of `impl Trait` in parameters, results, and the bounds of parameters
+fn a(x: impl Iterator<Item = impl Sized>, y: &dyn Iterator<Item = impl Sized>) {}
+fn b(x: (impl Sized, [impl Sized; 2], &impl Sized), y: Vec<impl IntoIterator<Item = impl Sized>>) {}
+fn c() -> (impl Sized, Result<impl Sized, impl std::fmt::Debug>) { (1, Ok::<i32, u8>(1)) }
+fn d<T: Iterator<Item = impl AsRef<[u8]>>>(x: T) -> usize { x.map(|b| b.as_ref().len()).sum() }
+fn e<T: Into<impl Clone>, U: Iterator<Item: Into<impl Clone>>>(x: T, y: U) {}
+trait R { fn r(&self) -> String; } impl<T: Iterator<Item = impl std::fmt::Display> + Clone> R for T { fn r(&self) -> String { self.clone().map(|x| x.to_string()).collect() } }
+fn main() { println!("{} {}", d(["ab", "c"].iter()), [1, 2, 3].iter().r()); }
+-- prints
+3 123
+== a function that calls itself with its own opaque result
+fn steps<'a>(mut words: impl Iterator<Item = &'a str> + 'a, n: u8) -> Option<impl Iterator<Item = &'a str> + 'a> {
+    let first = words.next()?;
+    println!("{n} {first}");
+    match n {
+        0 => steps(words, 1),
+        1 => Some(words),
+        _ => { let rest = steps(words, 1); steps(rest?, n - 2) }
+    }
+}
+fn main() {
+    println!("{:?}", steps("a b c d e f g".split(' '), 4).map(|w| w.collect::<Vec<_>>()));
+    println!("{:?}", steps("a b".split(' '), 4).is_none());
+}
+-- prints
+4 a
+1 b
+2 c
+1 d
+0 e
+1 f
+Some(["g"])
+4 a
+1 b
+true
+== an opaque type in the bound of another, with a cast
+fn numbers() -> impl Iterator<Item = impl Clone + std::fmt::Debug> { Box::new(1..4) as Box<dyn Iterator<Item = _>> }
+fn main() { for n in numbers() { print!("{:?} ", n.clone()); } println!(); }
+-- prints
+1 2 3 
+== what an opaque type inside of an async function captures, edition 2021
+async fn a(x: &mut u8) -> impl Send { x }
+async fn b<'a>(x: &'a mut u8) -> impl Send + 'a { x }
+async fn c(x: &mut u8) -> impl Send { *x += 1; }
+fn need<T: 'static>(t: T) {}
+async fn d() { let mut u = 1; need(c(&mut u).await); }
+fn main() {}
+-- errors
+1:* *
+== what an opaque type inside of an async function captures
+async fn a(x: &mut u8) -> impl Send { x }
+async fn c(x: &mut u8) -> impl Send { *x += 1; }
+async fn e(x: &mut u8) -> impl Send + use<> { *x += 1; }
+fn need<T: 'static>(t: T) {}
+async fn d() { let mut u = 1; need(c(&mut u).await); }
+async fn f() { let mut u = 1; need(e(&mut u).await); }
+fn main() {}
+-- errors
+5:38 `u` does not live long enough
+== the type that an impl has for an opaque result of its trait
+use std::{fmt::Display, rc::Rc, vec::IntoIter};
+trait A { fn a() -> impl Display; fn b(&self) -> impl Send; fn c(&self) -> impl Iterator<Item = u8>; async fn d(&self) -> u8; fn e() -> Option<impl Display>; }
+impl A for u8 {
+    fn a() -> () {}
+    fn b(&self) -> Rc<u8> { todo!() }
+    fn c(&self) -> IntoIter<u16> { todo!() }
+    async fn d(&self) -> u16 { 1 }
+    fn e() -> Result<u8, u8> { Ok(1) }
+}
+impl A for u16 {
+    fn a() -> u8 { 1 }
+    fn b(&self) -> impl Send + Copy { *self }
+    fn c(&self) -> impl Iterator<Item = u8> { [1u8].into_iter() }
+    async fn d(&self) -> u8 { 1 }
+    fn e() -> Option<char> { None }
+}
+fn main() {}
+-- errors
+4:15 *
+5:20 `Rc<u8>` cannot be sent between threads safely
+6:20 *
+7:* *
+8:15 method `e` has an incompatible
+== a foreign function has no opaque parameters
+unsafe extern "C" { fn t(x: impl Sized); }
+fn main() {}
+-- errors
+1:29 `impl Trait` is not allowed
+== what an opaque type can capture
+struct S;
+fn a(x: impl Sized + use<>) {}
+fn b() -> impl Sized + use<T> {}
+fn c() -> impl Sized + use<Self> {}
+impl S { fn d() -> impl Sized + use<Self> {} }
+fn e<'a>(x: &'a u8) -> impl Sized + use<'static> {}
+fn f<'a, T>(x: &'a T) -> impl Sized + use<'a> {}
+fn g<'a, T>(x: &'a T) -> impl Sized + use<'a, T, T> {}
+fn h<'a, T>(x: &'a T) -> impl Sized + use<'a, 'a, T> {}
+fn i<'a, T>(x: &'a T) -> impl Sized + use<'a, T> + use<T> {}
+fn j<const N: usize>() -> impl Sized + use<> {}
+fn k<T: use<>>() {}
+trait T { fn l<'a>(x: &'a u8) -> impl Sized + use<'a>; }
+trait H<'a> { type A; }
+impl<'a> H<'a> for () { type A = (); }
+fn m() -> impl for<'a> H<'a, A = impl Send + 'a> {}
+fn main() {}
+-- errors
+2:22 `use<...>` precise capturing syntax not allowed in argument-position `impl Trait`
+3:28 *
+4:28 cannot find type or const parameter `Self` in this scope
+5:37 `Self` can't be captured in `use<...>` precise captures list, since it is an alias
+6:41 expected lifetime parameter in `use<...>` precise captures list, found `'static`
+7:26 `impl Trait` must mention all type parameters in scope in `use<...>`
+8:* *
+9:* *
+10:* *
+11:27 `impl Trait` must mention all const parameters in scope in `use<...>`
+12:9 `use<...>` precise capturing syntax not allowed in bounds
+13:34 `impl Trait` must mention the `Self` type of the trait in `use<...>`
+16:* *
+== whether threads can take the opaque result of a method
+use std::rc::Rc;
+trait F { fn a() -> impl Sized; fn b() -> impl Sized + Send; async fn c(&self); }
+impl F for u8 { fn a() -> u8 { 1 } fn b() -> u8 { 1 } async fn c(&self) {} }
+impl F for u16 { fn a() -> Rc<u8> { todo!() } fn b() -> u8 { 1 } async fn c(&self) {} }
+fn need<T: Send>(t: T) {}
+fn a<T: F>(t: &T) { need(T::a()); }
+fn b<T: F>(t: &T) { need(T::b()); }
+fn c<T: F>(t: &T) { need(t.c()); }
+fn d() { need(u8::a()); need(1u8.c()); }
+fn e() { need(u16::a()); }
+fn main() {}
+-- errors
+6:26 `impl Sized` cannot be sent between threads safely
+8:26 *
+10:15 `Rc<u8>` cannot be sent between threads safely
+== the body tells the type behind `impl Trait`
+use std::fmt::Debug;
+use std::marker::PhantomData;
+
+// The function does not return, or gives only what it got from itself.
+fn diverges() -> impl Debug {
+    panic!()
+}
+fn calls_itself(n: u8) -> Result<u8, impl Debug> {
+    if n > 0 {
+        return calls_itself(n - 1);
+    }
+    Ok(1)
+}
+fn in_block(n: u8) -> Option<impl Debug> {
+    let found = match n {
+        0 => None,
+        _ => in_block(n - 1),
+    };
+    found
+}
+fn later() -> PhantomData<impl Debug> {
+    let p = PhantomData;
+    if false {
+        return PhantomData::<u8>;
+    }
+    p
+}
+
+fn main() {
+    let _: fn() -> _ = diverges;
+    println!("{:?} {:?} {:?}", calls_itself(2), in_block(2), later());
+}
+-- prints
+Ok(1) None PhantomData<u8>
+== a type behind `impl Trait` that nothing tells
+use std::fmt::Debug;
+use std::marker::PhantomData;
+
+fn nothing() -> PhantomData<impl Sized> {
+    PhantomData
+}
+fn never(n: u8) -> Vec<impl Debug> {
+    if n > 0 { panic!() }
+    loop {}
+}
+fn none() -> Option<impl Debug> {
+    None
+}
+async fn ok() -> Result<u8, impl Debug> {
+    Ok(1)
+}
+
+fn main() {}
+-- errors
+4:* type annotations needed
+7:* type annotations needed
+11:* type annotations needed
+14:* type annotations needed
+== an `impl Trait` type and an associated type do not tell the lifetimes of an impl
+#![feature(type_alias_impl_trait)]
+
+type Opaque<X> = impl Sized + 'static;
+
+#[define_opaque(Opaque)]
+fn define<X>() -> Opaque<X> {}
+
+trait Gives {
+    type Out;
+}
+
+trait GivesPart {
+    type Out;
+}
+
+impl<'a> Gives for Opaque<&'a str> {
+    type Out = &'a str;
+}
+
+struct Pair<A, B>(A, B);
+
+impl<'a> GivesPart for Pair<Opaque<&'a str>, u8> {
+    type Out = &'a str;
+}
+
+trait Same {
+    type Own;
+}
+
+trait GivesOwn {
+    type Out;
+}
+
+impl<T> Same for T {
+    type Own = T;
+}
+
+impl<'a> GivesOwn for Pair<u8, <&'a str as Same>::Own> {
+    type Out = &'a str;
+}
+
+trait Made<T> {
+    type Out;
+}
+
+impl<'a> Made<Opaque<&'a str>> for u8 {
+    type Out = &'a str;
+}
+
+// Without a type that depends on it, the lifetime is no error, and here something tells it.
+impl<'a> Made<Opaque<&'a str>> for u16 {
+    type Out = u8;
+}
+
+impl<'a> Made<Opaque<&'a str>> for &'a u8 {
+    type Out = &'a str;
+}
+
+fn main() {}
+-- errors
+16:6 the lifetime parameter `'a` is not constrained by the impl trait, self type, or predicates
+22:6 the lifetime parameter `'a` is not constrained by the impl trait, self type, or predicates
+38:6 the lifetime parameter `'a` is not constrained by the impl trait, self type, or predicates
+46:6 the lifetime parameter `'a` is not constrained by the impl trait, self type, or predicates

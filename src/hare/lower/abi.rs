@@ -416,7 +416,7 @@ fn homogeneous_elements(ts: &TypeStore, ty: TypeId) -> Option<(Option<(ScalarKin
 fn detect_hfa(ts: &TypeStore, target: Target, ty: TypeId) -> Option<HomogeneousAggregate> {
     if !matches!(
         target,
-        Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_)
     ) {
         return None;
     }
@@ -442,7 +442,7 @@ pub(crate) fn build_agg_desc(ts: &TypeStore, target: Target, ty: TypeId) -> AggD
         member_align: align,
         fields,
         homogeneous,
-        vector: false,
+        kind: crate::badc_codegen::ir::AggKind::Composite,
     }
 }
 
@@ -474,20 +474,21 @@ pub(crate) fn classify_param_abi_variadic(
     let row = target.abi_row(CallConv::Target);
     // Windows AArch64 passes every variadic composite > 16 bytes by reference
     // (including HFAs); non-variadic HFAs and other AArch64 targets pass HFAs in regs.
-    if desc.homogeneous.is_some() && !(variadic && row == Target::WindowsAarch64 && desc.size > 16)
+    if desc.homogeneous.is_some()
+        && !(variadic && matches!(row, Target::PeAarch64(_)) && desc.size > 16)
     {
         return ParamAbi::AggInRegs(desc);
     }
     match row {
-        Target::WindowsX64 => {
+        Target::PeX64(_) => {
             if matches!(desc.size, 1 | 2 | 4 | 8) {
                 ParamAbi::AggInRegs(desc)
             } else {
                 ParamAbi::AggByRef { size, align }
             }
         }
-        Target::LinuxX64 => ParamAbi::AggInRegs(desc),
-        Target::LinuxAarch64 | Target::MacOSAarch64 | Target::WindowsAarch64 => {
+        Target::ElfX64(_) => ParamAbi::AggInRegs(desc),
+        Target::ElfAarch64(_) | Target::MacOSAarch64 | Target::PeAarch64(_) => {
             if desc.size <= 16 {
                 ParamAbi::AggInRegs(desc)
             } else {
@@ -553,18 +554,18 @@ pub(crate) fn classify_return_abi(ts: &TypeStore, target: Target, ty: TypeId) ->
     }
     let row = target.abi_row(CallConv::Target);
     match row {
-        Target::WindowsX64 => {
+        Target::PeX64(_) => {
             if matches!(desc.size, 1 | 2 | 4 | 8) {
                 ReturnAbi::AggRegs(desc)
             } else {
                 ReturnAbi::AggOutPtr { size, align }
             }
         }
-        Target::LinuxX64 => match classify_aggregate(&desc, row.abi(), true) {
+        Target::ElfX64(_) => match classify_aggregate(&desc, row.abi(), true) {
             AggClass::ReturnIndirect => ReturnAbi::AggOutPtr { size, align },
             _ => ReturnAbi::AggRegs(desc),
         },
-        Target::LinuxAarch64 | Target::MacOSAarch64 | Target::WindowsAarch64 => {
+        Target::ElfAarch64(_) | Target::MacOSAarch64 | Target::PeAarch64(_) => {
             if desc.size <= 16 {
                 ReturnAbi::AggRegs(desc)
             } else {

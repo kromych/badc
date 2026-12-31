@@ -26,17 +26,5 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	xorl	%eax, %eax
-               	movq	%rax, %rcx
-               	movl	%eax, %edx
-               	shll	%edx
-               	incl	%edx
-               	addl	%edx, %ecx
-               	leal	0x7(%rax), %edx
-               	addl	%edx, %ecx
-               	incl	%eax
-               	cmpl	$0x3, %eax
-               	jl	<addr>
-               	movl	%ecx, %eax
-               	andl	$0x7f, %eax
+               	movl	$0x21, %eax
                	retq

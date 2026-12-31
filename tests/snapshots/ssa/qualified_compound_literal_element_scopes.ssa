@@ -233,182 +233,111 @@ fn ent_pc=3 n_params=0 variadic=false locals=0
     v227 Imm(0)                                           -> -
     v228 Imm(0)                                           -> -
     v229 Imm(0)                                           -> -
-    v230 Imm(0)                                           -> -
-    v231 Imm(1)                                           -> -
+    v230 Imm(1)                                           -> -
+    v231 Imm(0)                                           -> -
     v232 Imm(0)                                           -> -
-    v233 Imm(2)                                           -> -
+    v233 Imm(0)                                           -> -
     v234 Imm(0)                                           -> -
-    v235 Imm(0)                                           -> -
-    v236 Imm(0)                                           -> -
-    v237 Imm(3)                                           -> -
+    v235 Imm(4)                                           -> -
+    v236 Imm(2)                                           -> -
+    v237 Imm(0)                                           -> -
     v238 Imm(0)                                           -> -
-    v239 Imm(4)                                           -> -
+    v239 Imm(0)                                           -> -
     v240 Imm(0)                                           -> -
     v241 Imm(0)                                           -> -
-    v242 Imm(0)                                           -> -
-    v243 Imm(5)                                           -> -
+    v242 Imm(3)                                           -> -
+    v243 Imm(0)                                           -> -
     v244 Imm(0)                                           -> -
     v245 Imm(0)                                           -> -
     v246 Imm(0)                                           -> -
-    v247 Imm(6)                                           -> -
-    v248 Imm(0)                                           -> -
+    v247 Imm(4)                                           -> -
+    v248 Imm(4)                                           -> -
     v249 Imm(0)                                           -> -
     v250 Imm(0)                                           -> -
-    v251 Imm(7)                                           -> -
+    v251 Imm(0)                                           -> -
     v252 Imm(0)                                           -> -
     v253 Imm(0)                                           -> -
-    v254 Imm(0)                                           -> -
-    v255 Imm(8)                                           -> -
+    v254 Imm(4)                                           -> -
+    v255 Imm(5)                                           -> -
     v256 Imm(0)                                           -> -
-    v257 Imm(8)                                           -> -
+    v257 Imm(0)                                           -> -
     v258 Imm(0)                                           -> -
     v259 Imm(0)                                           -> -
-    v260 Imm(0)                                           -> -
-    v261 Imm(9)                                           -> -
+    v260 Imm(6)                                           -> -
+    v261 Imm(0)                                           -> -
     v262 Imm(0)                                           -> -
-    v263 Imm(11)                                          -> -
+    v263 Imm(7)                                           -> -
     v264 Imm(0)                                           -> -
     v265 Imm(0)                                           -> -
     v266 Imm(0)                                           -> -
-    v267 Imm(12)                                          -> -
-    v268 Imm(0)                                           -> -
-    v269 Imm(15)                                          -> -
+    v267 Imm(0)                                           -> -
+    v268 Imm(8)                                           -> -
+    v269 Imm(0)                                           -> -
     v270 Imm(0)                                           -> -
     v271 Imm(0)                                           -> -
     v272 Imm(0)                                           -> -
-    v273 Imm(17)                                          -> -
-    v274 Imm(0)                                           -> -
+    v273 Imm(8)                                           -> -
+    v274 Imm(8)                                           -> -
     v275 Imm(0)                                           -> -
     v276 Imm(0)                                           -> -
-    v277 Imm(1)                                           -> -
+    v277 Imm(0)                                           -> -
     v278 Imm(0)                                           -> -
-    v279 Imm(2)                                           -> -
-    v280 Imm(0)                                           -> -
-    v281 Imm(18)                                          -> -
+    v279 Imm(0)                                           -> -
+    v280 Imm(9)                                           -> -
+    v281 Imm(0)                                           -> -
     v282 Imm(0)                                           -> -
     v283 Imm(0)                                           -> -
     v284 Imm(0)                                           -> -
-    v285 Imm(4)                                           -> -
-    v286 Imm(0)                                           -> -
-    v287 Imm(19)                                          -> -
+    v285 Imm(8)                                           -> -
+    v286 Imm(11)                                          -> -
+    v287 Imm(0)                                           -> -
     v288 Imm(0)                                           -> -
     v289 Imm(0)                                           -> -
-    v290 Imm(1)                                           -> -
+    v290 Imm(0)                                           -> -
     v291 Imm(0)                                           -> -
-    v292 Imm(0)                                           -> -
+    v292 Imm(12)                                          -> -
     v293 Imm(0)                                           -> -
     v294 Imm(0)                                           -> -
     v295 Imm(0)                                           -> -
-    v296 Imm(2)                                           -> -
-    v297 Imm(0)                                           -> -
-    v298 Imm(0)                                           -> -
+    v296 Imm(0)                                           -> -
+    v297 Imm(12)                                          -> -
+    v298 Imm(15)                                          -> -
     v299 Imm(0)                                           -> -
     v300 Imm(0)                                           -> -
     v301 Imm(0)                                           -> -
-    v302 Imm(3)                                           -> -
+    v302 Imm(0)                                           -> -
     v303 Imm(0)                                           -> -
-    v304 Imm(0)                                           -> -
+    v304 Imm(17)                                          -> -
     v305 Imm(0)                                           -> -
     v306 Imm(0)                                           -> -
     v307 Imm(0)                                           -> -
-    v308 Imm(4)                                           -> -
-    v309 Imm(0)                                           -> -
+    v308 Imm(0)                                           -> -
+    v309 Imm(1)                                           -> -
     v310 Imm(0)                                           -> -
     v311 Imm(0)                                           -> -
-    v312 Imm(0)                                           -> -
-    v313 Imm(0)                                           -> -
+    v312 Imm(4)                                           -> -
+    v313 Imm(2)                                           -> -
     v314 Imm(0)                                           -> -
-    v315 Imm(5)                                           -> -
+    v315 Imm(0)                                           -> -
     v316 Imm(0)                                           -> -
-    v317 Imm(0)                                           -> -
-    v318 Imm(0)                                           -> -
+    v317 Imm(8)                                           -> -
+    v318 Imm(18)                                          -> -
     v319 Imm(0)                                           -> -
-    v320 Imm(6)                                           -> -
+    v320 Imm(0)                                           -> -
     v321 Imm(0)                                           -> -
-    v322 Imm(0)                                           -> -
-    v323 Imm(7)                                           -> -
+    v322 Imm(4)                                           -> -
+    v323 Imm(4)                                           -> -
     v324 Imm(0)                                           -> -
     v325 Imm(0)                                           -> -
-    v326 Imm(0)                                           -> -
-    v327 Imm(0)                                           -> -
-    v328 Imm(8)                                           -> -
+    v326 Imm(8)                                           -> -
+    v327 Imm(19)                                          -> -
+    v328 Imm(0)                                           -> -
     v329 Imm(0)                                           -> -
     v330 Imm(0)                                           -> -
     v331 Imm(0)                                           -> -
     v332 Imm(0)                                           -> -
-    v333 Imm(0)                                           -> -
-    v334 Imm(8)                                           -> -
-    v335 Imm(0)                                           -> -
-    v336 Imm(0)                                           -> -
-    v337 Imm(0)                                           -> -
-    v338 Imm(0)                                           -> -
-    v339 Imm(0)                                           -> -
-    v340 Imm(9)                                           -> -
-    v341 Imm(0)                                           -> -
-    v342 Imm(0)                                           -> -
-    v343 Imm(0)                                           -> -
-    v344 Imm(0)                                           -> -
-    v345 Imm(0)                                           -> -
-    v346 Imm(11)                                          -> -
-    v347 Imm(0)                                           -> -
-    v348 Imm(0)                                           -> -
-    v349 Imm(0)                                           -> -
-    v350 Imm(0)                                           -> -
-    v351 Imm(0)                                           -> -
-    v352 Imm(12)                                          -> -
-    v353 Imm(0)                                           -> -
-    v354 Imm(0)                                           -> -
-    v355 Imm(0)                                           -> -
-    v356 Imm(0)                                           -> -
-    v357 Imm(0)                                           -> -
-    v358 Imm(15)                                          -> -
-    v359 Imm(0)                                           -> -
-    v360 Imm(0)                                           -> -
-    v361 Imm(0)                                           -> -
-    v362 Imm(0)                                           -> -
-    v363 Imm(0)                                           -> -
-    v364 Imm(17)                                          -> -
-    v365 Imm(0)                                           -> -
-    v366 Imm(0)                                           -> -
-    v367 Imm(0)                                           -> -
-    v368 Imm(0)                                           -> -
-    v369 Imm(1)                                           -> -
-    v370 Imm(0)                                           -> -
-    v371 Imm(0)                                           -> -
-    v372 Imm(0)                                           -> -
-    v373 Imm(2)                                           -> -
-    v374 Imm(0)                                           -> -
-    v375 Imm(0)                                           -> -
-    v376 Imm(0)                                           -> -
-    v377 Imm(0)                                           -> -
-    v378 Imm(18)                                          -> -
-    v379 Imm(0)                                           -> -
-    v380 Imm(0)                                           -> -
-    v381 Imm(0)                                           -> -
-    v382 Imm(0)                                           -> -
-    v383 Imm(4)                                           -> -
-    v384 Imm(0)                                           -> -
-    v385 Imm(0)                                           -> -
-    v386 Imm(0)                                           -> -
-    v387 Imm(19)                                          -> -
-    v388 Imm(0)                                           -> -
-    v389 Imm(0)                                           -> -
-    v390 Imm(0)                                           -> -
-    v391 LifetimeEnd(0)                                   -> -
-    v392 LifetimeEnd(0)                                   -> -
-    v393 LifetimeEnd(0)                                   -> -
-    v394 LifetimeEnd(0)                                   -> -
-    v395 LifetimeEnd(0)                                   -> -
-    v396 LifetimeEnd(0)                                   -> -
-    v397 LifetimeEnd(0)                                   -> -
-    v398 LifetimeEnd(0)                                   -> -
-    v399 LifetimeEnd(0)                                   -> -
-    v400 LifetimeEnd(0)                                   -> -
-    v401 LifetimeEnd(0)                                   -> -
-    v402 Imm(0)                                           -> -
-    v403 Imm(0)                                           -> -
-    v404 Imm(0)                                           -> x0
-    terminator Return(v404)
+    v333 Imm(0)                                           -> x0
+    terminator Return(v333)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0
@@ -420,124 +349,70 @@ fn ent_pc=0 n_params=1 variadic=false locals=0
     v3   Imm(0)                                           -> -
     v4   CallExt { binding_idx=0, args=[v1], fp_arg_mask=0x0 } -> x0
     terminator Return
-; --- SSA dump (ok=true) ent_pc=2 ---
-; name=__c5_fini_trampoline
-fn ent_pc=2 n_params=1 variadic=false locals=0
-  spill_count=0 gpr_used=[3] fp_used=[]
-  block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(0, kind=I64)                            -> x7
-    v2   Imm(0)                                           -> -
-    v3   Imm(0)                                           -> -
-    v4   ImmData(0)                                       -> x3
-    terminator Jmp(b2)
-  block 1  start_pc=0
-    v8   BinopI { op=add, lhs=v5, rhs_imm=-8 }            -> x3
-    v9   Load { addr=v8, disp=0, kind=I64 }               -> x0
-    v10  CallIndirect { target=v9, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
-    terminator Jmp(b2)
-  block 2  start_pc=0
-    v5   Phi { incoming=[b0:v4, b1:v8], kind=I64 }        -> x3
-    v6   ImmData(0)                                       -> x0
-    v7   Binop { op=ne, lhs=v5, rhs=v6 }                  -> x0
-    terminator Bz { cond=v7, target=b3, fall=b1 }
-  block 3  start_pc=0
-    terminator Return
-; --- SSA dump (ok=true) ent_pc=4 ---
+; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=__c5_run_init_array
-fn ent_pc=4 n_params=0 variadic=false locals=0
+fn ent_pc=1 n_params=0 variadic=false locals=0
   spill_count=0 gpr_used=[3] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
-    v1   ImmData(0)                                       -> x0
-    v2   ImmData(0)                                       -> x1
-    v3   Binop { op=ne, lhs=v1, rhs=v2 }                  -> x0
-    terminator Bz { cond=v3, target=b2, fall=b1 }
+    v1   Undef                                            -> -
+    v2   Imm(0)                                           -> -
+    v3   ImmData(0)                                       -> x3
+    v4   Imm(0)                                           -> -
+    terminator Jmp(b2)
   block 1  start_pc=0
-    v4   ImmCode(ent_pc=2)                                -> -
-    v5   Imm(0)                                           -> -
-    v6   CallExt { binding_idx=1, args=[v4, v5, v5], fp_arg_mask=0x0 } -> x0
+    v9   Imm(0)                                           -> -
+    v10  Load { addr=v5, disp=0, kind=I64 }               -> x0
+    v11  CallIndirect { target=v10, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v12  Imm(0)                                           -> -
+    v13  BinopI { op=add, lhs=v5, rhs_imm=8 }             -> x3
+    v14  Imm(0)                                           -> -
     terminator Jmp(b2)
   block 2  start_pc=0
-    v7   Undef                                            -> -
-    v8   Imm(0)                                           -> -
-    v9   ImmData(0)                                       -> x3
-    v10  Imm(0)                                           -> -
-    terminator Jmp(b4)
+    v5   Phi { incoming=[b0:v3, b1:v13], kind=I64 }       -> x3
+    v6   Imm(0)                                           -> -
+    v7   ImmData(0)                                       -> x0
+    v8   Binop { op=ne, lhs=v5, rhs=v7 }                  -> x0
+    terminator Bz { cond=v8, target=b3, fall=b1 }
   block 3  start_pc=0
-    v15  Imm(0)                                           -> -
-    v16  Load { addr=v11, disp=0, kind=I64 }              -> x0
-    v17  CallIndirect { target=v16, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v18  Imm(0)                                           -> -
-    v19  BinopI { op=add, lhs=v11, rhs_imm=8 }            -> x3
-    v20  Imm(0)                                           -> -
-    terminator Jmp(b4)
-  block 4  start_pc=0
-    v11  Phi { incoming=[b2:v9, b3:v19], kind=I64 }       -> x3
-    v12  Imm(0)                                           -> -
-    v13  ImmData(0)                                       -> x0
-    v14  Binop { op=ne, lhs=v11, rhs=v13 }                -> x0
-    terminator Bz { cond=v14, target=b5, fall=b3 }
-  block 5  start_pc=0
     terminator Return
-; --- SSA dump (ok=true) ent_pc=5 ---
+; --- SSA dump (ok=true) ent_pc=2 ---
 ; name=__c5_entry
-fn ent_pc=5 n_params=2 variadic=false locals=0
-  spill_count=0 gpr_used=[3, 5, 14, 15] fp_used=[]
+fn ent_pc=2 n_params=3 variadic=false locals=0
+  spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
     v1   ParamRef(0, kind=I64)                            -> x7
     v2   Imm(0)                                           -> -
     v3   ParamRef(1, kind=I64)                            -> x6
     v4   Imm(0)                                           -> -
-    v5   Imm(0)                                           -> -
+    v5   ParamRef(2, kind=I64)                            -> x9
     v6   Imm(0)                                           -> -
     v7   Imm(0)                                           -> -
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
-    v10  Load { addr=v1, disp=0, kind=I64 }               -> x0
-    v11  Extend { value=v10, kind=I32 }                   -> x5
-    v12  Imm(0)                                           -> -
-    v13  Imm(8)                                           -> -
-    v14  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x14
-    v15  Imm(0)                                           -> -
-    v16  Imm(0)                                           -> -
+    v10  Imm(0)                                           -> -
+    v11  Imm(0)                                           -> -
+    v12  Load { addr=v1, disp=0, kind=I64 }               -> x0
+    v13  Extend { value=v12, kind=I32 }                   -> x6
+    v14  Imm(0)                                           -> -
+    v15  Imm(8)                                           -> -
+    v16  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x2
     v17  Imm(0)                                           -> -
-    v18  BinopI { op=shl, lhs=v11, rhs_imm=3 }            -> x0
-    v19  Binop { op=add, lhs=v14, rhs=v18 }               -> x0
-    v20  BinopI { op=add, lhs=v19, rhs_imm=8 }            -> x15
-    v21  Imm(0)                                           -> -
-    v22  ImmData(0)                                       -> x0
+    v18  Imm(0)                                           -> -
+    v19  Imm(0)                                           -> -
+    v20  BinopI { op=shl, lhs=v13, rhs_imm=3 }            -> x0
+    v21  Binop { op=add, lhs=v16, rhs=v20 }               -> x0
+    v22  BinopI { op=add, lhs=v21, rhs_imm=8 }            -> x0
     v23  Imm(0)                                           -> -
-    v24  Store { addr=v22, disp=0, value=v20, kind=I64 }  -> -
-    v25  ImmData(0)                                       -> x0
-    v26  ImmData(0)                                       -> x1
-    v27  Binop { op=ne, lhs=v25, rhs=v26 }                -> x0
-    terminator Bz { cond=v27, target=b2, fall=b1 }
-  block 1  start_pc=0
-    v35  ImmCode(ent_pc=2)                                -> -
-    v36  Imm(0)                                           -> -
-    v37  CallExt { binding_idx=1, args=[v35, v36, v36], fp_arg_mask=0x0 } -> x0
-    terminator Jmp(b2)
-  block 2  start_pc=0
-    v38  ImmData(0)                                       -> x3
-    terminator Jmp(b4)
-  block 3  start_pc=0
-    v42  Load { addr=v39, disp=0, kind=I64 }              -> x0
-    v43  CallIndirect { target=v42, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v44  BinopI { op=add, lhs=v39, rhs_imm=8 }            -> x3
-    terminator Jmp(b4)
-  block 4  start_pc=0
-    v39  Phi { incoming=[b2:v38, b3:v44], kind=I64 }      -> x3
-    v40  ImmData(0)                                       -> x0
-    v41  Binop { op=ne, lhs=v39, rhs=v40 }                -> x0
-    terminator Bz { cond=v41, target=b5, fall=b3 }
-  block 5  start_pc=0
+    v24  ImmData(0)                                       -> x1
+    v25  Imm(0)                                           -> -
+    v26  Store { addr=v24, disp=0, value=v22, kind=I64 }  -> -
+    v27  ImmCode(ent_pc=4)                                -> -
     v28  Imm(0)                                           -> -
     v29  Imm(0)                                           -> -
-    v30  Imm(0)                                           -> -
-    v31  Call { target_pc=7, args=[v11, v14, v20], fixed_args=3, fp_return=false, fp_arg_mask=0x0 } -> x7
-    v32  Extend { value=v31, kind=I32 }                   -> -
-    v33  Extend { value=v31, kind=I32 }                   -> -
-    v34  CallExt { binding_idx=0, args=[v31], fp_arg_mask=0x0 } -> x0
+    v30  ImmCode(ent_pc=1)                                -> -
+    v31  Imm(0)                                           -> -
+    v32  Imm(0)                                           -> -
+    v33  CallExt { binding_idx=1, args=[v27, v13, v16, v30, v11, v5, v1], fp_arg_mask=0x0 } -> x0
     terminator Return

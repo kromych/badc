@@ -86,21 +86,20 @@ Disassembly of section .text:
                	retq
 
 <declarator_vs_typedef>:
-               	subq	$0x28, %rsp
-               	movl	$0x1, 0x18(%rsp)
+               	subq	$0x18, %rsp
                	movsd	<rip>, %xmm0
                	movsd	%xmm0, (%rsp)
                	leaq	(%rsp), %rax
                	testb	$0xf, %al
                	je	<addr>
                	movl	$0x35, %eax
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	movsd	(%rsp), %xmm1
                	addsd	%xmm1, %xmm0
                	cvttsd2si	%xmm0, %rax
                	subl	$0x6, %eax
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
 
 <main>:

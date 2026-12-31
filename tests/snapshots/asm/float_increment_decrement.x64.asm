@@ -27,21 +27,6 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x28, %rsp
-               	movl	$0x3f800000, 0x18(%rsp) # imm = 0x3F800000
-               	movss	0x18(%rsp), %xmm0
-               	cvtss2sd	%xmm0, %xmm0
-               	vaddsd	<rip>, %xmm0, %xmm0
-               	cvtsd2ss	%xmm0, %xmm0
-               	cvtss2sd	%xmm0, %xmm0
-               	vaddsd	<rip>, %xmm0, %xmm0
-               	cvtsd2ss	%xmm0, %xmm0
-               	movss	%xmm0, 0x18(%rsp)
-               	ucomiss	<rip>, %xmm0
-               	jp	<addr>
-               	je	<addr>
-               	movl	$0x5, %eax
-               	addq	$0x28, %rsp
-               	retq
                	leaq	0x10(%rsp), %rax
                	leaq	<rip>, %rcx
                	movups	(%rcx), %xmm14
@@ -49,14 +34,15 @@ Disassembly of section .text:
                	movss	<rip>, %xmm0
                	cvtss2sd	%xmm0, %xmm0
                	vaddsd	<rip>, %xmm0, %xmm0
-               	vcvtsd2ss	%xmm0, %xmm0, %xmm1
-               	movsd	0x18(%rsp), %xmm0
-               	vaddsd	<rip>, %xmm0, %xmm0
-               	movsd	%xmm0, 0x18(%rsp)
-               	ucomiss	<rip>, %xmm1
+               	cvtsd2ss	%xmm0, %xmm0
+               	movss	%xmm0, 0x10(%rsp)
+               	movsd	0x18(%rsp), %xmm1
+               	vaddsd	<rip>, %xmm1, %xmm1
+               	movsd	%xmm1, 0x18(%rsp)
+               	ucomiss	<rip>, %xmm0
                	jp	<addr>
                	jne	<addr>
-               	ucomisd	<rip>, %xmm0
+               	ucomisd	<rip>, %xmm1
                	jp	<addr>
                	je	<addr>
                	movl	$0x6, %eax
@@ -79,14 +65,15 @@ Disassembly of section .text:
                	movq	0x10(%rcx), %r10
                	movq	%r10, 0x10(%rax)
                	movsd	<rip>, %xmm0
-               	vaddsd	<rip>, %xmm0, %xmm1
-               	movsd	0x18(%rsp), %xmm0
                	vaddsd	<rip>, %xmm0, %xmm0
-               	movsd	%xmm0, 0x18(%rsp)
-               	ucomisd	<rip>, %xmm1
+               	movsd	%xmm0, 0x10(%rsp)
+               	movsd	0x18(%rsp), %xmm1
+               	vaddsd	<rip>, %xmm1, %xmm1
+               	movsd	%xmm1, 0x18(%rsp)
+               	ucomisd	<rip>, %xmm0
                	jp	<addr>
                	jne	<addr>
-               	ucomisd	<rip>, %xmm0
+               	ucomisd	<rip>, %xmm1
                	jp	<addr>
                	je	<addr>
                	movl	$0x8, %eax

@@ -123,11 +123,9 @@ Disassembly of section .text:
                	movq	%r15, %r8
                	movq	%rbp, %rcx
                	callq	<addr>
-               	movl	$0x1, %ecx
-               	xorl	%edx, %edx
                	cmpq	$0x8, %rax
-               	movq	%rdx, %rax
-               	cmovneq	%rcx, %rax
+               	setne	%al
+               	movzbq	%al, %rax
                	movq	<rip>, %rcx # <addr>
                	leaq	0x1(%rbp), %rdx
                	leaq	(%rdx,%rdx,2), %rdx

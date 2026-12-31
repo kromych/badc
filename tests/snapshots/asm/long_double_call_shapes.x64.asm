@@ -101,26 +101,25 @@ Disassembly of section .text:
                	retq
 
 <mk2>:
-               	subq	$0x38, %rsp
-               	movq	%rdi, 0x20(%rsp)
-               	movq	0x40(%rsp), %r10
+               	subq	$0x28, %rsp
+               	movq	0x30(%rsp), %r10
                	movq	%r10, (%rsp)
-               	movq	0x48(%rsp), %r10
+               	movq	0x38(%rsp), %r10
                	movq	%r10, 0x8(%rsp)
-               	movq	0x50(%rsp), %r10
+               	movq	0x40(%rsp), %r10
                	movq	%r10, 0x10(%rsp)
-               	movq	0x58(%rsp), %r10
+               	movq	0x48(%rsp), %r10
                	movq	%r10, 0x18(%rsp)
+               	movq	%rdi, %rax
                	movq	(%rsp), %rcx
                	movq	0x8(%rsp), %rdx
                	movq	0x10(%rsp), %rsi
                	movq	0x18(%rsp), %rdi
-               	movq	0x20(%rsp), %rax
                	movq	%rcx, (%rax)
                	movq	%rdx, 0x8(%rax)
                	movq	%rsi, 0x10(%rax)
                	movq	%rdi, 0x18(%rax)
-               	addq	$0x38, %rsp
+               	addq	$0x28, %rsp
                	retq
 
 <mkn>:
@@ -142,18 +141,17 @@ Disassembly of section .text:
                	retq
 
 <mku>:
-               	subq	$0x28, %rsp
-               	movq	%rdi, 0x10(%rsp)
-               	movq	0x30(%rsp), %r10
+               	subq	$0x18, %rsp
+               	movq	0x20(%rsp), %r10
                	movq	%r10, (%rsp)
-               	movq	0x38(%rsp), %r10
+               	movq	0x28(%rsp), %r10
                	movq	%r10, 0x8(%rsp)
+               	movq	%rdi, %rax
                	movq	(%rsp), %rcx
                	movq	0x8(%rsp), %rdx
-               	movq	0x10(%rsp), %rax
                	movq	%rcx, (%rax)
                	movq	%rdx, 0x8(%rax)
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
 
 <take1>:
@@ -969,7 +967,11 @@ Disassembly of section .text:
                	movq	0x48(%rsp), %rcx
                	jmp	<addr>
                	leaq	0x20(%rsp), %rax
-               	jmp	<addr>
+               	movq	%rax, %rcx
+               	fldt	(%rcx)
+               	addq	$0x20, %rsp
+               	addq	$0x68, %rsp
+               	retq
 
 <halve>:
                	vdivsd	<rip>, %xmm0, %xmm0

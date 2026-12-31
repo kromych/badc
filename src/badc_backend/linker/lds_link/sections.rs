@@ -391,7 +391,8 @@ impl<'a> LdsLinker<'a> {
             roots.push(e);
         }
         if self.opts.emit == LdsEmit::Dyn {
-            roots.extend(self.globals.keys().cloned());
+            let exported = self.globals.keys().filter(|name| self.is_exported(name));
+            roots.extend(exported.cloned());
         }
         for name in &roots {
             for i in self.sections_defining(name) {

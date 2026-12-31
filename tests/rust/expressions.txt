@@ -1,0 +1,1497 @@
+== do yeet leaves a function or a try block
+#![feature(yeet_expr, try_blocks)]
+#[derive(Debug)] struct E(String); impl From<&str> for E { fn from(s: &str) -> E { E(s.to_string()) } }
+fn f(n: i32) -> Result<i32, E> { if n > 2 { do yeet "big"; } Ok(n) }
+fn g(n: i32) -> Option<i32> { let half = if n % 2 == 0 { n / 2 } else { do yeet }; Some(half) }
+fn h(n: Option<i32>) -> i32 { let r = try { let n = n?; if n == 0 { do yeet (); } n + 1 }; r.unwrap_or(-1) }
+fn main() { println!("{:?} {:?} {:?} {:?} {} {} {}", f(1), f(3), g(4), g(5), h(Some(1)), h(Some(0)), h(None)); }
+-- prints
+Ok(1) Err(E("big")) Some(2) None 2 -1 -1
+== do yeet needs a result that a failure can make
+#![feature(yeet_expr)]
+fn f() -> u32 { do yeet "x"; }
+fn main() { f(); }
+-- error
+2:25 the trait bound `u32: FromResidual<Yeet<&str>>` is not satisfied
+== const arguments among the others of a call
+#[cfg(target_arch = "aarch64")] fn run() { use std::arch::aarch64::*; const N: i32 = 2;
+  unsafe { let v = vdupq_n_u8(0x80); let mut out = [0u8; 16]; vst1q_u8(out.as_mut_ptr(), vshrq_n_u8(v, 3)); print!("{} ", out[5]); vst1q_u8(out.as_mut_ptr(), vshrq_n_u8::<4>(v)); print!("{} ", out[5]); vst1q_u8(out.as_mut_ptr(), vshrq_n_u8(v, N + 3)); println!("{}", out[5]); } }
+#[cfg(target_arch = "x86_64")] fn run() { use std::arch::x86_64::*; const N: i32 = 2;
+  unsafe { let v = _mm_set1_epi64x(0x80); print!("{} ", _mm_cvtsi128_si64(_mm_srli_epi64(v, 3))); print!("{} ", _mm_cvtsi128_si64(_mm_srli_epi64::<4>(v))); println!("{}", _mm_cvtsi128_si64(_mm_srli_epi64(v, N + 3))); } }
+fn main() { run(); }
+-- wasm lacks aarch64 and x86-64
+-- prints
+16 8 4
+== bounds of const traits
+#![feature(const_trait_impl)]
+const trait Twice { fn twice(self) -> Self; } const impl Twice for u8 { fn twice(self) -> u8 { self * 2 } }
+const fn four<T: [const] Twice>(x: T) -> T { x.twice().twice() } fn dynamic<T: const Twice>(x: T) -> T { x.twice() }
+const A: u8 = four(3); fn main() { println!("{A} {}", dynamic(4u8)); }
+-- prints
+12 8
+== derived comparisons order the variants by their discriminants
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy)] #[repr(u8)] enum A { X = 5, Y = 1, Z }
+#[derive(Debug, PartialEq, PartialOrd, Clone)] #[repr(i16)] enum B { P(f32) = 7, Q { a: u8 } = -2, R }
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)] enum C<T> { One(T), Two(T, u8), Three }
+fn main() { let mut a = [A::X, A::Y, A::Z]; a.sort(); println!("{a:?} {:?}", A::X.cmp(&A::Y)); println!("{:?} {:?} {:?}", B::P(1.0).partial_cmp(&B::Q { a: 1 }), B::R < B::P(0.5), B::P(f32::NAN).partial_cmp(&B::P(1.0)));
+  let mut c = vec![C::Three, C::Two(1, 2), C::One(5), C::Two(1, 1)]; c.sort(); println!("{c:?} {}", C::One(3) == C::One(3)); }
+-- prints
+[Y, Z, X] Greater
+Some(Greater) true None
+[One(5), Two(1, 1), Two(1, 2), Three] true
+== temporaries of format arguments live across an await
+use std::future::Future; use std::pin::pin; use std::task::{Context, Poll, Waker};
+fn run<F: Future>(f: F) -> F::Output { let mut f = pin!(f); loop { if let Poll::Ready(v) = f.as_mut().poll(&mut Context::from_waker(Waker::noop())) { return v; } } }
+struct D(u8); impl Drop for D { fn drop(&mut self) { print!("drop{} ", self.0); } } impl D { fn n(&self) -> u8 { self.0 } }
+struct Later(bool); impl Future for Later { type Output = u8; fn poll(mut self: std::pin::Pin<&mut Self>, _: &mut Context<'_>) -> Poll<u8> { if self.0 { Poll::Ready(9) } else { self.0 = true; Poll::Pending } } }
+async fn make(n: u8) -> D { D(n + Later(false).await) } fn name(n: u8) -> String { format!("u{n}") }
+fn main() { println!("{}", run(async { let s = format!("{} {}", name(1), name(Later(false).await)); println!("{} {} {}", D(1).n(), make(2).await.n(), name(Later(false).await)); assert!(make(1).await.n() == 10, "{}", name(Later(false).await)); s })); }
+-- prints
+1 11 u9
+drop11 drop1 drop10 u1 u9
+== reborrows through overloaded dereferences
+use std::ops::{Deref, DerefMut, Index, IndexMut};
+struct P<T> { v: T, log: std::cell::RefCell<String> }
+impl<T> Deref for P<T> { type Target = T; fn deref(&self) -> &T { self.log.borrow_mut().push('d'); &self.v } }
+impl<T> DerefMut for P<T> { fn deref_mut(&mut self) -> &mut T { self.log.borrow_mut().push('M'); &mut self.v } }
+impl<T> Index<u8> for P<T> { type Output = T; fn index(&self, _: u8) -> &T { self.log.borrow_mut().push('i'); &self.v } }
+impl<T> IndexMut<u8> for P<T> { fn index_mut(&mut self, _: u8) -> &mut T { self.log.borrow_mut().push('I'); &mut self.v } }
+struct F<'a> { s: &'a mut u32 }
+trait X { fn bump(&mut self) -> u32; fn look(&self) -> u32; } impl X for u32 { fn bump(&mut self) -> u32 { *self += 1; *self } fn look(&self) -> u32 { *self } }
+trait Y { fn eat(self) -> u32; } impl Y for &mut u32 { fn eat(self) -> u32 { *self += 10; *self } }
+fn take(r: &mut u32) -> u32 { *r += 100; *r }
+fn show(r: &u32) -> u32 { *r }
+fn gen_take<T: X>(r: T) -> u32 { r.look() }
+fn p<T>(v: T) -> P<T> { P { v, log: Default::default() } }
+fn main() {
+    let mut a = 1u32;
+    let mut b = p(F { s: &mut a });
+    let r1 = b.s.bump(); let r2 = b.s.look(); let r3 = b.s.eat();
+    let r4 = take(b.s); let r5 = show(b.s); let r6 = { let x: &mut u32 = b.s; *x += 1; *x };
+    println!("{r1} {r2} {r3} {r4} {r5} {r6} {}", b.log.borrow());
+    let mut c = 1u32; let mut d = p(F { s: &mut c });
+    let r1 = d[0].s.bump(); let r2 = d[0].s.look(); let r3 = d[0].s.eat(); let r4 = take(d[0].s); *d[0].s += 1; let r5 = *d[0].s; *d.s = 7; let r6 = &mut *d.s; *r6 += 1;
+    println!("{r1} {r2} {r3} {r4} {r5} {}", d.log.borrow());
+    let mut e = 1u32; let mut f = p(Some(&mut e));
+    let r1 = match f.as_mut() { Some(x) => x.bump(), None => 0 }; let r2 = match *f { Some(ref mut x) => x.bump(), None => 0 }; let r3 = match &mut *f { Some(x) => { **x += 1; x.look() } None => 0 }; let r4 = if let Some(x) = &*f { x.look() } else { 0 };
+    println!("{r1} {r2} {r3} {r4} {}", f.log.borrow());
+    let mut g = 5u32; let mut h = p(p(F { s: &mut g })); let r1 = h.s.bump(); let r2 = h.s.eat(); let r3 = h.s.look();
+    println!("{r1} {r2} {r3} {} {}", h.log.borrow(), h.v.log.borrow());
+    let mut n = 1u32; let mut w = p([Some(1u8), None]); w[0][0] = None; if let Some(q) = w[0][1].as_mut() { *q += 1; } n += w.len() as u32; println!("{n} {}", w.log.borrow());
+    println!("{}", gen_take(3u32));
+}
+-- prints
+2 2 12 112 112 113 MdMMdM
+2 2 12 112 113 IiIIIiMM
+2 3 4 4 MMMd
+6 16 16 MMd MMd
+3 IId
+3
+== casts of a variant to its own enum
+#[derive(Debug, Clone, Copy, PartialEq)] #[repr(i32)] enum Code { Ok = 0, Bad = -2 }
+fn f(x: bool) -> Code { if x { return Code::Bad as _; } Code::Ok as Code }
+fn main() { println!("{:?} {:?} {} {}", f(true), f(false), Code::Bad as i32, Code::Bad as u8); }
+-- prints
+Bad Ok -2 254
+== async closures own their parameters
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+fn run<T>(future: impl Future<Output = T>) -> T {
+    let mut future = pin!(future);
+    loop {
+        if let Poll::Ready(value) = future.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            return value;
+        }
+    }
+}
+struct Yield(bool);
+impl Future for Yield {
+    type Output = ();
+    fn poll(mut self: std::pin::Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+        match std::mem::replace(&mut self.0, true) {
+            true => Poll::Ready(()),
+            false => Poll::Pending,
+        }
+    }
+}
+struct D(&'static str);
+impl Drop for D {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+async fn once<F: AsyncFnOnce(D, u32) -> u32>(f: F) -> u32 {
+    f(D("argument"), 5).await
+}
+async fn twice(mut f: impl AsyncFnMut(u32) -> u32) -> u32 {
+    f(1).await + f(2).await
+}
+async fn shared<F>(f: F) -> usize
+where
+    F: AsyncFn(&str) -> usize,
+{
+    f("a").await + f("bcd").await
+}
+
+struct Task {
+    result: Option<u32>,
+    log: Vec<u32>,
+}
+impl Task {
+    fn start(&mut self, given: String) {
+        let first = self.log.len();
+        self.result = Some(run(once(async move |this, n| {
+            Yield(false).await;
+            println!("{} {given}", this.0);
+            n + first as u32
+        })));
+        self.log.push(7);
+    }
+}
+
+fn main() {
+    let mut task = Task { result: None, log: vec![1, 2] };
+    task.start(String::from("given"));
+    println!("{:?} {:?}", task.result, task.log);
+    println!("{}", run(once(async |_, n| n * 2)));
+    println!("{}", run(once(async |unused: D, _| 1)));
+    println!("{}", run(once(async |D(name), n: u32| n + name.len() as u32)));
+    let mut sum = 10;
+    println!("{}", run(twice(async |n| {
+        sum += n;
+        Yield(false).await;
+        sum
+    })));
+    println!("{sum}");
+    let words = vec![String::from("x")];
+    println!("{}", run(shared(async |s| {
+        Yield(false).await;
+        s.len() + words.len()
+    })));
+    let f = async |a: u8, b: u8| a + b;
+    println!("{} {}", run(f(1, 2)), run(f(3, 4)));
+    let d = D("captured");
+    let f = async move |x: D| {
+        Yield(false).await;
+        println!("never {} {}", d.0, x.0);
+    };
+    let unfinished = f(D("not polled"));
+    println!("made");
+    drop(unfinished);
+}
+-- prints
+argument given
+drop argument
+Some(7) [1, 2, 7]
+drop argument
+10
+drop argument
+1
+drop argument
+13
+24
+13
+6
+3 7
+made
+drop not polled
+drop captured
+== iterators of arrays by value came with the edition 2021, edition 2018
+fn main() {
+    let a = [String::from("a"), String::from("b")];
+    let refs: Vec<&String> = a.into_iter().collect();
+    let boxed: Box<[u8]> = Box::new([1, 2]);
+    let more: Vec<&u8> = boxed.into_iter().collect();
+    println!("{:?} {:?} {:?}", refs, more, IntoIterator::into_iter([1, 2]).map(|x: i32| x + 1).collect::<Vec<_>>());
+}
+-- prints
+["a", "b"] [1, 2] [2, 3]
+== iterators of boxed slices by value came with the edition 2024, edition 2021
+fn main() {
+    let a = [String::from("a")];
+    let own: Vec<String> = a.into_iter().collect();
+    let boxed: Box<[u8]> = Box::new([1, 2]);
+    let more: Vec<&u8> = boxed.into_iter().collect();
+    println!("{own:?} {more:?}");
+}
+-- prints
+["a"] [1, 2]
+== what nothing determines is the type without values, edition 2021
+fn parse<T>() -> Result<T, String> {
+    println!("{}", std::any::type_name::<T>());
+    Err(String::from("no"))
+}
+fn all() -> Result<(), String> {
+    parse()?;
+    Ok(())
+}
+fn main() {
+    println!("{:?}", all());
+}
+-- prints
+!
+Err("no")
+== the operand of a prefix operator can be a range without a start
+fn count(r: &std::ops::RangeTo<i32>) -> i32 {
+    r.end
+}
+fn main() {
+    let all = &..;
+    println!("{} {:?} {:?} {:?}", count(&..5), &..=2 + 1, all, "abc".get(..2));
+}
+-- prints
+5 ..=3 .. Some("ab")
+== the value of an operand of assembly that is dropped is no assignment
+use std::arch::asm;
+
+#[repr(transparent)]
+struct Wrapper(u64);
+
+fn twice(a: u64, b: u64) -> u64 {
+    let r;
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        asm!("add {a}, {a}, {b}", a = inlateout(reg) a => r, b = inlateout(reg) b => _)
+    };
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        asm!("add {a}, {b}", a = inlateout(reg) a => r, b = inlateout(reg) b => _)
+    };
+    r
+}
+fn main() {
+    println!("{}", twice(20, 22) + Wrapper(0).0);
+}
+-- wasm lacks aarch64 and x86-64
+-- prints
+42
+== an operand of assembly is a number or a pointer
+use std::arch::asm;
+
+struct Wrapper(u64);
+
+fn main() {
+    unsafe { asm!("/* {} */", in(reg) Wrapper(1)) };
+}
+-- error
+6:39 cannot use value of type `Wrapper` for inline assembly
+== a constant behind a reference lives as long as the program
+use std::cell::Cell;
+use std::ops::RangeInclusive;
+
+struct Droppy(i32);
+impl Drop for Droppy {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+struct Table {
+    size: fn() -> usize,
+    name: &'static str,
+}
+struct Pair {
+    x: i32,
+    y: Option<u8>,
+}
+const PAIRS: [Pair; 2] = [Pair { x: 1, y: None }, Pair { x: 2, y: Some(3) }];
+const DROPPY: Droppy = Droppy(7);
+const NO_CELL: Option<Cell<i32>> = None;
+
+fn size<T>() -> usize {
+    size_of::<T>()
+}
+fn table<T: 'static>() -> &'static Table {
+    let t = &Table { size: size::<Option<T>>, name: "t" };
+    t
+}
+fn pair(i: usize) -> &'static i32 {
+    &PAIRS[i].x
+}
+fn part() -> &'static Option<u8> {
+    let y = &Pair { x: 1, y: Some(9) }.y;
+    y
+}
+fn nested() -> &'static (i32, &'static [i32; 2]) {
+    let t = &(1, &[2, 3]);
+    t
+}
+fn range() -> &'static RangeInclusive<i32> {
+    &(1..=5)
+}
+fn none() -> &'static Option<Cell<i32>> {
+    let c = &NO_CELL;
+    c
+}
+fn no_droppy() -> &'static Option<Droppy> {
+    &None
+}
+fn empty() -> &'static mut [i32] {
+    &mut []
+}
+fn closure() -> &'static dyn Fn(i32) -> i32 {
+    &|x| x + 1
+}
+fn smallest() -> &'static i8 {
+    let x = &i8::min_value();
+    x
+}
+fn overwrite(n: u64) -> u64 {
+    std::hint::black_box([n; 64]).iter().sum()
+}
+fn counter() -> i32 {
+    let c = &Cell::new(1);
+    c.set(c.get() + 1);
+    c.get()
+}
+
+fn main() {
+    let t = table::<u32>();
+    let (p, y, n, r) = (pair(1), part(), nested(), range());
+    let (c, d, e, f, m) = (none(), no_droppy(), empty(), closure(), smallest());
+    overwrite(1);
+    println!("{} {} {p} {y:?} {n:?} {r:?}", (t.size)(), t.name);
+    println!("{c:?} {} {e:?} {} {m}", d.is_none(), f(1));
+    {
+        let x = &DROPPY;
+        println!("have {}", x.0);
+    }
+    let x = &Droppy(8).0;
+    println!("{x} {} {}", counter(), counter());
+}
+-- prints
+8 t 2 Some(9) (1, [2, 3]) 1..=5
+None true [] 2 -128
+have 7
+drop 7
+8 2 2
+drop 8
+== operands in named vector registers
+use std::arch::asm;
+
+#[cfg(target_arch = "aarch64")]
+fn both(a: f64, b: f64) -> (f64, f64, f64) {
+    let (sum, difference, copy): (f64, f64, f64);
+    unsafe {
+        asm!("fadd d9, d30, d3", in("v30") a, in("v3") b, lateout("v9") sum);
+        asm!("fsub d0, d0, d1", inout("v0") a => difference, in("v1") b);
+        asm!("fmov {c:d}, d0", c = out(vreg) copy, in("v0") b, out("v1") _);
+    }
+    (sum, difference, copy)
+}
+#[cfg(target_arch = "x86_64")]
+fn both(a: f64, b: f64) -> (f64, f64, f64) {
+    let (sum, difference, copy): (f64, f64, f64);
+    unsafe {
+        asm!("movapd xmm9, xmm14", "addsd xmm9, xmm3", in("xmm14") a, in("xmm3") b, out("xmm9") sum);
+        asm!("subsd xmm0, xmm1", inout("xmm0") a => difference, in("xmm1") b);
+        asm!("movapd {c}, xmm0", c = out(xmm_reg) copy, in("xmm0") b, out("xmm1") _);
+    }
+    (sum, difference, copy)
+}
+fn main() {
+    println!("{:?}", both(std::hint::black_box(1.5), std::hint::black_box(2.25)));
+}
+-- wasm lacks aarch64 and x86-64
+-- prints
+(3.75, -0.75, 2.25)
+== `Self` as a value has the arguments of the impl
+#[derive(Debug)]
+struct Format<const N: u128>;
+const ALL: u128 = 1 << 100;
+impl Format<ALL> { pub const DEFAULT: Self = Self; fn make() -> Self { Self } }
+#[derive(Debug)]
+struct Pair<const N: usize, T>(T);
+impl Pair<{ 2 + 1 }, u8> { const ONE: Self = Self(1); fn two() -> Self { Self(2) } }
+fn main() { println!("{:?} {:?} {:?} {:?}", Format::DEFAULT, Format::make(), Pair::ONE, Pair::two()); }
+-- prints
+Format Format Pair(1) Pair(2)
+== large values move into functions and out of them
+use std::hint::black_box;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Five {
+    n: [i64; 5],
+}
+
+struct Owner {
+    f: Five,
+    text: String,
+}
+
+struct Plain {
+    n: [i64; 6],
+}
+
+#[inline(never)]
+fn change(mut f: Five, i: usize) -> i64 {
+    let old = f.n[i];
+    black_box(&mut f);
+    f.n[i] = 100;
+    f.n[0] = 200;
+    black_box(&f);
+    old + f.n[0]
+}
+
+#[inline(never)]
+fn consume(mut o: Owner) -> usize {
+    o.f.n[1] += 1;
+    o.text.push('!');
+    black_box(&o);
+    o.text.len() + o.f.n[1] as usize
+}
+
+#[inline(never)]
+fn plain(mut p: Plain, by: i64) -> i64 {
+    p.n.iter_mut().for_each(|n| *n += by);
+    black_box(&p);
+    p.n.iter().sum()
+}
+
+#[inline(never)]
+fn two(mut x: Five, y: Five) -> i64 {
+    x.n[0] = y.n[0] + 1;
+    black_box(&mut x);
+    x.n[0] * 10 + y.n[0]
+}
+
+#[inline(never)]
+fn reverse(f: &Five) -> Five {
+    let mut r = Five { n: [0; 5] };
+    for i in 0..5 {
+        r.n[i] = f.n[4 - i];
+    }
+    r
+}
+
+/// Different results go to the same memory, from which the function still reads.
+#[inline(never)]
+fn choose(which: u32, mut f: Five) -> Result<Five, (Five, String)> {
+    black_box(&mut f);
+    if which == 0 {
+        let text = format!("{:?}", f.n);
+        return Err((reverse(&f), text));
+    }
+    if which == 1 {
+        f = reverse(&f);
+        f = reverse(&f);
+        f.n[1] = -f.n[1];
+        return Ok(f);
+    }
+    let g = choose(which - 1, reverse(&f))?;
+    Ok(Five { n: [g.n[1], g.n[0], f.n[0], f.n[1], g.n[4]] })
+}
+
+fn main() {
+    let f = Five { n: [1, 2, 3, 4, 5] };
+    println!("{} {} {f:?}", change(f, 2), change(f, 2));
+    println!("{} {f:?}", two(f, f));
+    let mut o = Owner { f, text: String::from("abc") };
+    println!("{}", consume(o));
+    o = Owner { f, text: String::from("abcdef") };
+    println!("{} {}", o.text, o.f.n[1]);
+    println!("{} {f:?}", consume(o));
+    let mut p = Plain { n: [1; 6] };
+    let mut sum = 0;
+    for i in 0..3 {
+        sum += plain(p, i);
+        p = Plain { n: [i; 6] };
+    }
+    println!("{sum} {:?}", p.n);
+    // The second argument changes the variable that the first one reads.
+    let mut c = f;
+    let r = two(c, {
+        c.n[0] = 50;
+        c
+    });
+    println!("{r} {c:?}");
+    println!("{}", plain(*Box::new(Plain { n: [3; 6] }), 1));
+    let captured = Plain { n: [2; 6] };
+    let call: Box<dyn FnOnce(i64) -> i64> = Box::new(move |by| plain(captured, by) + by);
+    println!("{}", call(5));
+    let mut g = f;
+    g = reverse(&g);
+    println!("{g:?}");
+    for which in 0..4 {
+        println!("{:?}", choose(which, f));
+    }
+}
+-- prints
+203 203 Five { n: [1, 2, 3, 4, 5] }
+21 Five { n: [1, 2, 3, 4, 5] }
+7
+abcdef 2
+10 Five { n: [1, 2, 3, 4, 5] }
+30 [2, 2, 2, 2, 2, 2]
+560 Five { n: [50, 2, 3, 4, 5] }
+24
+47
+Five { n: [5, 4, 3, 2, 1] }
+Err((Five { n: [5, 4, 3, 2, 1] }, "[1, 2, 3, 4, 5]"))
+Ok(Five { n: [1, -2, 3, 4, 5] })
+Ok(Five { n: [-4, 5, 1, 2, 1] })
+Ok(Five { n: [1, -2, 1, 2, 5] })
+== values of a statement share their stack
+use std::hint::black_box;
+
+#[derive(Clone)]
+struct Large {
+    words: [u64; 4096],
+}
+
+#[inline(never)]
+fn make(n: u64) -> Large {
+    let mut l = Large { words: [n; 4096] };
+    l.words[1] = n + 1;
+    l
+}
+
+#[inline(never)]
+fn made(n: u64) -> Result<Large, String> {
+    if n > 1000 {
+        return Err(format!("{n} is too much"));
+    }
+    let l = make(n);
+    black_box(&l);
+    Ok(l)
+}
+
+#[inline(never)]
+fn take(l: Large) -> u64 {
+    black_box(&l);
+    l.words[0] + l.words[1]
+}
+
+fn total(n: u64) -> Result<u64, String> {
+    let mut sum = 0;
+    sum += take(make(n));
+    sum += take(make(n + 1));
+    sum += take(made(n + 2)?);
+    sum += take(made(n + 3)?);
+    for i in 0..3 {
+        let l = made(i)?;
+        sum += black_box(&l).words[7];
+        let copy = l.clone();
+        sum += take(copy);
+    }
+    let last = {
+        let l = make(n + 4);
+        let m = made(n + 5)?;
+        black_box(&l).words[3] + black_box(&m).words[4]
+    };
+    match made(n + 6) {
+        Ok(l) => sum += take(l),
+        Err(e) => return Err(e),
+    }
+    if let Ok(l) = made(n + 7) {
+        sum += take(l);
+    }
+    Ok(sum + last)
+}
+
+fn main() {
+    let run = || (total(1), total(1000));
+    // Optimized code has room for a few of the 22 values of 32 KB, but not for all.
+    let size = if cfg!(debug_assertions) { 8 << 20 } else { 512 << 10 };
+    let thread = std::thread::Builder::new().stack_size(size).spawn(run);
+    println!("{:?}", thread.unwrap().join().unwrap());
+}
+-- wasm lacks threads
+-- prints
+(Ok(79), Err("1002 is too much"))
+== casts between raw pointers keep the metadata
+trait Shape { fn area(&self) -> u32; }
+trait Marked: Send { fn mark(&self) -> u8; }
+struct Square(u32);
+impl Shape for Square { fn area(&self) -> u32 { self.0 * self.0 } }
+impl Marked for Square { fn mark(&self) -> u8 { 9 } }
+#[repr(transparent)]
+struct Wrap<T: ?Sized>(T);
+fn address<T: ?Sized>(p: *const T) -> usize { p as *const () as usize }
+fn same<T: ?Sized>(p: *mut T) -> *const T { p as *const T }
+fn wrap<T: ?Sized>(p: *const T) -> *const Wrap<T> { p as *const Wrap<T> }
+fn main() {
+    let numbers = [1u16, 2, 3];
+    let slice: *const [u16] = &numbers;
+    println!("{} {}", (slice as *const [u8]).len(), unsafe { *(slice as *const u16) });
+    println!("{}", slice as *const u8 as usize == address(slice));
+    println!("{}", (slice as *const str as *const [u8]).len());
+    let square = Square(3);
+    let shape: *const (dyn Shape + Send) = &square;
+    println!("{}", unsafe { &*(shape as *const dyn Shape) }.area());
+    println!("{}", unsafe { &(*wrap(shape as *const dyn Shape)).0 }.area());
+    let marked: *const dyn Marked = &square;
+    println!("{}", unsafe { &*(marked as *const (dyn Marked + Send)) }.mark());
+    println!("{}", unsafe { *same(&mut 5) });
+    println!("{:?} {:?}", 16 as *const u8, main as fn() as *const () == main as *const ());
+}
+-- prints
+3 1
+true
+3
+9
+9
+9
+5
+0x10 true
+== a cast of a thin pointer to a wide one
+fn f(p: *const u8) -> *const [u8] { p as *const [u8] }
+fn main() {}
+-- error
+1:37 cannot cast thin pointer `*const u8` to wide pointer `*const [u8]`
+== a cast of an address to a wide pointer
+fn f() -> *const str { 0usize as *const str }
+fn main() {}
+-- error
+1:34 cannot cast `usize` to a pointer that is wide
+== a cast of an address to a pointer that can be wide
+fn f<T: ?Sized>() -> *const T { 0usize as *const T }
+fn main() {}
+-- error
+1:43 cannot cast `usize` to a pointer that may be wide
+== a cast of a wide pointer to an address
+fn f(p: *const [u8]) -> usize { p as usize }
+fn main() {}
+-- error
+1:33 casting `*const [u8]` as `usize` is invalid
+== a cast between pointers to objects of two traits
+trait A {}
+trait B {}
+fn f(p: *const dyn A) -> *const dyn B { p as *const dyn B }
+fn main() {}
+-- error
+3:41 casting `*const 
+== a cast that adds an auto trait
+trait A {}
+fn f(p: *const dyn A) -> *const (dyn A + Send) { p as *const (dyn A + Send) }
+fn main() {}
+-- error
+2:50 cannot add auto trait `Send` to dyn bound via pointer cast
+== a cast of a floating-point number goes through each type
+#[inline(never)] fn low32(d: f64) -> i64 { d as i64 as i32 as i64 } #[inline(never)] fn low16(d: f64) -> i64 { d as i64 as i16 as i64 }
+#[inline(never)] fn low8(d: f64) -> i64 { d as u32 as i8 as i64 } #[inline(never)] fn direct(d: f64) -> i64 { d as i32 as i64 }
+#[inline(never)] fn at(p: &[i32], d: f64) -> i32 { p[(d as i64 as i32 + 2) as usize] }
+fn main() { let d = std::hint::black_box(3000040136.0); println!("{} {} {} {} {}", low32(d), low16(d), low8(d), direct(d), direct(-d));
+  println!("{} {}", at(&[10, 20, 30, 40], 4294967295.0), low32(f64::NAN)); }
+-- prints
+-1294927160 -1336 -56 2147483647 -2147483648
+20 0
+== a cast of a number to a character
+fn f(x: u32) -> char { x as char }
+fn main() {}
+-- error
+1:24 only `u8` can be cast as `char`, not `u32`
+== a cast of a number to a truth value
+fn f(x: u32) -> bool { x as bool }
+fn main() {}
+-- error
+1:24 cannot cast `u32` as `bool`
+== a placeholder in an expression
+fn main() {
+    let x = [_, 1];
+}
+-- error
+2:14 in expressions, `_` can only be used on the left-hand side of an assignment
+== a placeholder in the block of a constant argument
+fn f<const N: usize>() -> [u8; N] { [0; _] }
+fn main() {
+    let x: [_; 1] = f::<{ _ }>();
+}
+-- error
+3:27 in expressions, `_` can only be used on the left-hand side of an assignment
+== placeholders where the value is known
+struct S { a: u8 }
+fn f<const N: usize>() -> [u8; N] { [N as u8; _] }
+fn main() {
+    let a;
+    (a, _) = (1, 2);
+    _ = a;
+    let b;
+    [b, _, ..] = [3, 4, 5];
+    S { a: _ } = S { a: 1 };
+    let x: [u8; _] = [6, 7];
+    let y: [_; 2] = f::<_>();
+    println!("{a} {b} {x:?} {y:?}");
+}
+-- prints
+1 3 [6, 7] [2, 2]
+== a raw pointer to a temporary
+fn main() { let x = &raw const 5; let y = &raw mut (1, 2).0; }
+-- error
+1:32 cannot take address of a temporary
+== a raw pointer to an element of a temporary
+fn f() -> Box<u8> { Box::new(1) } fn main() { let x = &raw const *f(); let y = &raw const [1, 2][0]; }
+-- error
+1:91 cannot take address of a temporary
+== comparisons do not chain
+fn main() { let (a, b, c) = (true, true, false); println!("{}", a == b == c); }
+-- error
+1:67 comparison operators cannot be chained
+== comparisons of different kinds do not chain
+fn main() { let (a, b) = (1, 2); println!("{}", a < b != true); }
+-- error
+1:51 comparison operators cannot be chained
+== comparisons in parentheses
+fn main() { let (a, b, c) = (true, true, false); println!("{} {} {}", (a == b) == c, a == (b == c), a == b && b != c); }
+-- prints
+false false true
+== ranges do not chain
+fn main() { let r = 1..2..3; }
+-- error
+1:25 expected
+== a comparison of ranges needs parentheses
+fn main() { println!("{}", 1..2 == 1..2); }
+-- error
+1:37 expected
+== operators around comparisons and ranges
+fn main() {
+    let (a, b) = (1, 2);
+    println!("{} {:?} {:?} {}", a + 1 == b, a..b + 1, ..=b * 2, a as u8 == b as u8);
+    println!("{} {}", (1..2) == (1..2), a | 2 == 3 && b & 2 == 2);
+}
+-- prints
+true 1..3 ..=4 false
+true true
+== the pointers in a place are read when the place is used
+#[derive(Debug, Clone, Copy)] struct P { a: [i32; 3], b: [[i32; 3]; 2] }
+fn a1(x: &[&[i32]; 1]) -> i32 { let mut x = x; let z: &[i32] = &[1, 2, 3]; let y: &[&[i32]; 1] = &[z]; x[0][{ x = y; 2 }] }
+fn a2(x: &[&[i32; 3]; 1]) -> i32 { let mut x = x; let z: &[i32; 3] = &[1, 2, 3]; let y: &[&[i32; 3]; 1] = &[z]; x[0][{ x = y; 2 }] }
+fn a3() -> i32 { let mut x = [[1, 2], [3, 4]]; x[0][{ x = [[5, 6], [7, 8]]; 1 }] }
+fn a4() -> i32 { let mut x = [[1, 2], [3, 4]]; let mut i = 0; x[i][{ i = 1; x[0][1] = 9; 1 }] }
+fn a5() -> i32 { let mut x = [1, 2]; let mut y = [3, 4]; let mut r = &mut x; r[{ r = &mut y; 1 }] }
+fn a6() -> i32 { let mut p = P { a: [1, 2, 3], b: [[1; 3]; 2] }; p.b[1][{ p.b[1][2] = 7; 2 }] }
+fn a7() -> [i32; 3] { let mut p = P { a: [1, 2, 3], b: [[1; 3]; 2] }; p.b[{ p = P { a: [0; 3], b: [[5; 3]; 2] }; 1 }] }
+fn a8() -> i32 { let mut b = Box::new([1, 2, 3]); b[{ b = Box::new([4, 5, 6]); 1 }] }
+fn a9() -> i32 { let mut b = [Box::new([1, 2, 3])]; b[0][{ b[0] = Box::new([4, 5, 6]); 1 }] }
+fn b1() -> [[i32; 2]; 2] { let mut x = [[1, 2], [3, 4]]; let y = [[5, 6], [7, 8]]; x[0][{ x = y; 1 }] = 0; x }
+fn b2() -> [i32; 2] { let mut x = [1, 2]; let mut y = [3, 4]; { let mut r = &mut x; r[{ r = &mut y; 1 }] = 0; } [x[1], y[1]] }
+fn b3() -> i32 { let mut x = [[1, 2], [3, 4]]; let r = &mut x[1][{ x = [[5, 6], [7, 8]]; 0 }]; *r += 1; x[1][0] }
+fn b4() -> i32 { let mut x = [[1, 2], [3, 4]]; x[1][{ x = [[5, 6], [7, 8]]; 0 }] += 10; x[1][0] }
+fn b5() -> i32 { let mut t = (1, [2, 3]); t.1[{ t = (4, [5, 6]); 0 }] }
+fn b6() -> i32 { let x = [1, 2]; let y = [3, 4]; let mut r = &x; (*r)[{ r = &y; 1 }] }
+fn b7() -> i32 { let mut v = vec![1, 2]; let w = vec![3, 4]; let mut r = &v; r[{ r = &w; 1 }] }
+fn b8() -> i32 { let v = [[1, 2], [3, 4]]; let w = [[5, 6], [7, 8]]; let mut r = &v; r[1][{ r = &w; 1 }] }
+fn main() { println!("{} {} {} {} {} {} {:?} {} {}", a1(&[&[4, 5, 6]]), a2(&[&[4, 5, 6]]), a3(), a4(), a5(), a6(), a7(), a8(), a9());
+  println!("{:?} {:?} {} {} {} {} {} {}", b1(), b2(), b3(), b4(), b5(), b6(), b7(), b8()); }
+-- prints
+3 3 6 9 4 7 [5, 5, 5] 5 5
+[[5, 0], [7, 8]] [2, 0] 8 17 5 4 2 8
+== an index is evaluated and checked before the next one
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+thread_local! { static LOG: RefCell<String> = RefCell::new(String::new()); }
+fn say<T>(s: &str, t: T) -> T { LOG.with(|l| { let mut l = l.borrow_mut(); l.push_str(s); l.push(' '); }); t }
+fn take() -> String { LOG.with(|l| std::mem::take(&mut *l.borrow_mut())) }
+struct D(&'static str, [[i32; 2]; 2]);
+impl Drop for D { fn drop(&mut self) { say(self.0, ()) } }
+struct S<'a> { p: &'a [i32; 2], q: [Box<[i32; 2]>; 2], t: (i32, [i32; 2]) }
+fn made(s: &str) -> Box<[[i32; 2]; 2]> { say(s, Box::new([[1, 2], [3, 4]])) }
+fn order1() -> i32 { made("base")[say("i", 1)][say("j", 0)] }
+fn order2() -> i32 { let x = [[1, 2], [3, 4]]; x[say("i", 1)][say("j", 0)] }
+fn order3() -> i32 { say("value", [[1, 2], [3, 4]])[say("i", 0)][say("j", 1)] }
+fn order4() -> i32 { let v = vec![vec![1, 2], vec![3, 4]]; v[say("i", 1)][say("j", 1)] }
+fn order5() { let mut x = [[1, 2], [3, 4]]; x[say("i", 1)][say("j", 0)] = say("right", 5); }
+fn order6() { let mut x = [[1, 2], [3, 4]]; x[say("i", 1)][say("j", 0)] += say("right", 5); }
+fn order7() { let mut x = [[Cell::new(1)]]; x[say("i", 0)][say("j", 0)].set(say("arg", 5)); }
+fn order8() -> i32 { D("dropped", [[1, 2], [3, 4]]).1[say("i", 1)][say("j", 0)] }
+fn order9() -> i32 { let x = [[1, 2], [3, 4]]; x[{ let d = D("inner", x); say("i", 1) }][say("j", 0)] }
+fn late1() -> i32 { let (a, b) = ([1, 2], [3, 4]); let mut s = S { p: &a, q: [Box::new([5, 6]), Box::new([7, 8])], t: (0, [9, 10]) }; s.p[{ s.p = &b; 0 }] }
+fn late2() -> i32 { let (a, b) = ([1, 2], [3, 4]); let mut s = S { p: &a, q: [Box::new([5, 6]), Box::new([7, 8])], t: (0, [9, 10]) }; s.q[1][{ s.q[1] = Box::new([11, 12]); 1 }] }
+fn late3() -> i32 { let (a, b) = ([1, 2], [3, 4]); let mut s = S { p: &a, q: [Box::new([5, 6]), Box::new([7, 8])], t: (0, [9, 10]) }; s.q[{ s.q = [Box::new([13, 14]), Box::new([15, 16])]; 0 }][1] }
+fn late4() -> i32 { let mut b = Box::new(Box::new([1, 2])); b[{ b = Box::new(Box::new([3, 4])); 1 }] }
+fn late5() -> i32 { let mut b = Box::new(Box::new([1, 2])); b[{ *b = Box::new([5, 6]); 1 }] }
+fn late6() -> i32 { let mut b = [1, 2]; let mut c = [3, 4]; let mut p: *mut [i32; 2] = &mut b; unsafe { (*p)[{ p = &mut c; 1 }] } }
+fn late7() -> i32 { let mut b = Rc::new([1, 2]); b[{ 1 }] }
+fn late8() -> [i32; 2] { let mut a = [1, 2]; let mut b = [3, 4]; let mut r = &mut a; let t = &mut r[{ r = &mut b; 0 }]; *t = 9; [a[0], b[0]] }
+fn late9() -> i32 { let mut b = Box::new([[1, 2], [3, 4]]); b[1][{ b = Box::new([[5, 6], [7, 8]]); 0 }] }
+fn wr1() -> [i32; 2] { let mut a = [1, 2]; let mut b = [3, 4]; { let mut r = &mut a; r[{ r = &mut b; 0 }] += 10; } [a[0], b[0]] }
+fn wr2() -> Box<[i32; 2]> { let mut b = Box::new([1, 2]); b[{ b = Box::new([3, 4]); 0 }] = 7; b }
+fn wr3() -> Box<[String; 2]> { let mut b = Box::new([String::from("a"), String::from("b")]); b[{ b = Box::new([String::from("c"), String::from("d")]); 0 }] = String::from("e"); b }
+fn wr4() -> String { let mut b = Box::new([String::from("a"), String::from("b")]); b[{ b = Box::new([String::from("c"), String::from("d")]); 1 }].push('!'); b.concat() }
+fn wr5() -> String { let mut b = Box::new([String::from("a"), String::from("b")]); b[{ b = Box::new([String::from("c"), String::from("d")]); 1 }].clone() }
+fn cond(c: bool) -> i32 { let (a, b, d) = ([1, 2], [3, 4], [5, 6]); let mut r = &a; r[if c { r = &b; 0 } else { r = &d; 1 }] }
+fn nest() -> i32 { let (a, b) = ([1, 0], [0, 1]); let mut r = &a; let mut i = [0, 1]; i[r[{ r = &b; 0 }] as usize] + 10 * r[0] }
+fn panics(n: usize) -> i32 { let x: &[&[i32]] = &[&[1, 2]]; x[n][say("later", 0)] }
+fn ret(b: Box<[i32; 2]>) -> i32 { let mut b = b; b[{ if b[0] == 1 { return -1; } b = Box::new([8, 9]); 1 }] }
+fn main() {
+    println!("{} {}", order1(), take()); println!("{} {}", order2(), take()); println!("{} {}", order3(), take()); println!("{} {}", order4(), take());
+    order5(); println!("{}", take()); order6(); println!("{}", take()); order7(); println!("{}", take()); println!("{} {}", order8(), take()); println!("{} {}", order9(), take());
+    println!("{} {} {} {} {} {} {} {:?} {}", late1(), late2(), late3(), late4(), late5(), late6(), late7(), late8(), late9());
+    println!("{:?} {:?} {:?} {:?} {:?}", wr1(), wr2(), wr3(), wr4(), wr5()); println!("{} {} {}", cond(true), cond(false), nest());
+    let r = std::panic::catch_unwind(|| panics(3)); println!("{} {}", r.is_err(), take()); println!("{} {}", ret(Box::new([1, 2])), ret(Box::new([2, 2])));
+}
+-- wasm lacks unwinding
+-- prints
+3 base i j 
+3 i j 
+2 value i j 
+4 i j 
+right i j 
+right i j 
+i j arg 
+3 i j dropped 
+3 i inner j 
+3 12 14 4 6 4 2 [1, 9] 7
+[1, 13] [7, 4] ["e", "d"] "cd!" "d"
+3 6 0
+true 
+-1 9
+== how often a repeated value is evaluated and dropped
+struct D(u8);
+impl Drop for D { fn drop(&mut self) { print!("drop{} ", self.0); } }
+#[derive(Clone, Copy, Debug)] struct C(u8);
+fn mk(n: u8) -> C { print!("mk{n} "); C(n) }
+fn dd(n: u8) -> D { print!("dd{n} "); D(n) }
+const K: D = D(7);
+fn many<const N: usize>() -> usize { let a = [K; N]; print!("[{N}] "); a.len() }
+fn main() {
+    let a = [mk(1); 3]; println!("{a:?}");
+    { let _one = [dd(2); 1]; print!("one "); } println!();
+    { let _none = [dd(3); 0]; print!("none "); } println!();
+    { let _two = [K; 2]; print!("two "); } println!();
+    { let _zero = [K; 0]; print!("zero "); } println!();
+    { let _block = [const { D(8) }; 3]; print!("block "); } println!();
+    println!("{} {}", many::<0>(), many::<2>());
+    { let v: [Vec<u8>; 2] = [const { Vec::new() }; 2]; let mut v = v; v[0].push(1); println!("{v:?}"); }
+    { let x = D(9); let _y = [x; 1]; print!("moved "); } println!();
+}
+-- prints
+mk1 [C(1), C(1), C(1)]
+dd2 one drop2 
+dd3 drop3 none 
+two drop7 drop7 
+zero 
+block drop8 drop8 drop8 
+[0] [2] drop7 drop7 0 2
+[[1], []]
+moved drop9 
+== an operator after a statement with a block
+fn f(a: i32, b: i32) -> bool { { a } == { b } }
+fn main() {}
+-- errors
+1:38 expected expression, found `==`
+== the value of a statement with a block
+fn f(a: i32) -> i32 { { a } - 1 }
+fn g(a: bool) -> bool { if a { true } else { false } && a }
+fn main() {}
+-- errors
+1:* *
+2:* *
+== a statement ends with the block of its expression
+fn f(a: bool) -> i32 {
+    if a { 1 } else { 2 };
+    match a { _ => {} }
+    -1
+}
+fn g(a: &i32) -> &i32 {
+    {}
+    &*a
+}
+fn h() -> [i32; 1] {
+    loop { break }
+    [1]
+}
+fn t() -> (i32, i32) {
+    unsafe {}
+    (1, 2)
+}
+fn c() -> impl Fn(i32) -> i32 {
+    while false {}
+    |x| x + 1
+}
+fn m(a: bool) -> String {
+    match a { x => x }.to_string() + "."
+}
+fn main() {
+    println!("{} {} {:?} {:?} {} {}", f(true), g(&3), h(), t(), c()(4), m(true));
+}
+-- prints
+-1 3 [1] (1, 2) 5 true.
+== signs of values without one
+use std::num::Wrapping;
+fn a(a: u32) { let _ = -a; }
+fn b(b: &u32) { let _ = -b; }
+fn c(c: bool) { let _ = -c; }
+fn d(d: char) { let _ = !d; }
+fn e(e: Wrapping<u32>) { let _ = -e; }
+fn f() { let _: u8 = -1; }
+fn g() { let _ = -1usize; }
+fn h() { let _: i8 = -1; let _: u8 = !1; }
+fn i() { let n = -1; let _: usize = n; }
+fn j(a: &str) { let _ = !a; }
+fn main() {}
+-- errors
+2:24 cannot apply unary operator `-` to type `u32`
+3:25 cannot apply unary operator `-` to type `&u32`
+4:25 cannot apply unary operator `-` to type `bool`
+5:25 cannot apply unary operator `!` to type `char`
+7:22 cannot apply unary operator `-` to type `u8`
+8:18 cannot apply unary operator `-` to type `usize`
+10:18 *
+11:25 cannot apply unary operator `!` to type `&str`
+== positions of nested tuples in macros
+macro_rules! literal {
+    (. $l:literal) => { stringify!($l) };
+}
+
+macro_rules! last {
+    ($t:expr, $m:ident) => { $t.1.1.$m() };
+}
+
+struct Pair((u8, (u8, u8)), u8);
+
+fn main() {
+    let t = ((1u8, 2u8), (3u8, (4u8, 5u8)));
+    println!("{} {} {}", t.0.1, t.1.1.0, t.1.0);
+    println!("{}", last!(t, clone).0);
+    println!("{}", literal!(.0.0));
+    let p = Pair((6, (7, 8)), 9);
+    println!("{} {} {}", p.0.1.1, p.0.0, p.1);
+    println!("{}", std::mem::offset_of!(Pair, 0.1.0) < std::mem::size_of::<Pair>());
+}
+-- prints
+2 4 3
+4
+0.0
+8 6 9
+true
+== statements that an attribute inside of them disables
+fn f() -> u8 { { #![cfg(false)] return 1; } 2 }
+fn main() {
+    { #![cfg(false)] println!("block"); }
+    let mut n = 0;
+    loop { #![cfg(false)] n += 1; break; }
+    while n < 2 { #![cfg_attr(all(), cfg(false))] n += 1; }
+    for _ in 0..3 { #![cfg_attr(all(), cfg(false))] n += 10; }
+    unsafe { #![cfg_attr(all(), cfg(false))] n += 100; }
+    'a: { #![cfg_attr(all(), cfg(false))] n += 1000; break 'a; }
+    println!("{n} {}", f());
+    match 1 { #![cfg_attr(all(), cfg(false))] _ => println!("match") }
+}
+-- prints
+0 2
+== functions, impls, and traits that an attribute inside of them disables
+struct S;
+impl S {
+    #![cfg(false)]
+    fn name(&self) -> u8 {
+        1
+    }
+}
+impl S {
+    fn name(&self) -> u8 {
+        #![cfg(true)]
+        2
+    }
+    fn name(&self) -> u8 {
+        #![cfg_attr(all(), cfg(false))]
+        3
+    }
+}
+trait Named {
+    #![cfg(false)]
+}
+trait Named {
+    fn of() -> u8 {
+        #![cfg(false)]
+        4
+    }
+    fn of() -> u8 {
+        5
+    }
+}
+impl Named for S {}
+async fn wait() -> u8 {
+    #![cfg(false)]
+    6
+}
+async fn wait() -> u8 {
+    7
+}
+fn main() {
+    let _ = wait();
+    println!("{} {}", S.name(), S::of());
+}
+-- prints
+2 5
+== a tuple with any elements in the target of an assignment
+fn main() {
+    let (a, b, c);
+    ((a, .., b), .., (..)) = ((4, 5), ());
+    (c, (..)) = (1, (2, 3));
+    (..) = (a, b);
+    println!("{a} {b} {c} {:?}", (..));
+}
+-- prints
+4 5 1 ..
+== a chain of conditions with let before the edition 2024, edition 2021
+fn d(b: Option<u8>) { if let Some(x) = b {} while let Some(x) = b {} }
+fn e(b: u8) { match b { x if x > 0 && let 1 = x => {} _ => {} } }
+fn a(b: Option<u8>) { if true && let Some(x) = b {} }
+fn main() {}
+-- errors
+3:34 let chains are only allowed in Rust 2024 or later
+== a chain of conditions that begins with let before the edition 2024, edition 2021
+fn c(b: Option<u8>) { while let Some(x) = b && x > 1 {} }
+fn main() {}
+-- errors
+1:29 let chains are only allowed in Rust 2024 or later
+== parts of what `?` and `.await` give
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+struct Item {
+    name: String,
+    parts: Vec<u32>,
+}
+
+fn boxed(n: u32) -> Option<Box<Item>> {
+    (n > 0).then(|| Box::new(Item { name: format!("item {n}"), parts: vec![n; n as usize] }))
+}
+
+fn name(n: u32) -> Option<String> {
+    Some(boxed(n)?.name)
+}
+
+fn parts(n: u32) -> Result<Vec<u32>, &'static str> {
+    let get = |n| Ok(boxed(n).ok_or("none")?.parts);
+    get(n)
+}
+
+fn both(n: u32) -> Option<(String, Vec<u32>)> {
+    let Item { name, parts } = *boxed(n)?;
+    Some((name, parts))
+}
+
+fn first(n: u32) -> Option<String> {
+    let [a, _] = Some([name(n)?, String::from("unused")])?;
+    Some(a)
+}
+
+async fn ready(n: u32) -> Box<Item> {
+    boxed(n).unwrap()
+}
+
+async fn of_future(n: u32) -> String {
+    ready(n).await.name
+}
+
+fn main() {
+    println!("{:?} {:?}", name(1), name(0));
+    println!("{:?} {:?}", parts(2), parts(0));
+    println!("{:?} {:?}", both(3), both(0));
+    println!("{:?}", first(4));
+    let mut future = pin!(of_future(5));
+    match future.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(name) => println!("{name}"),
+        Poll::Pending => println!("pending"),
+    }
+}
+-- prints
+Some("item 1") None
+Ok([2, 2]) Err("none")
+Some(("item 3", [3, 3, 3])) None
+Some("item 4")
+item 5
+== large arguments and results
+use std::hint::black_box as bb;
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Big([u64; 20]);
+struct Loud(&'static str, [u64; 20]);
+impl Drop for Loud {
+    fn drop(&mut self) { println!("drop {} {}", self.0, self.1[0]); }
+}
+struct Two { a: Big, b: Big }
+trait Go { fn go(&self, b: Big) -> Big; }
+impl Go for u64 {
+    fn go(&self, mut b: Big) -> Big { b.0[19] = *self; b }
+}
+#[inline(never)]
+fn change(mut b: Big) -> u64 { b.0[0] += 1; bb(&mut b).0[1] = 7; b.0[0] + b.0[1] }
+#[inline(never)]
+fn next(b: &Big) -> Big {
+    let mut r = Big([0; 20]);
+    r.0[0] = b.0[0] + 1;
+    bb(&mut r);
+    r.0[1] = b.0[0];
+    r
+}
+#[inline(never)]
+fn swap(a: Big, b: Big) -> (Big, Big) { (b, a) }
+#[inline(never)]
+fn either(c: bool, a: Loud, b: Loud) -> Loud { if c { a } else { b } }
+#[inline(never)]
+fn fails(l: Loud, deep: bool) -> Result<Loud, String> {
+    if deep { panic!("deep") }
+    if l.1[0] > 5 { return Err(format!("no {}", l.0)); }
+    Ok(l)
+}
+#[inline(never)]
+fn both(n: u64) -> Two { Two { a: next(&Big([n; 20])), b: next(&Big([n + 10; 20])) } }
+#[inline(never)]
+fn pair(a: Big, b: Big) -> u64 { a.0[0] * 1000 + b.0[0] }
+#[inline(never)]
+fn deep(b: Big, n: u64) -> Big {
+    if n == 0 { return b; }
+    let mut c = b;
+    c.0[n as usize % 20] += n;
+    deep(c, n - 1)
+}
+extern "C" fn of_c(mut b: Big) -> Big { b.0[2] = 1; b }
+fn main() {
+    let b = Big([3; 20]);
+    println!("{} {}", change(b), b.0[0]);
+    let c = b;
+    println!("{} {}", change(c) + change(c), c == b);
+    let mut x = b;
+    x = next(&x);
+    x = next(&x);
+    println!("{:?}", &x.0[..3]);
+    let (p, q) = swap(b, x);
+    println!("{} {}", p == x, q == b);
+    x = swap(x, b).0;
+    println!("{}", x == b);
+    let l = either(bb(false), Loud("a", [1; 20]), Loud("b", [2; 20]));
+    println!("kept {}", l.0);
+    drop(l);
+    println!("{:?}", fails(Loud("c", [9; 20]), false).map(|l| l.0));
+    println!("{:?}", fails(Loud("d", [1; 20]), false).map(|l| l.0));
+    if cfg!(panic = "unwind") {
+        println!("{}", std::panic::catch_unwind(|| fails(Loud("e", [1; 20]), true).is_ok()).is_err());
+    }
+    let s = both(5);
+    println!("{:?} {:?}", &s.a.0[..2], &s.b.0[..2]);
+    let g: &dyn Go = bb(&77u64);
+    println!("{} {}", g.go(b).0[19], b.0[19]);
+    let f: fn(Big) -> u64 = change;
+    println!("{}", bb(f)(b));
+    let own = move |k: Big| k.0[0] + b.0[0];
+    println!("{}", own(p));
+    let mut y = b;
+    println!("{}", pair(y, { y.0[0] = 100; y }));
+    println!("{}", pair({ y.0[0] = 5; y }, { y.0[0] = 6; y }));
+    let mut v = vec![b; 3];
+    v[1] = next(&v[0]);
+    v.push(next(&v[1]));
+    v[0] = v[3];
+    println!("{:?}", v.iter().map(|b| b.0[0]).collect::<Vec<_>>());
+    let boxed = Box::new(next(&b));
+    let moved = *boxed;
+    println!("{:?}", &moved.0[..2]);
+    let some = Some(b).map(|mut b| { b.0[0] = 1; b });
+    println!("{:?} {}", some.map(|b| b.0[0]), b.0[0]);
+    println!("{:?}", &deep(b, 45).0[..6]);
+    println!("{:?} {}", &of_c(b).0[..4], b.0[2]);
+}
+-- prints
+11 3
+22 true
+[5, 4, 0]
+true true
+true
+drop a 1
+kept b
+drop b 2
+drop c 9
+Err("no c")
+drop d 1
+Ok("d")
+drop e 1
+true
+[6, 5] [16, 15]
+77 3
+11
+8
+3100
+5006
+[5, 4, 3, 5]
+[4, 3]
+Some(1) 3
+[63, 66, 69, 72, 75, 78]
+[3, 3, 1, 3] 3
+-- wasm prints
+11 3
+22 true
+[5, 4, 0]
+true true
+true
+drop a 1
+kept b
+drop b 2
+drop c 9
+Err("no c")
+drop d 1
+Ok("d")
+[6, 5] [16, 15]
+77 3
+11
+8
+3100
+5006
+[5, 4, 3, 5]
+[4, 3]
+Some(1) 3
+[63, 66, 69, 72, 75, 78]
+[3, 3, 1, 3] 3
+== all errors of a function are reported
+use std::collections::HashMap;
+struct P { x: i32, y: String }
+fn take(_: &str) -> usize { 0 }
+fn all(p: &P, m: &mut HashMap<String, Vec<u32>>) -> usize {
+    let a: i32 = "text";
+    let b = p.z;
+    let c = b + 1;
+    take(p.x);
+    let d = undefined(c);
+    d.len();
+    let e = a.missing();
+    for i in 0..e { take(i); }
+    let v = m.get("k").unwrap();
+    v.push(1u8);
+    let P { x, w } = p;
+    let g = x + 1;
+    if g { return "no"; }
+    match g { "a" => {} _ => {} }
+    let h = |q: u8| { let r: u16 = q; r.nothing() };
+    h(1);
+    let mut s = String::new();
+    s.push_str(5);
+    let t = Some(1u8).map(|n| n.foo);
+    let u = [1, 2, "3"];
+    p.y
+}
+fn main() {}
+-- errors
+5:18 mismatched types
+6:15 no field `z` on type `&P`
+8:10 mismatched types
+9:13 cannot find function `undefined` in this scope
+11:15 no method named `missing` found for type `i32` in the current scope
+12:26 mismatched types
+14:12 mismatched types
+15:* *
+17:8 mismatched types
+18:15 mismatched types
+19:36 mismatched types
+22:16 mismatched types
+23:33 *
+24:20 mismatched types
+25:5 mismatched types
+== what follows from an error is not reported
+struct S { a: u8 }
+impl S { fn next(self) -> S { self } }
+fn f(s: S) -> u8 {
+    let x = missing();
+    let y = x.a.b + x[0] - -x;
+    let z = if y { x } else { y };
+    for i in z { i.call(y); }
+    let S { a, b } = s;
+    b.len();
+    let c = |v| v + b;
+    c(1).more();
+    match y { Some(k) => k, None => z.0 }
+}
+fn main() { let v: Vec<Gone> = Vec::new(); v.first().map(|x| x.a); let r = f(S { a: 1 }).next; r(); }
+-- errors
+4:13 cannot find function `missing` in this scope
+8:* *
+14:24 cannot find type `Gone` in this scope
+== every match that leaves out a value is reported
+enum E { A, B(bool) }
+fn main() {
+    let e = E::B(true);
+    match e { E::A => {} }
+    match e { E::A => {} E::B(true) => {} }
+    let E::A = e;
+    match 1u8 { 0..5 => {} }
+    match (true, false) { (true, _) => {} (_, true) => {} }
+    let f = |x: Option<u8>| match x { None => {} };
+}
+-- errors
+4:11 non-exhaustive patterns: `E::B(_)` not covered
+5:11 non-exhaustive patterns: `E::B(false)` not covered
+6:9 refutable pattern in local binding
+7:11 non-exhaustive patterns: `5_u8..=u8::MAX` not covered
+8:11 non-exhaustive patterns: `(false, false)` not covered
+9:35 non-exhaustive patterns: `Some(_)` not covered
+== every bound that does not hold is reported
+use std::fmt::{Debug, Display};
+struct S;
+fn show<T: Display>(t: T) -> T { t }
+fn both<T: Debug + Clone>(t: T) -> T { t }
+fn main() {
+    show(S);
+    both(S);
+    let v = vec![S];
+    v.clone();
+    show(both(show(vec![1u8])));
+    println!("{}", S);
+    let s: Box<dyn Send> = Box::new(std::rc::Rc::new(1));
+    [S, S].contains(&S);
+}
+-- errors
+6:10 *
+7:10 the trait bound `S: Clone` is not satisfied
+9:7 *
+10:20 *
+11:20 *
+12:28 *
+13:12 can't compare `S` with `S`
+== a wrong jump leaves the code all the same
+fn f() -> u8 { break; }
+fn g() -> u8 { loop { return "x"; } }
+fn h() -> u8 { let x: u8 = 'outer: { break 'inner 1; }; x }
+fn main() { let Some(x) = Some(1u8) else { continue }; f() + g() + h() + x; }
+-- errors
+1:16 *
+2:* *
+3:* *
+4:44 *
+== the rest of a pattern or a literal is checked after an error in it
+struct P { x: i32, y: String }
+fn f(p: P, q: (u8, Option<P>), o: Option<u8>) {
+    let P { x, w, y } = p;
+    let a: u8 = x;
+    let b: u8 = y;
+    w.any();
+    let (c, Some(P { x: d, .. }), e) = q;
+    let None(g) | Some(g) = o;
+    let P { x: "a", y: h } = P { x: "b", z: 1u8.no(), y: 2 };
+    h.none();
+    let (Some(i), "j") = (o, 1);
+    let j: String = i;
+}
+fn main() {}
+-- errors
+3:* *
+4:17 mismatched types
+5:17 mismatched types
+7:9 mismatched types
+8:9 expected tuple struct or tuple variant, found unit variant `None`
+9:16 mismatched types
+10:7 no method named `none` found for struct `String` in the current scope
+11:19 mismatched types
+12:21 mismatched types
+== a function item has only the impls that every function has
+trait Foo { fn go(&self) -> u8; }
+impl Foo for fn() -> u8 { fn go(&self) -> u8 { self() } }
+fn f() -> u8 { 1 }
+fn need<T: Foo>(t: T) -> u8 { t.go() }
+fn main() {
+    need(f);
+    let d: &dyn Foo = &f;
+    println!("{:?}", f);
+    println!("{:p}", f);
+    need(f as fn() -> u8);
+    (f as fn() -> u8).go();
+    println!("{:p}", f as fn() -> u8);
+}
+-- errors
+6:10 the trait bound `fn() -> u8 {f}: Foo` is not satisfied
+7:23 the trait bound `fn() -> u8 {f}: Foo` is not satisfied
+8:22 *
+9:22 the trait bound `fn() -> u8 {f}:
+== only a pattern that has to match tells the length of an array
+struct Zeroes;
+impl Into<[usize; 2]> for Zeroes { fn into(self) -> [usize; 2] { [0; 2] } }
+impl Into<[usize; 3]> for Zeroes { fn into(self) -> [usize; 3] { [0; 3] } }
+fn main() {
+    let [a, b] = Zeroes.into();
+    let [c, d, e] = Zeroes.into();
+    let (x, y); [x, y] = Zeroes.into();
+    let [f, g] = Zeroes.into() else { return };
+}
+-- errors
+8:* *
+== the constructor of an unsized struct is no function
+struct Test([i32]);
+struct A<X: ?Sized>(X);
+fn main() {
+    let x: fn(_) -> Test = Test;
+    A as fn(str) -> A<str>;
+    let a: &A<[u8]> = &A([1, 2]);
+    println!("{}", a.0.len());
+}
+-- errors
+4:28 the size for values of type `[i32]` cannot be known at compilation time
+5:5 the size for values of type `str` cannot be known at compilation time
+== concat_bytes joins literals and arrays of bytes
+#![feature(concat_bytes)]
+fn main() {
+    let a: &[u8; 9] = concat_bytes!(b"ab", b'c', [1, b'd', 0xffu8], [b'x'; 3],);
+    println!("{a:?} {:?} {:?}", concat_bytes!(), concat_bytes!([b'a'; 0], [], b"z"));
+}
+-- prints
+[97, 98, 99, 1, 100, 255, 120, 120, 120] [] [122]
+== a copy reads its source before it writes, also where both overlap
+use std::{hint::black_box, ptr};
+
+/// What is wrong after a copy by `by` elements from the middle of the memory, for each way.
+fn distances<E: Copy + PartialEq, const N: usize>(name: &str, element: fn(usize) -> E) {
+    let ways: [(&str, fn(*mut [E; N], *const [E; N])); 8] = [
+        ("assign", |to, from| unsafe { *to = *from }),
+        ("block", |to, from| unsafe { *to = { black_box(1); *from } }),
+        ("write", |to, from| unsafe { to.write(*from) }),
+        ("read", |to, from| unsafe { *to = from.read() }),
+        ("both", |to, from| unsafe { ptr::write(to, ptr::read(from)) }),
+        ("unaligned", |to, from| unsafe { to.write_unaligned(from.read_unaligned()) }),
+        ("variable", |to, from| unsafe { let value = *from; *to = value }),
+        ("turned", |to, from| unsafe { *to = std::array::from_fn(|i| (*from)[(i + 1) % N]) }),
+    ];
+    for (way, copy) in ways {
+        let mut wrong = Vec::new();
+        for to in 0..=2 * N {
+            let mut memory: Vec<E> = (0..3 * N).map(element).collect();
+            let mut wanted = memory.clone();
+            wanted.copy_within(N..2 * N, to);
+            if way == "turned" { wanted[to..to + N].rotate_left(1); }
+            let base = memory.as_mut_ptr();
+            copy(base.wrapping_add(to).cast(), base.wrapping_add(N).cast());
+            if memory != wanted { wrong.push(to as isize - N as isize); }
+        }
+        if !wrong.is_empty() { println!("{name} {way}: {wrong:?}"); }
+    }
+    println!("{name}");
+}
+
+#[repr(C)] #[derive(Clone, Copy)] struct After { pad: [u8; 3], value: [u8; 40] }
+#[repr(C)] #[derive(Clone, Copy)] struct Before { value: [u8; 40], pad: [u8; 3] }
+#[repr(C)] union Both { after: After, before: Before }
+
+/// The fields of a union overlap, and a pointer can lead to bytes beside the field of a variable.
+fn fields() {
+    let bytes = |from| std::array::from_fn(|i| (from + i) as u8);
+    let mut both = Both { after: After { pad: [0; 3], value: bytes(3) } };
+    unsafe { both.after.value = both.before.value };
+    println!("{:?}", unsafe { both.after.value });
+    let mut whole = Before { value: bytes(1), pad: [41, 42, 43] };
+    let beside = (&raw mut whole).cast::<u8>().wrapping_add(3).cast::<[u8; 40]>();
+    unsafe { *beside = whole.value };
+    println!("{:?}", unsafe { *beside });
+}
+
+fn main() {
+    distances::<u8, 7>("7 bytes", |i| i as u8);
+    distances::<u8, 16>("16 bytes", |i| i as u8);
+    distances::<u8, 33>("33 bytes", |i| i as u8);
+    distances::<u16, 13>("26 bytes", |i| i as u16 * 257);
+    distances::<u32, 8>("32 bytes", |i| i as u32 * 0x1010101);
+    distances::<u64, 3>("24 bytes", |i| i as u64 * 0x101010101010101);
+    distances::<u8, 64>("64 bytes", |i| i as u8);
+    distances::<u8, 100>("100 bytes", |i| i as u8);
+    fields();
+}
+-- prints
+7 bytes
+16 bytes
+33 bytes
+26 bytes
+32 bytes
+24 bytes
+64 bytes
+100 bytes
+[0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]
+[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]

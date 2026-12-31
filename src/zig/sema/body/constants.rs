@@ -169,12 +169,12 @@ impl<'a> FnAnalyzer<'a> {
                 self.constant_operand(operand)?.val
             }
             HirExprKind::Splat { elem, .. } => match self.sema.types.get(e.ty) {
-                TypeKind::Vector(v) => {
-                    ComptimeVal::Vector(vec![self.constant_operand(elem)?.val; v.len as usize])
-                }
-                TypeKind::Array(a) => {
-                    ComptimeVal::Array(vec![self.constant_operand(elem)?.val; a.len as usize])
-                }
+                TypeKind::Vector(v) => ComptimeVal::Vector(
+                    vec![self.constant_operand(elem)?.val; v.len as usize].into(),
+                ),
+                TypeKind::Array(a) => ComptimeVal::Array(
+                    vec![self.constant_operand(elem)?.val; a.len as usize].into(),
+                ),
                 _ => return None,
             },
             // A concrete function body remains a known value through an
@@ -187,7 +187,12 @@ impl<'a> FnAnalyzer<'a> {
             HirExprKind::FnAddr(id) => ComptimeVal::Ptr(ComptimePtr::Fn(*id)),
             HirExprKind::ExternFnAddr(id) => ComptimeVal::Ptr(ComptimePtr::ExternFn(*id)),
             HirExprKind::Deref(ptr) => self.constant_pointee(ptr, e.ty)?,
-            HirExprKind::Global(id) => self.sema.heap.global_const_value(*id)?.clone(),
+            // The value of a constant that is initialized holds no run-time part.
+            HirExprKind::Global(id) => {
+                let val = self.sema.heap.global_const_value(*id)?.clone();
+                let known = !matches!(val, ComptimeVal::RuntimeValue);
+                return known.then_some(TypedComptime::new(e.ty, val));
+            }
             // A string or a folded byte sequence still denotes its own
             // whole object. Leave projected pointers and relocations alone.
             HirExprKind::ConstData { bytes, relocs, .. } if relocs.is_empty() => {
@@ -202,13 +207,23 @@ impl<'a> FnAnalyzer<'a> {
                 {
                     let ptr = ComptimePtr::Const {
                         ty: ptr.child,
-                        val: Box::new(ComptimeVal::Struct(vec![])),
+                        val: Box::new(ComptimeVal::Struct(vec![].into())),
                     };
                     return Some(TypedComptime::new(e.ty, ComptimeVal::Ptr(ptr)));
                 }
                 let TypeKind::Array(a) = self.sema.types.get(ptr.child) else {
                     return None;
                 };
+                // The type gives the elements of an array without a size.
+                if bytes.is_empty() && a.child != TypeId::U8 {
+                    let elem = || one_possible_value(&self.sema.types, a.child);
+                    let elems = (0..a.len).map(|_| elem()).collect::<Option<Vec<_>>>()?;
+                    let ptr = ComptimePtr::Const {
+                        val: Box::new(ComptimeVal::Array(elems.into())),
+                        ty: ptr.child,
+                    };
+                    return Some(TypedComptime::new(e.ty, ComptimeVal::Ptr(ptr)));
+                }
                 let nul_terminated = a.sentinel == Some(Sentinel::ZERO);
                 let bytes = if nul_terminated {
                     bytes.strip_suffix(&[0])?
@@ -221,7 +236,7 @@ impl<'a> FnAnalyzer<'a> {
                     return None;
                 }
                 ComptimeVal::Ptr(ComptimePtr::Bytes {
-                    bytes: bytes.to_vec(),
+                    bytes: bytes.to_vec().into(),
                     offset: 0,
                     nul_terminated,
                     within: None,
@@ -334,7 +349,7 @@ impl<'a> FnAnalyzer<'a> {
         match &h.kind {
             // Evaluating the splat operand can have effects even for an empty array.
             HirExprKind::Splat { .. } if matches!(self.sema.types.get(h.ty), TypeKind::Array(a) if a.len == 0) => {
-                Some(TypedComptime::new(h.ty, ComptimeVal::Array(vec![])))
+                Some(TypedComptime::new(h.ty, ComptimeVal::Array(vec![].into())))
             }
             HirExprKind::Block(b) if b.label.is_none() => {
                 self.initializer_value(b.result.as_deref()?)
@@ -478,7 +493,7 @@ impl<'a> FnAnalyzer<'a> {
         let reports = self.sema.reports;
         let folded = match name {
             "shlExact" | "shrExact" => self.sema.comptime_exact_shift(self.file, span, name, x, y),
-            _ => self.sema.comptime_div_builtin(self.file, span, name, x, y),
+            _ => (self.sema).comptime_div_builtin(self.file, (span, [a.span, b.span]), name, x, y),
         };
         match folded {
             Some(cv) => Some(self.comptime_to_hir(cv, None, span)),
@@ -506,7 +521,7 @@ impl<'a> FnAnalyzer<'a> {
             } if self.sema.size_of(elem_ty) == 1 => {
                 let (data, at) = ptr.byte_object().unwrap_or_default();
                 let n = data.len();
-                let whole = ComptimeVal::Bytes(data);
+                let whole = ComptimeVal::Bytes(data.into());
                 let g =
                     (self.sema).intern_const_seq_global(elem_ty, None, &whole, n, self.file, span);
                 (g, at as i64)

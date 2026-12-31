@@ -80,14 +80,7 @@ impl<'a> FnAnalyzer<'a> {
             Some((many, len)) => (many, Some(len)),
             None => (dst, None),
         };
-        let ptr = HirExpr {
-            kind: HirExprKind::Cast {
-                kind: HirCastKind::PtrCast,
-                operand: Box::new(v),
-            },
-            ty: ptr_ty,
-            span,
-        };
+        let ptr = self.checked_ptr_cast(HirCastKind::PtrCast, v, ptr_ty, span);
         let Some(len) = len else {
             return ptr;
         };
@@ -439,15 +432,18 @@ impl<'a> FnAnalyzer<'a> {
             }
             "intFromPtr" => {
                 let v = self.check_expr(args[0], None);
+                let at = self.expr_span(args[0]);
+                let Some(ty) = self.sema.int_from_ptr_type(self.file, at, v.ty) else {
+                    return self.void_expr(span);
+                };
                 if let Some(ptr) = self.initializer_value(&v)
-                    && let Some(addr) = self.sema.int_from_ptr(ptr)
+                    && let Some(addr) = self.sema.int_from_ptr(ptr, ty)
                     && !addr.val.holds_runtime()
                 {
                     // Retain the cast's null and alignment checks and the
                     // effects of computing the pointer.
                     return super::after_effects(v, self.folded_operand(addr, span));
                 }
-                let ty = self.sema.int_from_ptr_type(v.ty);
                 HirExpr {
                     kind: HirExprKind::Cast {
                         kind: HirCastKind::PtrToInt,
@@ -461,16 +457,8 @@ impl<'a> FnAnalyzer<'a> {
                 let Some(dst) = cast_target(self) else {
                     return self.void_expr(span);
                 };
-                self.sema.ensure_pointee_layout(dst);
                 let v = self.check_expr(args[0], Some(TypeId::USIZE));
-                HirExpr {
-                    kind: HirExprKind::Cast {
-                        kind: HirCastKind::PtrFromInt,
-                        operand: Box::new(v),
-                    },
-                    ty: dst,
-                    span,
-                }
+                self.checked_ptr_cast(HirCastKind::PtrFromInt, v, dst, span)
             }
             "bitCast" => {
                 let Some(dst) = cast_target(self) else {
@@ -483,16 +471,10 @@ impl<'a> FnAnalyzer<'a> {
                 if self.sema.reported_since(cp) {
                     return self.void_expr(span);
                 }
-                // A later integer coercion depends on the value *after*
-                // the sign bit has been reinterpreted at the given width.
-                if matches!(
-                    self.sema.types.get(v.ty),
-                    TypeKind::Int { .. } | TypeKind::Float { .. }
-                ) && matches!(
-                    self.sema.types.get(dst),
-                    TypeKind::Int { .. } | TypeKind::Float { .. }
-                ) && let Some(value) = self.known_operand(&v)
-                    && !matches!(value.val, ComptimeVal::Undef)
+                // The bits of a known operand are known, and a later coercion
+                // depends on their value.
+                if let Some(value) = self.known_operand(&v)
+                    && !value.val.holds_undef()
                 {
                     let result = self.sema.comptime_bitcast(value, dst);
                     return Self::after_operand(v, self.folded_operand(result, span));
@@ -514,7 +496,7 @@ impl<'a> FnAnalyzer<'a> {
                 let fname = self
                     .sema
                     .eval_comptime_expr(self.file, self.cid, &env, args[0], None)
-                    .and_then(|cv| cv.val.as_bytes(&self.sema.heap, &self.sema.types))
+                    .and_then(|cv| cv.as_bytes(&self.sema.heap, &self.sema.types))
                     .and_then(|b| String::from_utf8(b).ok())
                     .unwrap_or_default();
                 let ptr = self.check_expr(args[1], None);
@@ -713,8 +695,8 @@ impl<'a> FnAnalyzer<'a> {
         let target = self.sema.config.target;
         let types = &mut self.sema.types;
         match target {
-            crate::Target::LinuxX64 => types.intern_array(3, TypeId::USIZE, None),
-            crate::Target::LinuxAarch64 => types.intern_array(4, TypeId::USIZE, None),
+            crate::Target::ElfX64(_) => types.intern_array(3, TypeId::USIZE, None),
+            crate::Target::ElfAarch64(_) => types.intern_array(4, TypeId::USIZE, None),
             t if t.is_wasm() => types.intern_one_ptr(TypeId::ANYOPAQUE, false),
             _ => types.intern_one_ptr(TypeId::U8, false),
         }
@@ -887,6 +869,70 @@ impl<'a> FnAnalyzer<'a> {
         Some((a, b))
     }
 
+    /// `@memset`, `@memcpy`, and `@memmove`, made at comptime when the memory is
+    /// that of a comptime variable.
+    fn check_memory_builtin(&mut self, name: &str, args: &[ExprId], span: Span) -> HirExpr {
+        let at = (self.file, span);
+        let spans = [0, 1].map(|i| self.expr_span(args[i]));
+        let Some(dst) = self.check_pointer_operand(args[0]) else {
+            return self.void_expr(span);
+        };
+        let dst_ty = match &dst {
+            PointerOperand::Runtime(h) => h.ty,
+            PointerOperand::Comptime(v, _) => v.ty,
+        };
+        let elem = match name {
+            "memset" => match self.sema.memset_element(self.file, spans[0], dst_ty) {
+                Some(elem) => Some(elem),
+                None => return self.void_expr(span),
+            },
+            _ => None,
+        };
+        let is_copy_ok = |s: &mut Self, dst: &TypedComptime, src: &TypedComptime| {
+            let operands = [(spans[0], dst), (spans[1], src)];
+            s.sema.check_copy(at, operands, name == "memmove")
+        };
+        let dst = match dst {
+            PointerOperand::Comptime(v, checked) => {
+                if let Some(src) = self.eval_comptime_checked(args[1], elem, span) {
+                    if elem.is_some() {
+                        self.sema.exec_comptime_memset(at, &v, &src);
+                    } else if is_copy_ok(self, &v, &src) {
+                        self.sema.exec_comptime_memcpy(at, &v, &src);
+                    }
+                }
+                let h = self.void_expr(span);
+                return match checked {
+                    Some(call) => Self::after_operand(*call, h),
+                    None => h,
+                };
+            }
+            PointerOperand::Runtime(h) => h,
+        };
+        let reports = self.sema.reports;
+        let src = self.check_expr(args[1], elem);
+        let ends = [dst.ty, src.ty].contains(&TypeId::NORETURN);
+        if elem.is_none() && !ends && self.sema.reports == reports {
+            let (d, s) = (self.typed_operand(&dst), self.typed_operand(&src));
+            if !is_copy_ok(self, &d, &s) {
+                return self.void_expr(span);
+            }
+        }
+        let (op, src) = match elem {
+            Some(ty) => (HirBuiltinOp::Memset, self.coerce_hir(src, ty)),
+            None if name == "memcpy" => (HirBuiltinOp::Memcpy, src),
+            None => (HirBuiltinOp::Memmove, src),
+        };
+        HirExpr {
+            kind: HirExprKind::Builtin {
+                op,
+                args: vec![dst, src],
+            },
+            ty: TypeId::VOID,
+            span,
+        }
+    }
+
     /// The vector, overflow-arithmetic and atomic builtins, and those that map
     /// to a [`HirBuiltinOp`].
     fn check_operation_builtin(
@@ -1036,7 +1082,7 @@ impl<'a> FnAnalyzer<'a> {
                     let a = self.check_expr(args[0], None);
                     let b = self.check_expr(args[1], None);
                     let (a_at, b_at) = (self.expr_span(args[0]), self.expr_span(args[1]));
-                    let ty = self.peer(span, (a.ty, Some(a_at)), (b.ty, Some(b_at)));
+                    let ty = self.peer(span, self.peer_of(&a, a_at), self.peer_of(&b, b_at));
                     if !self.sema.check_overflow_type(self.file, span, ty) {
                         return self.void_expr(span);
                     }
@@ -1176,7 +1222,7 @@ impl<'a> FnAnalyzer<'a> {
                     };
                 }
                 let peers: Vec<Peer> = (hargs.iter().zip(args))
-                    .map(|(h, &a)| (h.ty, Some(self.expr_span(a))))
+                    .map(|(h, &a)| self.peer_of(h, self.expr_span(a)))
                     .collect();
                 let pty = self.sema.peer_types_at(self.file, span, &peers);
                 let hargs: Vec<HirExpr> =
@@ -1230,15 +1276,11 @@ impl<'a> FnAnalyzer<'a> {
                 if let Some(h) = self.fold_binary_builtin(name, &a, &b, span) {
                     return Self::after_operand(a, Self::after_operand(b, h));
                 }
-                let a = self.known_int_operand(a, b.ty);
-                let b = self.known_int_operand(b, a.ty);
-                let (a_at, b_at) = (self.expr_span(args[0]), self.expr_span(args[1]));
-                let Some(pty) = self.sema.division_builtin_type(
-                    self.file,
-                    span,
-                    (a.ty, Some(a_at)),
-                    (b.ty, Some(b_at)),
-                ) else {
+                let (pa, pb) = (
+                    self.peer_of(&a, self.expr_span(args[0])),
+                    self.peer_of(&b, self.expr_span(args[1])),
+                );
+                let Some(pty) = self.sema.division_builtin_type(self.file, span, pa, pb) else {
                     return self.void_expr(span);
                 };
                 let a = self.coerce_hir(a, pty);
@@ -1268,50 +1310,7 @@ impl<'a> FnAnalyzer<'a> {
                 };
                 (op, aty, vec![a, b])
             }
-            "memcpy" | "memmove" | "memset" => {
-                let Some(dst) = self.check_pointer_operand(args[0]) else {
-                    return self.void_expr(span);
-                };
-                let src_target = if name == "memset" {
-                    let ty = match &dst {
-                        PointerOperand::Runtime(h) => h.ty,
-                        PointerOperand::Comptime(v, _) => v.ty,
-                    };
-                    let Some(elem) =
-                        self.sema
-                            .memset_element(self.file, self.expr_span(args[0]), ty)
-                    else {
-                        return self.void_expr(span);
-                    };
-                    Some(elem)
-                } else {
-                    None
-                };
-                let dst = match dst {
-                    PointerOperand::Comptime(v, checked) => {
-                        if let Some(src) = self.eval_comptime_checked(args[1], src_target, span) {
-                            if name == "memset" {
-                                self.sema.exec_comptime_memset(&v, &src);
-                            } else {
-                                self.sema.exec_comptime_memcpy(&v, &src);
-                            }
-                        }
-                        let h = self.void_expr(span);
-                        return match checked {
-                            Some(call) => Self::after_operand(*call, h),
-                            None => h,
-                        };
-                    }
-                    PointerOperand::Runtime(h) => h,
-                };
-                let src = self.check_expr(args[1], src_target);
-                let (op, src) = match src_target {
-                    Some(ty) => (HirBuiltinOp::Memset, self.coerce_hir(src, ty)),
-                    None if name == "memcpy" => (HirBuiltinOp::Memcpy, src),
-                    None => (HirBuiltinOp::Memmove, src),
-                };
-                (op, TypeId::VOID, vec![dst, src])
-            }
+            "memcpy" | "memmove" | "memset" => return self.check_memory_builtin(name, args, span),
             "panic" => {
                 self.naked_runtime("@panic", span);
                 let str_ty = self.sema.types.intern_slice(TypeId::U8, true, None);

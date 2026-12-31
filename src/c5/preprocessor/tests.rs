@@ -2849,6 +2849,7 @@ fn pragma_warning_disable_silences_the_ids_it_names() {
 /// headers rely on, and documents `#pragma region` / `#pragma endregion`
 /// as outline markers, which gcc 16 and clang 22 accept silently on every
 /// target; clang for a windows-msvc triple accepts the unit with `-Wall`.
+/// clang accepts `#pragma mark` silently on every target, too.
 #[test]
 fn pragma_warning_expands_its_ids_and_region_is_silent() {
     let mut pp = Preprocessor::new("windows-x64", Target::WindowsX64, "0.1.0");
@@ -2863,11 +2864,12 @@ fn pragma_warning_expands_its_ids_and_region_is_silent() {
          #pragma warning(pop)\n\
          #pragma region\n\
          #pragma endregion trailing text\n\
+         #pragma mark --- Attribute keys ---\n\
          {UNKNOWN_PRAGMA_LINE}"
     );
     let _ = pp.process(&src).expect("preprocessor failed");
     assert_eq!(codes(&pp), vec![UNKNOWN_PRAGMA]);
-    assert_eq!(pp.sink.diagnostics()[0].loc.as_ref().unwrap().line, 11);
+    assert_eq!(pp.sink.diagnostics()[0].loc.as_ref().unwrap().line, 12);
 }
 
 #[test]
@@ -4742,6 +4744,7 @@ fn has_builtin_reports_every_accepted_builtin() {
                 builtins::Supply::Library(_)
                     | builtins::Supply::Aarch64(_)
                     | builtins::Supply::Wasm(_)
+                    | builtins::Supply::VaList(..)
             )
         })
         .map(|b| b.name.to_string())
@@ -4760,13 +4763,15 @@ fn has_builtin_reports_every_accepted_builtin() {
             .iter()
             .map(|(f, _)| format!("__builtin_{f}")),
     );
-    let simd: Vec<&str> = crate::badc_codegen::x86_simd::OPS
-        .iter()
-        .map(|o| o.name)
+    let mut x86: Vec<&str> = (builtins::BUILTINS.iter())
+        .filter(|b| matches!(b.supply, builtins::Supply::VaList(..)))
+        .map(|b| b.name)
         .collect();
+    assert!(x86.contains(&"__builtin_ms_va_start"));
+    x86.extend(crate::badc_codegen::x86_simd::OPS.iter().map(|o| o.name));
     let mut src = String::new();
     for n in (names.iter().map(String::as_str))
-        .chain(simd.iter().copied())
+        .chain(x86.iter().copied())
         .chain(a64.iter().copied())
         .chain(wasm.iter().copied())
     {
@@ -4791,7 +4796,7 @@ fn has_builtin_reports_every_accepted_builtin() {
             );
         }
         let want = if target.is_x86_64() { 'Y' } else { 'N' };
-        for n in &simd {
+        for n in &x86 {
             assert!(
                 out.contains(&format!("{want} {n}\n")),
                 "{target:?}: __has_builtin({n})"
@@ -6114,12 +6119,16 @@ fn a_redefinition_replaces_the_cached_body() {
     assert!(out.contains("(9 + 1)") && out.contains("(9 - 1)"), "{out}");
 }
 
-const PREDEFINE_TARGETS: [(&str, Target); 9] = [
+const PREDEFINE_TARGETS: [(&str, Target); 13] = [
     ("linux-x64", Target::LinuxX64),
     ("linux-aarch64", Target::LinuxAarch64),
     ("macos-aarch64", Target::MacOSAarch64),
     ("windows-x64", Target::WindowsX64),
     ("windows-aarch64", Target::WindowsAarch64),
+    ("corgos-x64", Target::CorgosX64),
+    ("corgos-aarch64", Target::CorgosAarch64),
+    ("uefi-x64", Target::UefiX64),
+    ("uefi-aarch64", Target::UefiAarch64),
     ("wasm32", Target::Wasm32),
     ("wasm32-wasi", Target::Wasm32Wasi),
     ("wasm64", Target::Wasm64),
@@ -6163,6 +6172,8 @@ fn target_predefines_are_locked() {
         ("__AARCH64EL__", "1"),
     ];
     const X86_64: &[(&str, &str)] = &[("__SEG_FS", "1"), ("__SEG_GS", "1")];
+    const CORGOS: &[(&str, &str)] = &[("__corgos__", "1")];
+    const UEFI: &[(&str, &str)] = &[("__UEFI__", "1")];
     const MACOS: &[(&str, &str)] = &[
         ("__APPLE__", "1"),
         ("__APPLE_CC__", "1"),
@@ -6207,6 +6218,8 @@ fn target_predefines_are_locked() {
         .chain(X86_64)
         .chain(MACOS)
         .chain(LINUX)
+        .chain(CORGOS)
+        .chain(UEFI)
         .chain(ELF)
         .chain(ALWAYS_PIC)
         .chain(WINDOWS)
@@ -6220,6 +6233,20 @@ fn target_predefines_are_locked() {
         let want: Vec<(&str, &str)> = match target {
             Target::LinuxX64 => X86_64.iter().chain(LINUX).chain(ELF).copied().collect(),
             Target::LinuxAarch64 => AARCH64.iter().chain(LINUX).chain(ELF).copied().collect(),
+            Target::CorgosX64 => X86_64.iter().chain(CORGOS).chain(ELF).copied().collect(),
+            Target::CorgosAarch64 => AARCH64.iter().chain(CORGOS).chain(ELF).copied().collect(),
+            Target::UefiX64 => X86_64
+                .iter()
+                .chain(UEFI)
+                .chain(ALWAYS_PIC)
+                .copied()
+                .collect(),
+            Target::UefiAarch64 => AARCH64
+                .iter()
+                .chain(UEFI)
+                .chain(ALWAYS_PIC)
+                .copied()
+                .collect(),
             Target::MacOSAarch64 => AARCH64
                 .iter()
                 .chain(MACOS)
@@ -7439,7 +7466,7 @@ fn has_attribute_reports_what_the_parser_applies() {
         ] {
             assert!(has(n), "{target:?}: {n}");
         }
-        assert_eq!(has("dllimport"), target.is_windows(), "{target:?}");
+        assert_eq!(has("dllimport"), target.is_pe(), "{target:?}");
         let mach_o = target.binary_format() == crate::badc_codegen::target::BinaryFormat::MachO;
         assert_eq!(has("availability"), mach_o, "{target:?}");
         assert!(has("unavailable"), "{target:?}");
@@ -7574,4 +7601,33 @@ fn compile_options_supply_files() {
     let src = String::from("#include \"v.h\"\nint x = V;\n");
     let out = crate::c5::compiler::Compiler::preprocess(src, Target::LinuxX64, opts).expect("-E");
     assert!(out.contains("int x = 7;"), "{out}");
+}
+
+/// As gcc and clang have it, a source need not be UTF-8: a byte that is not
+/// is passed over in a comment and kept in a literal.
+#[test]
+fn a_source_in_another_encoding_keeps_the_bytes_of_its_literals() {
+    let text = |bytes: &[u8]| super::source_text(bytes.to_vec());
+    for (bytes, want) in [
+        (&b"// caf\xe9 \"\nint a;"[..], "// caf? \"\nint a;"),
+        (
+            b"/* \xa9 ' */ char c = '\xe9';",
+            "/* ? ' */ char c = '\\351';",
+        ),
+        (b"\"/* \xe9\" \"\\\"\xff\"", "\"/* \\351\" \"\\\"\\377\""),
+        (b"\"\\\\\" /* \xe9 */", "\"\\\\\" /* ? */"),
+        (b"1'000 /* \xe9 */ + x\xe9", "1'000 /* ? */ + x\u{fffd}"),
+        (b"#error don't\n/* \xe9 */", "#error don't\n/* ? */"),
+        ("\"\u{e9}\" \u{e9}".as_bytes(), "\"\u{e9}\" \u{e9}"),
+        (b"\"\xc3\xa9\xe9\"", "\"\u{e9}\\351\""),
+    ] {
+        assert_eq!(text(bytes), want);
+    }
+    let mut pp = Preprocessor::new("linux-x64", Target::LinuxX64, "0.1.0");
+    pp.set_files(&supplied(&[(
+        "latin1.h",
+        b"/* \xa9 */\n#define NAME \"caf\xe9\"\n",
+    )]));
+    let out = pp.process("#include \"latin1.h\"\nchar s[] = NAME;\n");
+    assert!(out.expect("-E").contains("char s[] = \"caf\\351\";"));
 }

@@ -54,9 +54,8 @@
 //! Frame slots (`StoreLocal` / `LoadLocal`) are tracked in a second
 //! table keyed by slot index and displacement, with the same width, volatile, and
 //! distance discipline. A slot reachable only through `LoadLocal` /
-//! `StoreLocal` -- no `LocalAddr`, no volatile access
-//! (`mem2reg::address_free_slots`), and not a call's result slot --
-//! has no address value, so no `Store`,
+//! `StoreLocal` -- no `LocalAddr`, no volatile access, no call's result
+//! (`mem2reg::address_free_slots`) -- has no address value, so no `Store`,
 //! `Mcpy`, or atomic can write it; its entries survive those
 //! instructions and die at an overlapping `StoreLocal`, at a
 //! call (a reload after the call is cheaper than keeping the value live
@@ -68,16 +67,21 @@
 //! its own slot: slot coalescing gives a dead slot's cells to a later
 //! object, whose writes an address-free slot's entries survive.
 
+use super::layout::natural_loops;
 use super::value_range;
-use crate::badc_codegen::ir::CallOperands;
 use crate::badc_codegen::ir::{
-    BinOp, BlockId, FpCastKind, FunctionSsa, IndexExt, Inst, LoadKind, NO_VALUE, StoreKind, ValueId,
+    BinOp, Block, BlockId, FpCastKind, FunctionSsa, IndexExt, Inst, LoadKind, NO_VALUE, StoreKind,
+    ValueId,
 };
 use crate::badc_codegen::op::Intrinsic;
-use crate::badc_codegen::ssa::alias::{Access, Alias, CallSummaries, Effect, Term};
+use crate::badc_codegen::ssa::alias::{Access, Alias, CallSummaries, Effect, Storage, Term};
 use crate::badc_codegen::ssa::mem2reg::{Preds, address_free_slots};
+use crate::badc_codegen::ssa::operands::{accessed, compute_use_counts, operands_read};
+use crate::badc_codegen::ssa::pressure::{Pressure, Regions, pressure};
+use crate::badc_codegen::ssa::reg_alloc::{BankCapacity, produces_fp_result};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
+use core::cell::OnceCell;
 
 /// True for the integer store kinds the pass forwards from. Floating
 /// stores still clear aliasing entries but never seed a forward, so an
@@ -131,14 +135,10 @@ fn lane_kind(kind: LoadKind, bytes: u8) -> bool {
     }
 }
 
-/// Default instruction distance between the store or first load and the
-/// consuming load for forwarding to fire. Forwarding removes a reload
-/// but keeps the value live across this span; past a bound the extended
-/// live range costs more in spills than the reload it removes, so a
-/// value cheap to reload (a load from a still-valid address) is better
-/// rematerialized. Sized to cover adjacent struct-field and pointer
-/// re-reads while leaving the scattered re-reads of an unrolled loop to
-/// reload.
+/// The distance in instructions from the store or first load to the consuming
+/// load within which a forward costs nothing. Forwarding removes a reload but
+/// keeps the value live across this span, which past the bound can cost more
+/// in spills than the reload ([`Reach`]).
 const MAX_FORWARD_DISTANCE: u32 = 16;
 
 /// Distance between two instruction indices in emitted instructions:
@@ -188,6 +188,63 @@ fn emitted_span(func: &FunctionSsa, preds: &Preds) -> impl Fn(u32, usize) -> u32
     }
 }
 
+/// The free registers that a value kept for a far read leaves.
+const FAR_HEADROOM: u32 = 2;
+
+/// Decides whether a value stays in its register up to a read of the location
+/// that holds it.
+struct Reach<'a, S> {
+    /// The distance of two instructions ([`emitted_span`]).
+    span: S,
+    preds: &'a Preds,
+    block_of: &'a [BlockId],
+    /// The registers of the target; without them only a near read qualifies.
+    banks: Option<BankCapacity>,
+    /// What is live at each point, and the loops around each block, measured
+    /// for the first far read.
+    measured: &'a OnceCell<(Pressure, Vec<u32>)>,
+    regions: Option<Regions<'a>>,
+}
+
+impl<S: Fn(u32, usize) -> u32> Reach<'_, S> {
+    /// Whether `value`, which is kept up to instruction `until`, serves the read
+    /// `idx` in block `b`: a constant or a near one always, a far one if a
+    /// register is free on the way, without a call. The value then counts as
+    /// live up to that read.
+    fn serves(
+        &mut self,
+        func: &FunctionSsa,
+        value: ValueId,
+        until: &mut u32,
+        (idx, b): (ValueId, usize),
+    ) -> bool {
+        let inst = &func.insts[value as usize];
+        if matches!(inst, Inst::Imm(_)) || (self.span)(*until, idx as usize) <= MAX_FORWARD_DISTANCE
+        {
+            return true;
+        }
+        let Some(banks) = self.banks else {
+            return false;
+        };
+        let (p, depth) = (self.measured).get_or_init(|| measure(func));
+        let regions = (self.regions).get_or_insert_with(|| Regions::new(p, self.preds, depth));
+        let start = self.block_of[*until as usize];
+        let Some(cost) = regions.region_cost(func, start, b as BlockId, *until, idx) else {
+            return false;
+        };
+        let bank = usize::from(produces_fp_result(inst));
+        // A register that the function has to save pays in a loop alone.
+        let saved = if depth[b] == 0 { banks.callee[bank] } else { 0 };
+        let has_call = cost.call_peak.is_some() || cost.empty_call_peak.is_some();
+        if has_call || cost.peak[bank] + 1 + FAR_HEADROOM > banks.total[bank] - saved {
+            return false;
+        }
+        regions.charge(bank);
+        *until = idx;
+        true
+    }
+}
+
 /// A known-available memory value within the current extended block.
 #[derive(Clone, Copy)]
 struct Entry {
@@ -197,9 +254,11 @@ struct Entry {
     /// The value id that holds the location's contents.
     value: ValueId,
     /// Instruction index of the store or load that produced this entry.
+    src_idx: u32,
+    /// The last instruction that `value` is kept for, `src_idx` at first.
     /// Forwarding is bounded by the distance from here to the consuming
     /// load.
-    src_idx: u32,
+    until: u32,
     /// `Some(kind)` for a load-origin entry, whose value carries that
     /// load kind's extension; `None` for a store-origin entry, whose
     /// value is the raw stored register.
@@ -229,8 +288,9 @@ struct PtrTable {
 }
 
 impl PtrTable {
-    fn find(&self, addr: ValueId, disp: i32, width: u8) -> Option<Entry> {
-        Some(self.by_addr.get(&addr)?.get(&(disp, width))?.0)
+    fn find(&mut self, addr: ValueId, disp: i32, width: u8) -> Option<&mut Entry> {
+        let held = self.by_addr.get_mut(&addr)?.get_mut(&(disp, width))?;
+        Some(&mut held.0)
     }
 
     /// The entries at `addr` with displacement `disp`, of any width.
@@ -383,6 +443,7 @@ struct SlotEntry {
     width: u8,
     value: ValueId,
     src_idx: u32,
+    until: u32,
     /// As [`Entry::load_kind`].
     load_kind: Option<LoadKind>,
 }
@@ -396,7 +457,7 @@ struct IndexedEntry {
     scale: u8,
     width: u8,
     value: ValueId,
-    src_idx: u32,
+    until: u32,
     load_kind: Option<LoadKind>,
 }
 
@@ -407,7 +468,7 @@ struct SegEntry {
     addr: ValueId,
     width: u8,
     value: ValueId,
-    src_idx: u32,
+    until: u32,
     load_kind: Option<LoadKind>,
 }
 
@@ -471,25 +532,6 @@ fn reuse_for(
         };
     }
     reuse(origin, kind)
-}
-
-/// Slots whose store -> load pairs may forward: reachable only through
-/// `LoadLocal` / `StoreLocal` (`mem2reg::address_free_slots`: no `LocalAddr`,
-/// no volatile access, no alloca slot), so every write but the prologue's,
-/// which precede every entry, is visible in the SSA. A call writes its
-/// result slot, and [`fold_const_loads`] keeps these entries across calls.
-fn forwardable_slots(func: &FunctionSsa) -> BTreeSet<i64> {
-    let mut slots = address_free_slots(func);
-    for inst in &func.insts {
-        if let Inst::Call { call, .. }
-        | Inst::CallIndirect { call, .. }
-        | Inst::CallExt { call, .. } = inst
-        {
-            let CallOperands { ret_slot_local, .. } = &**call;
-            slots.remove(ret_slot_local);
-        }
-    }
-    slots
 }
 
 /// Slots outside `forwardable` that still forward under the stricter
@@ -668,21 +710,42 @@ pub(crate) fn run_with_summaries(
     // A `__try` region's stores are the handler's to read.
     crate::badc_codegen::ssa::pool::for_each_mut(funcs, |func| {
         if !func.has_seh() {
-            run_one_with(func, objects, summaries, limits.of(func).total[0]);
+            run_one_with(func, objects, summaries, Some(limits.of(func)));
         }
     });
 }
 
-#[cfg(test)]
-fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
-    run_one_with(func, objects, &CallSummaries::empty(), u32::MAX);
+/// The forwarding within one function whose blocks have changed. Its calls may write anything.
+pub(crate) fn run_again(
+    func: &mut FunctionSsa,
+    objects: &[(i64, i64)],
+    limits: &crate::badc_codegen::ssa::pressure::Limits,
+) {
+    if !func.has_seh() {
+        let banks = Some(limits.of(func));
+        run_one_with(func, objects, &CallSummaries::empty(), banks);
+    }
+}
+
+/// What is live at each point of `func`, and the loops around each block.
+fn measure(func: &FunctionSsa) -> (Pressure, Vec<u32>) {
+    let reads = operands_read(func, &compute_use_counts(func));
+    let loops = natural_loops(func);
+    let depth = |b| loops.iter().filter(|l| l.contains(b)).count() as u32;
+    let depths = (0..func.blocks.len() as BlockId).map(depth).collect();
+    (pressure(func, &reads), depths)
+}
+
+/// The forwarding within one function, whose calls may write anything.
+pub(super) fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
+    run_one_with(func, objects, &CallSummaries::empty(), None);
 }
 
 fn run_one_with(
     func: &mut FunctionSsa,
     objects: &[(i64, i64)],
     summaries: &CallSummaries,
-    gprs: u32,
+    banks: Option<BankCapacity>,
 ) {
     let n = func.insts.len();
     if n == 0 {
@@ -694,7 +757,7 @@ fn run_one_with(
     // Loads replaced in place by an `Extend` of the stored value.
     let mut rewrites: Vec<(usize, Inst)> = Vec::new();
     let mut any = false;
-    let slots = forwardable_slots(func);
+    let slots = address_free_slots(func);
     let exposed = exposed_slots(func, &slots);
     let mut alias = Alias::with_summaries(func, objects, summaries);
     // Per instruction, its access once asked for: an entry's source is
@@ -709,10 +772,15 @@ fn run_one_with(
     // A block one predecessor alone reaches starts from what that block
     // ended with: the predecessor dominates it, and no other path enters.
     let preds = crate::badc_codegen::ssa::mem2reg::predecessors(func);
-    let span = emitted_span(func, &preds);
-    use crate::badc_codegen::ssa::pressure::{GPR, Leaf};
-    let mut pressure = None;
-    let limit = gprs.saturating_sub(2).min(8);
+    let measured = OnceCell::new();
+    let mut reach = Reach {
+        span: emitted_span(func, &preds),
+        preds: &preds,
+        block_of: &block_of,
+        banks,
+        measured: &measured,
+        regions: None,
+    };
     // Whether `value` read where block `b` reads it already holds what an
     // extension to `kind` would produce: computed on the first narrow
     // forward.
@@ -748,13 +816,13 @@ fn run_one_with(
             // A copy of a copy reads the first source; the load then
             // forwards from what that source holds.
             for _ in 0..copies.len() {
-                let Some(load) = copy_source(func, &copies, i, &span) else {
+                let Some(load) = copy_source(func, &copies, i, &reach.span) else {
                     break;
                 };
                 func.insts[i] = load;
                 any = true;
             }
-            if let Some(dst) = copy_as_store(func, i, (&table, &slot_table), &span) {
+            if let Some(dst) = copy_as_store(func, i, (&table, &slot_table), &reach.span) {
                 redirect[i] = Some(dst);
                 any = true;
             }
@@ -779,54 +847,14 @@ fn run_one_with(
                     let disp = *disp;
                     let kind = *kind;
                     let w = kind.bytes();
-                    let mut charge = None;
-                    let hit = table.find(addr, disp, w).filter(|e| {
-                        let distance = span(e.src_idx, i);
-                        if distance <= MAX_FORWARD_DISTANCE {
-                            return true;
-                        }
-                        if e.load_kind.is_some()
-                            || distance > 3 * MAX_FORWARD_DISTANCE
-                            || limit == 0
-                            || reuse_for(func, e.load_kind, e.value, kind, i).is_none()
-                        {
-                            return false;
-                        }
-                        let Some(leaf) = pressure.get_or_insert_with(|| Leaf::new(func)) else {
-                            return false;
-                        };
-                        let value = resolve(&redirect, e.value);
-                        let change = leaf.extension(value, i, GPR, [0, 0]);
-                        #[cfg(feature = "codegen_test")]
-                        if crate::badc_codegen::ssa::pressure::profiling() {
-                            std::eprintln!(
-                                "pressure forward {} {value} {i} {} {} {limit}",
-                                func.name,
-                                change.limiting[GPR],
-                                change.peak[GPR]
-                            );
-                        }
-                        if change.peak[GPR] > limit {
-                            return false;
-                        }
-                        charge = Some(change);
-                        true
+                    let hit = table.find(addr, disp, w).and_then(|e| {
+                        let serves = reuse_for(func, e.load_kind, e.value, kind, i).is_some()
+                            && reach.serves(func, e.value, &mut e.until, (idx, b));
+                        serves.then_some((e.value, e.load_kind))
                     });
-                    if let Some(e) = hit {
-                        let k = fits(func, b, e.value, e.load_kind, kind);
-                        let direct = take(
-                            func,
-                            &mut redirect,
-                            &mut rewrites,
-                            i,
-                            e.value,
-                            e.load_kind,
-                            k,
-                        );
-                        if let (Some(Some(leaf)), Some(change)) = (&mut pressure, charge) {
-                            leaf.accept(change, direct);
-                        }
-                        any |= direct;
+                    if let Some((value, load_kind)) = hit {
+                        let k = fits(func, b, value, load_kind, kind);
+                        any |= take(func, &mut redirect, &mut rewrites, i, value, load_kind, k);
                     }
                     // Record this load so a later identical one forwards:
                     // one that did not forward stands in for an entry too
@@ -842,6 +870,7 @@ fn run_one_with(
                                 width: w,
                                 value: i as ValueId,
                                 src_idx: idx,
+                                until: idx,
                                 load_kind: Some(kind),
                             },
                             read.as_ref(),
@@ -911,6 +940,7 @@ fn run_one_with(
                             width: w,
                             value,
                             src_idx: idx,
+                            until: idx,
                             load_kind: origin,
                         };
                         accesses[i].get_or_insert_with(|| written.clone());
@@ -937,7 +967,7 @@ fn run_one_with(
                         &mut slot_table,
                         (off, disp, kind),
                         (idx, b),
-                        &span,
+                        &mut reach,
                         &mut fits,
                         out,
                     );
@@ -975,6 +1005,7 @@ fn run_one_with(
                             width: kind.object_bytes(),
                             value,
                             src_idx: idx,
+                            until: idx,
                             load_kind: origin,
                         });
                     }
@@ -993,8 +1024,15 @@ fn run_one_with(
                 } => {
                     let at = (*seg, *addr, *kind);
                     let out = (&mut redirect[..], &mut rewrites);
-                    any |=
-                        forward_seg_load(func, &mut seg_table, at, (idx, b), &span, &mut fits, out);
+                    any |= forward_seg_load(
+                        func,
+                        &mut seg_table,
+                        at,
+                        (idx, b),
+                        &mut reach,
+                        &mut fits,
+                        out,
+                    );
                 }
                 Inst::SegStore {
                     addr,
@@ -1013,7 +1051,7 @@ fn run_one_with(
                             addr,
                             width: kind.object_bytes(),
                             value,
-                            src_idx: idx,
+                            until: idx,
                             load_kind: origin,
                         });
                     }
@@ -1051,6 +1089,7 @@ fn run_one_with(
                 | Inst::Bswap { .. }
                 | Inst::BitCount { .. }
                 | Inst::Copy { .. }
+                | Inst::NonZero(_)
                 | Inst::FpCast { .. }
                 | Inst::ParamRef { .. }
                 | Inst::ParamPart { .. }
@@ -1073,7 +1112,7 @@ fn run_one_with(
                         &mut indexed,
                         at,
                         (idx, b),
-                        &span,
+                        &mut reach,
                         &mut fits,
                         out,
                     );
@@ -1101,7 +1140,7 @@ fn run_one_with(
                             scale: *scale,
                             width: kind.object_bytes(),
                             value: *value,
-                            src_idx: idx,
+                            until: idx,
                             load_kind: origin,
                         });
                     }
@@ -1139,6 +1178,7 @@ fn run_one_with(
                         tables,
                     );
                 }
+                inst if inst.is_fp_unary() => {}
                 Inst::CallIndirect { .. }
                 | Inst::Intrinsic { .. }
                 | Inst::Simd { .. }
@@ -1174,7 +1214,7 @@ fn forward_slot_load<F>(
     slot_table: &mut Vec<SlotEntry>,
     (off, disp, kind): (i64, i32, LoadKind),
     (idx, b): (ValueId, usize),
-    span: &impl Fn(u32, usize) -> u32,
+    reach: &mut Reach<'_, impl Fn(u32, usize) -> u32>,
     fits: &mut F,
     (redirect, rewrites): (&mut [Option<ValueId>], &mut Vec<(usize, Inst)>),
 ) -> bool
@@ -1185,15 +1225,13 @@ where
     let w = kind.bytes();
     let same = |e: &SlotEntry| e.off == off && e.disp == disp && e.width == w;
     // A load no entry serves seeds one for the next load of its kind.
-    let hit = slot_table
-        .iter()
-        .rev()
-        .find(|e| {
-            same(e)
-                && reuse_for(func, e.load_kind, e.value, kind, i).is_some()
-                && span(e.src_idx, i) <= MAX_FORWARD_DISTANCE
-        })
-        .copied();
+    let hit = slot_table.iter_mut().rev().find_map(|e| {
+        let serves = same(e)
+            && reuse_for(func, e.load_kind, e.value, kind, i).is_some()
+            && reach.serves(func, e.value, &mut e.until, (idx, b));
+        serves.then_some(*e)
+    });
+    let near = |e: &SlotEntry| (reach.span)(e.until, i) <= MAX_FORWARD_DISTANCE;
     // A lane of a vector the slot holds whole is that lane of the vector's register.
     let lane = |e: &SlotEntry| {
         let at = disp - e.disp;
@@ -1203,7 +1241,7 @@ where
             && at >= 0
             && at + i32::from(w) <= i32::from(e.width)
             && at % i32::from(w) == 0
-            && span(e.src_idx, i) <= MAX_FORWARD_DISTANCE
+            && near(e)
     };
     // Two doubles the slot holds side by side are a 16-byte vector: the high one
     // inserted over the low one's register.
@@ -1216,7 +1254,7 @@ where
                     && e.disp == at
                     && e.width == 8
                     && e.load_kind == Some(LoadKind::F64)
-                    && span(e.src_idx, i) <= MAX_FORWARD_DISTANCE
+                    && near(e)
             })
             .copied()
     };
@@ -1234,6 +1272,7 @@ where
                 width: w,
                 value: i as ValueId,
                 src_idx: idx,
+                until: idx,
                 load_kind: Some(kind),
             });
         }
@@ -1268,6 +1307,7 @@ where
             width: w,
             value: i as ValueId,
             src_idx: idx,
+            until: idx,
             load_kind: Some(kind),
         });
     }
@@ -1282,7 +1322,7 @@ fn forward_seg_load<F>(
     seg_table: &mut Vec<SegEntry>,
     (seg, addr, kind): (crate::badc_codegen::ir::AsmSeg, ValueId, LoadKind),
     (idx, b): (ValueId, usize),
-    span: &impl Fn(u32, usize) -> u32,
+    reach: &mut Reach<'_, impl Fn(u32, usize) -> u32>,
     fits: &mut F,
     (redirect, rewrites): (&mut [Option<ValueId>], &mut Vec<(usize, Inst)>),
 ) -> bool
@@ -1292,11 +1332,11 @@ where
     let i = idx as usize;
     let w = kind.bytes();
     let same = |e: &SegEntry| (e.seg, e.addr, e.width) == (seg, addr, w);
-    let hit = seg_table
-        .iter()
-        .find(|e| same(e))
-        .copied()
-        .filter(|e| span(e.src_idx, i) <= MAX_FORWARD_DISTANCE);
+    let hit = seg_table.iter_mut().find(|e| same(e)).and_then(|e| {
+        let serves = reuse_for(func, e.load_kind, e.value, kind, i).is_some()
+            && reach.serves(func, e.value, &mut e.until, (idx, b));
+        serves.then_some(*e)
+    });
     let mut direct = false;
     if let Some(e) = hit {
         let k = fits(func, b, e.value, e.load_kind, kind);
@@ -1309,7 +1349,7 @@ where
             addr,
             width: w,
             value: i as ValueId,
-            src_idx: idx,
+            until: idx,
             load_kind: Some(kind),
         });
     }
@@ -1323,7 +1363,7 @@ fn forward_indexed_load<F>(
     indexed: &mut Vec<IndexedEntry>,
     (base, index, ext, scale, kind): (ValueId, ValueId, IndexExt, u8, LoadKind),
     (idx, b): (ValueId, usize),
-    span: &impl Fn(u32, usize) -> u32,
+    reach: &mut Reach<'_, impl Fn(u32, usize) -> u32>,
     fits: &mut F,
     (redirect, rewrites): (&mut [Option<ValueId>], &mut Vec<(usize, Inst)>),
 ) -> bool
@@ -1335,11 +1375,11 @@ where
     let same = |e: &IndexedEntry| {
         (e.base, e.index, e.index_ext, e.scale, e.width) == (base, index, ext, scale, w)
     };
-    let hit = indexed
-        .iter()
-        .find(|e| same(e))
-        .copied()
-        .filter(|e| span(e.src_idx, i) <= MAX_FORWARD_DISTANCE);
+    let hit = indexed.iter_mut().find(|e| same(e)).and_then(|e| {
+        let serves = reuse_for(func, e.load_kind, e.value, kind, i).is_some()
+            && reach.serves(func, e.value, &mut e.until, (idx, b));
+        serves.then_some(*e)
+    });
     let mut direct = false;
     if let Some(e) = hit {
         let k = fits(func, b, e.value, e.load_kind, kind);
@@ -1354,7 +1394,7 @@ where
             scale,
             width: w,
             value: i as ValueId,
-            src_idx: idx,
+            until: idx,
             load_kind: Some(kind),
         });
     }
@@ -1531,6 +1571,7 @@ fn copied_into_frame(func: &FunctionSsa, i: usize) -> Option<Copied> {
         return None;
     };
     let (base, at) = super::byteload::resolve_base_offset(func, dst, 0);
+    accessed(at, 0, size)?;
     let &Inst::LocalAddr(off) = func.insts.get(base as usize)? else {
         return None;
     };
@@ -1722,103 +1763,135 @@ fn writes_memory(inst: &Inst) -> bool {
             | Inst::VecExtract { .. }
             | Inst::Select { .. }
             | Inst::Phi { .. }
-    )
+    ) && !inst.is_fp_unary()
 }
 
-/// Drop each store or zero fill a later one in its block overwrites, with
-/// no access between that may read the bytes: nothing reads what it
-/// writes. Two writes through one base ([`resolve_base_offset`](super::byteload::resolve_base_offset)), or with `slots`
-/// to one frame slot, compare by their byte ranges. A load through that base or of that
-/// slot keeps the stores whose bytes it reads; any other read of memory --
-/// a load through another base or of another slot, a call, an asm
-/// statement, a copy, a volatile or atomic access -- keeps every earlier
-/// store, and a store between, which only writes, keeps none. A store whose value something reads through its id stays.
-/// A function with a `__try` region, whose handlers may read memory a
-/// fault between the stores leaves, keeps its stores.
+/// The locations with writes that a read is compared with; past them it keeps
+/// every store.
+const MOST_WRITTEN: usize = 64;
+
+/// What the offsets of a write count from: a pointer, cell 0 of the frame for
+/// a write of a local object or of an argument, named by its first cell, or a
+/// member of the over-aligned region, whose slot is only a name.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum At {
+    Pointer(ValueId),
+    Frame(i64),
+    Member(i64),
+}
+
+/// The byte ranges `(start, width)` that the later stores of a block write to
+/// one location. A store's range is at most [`NEAR`] bytes, so the ranges that
+/// can cover or overlap given bytes start within that of them; a fill's or a
+/// copy's may be longer, and those few are searched.
+struct Written {
+    storage: Storage,
+    near: BTreeSet<(i64, i64)>,
+    wide: Vec<(i64, i64)>,
+}
+
+const NEAR: i64 = u8::MAX as i64;
+
+impl Written {
+    fn new(storage: Storage) -> Self {
+        Self {
+            storage,
+            near: BTreeSet::new(),
+            wide: Vec::new(),
+        }
+    }
+
+    /// Whether one range covers `w` bytes at `at`.
+    fn covers(&self, at: i64, w: i64) -> bool {
+        let covers = |&(a, aw): &(i64, i64)| a <= at && at + w <= a + aw;
+        let from = (at.saturating_add(w).saturating_sub(NEAR), 0);
+        self.wide.iter().any(covers)
+            || (0..=NEAR).contains(&w) && self.near.range(from..=(at, NEAR)).any(covers)
+    }
+
+    fn push(&mut self, at: i64, w: i64) {
+        if w > NEAR {
+            self.wide.push((at, w));
+        } else {
+            self.near.insert((at, w));
+        }
+    }
+
+    /// Keep the ranges that `w` bytes at `at` do not overlap.
+    fn keep_apart(&mut self, at: i64, w: i64) {
+        let meets = |&(a, aw): &(i64, i64)| a < at.saturating_add(w) && at < a + aw;
+        self.wide.retain(|r| !meets(r));
+        if w > 0 {
+            let window = (at.saturating_sub(NEAR), 0)..(at.saturating_add(w), 0);
+            let hit: Vec<_> = self
+                .near
+                .range(window)
+                .filter(|r| meets(r))
+                .copied()
+                .collect();
+            for r in hit {
+                self.near.remove(&r);
+            }
+        }
+    }
+}
+
+/// Drop each store, fill, or copy a later one in its block overwrites, with
+/// no access between that may read the bytes: nothing reads what it writes.
+/// Two writes compare by their byte ranges if they go through one base
+/// ([`resolve_base_offset`](super::byteload::resolve_base_offset)) or to one
+/// local object, `slots` including those that name a frame slot. A load or
+/// the source of a copy keeps the writes of the bytes it reads and of storage
+/// it may be in ([`Alias::storage`]); any other read of memory -- a call, an
+/// asm statement, a volatile or atomic access -- keeps every earlier write,
+/// and a store between, which only writes, keeps none. A store whose value
+/// something reads through its id stays. A function with a `__try` region,
+/// whose handlers may read memory a fault between the stores leaves, keeps its
+/// stores.
 pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
-    if func.has_seh() {
+    let is_write = |i: &Inst| {
+        matches!(
+            i,
+            Inst::Store { .. } | Inst::Mzero { .. } | Inst::Mcpy { .. }
+        ) || slots && matches!(i, Inst::StoreLocal { .. })
+    };
+    let has_two = |b: &Block| {
+        let insts = b.inst_range.start as usize..b.inst_range.end as usize;
+        func.insts[insts]
+            .iter()
+            .filter(|i| is_write(i))
+            .nth(1)
+            .is_some()
+    };
+    if func.has_seh() || !func.blocks.iter().any(has_two) {
         return;
     }
     let uses = crate::badc_codegen::ssa::operands::compute_use_counts(func);
-    let reads = |inst: &Inst| {
-        matches!(
-            inst,
-            Inst::Load { .. }
-                | Inst::LoadLocal { .. }
-                | Inst::LoadIndexed { .. }
-                | Inst::SegLoad { .. }
-        )
+    let alias = Alias::new(func, &[]);
+    let members: BTreeSet<i64> = func.over_aligned.iter().map(|m| m.slot).collect();
+    let in_frame = |off: i64, at: i64| match members.contains(&off) {
+        true => (At::Member(off), at),
+        false => (At::Frame(alias.local_of(off)), off * 8 + at),
     };
-    // A location: a pointer base, or a frame slot by its offset.
-    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-    enum At {
-        Base(ValueId),
-        Slot(i64),
-    }
-    // The byte ranges the later stores of a block write, by location and
-    // start. A store's range is at most 255 bytes, so the ranges that can
-    // cover or overlap given bytes start within 255 of them; a zero fill's
-    // may be longer, and those few are searched.
-    #[derive(Default)]
-    struct Written {
-        near: crate::hash::HashMap<At, BTreeSet<(i64, i64)>>,
-        wide: Vec<(At, i64, i64)>,
-    }
-    const NEAR: i64 = u8::MAX as i64;
-    impl Written {
-        /// Whether one range covers `w` bytes at `at` of `base`.
-        fn covers(&self, base: At, at: i64, w: i64) -> bool {
-            let covers = |a: i64, aw: i64| a <= at && at + w <= a + aw;
-            self.wide
-                .iter()
-                .any(|&(b, a, aw)| b == base && covers(a, aw))
-                || (0..=NEAR).contains(&w)
-                    && self.near.get(&base).is_some_and(|held| {
-                        let from = (at.saturating_add(w).saturating_sub(NEAR), 0);
-                        held.range(from..=(at, NEAR)).any(|&(a, aw)| covers(a, aw))
-                    })
-        }
-
-        fn push(&mut self, base: At, at: i64, w: i64) {
-            if w > NEAR {
-                self.wide.push((base, at, w));
-            } else {
-                self.near.entry(base).or_default().insert((at, w));
-            }
-        }
-
-        /// Keep the ranges of `base` that `w` bytes at `at` do not overlap.
-        fn keep_apart(&mut self, base: At, at: i64, w: i64) {
-            let apart = |a: i64, aw: i64| !(a < at + w && at < a + aw);
-            self.wide.retain(|&(b, a, aw)| b == base && apart(a, aw));
-            self.near.retain(|b, _| *b == base);
-            if w > 0
-                && let Some(held) = self.near.get_mut(&base)
-            {
-                let window = (at.saturating_sub(NEAR), 0)..(at.saturating_add(w), 0);
-                let hit: Vec<(i64, i64)> = (held.range(window))
-                    .filter(|&&(a, aw)| !apart(a, aw))
-                    .copied()
-                    .collect();
-                for r in hit {
-                    held.remove(&r);
-                }
-            }
-        }
-
-        fn clear(&mut self) {
-            self.near.clear();
-            self.wide.clear();
-        }
-    }
     let through = |addr: ValueId, disp: i32| {
         let (base, at) = super::byteload::resolve_base_offset(func, addr, disp);
-        (At::Base(base), at)
+        match func.insts.get(base as usize) {
+            Some(&Inst::LocalAddr(off)) => in_frame(off, at),
+            _ => (At::Pointer(base), at),
+        }
     };
     let mut dead = Vec::new();
-    for block in &func.blocks {
-        let mut written = Written::default();
+    for (b, block) in (func.blocks.iter().enumerate()).filter(|(_, block)| has_two(block)) {
+        let storage = |at: At| match at {
+            At::Frame(off) | At::Member(off) => alias.storage_of_slot(off),
+            At::Pointer(base) => {
+                let access = alias.slice(func, base, 0, 1, b as BlockId, true);
+                alias.storage(func, &access)
+            }
+        };
+        let mut written: crate::hash::HashMap<At, Written> = Default::default();
         for i in block.inst_range.clone().rev() {
+            let used = uses[i as usize] > 0;
             let store = match func.insts[i as usize] {
                 Inst::Store {
                     addr,
@@ -1827,11 +1900,7 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
                     volatile: false,
                     pc_rel: false,
                     ..
-                } => Some((
-                    through(addr, disp),
-                    i64::from(kind.object_bytes()),
-                    uses[i as usize] > 0,
-                )),
+                } => Some((through(addr, disp), i64::from(kind.object_bytes()))),
                 Inst::StoreLocal {
                     off,
                     disp,
@@ -1839,23 +1908,27 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
                     volatile: false,
                     ..
                 } if slots => Some((
-                    (At::Slot(off), i64::from(disp)),
+                    in_frame(off, i64::from(disp)),
                     i64::from(kind.object_bytes()),
-                    uses[i as usize] > 0,
                 )),
-                Inst::Mzero { dst, size, .. } => Some((through(dst, 0), size, false)),
+                Inst::Mzero { dst, size, .. } | Inst::Mcpy { dst, size, .. } => {
+                    Some((through(dst, 0), size))
+                }
                 _ => None,
             };
-            if let Some(((base, at), w, used)) = store {
-                if written.covers(base, at, w) {
+            if let Some(((base, at), w)) = store {
+                let held = (written.entry(base)).or_insert_with(|| Written::new(storage(base)));
+                if held.covers(at, w) {
                     if !used {
                         dead.push(i);
+                        continue;
                     }
                 } else {
-                    written.push(base, at, w);
+                    held.push(at, w);
                 }
-                continue;
             }
+            // The bytes that a read is of, or the storage where that is all
+            // that its address tells.
             let read = match func.insts[i as usize] {
                 Inst::Load {
                     addr,
@@ -1864,38 +1937,65 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
                     volatile: false,
                     pc_rel: false,
                     ..
-                } if uses[i as usize] > 0 => Some((through(addr, disp), kind)),
+                } if used => Some((through(addr, disp), i64::from(kind.bytes()))),
                 Inst::LoadLocal {
                     off,
                     disp,
                     kind,
                     volatile: false,
-                } if uses[i as usize] > 0 => Some(((At::Slot(off), i64::from(disp)), kind)),
+                } if used => Some((in_frame(off, i64::from(disp)), i64::from(kind.bytes()))),
+                Inst::Mcpy { src, size, .. } => Some((through(src, 0), size)),
                 _ => None,
             };
-            if let Some(((base, at), kind)) = read {
-                let w = i64::from(kind.bytes());
-                written.keep_apart(base, at, w);
-                continue;
+            let from = match read {
+                Some(((base, _), _)) => storage(base),
+                None => match &func.insts[i as usize] {
+                    Inst::LoadIndexed { .. } if used => (alias.access(func, i, b as BlockId))
+                        .map_or(Storage::Unknown, |a| alias.storage(func, &a)),
+                    Inst::Mzero { .. }
+                    | Inst::Store {
+                        volatile: false, ..
+                    }
+                    | Inst::StoreLocal {
+                        volatile: false, ..
+                    } => continue,
+                    // A plain load nothing reads is not emitted.
+                    inst if !writes_memory(inst)
+                        && (!reads_memory(inst) || !used && func.is_pure(inst)) =>
+                    {
+                        continue;
+                    }
+                    _ => {
+                        written.clear();
+                        continue;
+                    }
+                },
+            };
+            if written.len() > MOST_WRITTEN {
+                written.clear();
             }
-            match func.insts[i as usize] {
-                Inst::Store {
-                    volatile: false, ..
+            written.retain(|base, held| {
+                let same = read.filter(|((of, _), _)| of == base);
+                if let Some(((_, at), w)) = same {
+                    held.keep_apart(at, w);
                 }
-                | Inst::StoreLocal {
-                    volatile: false, ..
-                } => {}
-                // A plain load nothing reads is not emitted.
-                ref inst
-                    if !writes_memory(inst)
-                        && (!reads(inst) || (uses[i as usize] == 0 && func.is_pure(inst))) => {}
-                _ => written.clear(),
-            }
+                same.is_some() || held.storage.is_apart(from)
+            });
         }
     }
     for i in dead {
         func.blank(i as usize);
     }
+}
+
+fn reads_memory(inst: &Inst) -> bool {
+    matches!(
+        inst,
+        Inst::Load { .. }
+            | Inst::LoadLocal { .. }
+            | Inst::LoadIndexed { .. }
+            | Inst::SegLoad { .. }
+    )
 }
 
 /// A location the block prefix has written a known constant to.
@@ -1985,7 +2085,7 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
     {
         return false;
     }
-    let slots = forwardable_slots(func);
+    let slots = address_free_slots(func);
     let exposed = exposed_slots(func, &slots);
     let preds = crate::badc_codegen::ssa::mem2reg::predecessors(func);
     let rpo = super::layout::rpo_numbers(func);
@@ -2143,6 +2243,7 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                 | Inst::Bswap { .. }
                 | Inst::BitCount { .. }
                 | Inst::Copy { .. }
+                | Inst::NonZero(_)
                 | Inst::FpCast { .. }
                 | Inst::ParamRef { .. }
                 | Inst::ParamPart { .. }
@@ -2165,6 +2266,7 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                 }
                 // A pure asm touches no memory, so every entry survives it.
                 Inst::InlineAsm { ref asm, .. } if asm.is_pure_value() => {}
+                ref inst if inst.is_fp_unary() => {}
                 // A call can write any location a pointer reaches, so
                 // the pointer table dies. A forwardable slot has no
                 // address value for a callee to write through, and an

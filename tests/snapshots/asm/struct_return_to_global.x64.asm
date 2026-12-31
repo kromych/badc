@@ -26,37 +26,15 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	movq	$0x6, <rip> # <addr>
-               	movq	$0x1, <rip> # <addr>
                	xorl	%eax, %eax
-               	leaq	<rip>, %rdx # <addr>
-               	movq	%rax, %rcx
-               	shlq	$0x4, %rcx
-               	addq	%rdx, %rcx
-               	imulq	$0xa, %rax, %rsi
-               	movq	%rsi, (%rcx)
-               	movq	$0x1, 0x8(%rcx)
-               	incq	%rax
-               	cmpl	$0x4, %eax
-               	jl	<addr>
-               	movq	<rip>, %rax # <addr>
-               	addq	<rip>, %rax # <addr>
-               	addq	$0x7, %rax
-               	movq	<rip>, %rcx # <addr>
-               	addq	<rip>, %rcx # <addr>
-               	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	addq	<rip>, %rcx # <addr>
-               	addq	%rcx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	addq	<rip>, %rcx # <addr>
-               	addq	%rcx, %rax
+               	movq	%rax, <rip> # <addr>
+               	movq	$0x1, <rip> # <addr>
+               	movq	$0xa, <rip> # <addr>
+               	movq	$0x1, <rip> # <addr>
+               	movq	$0x14, <rip> # <addr>
+               	movq	$0x1, <rip> # <addr>
+               	movq	$0x1e, <rip> # <addr>
+               	movq	$0x1, <rip> # <addr>
                	movq	$0x3, <rip> # <addr>
                	movq	$0x4, <rip> # <addr>
-               	addq	$0x7, %rax
-               	xorl	%ecx, %ecx
-               	movl	$0x1, %edx
-               	cmpq	$0x4e, %rax
-               	movq	%rdx, %rax
-               	cmoveq	%rcx, %rax
                	retq

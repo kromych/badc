@@ -92,7 +92,7 @@ pub fn unsigned_ty(ty: i64) -> i64 {
 /// The `size_t` type tag: `unsigned long` on LP64 and ILP32,
 /// `unsigned long long` on LLP64.
 pub fn size_t_ty(target: crate::badc_codegen::Target) -> i64 {
-    match target.is_windows() {
+    match target.is_pe() {
         true => unsigned_ty(Ty::LongLong as i64),
         false => unsigned_ty(Ty::Long as i64),
     }
@@ -769,7 +769,7 @@ impl QualifierTable {
             "volatile restrict _Atomic ",
             "const volatile restrict _Atomic ",
         ];
-        SPELLED[self.at(ty, level) as usize]
+        SPELLED[self.qualifiers_at(ty, level) as usize]
     }
 
     /// `ty` spelled over the typedef `name` of type `base_ty`: its qualifiers
@@ -1094,7 +1094,7 @@ impl QualifierTable {
                 .unwrap_or_else(|| format!("@{id}"));
             let kw = match structs.get(id) {
                 // The 128-bit integer, laid out by the struct machinery.
-                Some(s) if s.name == "__int128" || s.sve.is_some() || s.spelled_name => "",
+                Some(s) if s.is_int128() || s.sve.is_some() || s.spelled_name => "",
                 Some(s) => s.keyword(),
                 None => "struct",
             };
@@ -2060,6 +2060,11 @@ impl SveType {
 }
 
 impl StructDef {
+    /// Whether this is `__int128`, whose name no declaration can take.
+    pub fn is_int128(&self) -> bool {
+        self.name == "__int128"
+    }
+
     /// The class lists promoted fields by name, but an `_Alignas` on
     /// their declaration belongs to the group. Identify that group by
     /// its names so reordering union members keeps the same class.

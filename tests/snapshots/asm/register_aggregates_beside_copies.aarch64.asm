@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -18,10 +18,10 @@ Disassembly of section .text:
                	ret
 
 <make_s>:
-               	and	x1, x0, #0xff
                	lsl	x17, x0, #3
-               	sub	x0, x17, x0
-               	orr	x0, x1, x0, lsl #32
+               	sub	x1, x17, x0
+               	and	x0, x0, #0xff
+               	orr	x0, x0, x1, lsl #32
                	ret
 
 <make_p>:

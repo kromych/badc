@@ -153,14 +153,14 @@ fn arg(name: &str, args: &[i64], i: usize) -> Result<i64, C5Error> {
 /// other than read, write, or both.
 fn decode(target: Target, flags: i64) -> Option<OpenHow> {
     let bits: [i64; 4] = match target {
-        Target::LinuxX64
-        | Target::LinuxAarch64
+        Target::ElfX64(_)
+        | Target::ElfAarch64(_)
         | Target::Wasm32
         | Target::Wasm32Wasi
         | Target::Wasm64
         | Target::Wasm64Wasi => [0o2000, 0o100, 0o1000, 0o200],
         Target::MacOSAarch64 => [0x8, 0x200, 0x400, 0x800],
-        Target::WindowsX64 | Target::WindowsAarch64 => [0x8, 0x100, 0x200, 0x400],
+        Target::PeX64(_) | Target::PeAarch64(_) => [0x8, 0x100, 0x200, 0x400],
     };
     let [append, create, truncate, exclusive] = bits.map(|bit| flags & bit != 0);
     let (read, write) = match flags & 3 {

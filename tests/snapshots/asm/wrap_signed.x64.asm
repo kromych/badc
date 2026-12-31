@@ -127,10 +127,9 @@ Disassembly of section .text:
                	retq
 
 <guard_then_join>:
-               	xorl	%eax, %eax
-               	movl	$0x1, %ecx
                	cmpl	$0x64, %edi
-               	cmovlq	%rcx, %rax
+               	setl	%al
+               	movzbq	%al, %rax
                	leal	0x1(%rdi), %ecx
                	movslq	%ecx, %rcx
                	addq	%rcx, %rax

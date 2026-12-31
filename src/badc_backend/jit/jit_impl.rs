@@ -5,6 +5,7 @@ use crate::badc_backend::RunSources as Sources;
 use crate::badc_backend::object::weak_undef;
 use crate::badc_codegen::diag::{Code, Diagnostic};
 use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::init_table::{InitTable, TableSlot, init_order};
 use crate::badc_codegen::program::Program;
 use crate::badc_codegen::ssa::shadow;
 use crate::badc_codegen::target::Target;
@@ -396,6 +397,10 @@ fn atexit_thunk_addr(name: &str, owned: bool) -> u64 {
     // A bundled Windows header's `__c5_quick_exit` is the one served.
     let name = crate::badc_backend::object::crt_defined::crt_function(name).unwrap_or(name);
     if owned {
+        #[cfg(target_os = "windows")]
+        if name == "GetCommandLineW" {
+            return jit_command_line as *const () as usize as u64;
+        }
         return process_registration_addr(name);
     }
     #[cfg(target_os = "windows")]
@@ -414,6 +419,17 @@ fn atexit_thunk_addr(name: &str, owned: bool) -> u64 {
         }
         _ => 0,
     }
+}
+
+/// The command line of a program that owns the process.
+#[cfg(target_os = "windows")]
+static COMMAND_LINE: std::sync::OnceLock<Vec<u16>> = std::sync::OnceLock::new();
+
+/// `GetCommandLineW` of such a program. The system's gives the arguments of
+/// the process, among them the options that started the program.
+#[cfg(target_os = "windows")]
+extern "system" fn jit_command_line() -> *const u16 {
+    (COMMAND_LINE.get()).map_or(core::ptr::null(), |line| line.as_ptr())
 }
 
 /// glibc's libc_nonshared.a members `atexit` and `at_quick_exit`, which
@@ -597,6 +613,8 @@ impl Process {
             .chain(core::iter::once(core::ptr::null()))
             .collect();
         let argv = argv.leak().as_ptr();
+        #[cfg(target_os = "windows")]
+        COMMAND_LINE.get_or_init(|| crate::badc_backend::host::windows_command_line(args));
         type Entry = extern "C" fn(c_int, *const *const c_char, *const *const c_char) -> c_int;
         let argc = args.len() as c_int;
         let envp = super::host_environment();
@@ -697,6 +715,7 @@ fn prepare_unit(
         reserve_image(&mut program.data, image_len)?;
         program.data.resize(image_len, 0);
         program.zero_fill_len = 0;
+        super::tls::route_bodies(&mut program, target, &options);
         (program, None, Vec::new())
     } else {
         let imports = ResolvedImports::resolve(&program)?;
@@ -721,7 +740,7 @@ fn prepare_unit(
             .map(|((start, end), _)| (end - start).max(0) as u64);
         within_reach(live.fold(0u64, u64::saturating_add))?;
         let identity = shadow::DataMap::identity(&program);
-        let (packed, _, _) = shadow::apply_data_liveness(
+        let (mut packed, _, _) = shadow::apply_data_liveness(
             program,
             &found.sets,
             &found.sets.func_pcs,
@@ -730,6 +749,7 @@ fn prepare_unit(
             page_size() as i64,
             Some((&mut found.ssa.funcs, &identity)),
         );
+        super::tls::route(&mut packed, &mut found.ssa.funcs);
         (packed, Some(found.ssa), probe.diagnostics)
     };
     let mut build = lower_for_jit(&program, target, options, prebuilt)?;
@@ -932,7 +952,7 @@ fn open_c_library_parts(libc: &crate::badc_backend::linker::TargetCLibrary, unit
                 dylibs.push(crate::badc_codegen::ResolvedDylib {
                     name: String::from(path),
                     path: String::from(path),
-                    main_executable: false,
+                    load: Default::default(),
                 });
             }
         }
@@ -1245,6 +1265,23 @@ impl Loaded {
     pub(super) fn stop(&self) {
         drain_jit_atexit_chain();
     }
+
+    /// Unmap a program that has ended. One that can go on in a thread or in a
+    /// call by the system ([`GOES_ON`]) keeps its memory, and its libraries
+    /// stay loaded: nothing says when its last thread has left it.
+    fn end(self) {
+        if !self.bound.iter().any(|unit| unit.got.goes_on.get()) {
+            return;
+        }
+        for unit in self.bound {
+            core::mem::forget(unit.got);
+        }
+        for PlacedUnit { code, data, .. } in self.placed {
+            #[cfg(target_os = "windows")]
+            handlers::release(code.ptr as usize, code.ptr as usize + code.len);
+            core::mem::forget((code, data));
+        }
+    }
 }
 
 fn jit_run_inner(
@@ -1283,14 +1320,16 @@ fn jit_run_inner(
     // native binary would. Windows keeps the in-thread call: it
     // has no concurrent native-fixture parity harness pressuring
     // the same thread.
-    run_main_threaded(
+    let status = run_main_threaded(
         loaded.entry as *const u8,
         args.len() as c_int,
         argv_ptrs.as_ptr(),
         argv_cstrings,
         loaded.init.clone(),
         loaded.fini.clone(),
-    )
+    );
+    loaded.end();
+    status
 }
 
 /// Lower `program` for the host, join the units it needs, and map and
@@ -1377,77 +1416,39 @@ pub(super) fn load(
     #[cfg(not(feature = "linker"))]
     let ahead = 0;
     let place = |i: usize| crate::badc_backend::joined::link_position(i, ahead);
-    // Constructor / destructor addresses in `.init_array` layout
-    // order (prioritized ascending, then unprioritized, by link order
-    // within a priority). Resolved
-    // through `pc_to_native`; DCE keeps these functions (they are
-    // roots), so a present entry is expected.
-    let ordered_addrs = |dtor: bool| -> Vec<usize> {
-        let mut v: Vec<(Option<u32>, usize, usize)> = Vec::new();
-        for (i, (unit, at)) in bound.iter().zip(&placed).enumerate() {
-            let funcs = unit
-                .program
-                .init_funcs
-                .iter()
-                .filter(|f| f.is_destructor == dtor);
-            for f in funcs {
-                if let Some(&off) = unit.build.pc_to_native.get(f.ent_pc)
-                    && off != usize::MAX
-                {
-                    v.push((f.priority, place(i), at.code.as_ptr() as usize + off));
-                }
+    // The functions that run at the start and at the end: those that a unit
+    // lists in its data, then its constructors and destructors. DCE keeps
+    // these functions (they are roots), so a present entry is expected.
+    let mut entries: Vec<(usize, InitTable, usize)> = Vec::new();
+    for (i, (unit, at)) in bound.iter().zip(&placed).enumerate() {
+        for TableSlot { table, offset } in unit.program.table_slots() {
+            if let InitTable::Crt(t) = &table
+                && t.starts_with('L')
+            {
+                return Err(C5Error::hard(
+                    crate::badc_codegen::diag::Code::UNSUPPORTED,
+                    format!(
+                        "JIT: `.CRT$X{t}` holds TLS callbacks, which need an image's TLS directory"
+                    ),
+                ));
+            }
+            let slot = (at.data_vmaddr as usize + offset) as *const usize;
+            // SAFETY: the slot lies in the unit's mapped, patched data.
+            let f = unsafe { slot.read_unaligned() };
+            if f != 0 {
+                entries.push((place(i), table, f));
             }
         }
-        v.sort_by_key(|&(p, place, _)| (p.is_none(), p.unwrap_or(0), place));
-        v.into_iter().map(|(.., addr)| addr).collect()
-    };
-    // The C runtime's `.CRT$X*` tables, ordered as link.exe orders a
-    // grouped section: by section name, then unit and slot. The
-    // initializers and constructors run ahead of the constructors above,
-    // the pre-terminators and terminators after the destructors, each
-    // table forward as the MSVC runtime calls it.
-    let mut crt: Vec<(&str, usize, usize)> = Vec::new();
-    for (i, (unit, at)) in bound.iter().zip(&placed).enumerate() {
-        let mut tables: Vec<_> = (unit.program.symbols.iter())
-            .filter(|s| {
-                s.class == crate::badc_codegen::symbol::SymbolClass::Glo as i64 && s.defined_here
-            })
-            .filter_map(|s| Some((s.section_name.as_deref()?.strip_prefix(".CRT$X")?, s)))
-            .collect();
-        if let Some((t, _)) = tables.iter().find(|(t, _)| t.starts_with('L')) {
-            return Err(C5Error::hard(
-                crate::badc_codegen::diag::Code::UNSUPPORTED,
-                format!(
-                    "JIT: `.CRT$X{t}` holds TLS callbacks, which need an image's TLS directory"
-                ),
-            ));
-        }
-        tables.retain(|(t, _)| matches!(t.as_bytes().first(), Some(b'I' | b'C' | b'P' | b'T')));
-        tables.sort_by_key(|(_, s)| s.val);
-        for (t, s) in tables {
-            for k in 0..s.data_byte_size.max(0) as usize / 8 {
-                let slot = (at.data_vmaddr as usize + s.val as usize + k * 8) as *const usize;
-                // SAFETY: the slot lies in the unit's mapped, patched data.
-                let f = unsafe { slot.read_unaligned() };
-                if f != 0 {
-                    crt.push((t, place(i), f));
-                }
+        for f in &unit.program.init_funcs {
+            if let Some(&off) = unit.build.pc_to_native.get(f.ent_pc)
+                && off != usize::MAX
+            {
+                entries.push((place(i), f.table(), at.code.as_ptr() as usize + off));
             }
         }
     }
-    crt.sort_by_key(|&(t, place, _)| (t, place));
-    let table = |t: u8| {
-        (crt.iter())
-            .filter(move |e| e.0.as_bytes()[0] == t)
-            .map(|e| e.2)
-    };
-    let init_addrs: Vec<usize> = (table(b'I').chain(table(b'C')))
-        .chain(ordered_addrs(false))
-        .collect();
-    let crt_exit: Vec<usize> = table(b'P').chain(table(b'T')).collect();
-    let fini_addrs: Vec<usize> = (crt_exit.into_iter().rev())
-        .chain(ordered_addrs(true))
-        .collect();
+    entries.sort_by_key(|e| e.0);
+    let order = init_order(entries.into_iter().map(|(_, table, f)| (table, f)));
 
     let symbols = (links.iter())
         .map(|(name, &(r, _))| (name.clone(), address(r) as usize))
@@ -1457,8 +1458,8 @@ pub(super) fn load(
         bound,
         placed,
         symbols,
-        init: init_addrs,
-        fini: fini_addrs,
+        init: order.init,
+        fini: order.fini,
         entry,
     })
 }
@@ -2604,7 +2605,49 @@ struct Got {
     /// whatever another program's region releases. Both bind and
     /// resolve search the full set.
     lib_handles: Vec<*mut c_void>,
+    /// The unit has the address of a function of [`GOES_ON`].
+    goes_on: core::cell::Cell<bool>,
 }
+
+/// Functions that start a thread, or that give the system a function to call
+/// later: what they start can go on in a program after `main` has returned.
+/// The last two find any other function by its name.
+const GOES_ON: [&str; 34] = [
+    "pthread_create",
+    "thrd_create",
+    "pthread_key_create",
+    "tss_create",
+    "timer_create",
+    "signal",
+    "sigaction",
+    "sigset",
+    "bsd_signal",
+    "CreateThread",
+    "CreateRemoteThread",
+    "CreateRemoteThreadEx",
+    "_beginthread",
+    "_beginthreadex",
+    "FlsAlloc",
+    "QueueUserAPC",
+    "QueueUserWorkItem",
+    "RegisterWaitForSingleObject",
+    "CreateTimerQueueTimer",
+    "CreateThreadpoolIo",
+    "CreateThreadpoolTimer",
+    "CreateThreadpoolWait",
+    "CreateThreadpoolWork",
+    "TrySubmitThreadpoolCallback",
+    "SetTimer",
+    "timeSetEvent",
+    "SetConsoleCtrlHandler",
+    "SetWindowsHookExA",
+    "SetWindowsHookExW",
+    "RegisterClassA",
+    "RegisterClassW",
+    "_set_invalid_parameter_handler",
+    "dlsym",
+    "GetProcAddress",
+];
 
 impl Got {
     fn new(n_slots: usize) -> Self {
@@ -2612,7 +2655,14 @@ impl Got {
             slots: alloc::vec![0; n_slots],
             offset: 0,
             lib_handles: Vec::new(),
+            goes_on: core::cell::Cell::new(false),
         }
+    }
+
+    /// Note that the unit gets the address of the C library's `name`.
+    fn note(&self, name: &str) {
+        self.goes_on
+            .set(self.goes_on.get() || GOES_ON.contains(&name));
     }
 
     /// Append the slots to `data`, 8-byte aligned.
@@ -2682,6 +2732,7 @@ impl Got {
             } else {
                 imp.real_symbol.as_str()
             };
+            self.note(lookup_name);
             let mut addr: u64 = atexit_thunk_addr(lookup_name, owned);
             if addr == 0 {
                 addr = image_handle_addr(&imp.real_symbol);
@@ -2746,7 +2797,8 @@ impl Got {
             self.lib_handles.push(h);
         }
         for (i, imp) in imports.imports.iter().enumerate() {
-            let mut addr = atexit_thunk_addr(imp.real_symbol.as_str(), owned);
+            self.note(&imp.real_symbol);
+            let mut addr = atexit_thunk_addr(&imp.real_symbol, owned);
             if addr == 0 {
                 let cs = match CString::new(imp.real_symbol.as_str()) {
                     Ok(cs) => cs,
@@ -2787,6 +2839,7 @@ impl Got {
         } else {
             name
         };
+        self.note(lookup);
         let addr = image_handle_addr(name);
         if addr != 0 {
             return addr;
@@ -2810,6 +2863,7 @@ impl Got {
     /// means unresolved and the caller errors.
     #[cfg(target_os = "windows")]
     fn resolve_symbol(&self, name: &str) -> u64 {
+        self.note(name);
         let cs = match CString::new(name) {
             Ok(cs) => cs,
             Err(_) => return 0,
@@ -3030,10 +3084,10 @@ fn patch_got_call(
     label: &str,
 ) -> Result<(), C5Error> {
     match target {
-        Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_) => {
             patch_adrp_ldr(code, code_vmaddr, instr_offset, target_vmaddr, part, label)
         }
-        Target::LinuxX64 | Target::WindowsX64 => {
+        Target::ElfX64(_) | Target::PeX64(_) => {
             crate::badc_codegen::require_whole_addr(part, label)?;
             patch_call_qword_rip32(code, code_vmaddr, instr_offset, target_vmaddr, label)
         }
@@ -3084,10 +3138,10 @@ fn patch_got_data_load(
     label: &str,
 ) -> Result<(), C5Error> {
     match target {
-        Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_) => {
             patch_adrp_ldr(code, code_vmaddr, instr_offset, target_vmaddr, part, label)
         }
-        Target::LinuxX64 | Target::WindowsX64 => {
+        Target::ElfX64(_) | Target::PeX64(_) => {
             crate::badc_codegen::require_whole_addr(part, label)?;
             let op_off = instr_offset as usize + 1;
             if code[op_off] != 0x8D {
@@ -3145,10 +3199,10 @@ fn patch_addr_load(
     label: &str,
 ) -> Result<(), C5Error> {
     match target {
-        Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_) => {
             patch_adrp_add(code, code_vmaddr, instr_offset, target_vmaddr, part, label)
         }
-        Target::LinuxX64 | Target::WindowsX64 => {
+        Target::ElfX64(_) | Target::PeX64(_) => {
             let field = crate::badc_codegen::x86_disp32_field(instr_offset, part, label)?;
             patch_rip_disp32(code, code_vmaddr, field, target_vmaddr, label)
         }

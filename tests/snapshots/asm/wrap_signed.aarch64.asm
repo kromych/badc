@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -115,10 +115,9 @@ Disassembly of section .text:
 
 <guard_then_join>:
                	cmp	w0, #0x64
-               	mov	x16, #0x1               // =1
-               	csel	x1, x16, xzr, lt
                	add	x0, x0, #0x1
-               	add	x0, x1, w0, sxtw
+               	sxtw	x0, w0
+               	cinc	x0, x0, lt
                	ret
 
 <sum_nonzero>:

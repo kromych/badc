@@ -12,7 +12,7 @@
 use alloc::vec::Vec;
 
 use crate::badc_codegen::ir::{BinOp, FunctionSsa, Inst, ValueId};
-use crate::badc_codegen::ssa::operands::compute_use_counts;
+use crate::badc_codegen::ssa::operands::{Readers, accessed, compute_use_counts};
 
 /// Drop the dead stores of `func`; the local slots they wrote.
 pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
@@ -20,14 +20,7 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
         return Vec::new();
     }
     let uses = compute_use_counts(func);
-    let mut users: Vec<Vec<usize>> = alloc::vec![Vec::new(); func.insts.len()];
-    for (u, inst) in func.insts.iter().enumerate() {
-        inst.for_each_operand(|v| {
-            if let Some(list) = users.get_mut(v as usize) {
-                list.push(u);
-            }
-        });
-    }
+    let users = Readers::of_function(func);
     let mut ends = alloc::vec![false; func.insts.len()];
     for b in &func.blocks {
         let mut end = |v: ValueId| {
@@ -148,7 +141,7 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
                     lhs,
                     rhs_imm,
                 } => {
-                    disp += rhs_imm;
+                    disp = disp.wrapping_add(*rhs_imm);
                     a = *lhs;
                 }
                 _ => return None,
@@ -172,7 +165,8 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
         let Some((off, disp)) = slot_of(dst) else {
             continue;
         };
-        let Ok(disp) = i32::try_from(disp + at) else {
+        let start = accessed(disp, at, width).map(|at| i32::try_from(at.start));
+        let Some(Ok(disp)) = start else {
             continue;
         };
         if let Some(m) = over_of(off) {
@@ -200,34 +194,7 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
     // Compact unreferenced over-aligned members whose dead stores were dropped
     // so the realigned stack region does not reserve space for them.
     if dropped_over && !func.over_aligned.is_empty() {
-        let mut live_over: alloc::collections::BTreeSet<i64> = alloc::collections::BTreeSet::new();
-        for s in func
-            .param_local_slots
-            .iter()
-            .copied()
-            .chain(func.funclet_slots.iter().copied())
-            .chain(func.owned_params.iter().map(|p| p.base))
-            .chain(core::iter::once(func.indirect_result_slot))
-        {
-            if s < 0 {
-                live_over.insert(s);
-            }
-        }
-        let post_uses = compute_use_counts(func);
-        for (v, inst) in func.insts.iter().enumerate() {
-            match *inst {
-                Inst::LocalAddr(off) if post_uses[v] > 0 => {
-                    live_over.insert(off);
-                }
-                Inst::LoadLocal { off, volatile, .. } if volatile || post_uses[v] > 0 => {
-                    live_over.insert(off);
-                }
-                Inst::StoreLocal { off, .. } | Inst::AllocaInit(off) => {
-                    live_over.insert(off);
-                }
-                _ => {}
-            }
-        }
+        let live_over = func.slots_in_use(&compute_use_counts(func));
         if func
             .over_aligned
             .iter()
@@ -251,7 +218,7 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
                 func.frame_align,
                 func.realign_region_bytes,
             ) = if blocks.is_empty() {
-                (Vec::new(), 0, 0)
+                Default::default()
             } else {
                 crate::badc_codegen::ir::place_region(blocks)
             };
@@ -263,16 +230,10 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
 /// Whether address `a` reaches only writes into its object: a fill, a
 /// copy's destination or a store's address, directly or past `depth`
 /// constant offsets.
-fn writes_only(
-    func: &FunctionSsa,
-    users: &[Vec<usize>],
-    ends: &[bool],
-    a: usize,
-    depth: u32,
-) -> bool {
+fn writes_only(func: &FunctionSsa, users: &Readers, ends: &[bool], a: usize, depth: u32) -> bool {
     let id = a as ValueId;
     !ends[a]
-        && users[a].iter().all(|&u| match func.insts[u] {
+        && users.of(id).iter().all(|&u| match func.insts[u as usize] {
             Inst::Mzero { dst, .. } => dst == id,
             Inst::Mcpy { dst, src, .. } => dst == id && src != id,
             Inst::Store {
@@ -285,7 +246,7 @@ fn writes_only(
                 op: BinOp::Add,
                 lhs,
                 ..
-            } => lhs == id && depth > 0 && writes_only(func, users, ends, u, depth - 1),
+            } => lhs == id && depth > 0 && writes_only(func, users, ends, u as usize, depth - 1),
             _ => false,
         })
 }

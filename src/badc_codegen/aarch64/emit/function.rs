@@ -149,13 +149,15 @@ struct FunctionEmitter<'a, 'b> {
     /// Template `%lK` branches that reach their label's block with no
     /// operand frame in the way; encoded against `block_offsets`.
     direct_goto_branches: Vec<AsmGotoDirectBranch>,
+    /// Where panics leave the calls of the blocks.
+    landings: Vec<super::ssa::emit_common::OpenLanding>,
     /// `Inst::BlockAddr` sites: `(site, target_block, rd)` of each `ADR`
     /// placeholder.
     block_addr_fixups: Vec<(usize, BlockId, Reg)>,
     /// `(table_start, table_idx)` per `Terminator::JumpTable`.
     jump_table_fixups: Vec<(usize, u32)>,
-    /// `(site, bits, single)` per floating literal load.
-    fp_literals: Vec<(usize, u64, bool)>,
+    /// Loads of literals into the vector registers.
+    literals: Vec<LiteralUse>,
     /// Inline-asm `.subsection` replacement sequences, appended after the
     /// body.
     deferred_regions: Vec<DeferredAsmRegion>,
@@ -214,6 +216,7 @@ pub(crate) fn emit_function(
     repeat_tests: bool,
     sibling_calls: bool,
     ret_tags: &alloc::collections::BTreeMap<usize, i64>,
+    long_calls: bool,
 ) -> Emit {
     alloc.prepare_emit(func, target);
     let abi = {
@@ -363,6 +366,7 @@ pub(crate) fn emit_function(
             data_syms,
             page_only: &page_only,
             ends_path: &ends_path,
+            long_calls,
         },
         abs_jump_tables,
         entry,
@@ -382,9 +386,10 @@ pub(crate) fn emit_function(
         branch_fixups: Vec::new(),
         far_cond: alloc::vec![false; func.blocks.len()],
         direct_goto_branches: Vec::new(),
+        landings: Vec::new(),
         block_addr_fixups: Vec::new(),
         jump_table_fixups: Vec::new(),
-        fp_literals: Vec::new(),
+        literals: Vec::new(),
         deferred_regions: Vec::new(),
         binary128_calls: (!func.is_naked && saves_lr(frame, alloc)).then(Vec::new),
         seh_placed: Vec::new(),
@@ -421,12 +426,16 @@ pub(crate) fn emit_function(
         });
         (core::mem::take(&mut em.exits), saves.collect())
     };
+    let landings = em.landings.iter();
+    let landings = landings.map(|l| l.at(begin as usize, &em.block_offsets));
+    let landings = landings.collect();
     em.cx.a64_unwind.push(super::A64Unwind {
         begin,
         end: em.cx.code.len() as u32,
         steps,
         exits,
         saves,
+        landings,
     });
     Ok(())
 }
@@ -450,6 +459,7 @@ impl FunctionEmitter<'_, '_> {
             self.place_fp_params();
             self.place_pred_params()?;
             self.emit_blocks()?;
+            self.emit_landings();
             let early_far = !self.emit_early_return();
             let grew = self.mark_far_branches();
             let more_scratch = self.add_scratch_clears();
@@ -461,9 +471,10 @@ impl FunctionEmitter<'_, '_> {
             self.block_offsets.fill(0);
             self.branch_fixups.clear();
             self.direct_goto_branches.clear();
+            self.landings.clear();
             self.block_addr_fixups.clear();
             self.jump_table_fixups.clear();
-            self.fp_literals.clear();
+            self.literals.clear();
             self.deferred_regions.clear();
         }
     }
@@ -831,7 +842,7 @@ impl FunctionEmitter<'_, '_> {
             self.cx.prologue_native,
             self.cx.code.len(),
         );
-        self.cx.code.clear_reg_copies();
+        self.cx.code.begin_body();
         // A frameless function's record states no prologue; otherwise one
         // step describes each instruction up to where the frame is set.
         match described {
@@ -1079,7 +1090,7 @@ impl FunctionEmitter<'_, '_> {
                 alloc,
                 scratch,
                 frame,
-                &mut self.fp_literals,
+                &mut self.literals,
             ) {
                 return self.rollback(e);
             }
@@ -1098,6 +1109,33 @@ impl FunctionEmitter<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// The code between a call that a panic leaves and the cleanup: the stack pointer and the
+    /// registers that the call would have reloaded.
+    fn emit_landings(&mut self) {
+        let FnCtx { alloc, frame, .. } = self.fcx;
+        for i in 0..self.landings.len() {
+            let landing = &self.landings[i];
+            let (saves, is_lowered) = (landing.saves(alloc), landing.is_lowered);
+            if saves.is_empty() && !is_lowered {
+                continue;
+            }
+            let cleanup = self.plan.resolve(landing.cleanup);
+            self.align_stream();
+            self.landings[i].before = Some(self.cx.code.len());
+            self.cx.code.begin_block();
+            if is_lowered {
+                restore_dynamic_sp(self.cx.code, frame);
+                if frame.realign_align > 0 {
+                    emit_realign_sp(self.cx.code, frame);
+                }
+            }
+            for s in saves {
+                call_save(self.cx.code, frame, s, false);
+            }
+            self.emit_branch(0, cleanup, LocalBranchKind::B);
+        }
     }
 
     /// A block the plan leaves out writes nothing when lowered: its
@@ -1124,7 +1162,7 @@ impl FunctionEmitter<'_, '_> {
             alloc,
             scratch,
             frame,
-            &mut self.fp_literals,
+            &mut self.literals,
         ) {
             return self.rollback(e);
         }
@@ -1182,9 +1220,13 @@ impl FunctionEmitter<'_, '_> {
             && !alloc.imm_held(v)
         {
             let (x, single) = (self.fcx.scratch.primary, func.is_f32(v));
-            let literals = &mut self.fp_literals;
+            let literals = &mut self.literals;
             emit_fp_imm(self.cx.code, d, *bits as u64, single, x, literals);
             return Ok(());
+        }
+        if let Inst::VecConst { bits, bytes } = inst {
+            let to = (place, self.fcx.frame, self.fcx.scratch);
+            return emit_vec_const(self.cx.code, (*bits, *bytes), to, &mut self.literals);
         }
         if let Inst::InlineAsm { asm, args } = inst
             && let Terminator::AsmGoto { table } = block.terminator
@@ -1419,6 +1461,18 @@ impl FunctionEmitter<'_, '_> {
                 let fall = func.jump_tables[table as usize][0];
                 return self.branch_unless_next(block_idx, fall);
             }
+            Terminator::Invoke { normal, cleanup } => {
+                let start = self.block_offsets[block_idx];
+                let landing = super::ssa::emit_common::OpenLanding::of(
+                    func,
+                    block,
+                    cleanup,
+                    self.cx.code,
+                    start,
+                );
+                self.landings.extend(landing);
+                return self.branch_unless_next(block_idx, normal);
+            }
             // Tail-jump through the GOT-patched trampoline; the writer fills
             // the adrp / ldr immediates once the target's RVA is final.
             Terminator::TailExt(binding_idx) => {
@@ -1429,6 +1483,7 @@ impl FunctionEmitter<'_, '_> {
                     self.cx.code,
                     self.cx.plt_call_fixups,
                     import_index,
+                    self.fcx.long_calls,
                 );
             }
             // Sealed after a noreturn call (C11 6.7.4p8): a trap, so a
@@ -1589,16 +1644,15 @@ impl FunctionEmitter<'_, '_> {
         self.patch_direct_goto_branches()?;
         self.patch_branch_fixups()?;
         self.materialize_jump_tables();
-        self.materialize_fp_literals();
+        self.materialize_literals();
         Ok(())
     }
 
-    /// Hand each floating literal load to the unit's pool. Past the last
-    /// bail site, like the tables.
-    fn materialize_fp_literals(&mut self) {
-        for (site, bits, single) in core::mem::take(&mut self.fp_literals) {
-            let width = if single { 4 } else { 8 };
-            self.rodata.literals.load(site, bits, width);
+    /// Hand each load of a literal to the unit's pool. Past the last bail
+    /// site, like the tables.
+    fn materialize_literals(&mut self) {
+        for literal in core::mem::take(&mut self.literals) {
+            self.rodata.literals.load(literal, AddrPart::Whole);
         }
     }
 
@@ -1765,6 +1819,25 @@ pub(super) fn emit_stack_probe(code: &mut CodeBuf) {
 /// page of a touched address. x16 stages the alignment, since
 /// AND-immediate cannot read sp.
 fn emit_realign_sp(code: &mut CodeBuf, frame: Frame) {
+    debug_assert!(frame.realign_align >= 16 && frame.realign_align.is_power_of_two());
+    let log2_align = frame.realign_align.trailing_zeros();
+    if frame.realign_align > STACK_PROBE_PAGE {
+        // The AND can skip pages. The allocation enters them all, with what
+        // the AND adds at most, which is taken back before it.
+        let slack = frame.realign_align - 16;
+        let bytes = frame.realign_region_bytes.saturating_add(slack);
+        emit_stack_alloc(code, bytes, Some(Reg(16)));
+        super::encode::load_imm64(code, Reg(16), slack.into());
+        emit(
+            code,
+            super::encode::enc_add_ext_reg(Reg(16), Reg::SP, Reg(16)),
+        );
+        emit(
+            code,
+            super::encode::enc_and_align_down(Reg::SP, Reg(16), log2_align),
+        );
+        return;
+    }
     let slack = frame.realign_align - 1;
     let probe = frame.realign_region_bytes.saturating_add(slack) > MAX_UNPROBED_STACK_STEP;
     emit_stack_alloc(code, frame.realign_region_bytes, Some(Reg(16)));
@@ -1772,11 +1845,6 @@ fn emit_realign_sp(code: &mut CodeBuf, frame: Frame) {
         emit_stack_probe(code);
     }
     emit(code, enc_add_imm(Reg(16), Reg(31), 0));
-    debug_assert!(
-        (16..=4096).contains(&frame.realign_align),
-        "over-alignment is 16..=4096"
-    );
-    let log2_align = frame.realign_align.trailing_zeros();
     emit(
         code,
         super::encode::enc_and_align_down(Reg::SP, Reg(16), log2_align),
@@ -2760,8 +2828,8 @@ fn emit_parts_return(
 /// address, or an `AggParts` of the registers' values. An HFA returns
 /// member k in `v[k]`; an aggregate of at most 16 bytes returns its
 /// eightbytes in x0/x1; a larger one is copied through the caller-supplied
-/// x8 pointer (saved to `indirect_result_slot` by the prologue) and that
-/// pointer is returned in x0. The result mask names the live GPRs.
+/// x8 pointer (saved to `indirect_result_slot` by the prologue), unless `value`
+/// is that pointer. The result mask names the live GPRs.
 #[allow(clippy::too_many_arguments)]
 fn emit_aggregate_return(
     code: &mut CodeBuf,
@@ -2780,6 +2848,9 @@ fn emit_aggregate_return(
             parts.len(),
             Target::LinuxAarch64,
         ));
+    }
+    if super::passes::result_in_place::is_result_address(func, value) {
+        return Ok(0);
     }
     let desc = &func.agg_descs[ai as usize];
     let size = desc.size;
@@ -2841,14 +2912,9 @@ fn emit_aggregate_return(
     emit_frame_mem(code, super::encode::LDR_X, dst.0, slot, dst);
     // The caller's object bounds the transfer unit.
     let unit = super::super::access_chunk(desc.align, abi.strict_align, 8);
-    // x0 and x1 carry nothing until the pointer moves into x0.
-    if emit_block_copy(code, unit, &[Reg(0), Reg(1)], base, dst, size) {
-        // The advanced `dst` no longer names the caller's buffer; re-read
-        // the saved indirect-result pointer to return it.
-        emit_frame_mem(code, super::encode::LDR_X, dst.0, slot, dst);
-    }
-    emit_mov_reg(code, Reg(0), dst);
-    Ok(1)
+    // No register holds a result in memory (AAPCS64 6.9).
+    emit_block_copy(code, unit, &[Reg(0), Reg(1)], base, dst, size);
+    Ok(0)
 }
 
 /// Move a scalar return value into its register: d0 for a floating-point

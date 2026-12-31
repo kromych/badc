@@ -45,38 +45,29 @@ Disassembly of section .text:
                	movq	%rbx, %rdi
                	xorl	%esi, %esi
                	callq	<addr>
-               	cmpl	$0x1, %eax
+               	movq	%rax, %rcx
+               	cmpl	$0x1, %ecx
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%rbx
                	addq	$0x20, %rsp
                	retq
+               	movq	%rcx, 0x18(%rsp)
                	movq	%rbx, %rsi
                	xorl	%edi, %edi
                	callq	<addr>
+               	movq	0x18(%rsp), %rcx
                	cmpl	$0x1, %eax
                	je	<addr>
                	movl	$0x3, %eax
                	popq	%rbx
                	addq	$0x20, %rsp
                	retq
-               	leaq	0x18(%rsp), %rax
-               	leaq	<rip>, %rcx
-               	movq	(%rcx), %r10
-               	movq	%r10, (%rax)
-               	movq	%rbx, %rdi
-               	xorl	%esi, %esi
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	cmpl	$0x14, 0x18(%rsp,%rax,4)
+               	leaq	<rip>, %rax
+               	movslq	%ecx, %rcx
+               	cmpl	$0x14, (%rax,%rcx,4)
                	je	<addr>
                	movl	$0x6, %eax
-               	popq	%rbx
-               	addq	$0x20, %rsp
-               	retq
-               	cmpl	$0xa, 0x18(%rsp)
-               	je	<addr>
-               	movl	$0x7, %eax
                	popq	%rbx
                	addq	$0x20, %rsp
                	retq

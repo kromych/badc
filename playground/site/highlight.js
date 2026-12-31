@@ -1,5 +1,5 @@
 // Zero-dependency single-pass syntax highlighters for C, Hare, Modula-2, C3, Zig, Fortran,
-// and Asm.
+// Rust, and Asm.
 // Every highlighter is strictly O(n) and preserves all characters and newlines
 // verbatim so an overlaid <pre> aligns pixel-for-pixel with a <textarea>.
 // Each language has one scanner, `scanX(src, emit)`, that reports the tokens of
@@ -18,6 +18,7 @@ export const LANGUAGES = {
   c3: { label: "C3", filename: "playground.c3" },
   zig: { label: "Zig", filename: "playground.zig" },
   fortran: { label: "Fortran", filename: "playground.f90" },
+  rust: { label: "Rust", filename: "playground.rs" },
   asm: { label: "Asm", filename: "playground.s" },
 };
 
@@ -1290,6 +1291,140 @@ function scanFortranField(src, start, end, emit) {
   scanFortran(src.slice(start, end), (kind, s, e) => emit(kind, s + start, e + start));
 }
 
+const RUST_KEYWORDS = new Set([
+  "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else",
+  "enum", "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop",
+  "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self",
+  "static", "struct", "super", "trait", "true", "type", "unsafe", "use",
+  "where", "while",
+]);
+
+const RUST_TYPES = new Set([
+  "bool", "char", "str", "f16", "f32", "f64", "f128",
+  "i8", "i16", "i32", "i64", "i128", "isize",
+  "u8", "u16", "u32", "u64", "u128", "usize",
+]);
+
+// The start of a string, or of a byte: the group is the `#`s of a raw one.
+const RUST_STRING = /(?:br|cr|r)(#*)"|[bc]?"|b'/y;
+// A `.` belongs to the number unless a field, a method, or a range follows.
+const RUST_NUMBER =
+  /(?:0x[\da-f_]+|0b[01_]+|0o[0-7_]+|\d[\d_]*(?:\.(?![._a-z])[\d_]*)?(?:e[+-]?_*\d[\d_]*)?)\w*/iy;
+
+function matchAt(re, src, i) {
+  re.lastIndex = i;
+  return re.exec(src);
+}
+
+function classifyRust(word, src, end) {
+  if (RUST_KEYWORDS.has(word)) return "kw";
+  if (RUST_TYPES.has(word) || isPascalType(word)) return "type";
+  if (isFollowedByParen(src, end) || src.startsWith("::<", end)) return "fn";
+  return isAllCaps(word) ? "macro" : null;
+}
+
+// What follows the quote at src[i]: a character, or the name of a lifetime.
+function scanRustQuote(src, i, emit) {
+  const next = src.charCodeAt(i + 1);
+  const width = src.codePointAt(i + 1) > 0xffff ? 2 : 1;
+  if (next === 92 /* \ */ || src.charCodeAt(i + 1 + width) === 39) {
+    const end = scanQuotedEscaped(src, i + 1, 39, false);
+    emit(ESCAPED_STR, i, end);
+    return end;
+  }
+  if (!isIdentStart(next)) return i + 1;
+  const end = scanIdent(src, i + 1);
+  emit("macro", i, end);
+  return end;
+}
+
+function scanRust(src, emit) {
+  const n = src.length;
+  const opStop = startsOneOf("//", "/*");
+  let i = 0;
+
+  while (i < n) {
+    const ch = src.charCodeAt(i);
+    const start = i;
+
+    if (ch === 10 || isSpace(ch)) {
+      i++;
+      continue;
+    }
+
+    if (pairAt(src, i, 47, 47) || pairAt(src, i, 47, 42)) {
+      const isLine = src.charCodeAt(i + 1) === 47;
+      i = isLine ? scanLineComment(src, i) : scanNestedBlockComment(src, i, 47, 42, 42, 47, true);
+      emit("cmt", start, i);
+      continue;
+    }
+
+    // The start of an attribute, #[name or #![name.
+    if (pairAt(src, i, 35, 91) || (pairAt(src, i, 35, 33) && src.charCodeAt(i + 2) === 91)) {
+      i = src.indexOf("[", i) + 1;
+      while (isIdentStart(src.charCodeAt(i)) || pairAt(src, i, 58, 58)) {
+        i = isIdentStart(src.charCodeAt(i)) ? scanIdent(src, i) : i + 2;
+      }
+      emit("pp", start, i);
+      continue;
+    }
+
+    const string = ch === 34 || ch === 98 || ch === 99 || ch === 114 ? matchAt(RUST_STRING, src, i) : null;
+    if (string && string[1] !== undefined) {
+      const close = src.indexOf(`"${string[1]}`, i + string[0].length);
+      i = close < 0 ? n : close + 1 + string[1].length;
+      emit("str", start, i);
+      continue;
+    }
+    if (string) {
+      const quote = string[0].charCodeAt(string[0].length - 1);
+      i = scanQuotedEscaped(src, i + string[0].length, quote, quote === 34);
+      emit(ESCAPED_STR, start, i);
+      continue;
+    }
+
+    if (ch === 39) {
+      i = scanRustQuote(src, i, emit);
+      continue;
+    }
+
+    if (isDigit(ch)) {
+      i += matchAt(RUST_NUMBER, src, i)[0].length;
+      emit("num", start, i);
+      continue;
+    }
+
+    // A name, r#name, or $name of a macro.
+    const raw = pairAt(src, i, 114, 35) && isIdentStart(src.charCodeAt(i + 2));
+    if (raw || isIdentStart(ch, false)) {
+      i = scanIdent(src, raw ? i + 2 : i);
+      const isMacro = src.charCodeAt(i) === 33 && src.charCodeAt(i + 1) !== 61;
+      if (isMacro) emit("macro", start, ++i);
+      else emit(raw ? null : classifyRust(src.slice(start, i), src, i), start, i);
+      continue;
+    }
+    if (ch === 36 && isIdentStart(src.charCodeAt(i + 1))) {
+      i = scanIdent(src, i + 1);
+      emit("macro", start, i);
+      continue;
+    }
+
+    if (pairAt(src, i, 46, 46)) {
+      i = scanDots(src, i);
+      emit("op", start, i);
+      continue;
+    }
+
+    if (C_OP_CHARS.includes(src[i])) {
+      i = scanOps(src, i, C_OP_CHARS, opStop);
+      emit("op", start, i);
+      continue;
+    }
+
+    i++;
+  }
+}
+
 const SCANNERS = {
   c: scanC,
   hare: scanHare,
@@ -1297,6 +1432,7 @@ const SCANNERS = {
   c3: scanC3,
   zig: scanZig,
   fortran: scanFortran,
+  rust: scanRust,
   asm: scanAsm,
 };
 
@@ -1343,6 +1479,7 @@ export const highlightC3 = (src) => renderHtml(scanC3, src);
 export const highlightAsm = (src) => renderHtml(scanAsm, src);
 export const highlightZig = (src) => renderHtml(scanZig, src);
 export const highlightFortran = (src) => renderHtml(scanFortran, src);
+export const highlightRust = (src) => renderHtml(scanRust, src);
 
 export function highlightCode(src, lang = "c", filename = "") {
   return renderHtml(scannerFor(lang, filename), src);

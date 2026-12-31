@@ -1,6 +1,7 @@
 use crate::c5::ident::{self, Dollar};
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::fmt::Write as _;
 
 /// Phase-3 comment removal: strip `/* ... */` block comments and
 /// `// ...` line comments from the entire source. Each comment is
@@ -1068,4 +1069,64 @@ fn pp_number_tail(bytes: &[u8], at: usize, dollar: Dollar) -> usize {
         }
     }
     i - at
+}
+
+/// Where a byte of a C source is, as far as a byte outside UTF-8 matters.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Code,
+    LineComment,
+    BlockComment,
+    /// In a literal, by its closing quote.
+    Literal(u8),
+}
+
+/// The text of a C source or header. A byte that is not UTF-8 is `?` in a
+/// comment, which gcc and clang pass over, and an octal escape in a
+/// character constant or string literal, where they keep the byte.
+/// Elsewhere it is U+FFFD, which no token holds.
+pub fn source_text(bytes: Vec<u8>) -> String {
+    let bytes = match String::from_utf8(bytes) {
+        Ok(text) => return text,
+        Err(e) => e.into_bytes(),
+    };
+    let mut out = String::with_capacity(bytes.len() + 64);
+    let (mut place, mut prev) = (Place::Code, 0u8);
+    for chunk in bytes.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            let b = u8::try_from(c).unwrap_or(0x80);
+            (place, prev) = next_place(place, prev, b);
+            out.push(c);
+        }
+        for &b in chunk.invalid() {
+            match place {
+                Place::LineComment | Place::BlockComment => out.push('?'),
+                Place::Literal(_) => {
+                    let _ = write!(out, "\\{b:03o}");
+                }
+                Place::Code => out.push(char::REPLACEMENT_CHARACTER),
+            }
+            prev = 0;
+        }
+    }
+    out
+}
+
+/// The place after byte `b`, which follows `prev`, with the byte the next
+/// one is to see as its predecessor.
+fn next_place(place: Place, prev: u8, b: u8) -> (Place, u8) {
+    let next = match (place, prev, b) {
+        (Place::Code, b'/', b'/') => Place::LineComment,
+        (Place::Code, b'/', b'*') => return (Place::BlockComment, 0),
+        // A `'` after a digit separates digits (C23 6.4.4.1).
+        (Place::Code, _, b'\'') if prev.is_ascii_digit() => Place::Code,
+        (Place::Code, _, b'"' | b'\'') => Place::Literal(b),
+        (Place::LineComment, p, b'\n') if p != b'\\' => Place::Code,
+        (Place::BlockComment, b'*', b'/') => return (Place::Code, 0),
+        // An escaped backslash does not escape what follows it.
+        (Place::Literal(_), b'\\', b'\\') => return (place, 0),
+        (Place::Literal(q), p, _) if p != b'\\' && (b == q || b == b'\n') => Place::Code,
+        _ => place,
+    };
+    (next, b)
 }

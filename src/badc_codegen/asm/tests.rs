@@ -2416,6 +2416,31 @@ fn asm_ifdef_sees_definitions() {
     }
 }
 
+/// The expression of a `%`-led argument can name symbols, which have their
+/// value at the invocation.
+#[test]
+fn altmacro_percent_arguments_read_symbols() {
+    let text = ".altmacro\n\
+                .macro stub num\n\
+                stub_\\num:\n\
+                .quad \\num\n\
+                .endm\n\
+                .set i, 6\n\
+                .rept 3\n\
+                stub %i * 2\n\
+                .set i, i + 1\n\
+                .endr\n";
+    let out = expanded_text(text, 4, &|_: &str| None).unwrap().unwrap();
+    let lines = out.lines().map(str::trim);
+    let body: alloc::vec::Vec<&str> = lines
+        .filter(|l| !l.is_empty() && !l.starts_with(".set"))
+        .collect();
+    let want = [
+        "stub_12:", ".quad 12", "stub_14:", ".quad 14", "stub_16:", ".quad 16",
+    ];
+    assert_eq!(body, want);
+}
+
 #[test]
 fn altmacro_percent_arguments_evaluate() {
     // Under `.altmacro` a `%`-led argument is evaluated at the invocation
@@ -2536,6 +2561,27 @@ fn rep_and_irpc_assemble() {
         rept(".if 0\n.irpc l,ab\nnop\n.endr\n.endif\nret\n").unwrap(),
         "ret\n"
     );
+}
+
+/// `\+` is the number of earlier invocations of a macro, which has a counter of
+/// its own, or of the earlier turns of a repetition. The macro takes it first, also
+/// for a repetition in its body. The values are those of GNU as and clang.
+#[test]
+fn a_body_knows_how_often_it_was_expanded() {
+    let long = |text: &str| {
+        let out = rept(text).unwrap();
+        let values = out.lines().map(|l| l.strip_prefix(".long ").unwrap());
+        values.map(String::from).collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(long(".rept 3\n.long \\+\n.endr\n"), "0 1 2");
+    assert_eq!(long(".irp r, a, b\n.long 2\\+\n.endr\n"), "20 21");
+    assert_eq!(long(".irpc c, xyz\n.long 3\\+\n.endr\n"), "30 31 32");
+    let macros = ".macro m\n.long 1\\+\n.endm\n.macro k\n.long 4\\+\n.endm\n";
+    assert_eq!(long(&format!("{macros}m\nm\nk\nm\n")), "10 11 40 12");
+    let nested = ".macro n\n.rept 2\n.long 5\\+\n.endr\n.endm\n";
+    assert_eq!(long(&format!("{nested}n\nn\n")), "50 50 51 51");
+    let both = format!("{macros}.rept 2\nm\n.long 6\\+\n.endr\n");
+    assert_eq!(long(&both), "10 60 11 61");
 }
 
 /// A macro invocation's arguments separate by commas or by whitespace,

@@ -29,11 +29,15 @@ against the system glib / zlib / libfdt shared objects.
 Scope: the vendored config is per target; the aarch64 and x86_64 Linux
 configs are captured. Other hosts have no vendored config and are skipped.
 
+``$BADC_QEMU_STEP=build`` makes the emulator and does not boot it, and ``boot``
+boots the one that badc has made, for a boot at a time when the host is idle.
+
 Override the badc binary via ``$BADC`` (default: ``target/release/badc[.exe]``).
 """
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -297,6 +301,10 @@ def adapt_config(build_dir: Path) -> int:
     return changed
 
 
+def sha256_of(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
 def main() -> int:
     badc = resolve_badc()
     arch = host_arch()
@@ -320,6 +328,22 @@ def main() -> int:
     if adapt_config(build_dir):
         log(f"config: disabled {', '.join(BADC_DISABLED_CONFIG)} not supported by badc")
 
+    optimize = os.environ.get("BADC_QEMU_OPT") == "1"
+    out_dir = cache / ("objs-O" if optimize else "objs")
+    binp = out_dir / f"qemu-system-{arch}"
+    # Which badc has made the emulator, for a boot in a run of its own.
+    made_by = binp.with_name(f"{binp.name}.badc")
+    step = os.environ.get("BADC_QEMU_STEP") or "all"
+    if step not in ("all", "build", "boot"):
+        fail(f"$BADC_QEMU_STEP is {step!r}, and not all, build, or boot")
+    if step == "boot":
+        if not binp.is_file() or not made_by.is_file() or made_by.read_text() != sha256_of(badc):
+            fail(f"{binp} is not there or of another badc: BADC_QEMU_STEP=build makes it")
+        maybe_boot(binp, arch)
+        return 0
+    for old in (binp, made_by):
+        old.unlink(missing_ok=True)
+
     # glib plus gmodule (the dynamic-module component the emulator uses).
     glib_pkgs = ("glib-2.0", "gmodule-2.0")
     glib_cflags = [a for a in pkg_config("--cflags", *glib_pkgs) if a.startswith(("-I", "-D"))]
@@ -337,9 +361,7 @@ def main() -> int:
     orig_build = os.path.normpath(next(iter(by_out.values()))["directory"])
     orig_src = os.path.normpath(os.path.join(orig_build, os.pardir, src_dir.name))
 
-    optimize = os.environ.get("BADC_QEMU_OPT") == "1"
     jobs = int(os.environ.get("BADC_QEMU_JOBS") or (os.cpu_count() or 4))
-    out_dir = cache / ("objs-O" if optimize else "objs")
     out_dir.mkdir(parents=True, exist_ok=True)
     # QEMU forbids NDEBUG (osdep.h #error): it is built optimized with
     # assertions kept on, which plain -O gives.
@@ -406,7 +428,6 @@ def main() -> int:
     # Pure badc self-link: badc's own linker over the 100%-badc objects, with
     # badc's own --ar archives of the in-tree libraries. No system-cc fallback --
     # full self-containment is the gate, so a link failure fails the smoke.
-    binp = out_dir / f"qemu-system-{arch}"
     pure = [str(badc), *opt, *main_paths, *libs, *link_libs, "-o", str(binp)]
     r = subprocess.run(pure, cwd=build_dir, capture_output=True, text=True, timeout=600)
     if r.returncode != 0 or not binp.is_file():
@@ -441,19 +462,18 @@ def main() -> int:
     # badc build -- rather than the runtime. Log the glib version and the
     # badc + image hashes so a runner build can be compared against a local one.
     try:
-        import hashlib
         gv = subprocess.run(["pkg-config", "--modversion", "glib-2.0"],
                             capture_output=True, text=True).stdout.strip()
-        bh = hashlib.sha256(Path(badc).read_bytes()).hexdigest()[:16]
-        qh = hashlib.sha256(binp.read_bytes()).hexdigest()[:16]
-        log(f"env: glib={gv} badc_sha={bh} image_sha={qh}")
+        log(f"env: glib={gv} badc_sha={sha256_of(badc)[:16]} image_sha={sha256_of(binp)[:16]}")
     except Exception as e:
         log(f"env: repro probe failed: {e}")
     v = subprocess.run([str(binp), "--version"], capture_output=True, text=True)
     if "QEMU emulator version" in v.stdout:
         log(f"--version: {v.stdout.strip().splitlines()[0]}")
         _shutdown_check(binp, arch)
-        maybe_boot(binp, arch)
+        made_by.write_text(sha256_of(badc))
+        if step == "all":
+            maybe_boot(binp, arch)
         log(f"smoke OK [{lane}] (badc compiled {ok}/{len(all_o)} units; emulator runs)")
         return 0
 

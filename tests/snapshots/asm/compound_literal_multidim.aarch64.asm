@@ -5,31 +5,30 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
                	brk	#0x1
                	brk	#0x1
-               	brk	#0x1
 
 <main>:
-               	adrp	x1, <page>
-               	ldr	x0, [x1, #0x10]
-               	ldrsb	x2, [x0]
-               	ldrsb	x3, [x0, #0x1]
-               	add	x2, x2, x3
-               	ldrsb	x3, [x0, #0x2]
-               	add	x2, x2, x3
-               	ldrsb	x3, [x0, #0x3]
-               	add	x2, x2, x3
-               	ldrsb	x3, [x0, #0x4]
-               	add	x2, x2, x3
-               	ldrsb	x0, [x0, #0x5]
-               	add	x0, x2, x0
-               	cmp	w0, #0x15
+               	adrp	x0, <page>
+               	ldr	x0, [x0, <lo12>]
+               	ldrsb	x1, [x0]
+               	ldrsb	x2, [x0, #0x1]
+               	add	x1, x1, x2
+               	ldrsb	x2, [x0, #0x2]
+               	add	x1, x1, x2
+               	ldrsb	x2, [x0, #0x3]
+               	add	x1, x1, x2
+               	ldrsb	x2, [x0, #0x4]
+               	add	x1, x1, x2
+               	ldrsb	x2, [x0, #0x5]
+               	add	x1, x1, x2
+               	cmp	w1, #0x15
                	b.ne	<addr>
-               	ldr	x0, [x1, #0x10]
                	ldrsb	x0, [x0, #0x5]
                	cmp	w0, #0x6
                	b.eq	<addr>

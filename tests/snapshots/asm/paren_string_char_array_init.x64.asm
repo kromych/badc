@@ -26,7 +26,7 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	leaq	<rip>, %rdx # <addr>
+               	leaq	<rip>, %rcx # <addr>
                	cmpb	$0x6e, <rip> # <addr>
                	jne	<addr>
                	cmpb	$0x5f, <rip> # <addr>
@@ -40,17 +40,16 @@ Disassembly of section .text:
                	movl	$0x2, %eax
                	retq
                	xorl	%eax, %eax
+               	leaq	<rip>, %rdx
                	leaq	<rip>, %rsi
-               	leaq	<rip>, %rdi
-               	cmpb	$0x0, (%rsi,%rax)
+               	cmpb	$0x0, (%rdx,%rax)
                	je	<addr>
-               	movzbq	%cs:0x8(%rdx,%rax), %r8
-               	movsbq	(%rdi,%rax), %rcx
-               	andl	$0xff, %ecx
-               	cmpl	%ecx, %r8d
+               	movzbq	0x8(%rcx,%rax), %rdi
+               	movzbq	(%rsi,%rax), %r8
+               	cmpl	%r8d, %edi
                	jne	<addr>
                	incq	%rax
-               	cmpb	$0x0, (%rsi,%rax)
+               	cmpb	$0x0, (%rdx,%rax)
                	jne	<addr>
                	cmpb	$0x68, <rip> # <addr>
                	jne	<addr>

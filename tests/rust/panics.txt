@@ -1,0 +1,881 @@
+== what a closure has given away before it panics is dropped once
+use std::panic::{AssertUnwindSafe, catch_unwind};
+struct D(u32, String);
+impl Drop for D {
+    fn drop(&mut self) {
+        println!("drop {} {}", self.0, self.1);
+        self.1.push('!');
+    }
+}
+fn d(n: u32) -> D { D(n, format!("v{n}")) }
+#[inline(never)]
+fn no() { panic!("no") }
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    let (x, mut store) = (d(1), Vec::new());
+    let e = catch_unwind(AssertUnwindSafe(|| { store.push(x); no(); }));
+    println!("{} {}", e.is_err(), store.len());
+    drop(store);
+    let x = d(3);
+    let e = catch_unwind(move || { drop(x); no(); });
+    println!("{}", e.is_err());
+    let (x, mut taken) = (d(7), None);
+    let e = catch_unwind(AssertUnwindSafe(|| { taken = Some(x); no(); taken = None; }));
+    println!("{} {}", e.is_err(), taken.is_some());
+}
+-- wasm lacks unwinding
+-- prints
+true 1
+drop 1 v1
+drop 3 v3
+true
+true true
+drop 7 v7
+== places of failed checks in scrutinees
+#![allow(warnings)]
+use std::hint::black_box as bb;
+use std::panic::catch_unwind;
+fn a() -> i32 { let v = [1, 2]; match v[bb(5)] { 1 => 2, _ => 3 } }
+fn b() -> i32 { match [bb(1), 2][bb(5)] { 1 => 2, _ => 3 } }
+fn c() -> i32 { match [bb(1), 2][bb(5)] { 1..=2 => 2, i32::MIN..0 => 4, _ => 3 } }
+fn d() -> i32 { if let 1 = [bb(1), 2][bb(5)] { 1 } else { 2 } }
+fn e() -> i32 { let x = [bb(1), 2][bb(5)]; x }
+fn f() -> i32 { while let 1 = [bb(1), 2][bb(5)] { } 2 }
+fn g() -> i32 { let 1 = [bb(1), 2][bb(5)] else { return 5 }; 2 }
+fn h() -> i32 { match (bb(1) / bb(0)) { 1 => 2, _ => 3 } }
+fn i() -> i32 { let [a, b] = [[bb(1), 2], [3, 4]][bb(7)]; a }
+fn j() -> i32 { match [Some(bb(1)), None][bb(5)] { Some(x) => x, _ => 3 } }
+fn k() -> i32 { let mut v = [1, 2]; match &mut v[bb(5)] { x => *x } }
+fn l() -> i32 { match vec![1][bb(5)] { 1 => 2, _ => 3 } }
+fn m() -> i32 { for x in [[1]][bb(5)] { return x } 1 }
+fn main() {
+    std::panic::set_hook(Box::new(|i| { let l = i.location().unwrap(); print!("{}:{} ", l.line(), l.column()); }));
+    macro_rules! t { ($($f:ident)*) => { $(print!("{} ", stringify!($f)); println!("{:?}", catch_unwind(|| $f()).ok());)* } }
+    t! { a b c d e f g h i j k l m }
+}
+-- wasm lacks unwinding
+-- prints
+a 4:39 None
+b 5:23 None
+c 6:23 None
+d 7:28 None
+e 8:25 None
+f 9:31 None
+g 10:25 None
+h 11:23 None
+i 12:30 None
+j 13:23 None
+k 14:48 None
+l 15:30 None
+m 16:26 None
+== places of overloaded indexing
+#![allow(warnings)]
+use std::collections::*;
+use std::hint::black_box as bb;
+use std::panic::{catch_unwind, Location};
+use std::ops::{Index, IndexMut};
+struct S; impl Index<u8> for S { type Output = u8; #[track_caller] fn index(&self, i: u8) -> &u8 { panic!("own") } }
+impl IndexMut<u8> for S { #[track_caller] fn index_mut(&mut self, i: u8) -> &mut u8 { panic!("own") } }
+fn a() { let v = vec![1]; v[3]; }
+fn b() { let v = vec![1]; let x = 1 + v[bb(3)]; }
+fn c() { let v = vec![vec![1]]; v[0][bb(3)]; }
+fn d() { let v = vec![1]; &v[1..9]; }
+fn e() { let mut v = vec![1]; v[bb(4)] = 5; }
+fn f() { let mut v = vec![1]; v[bb(4)] += 5; }
+fn g() { let v = HashMap::<u8, u8>::new(); v[&1]; }
+fn h() { let v = VecDeque::<u8>::new(); v[1]; }
+fn i() { let v = [1, 2]; v[bb(3)]; }
+fn j() { let v = [1, 2]; &v[bb(3)..]; }
+fn k() { let v = "abc"; &v[bb(1)..bb(9)]; }
+fn l() { let v = String::from("abc"); &v[..bb(9)]; }
+fn m() { S[1]; }
+fn n() { let mut s = S; s[1] = 2; }
+fn o() { let v = vec![vec![1]]; v[bb(4)][3]; }
+fn p() { let v = (vec![1], 2); v.0[3].clone(); }
+fn q() { let v = vec![String::new()]; v[7].len(); }
+fn r() { let v: &[u8] = &[1]; v[bb(7)]; }
+fn s() { let v = Box::new([1u8]); v[bb(7)]; }
+fn t() { let v = std::rc::Rc::new(vec![1u8]); v[bb(7)]; }
+fn main() {
+    std::panic::set_hook(Box::new(|i| { let l = i.location().unwrap(); print!("{}:{} ", l.line(), l.column()); }));
+    macro_rules! t { ($($f:ident)*) => { $(print!("{} ", stringify!($f)); println!("{:?}", catch_unwind(|| $f()).ok());)* } }
+    t! { a b c d e f g h i j k l m n o p q r s t }
+}
+-- wasm lacks unwinding
+-- prints
+a 8:28 None
+b 9:40 None
+c 10:37 None
+d 11:29 None
+e 12:32 None
+f 13:32 None
+g 14:45 None
+h 15:42 None
+i 16:26 None
+j 17:28 None
+k 18:27 None
+l 19:41 None
+m 20:11 None
+n 21:26 None
+o 22:34 None
+p 23:35 None
+q 24:40 None
+r 25:31 None
+s 26:35 None
+t 27:48 None
+== operators in parentheses, casts, and places of calls
+#![allow(unused_parens)]
+use std::hint::black_box as bb;
+use std::panic::{Location, catch_unwind};
+#[track_caller]
+fn at() -> i32 {
+    println!("at {}:{}", Location::caller().line(), Location::caller().column());
+    1
+}
+fn main() {
+    std::panic::set_hook(Box::new(|i| {
+        let l = i.location().unwrap();
+        println!("{}:{}", l.line(), l.column());
+    }));
+    let run = |f: fn()| assert!(catch_unwind(f).is_err());
+    run(|| drop(((1 % bb(0)) as i32).wrapping_neg()));
+    run(|| drop((1 % bb(0)) as i32));
+    run(|| drop((((1 % bb(0))) as i64) as i32));
+    run(|| drop(2 + (1 / bb(0))));
+    run(|| drop([(1 % bb(0)) as i32, 2][0]));
+    let _ = (at()) + ((at)()) + (((at() as i64))) as i32;
+}
+-- wasm lacks unwinding
+-- prints
+15:18
+16:17
+17:18
+18:21
+19:18
+at 20:13
+at 20:22
+at 20:36
+== places and messages of panics in the library
+#![allow(warnings)]
+use std::{alloc::Layout,cell::*,collections::*,ffi::*,hint::black_box as bb,iter,num::*,ops::*};
+use std::{panic::*,rc::{Rc,Weak},sync::{*,atomic::{*,Ordering},mpsc::channel},time::*};
+fn v() -> Vec<u8> {
+    vec![1, 2, 3, 4]
+}
+fn s() -> String {
+    String::from("a\u{e9}\u{4e2d}b")
+}
+fn q() -> VecDeque<u8> {
+    VecDeque::from([1, 2, 3, 4])
+}
+fn z() -> usize {
+    bb(0)
+}
+fn hook(i: &PanicHookInfo) {
+    let text = i.payload_as_str().unwrap_or("(no text)");
+    let l = i.location().unwrap();
+    match l.file() == file!() {
+        true => println!("{}:{} {text}", l.line(), l.column()),
+        false => println!("library {text}"),
+    }
+}
+fn main() {
+    set_hook(Box::new(hook));
+    let run = |f: fn()| {
+        if catch_unwind(f).is_ok() {
+            println!("no panic");
+        }
+    };
+    run(|| { let c = RefCell::new(1); let b = c.borrow_mut(); c.borrow(); });
+    run(|| { let c = RefCell::new(1); let b = c.borrow(); c.borrow_mut(); });
+    run(|| { let c = RefCell::new(1); let b = c.borrow(); c.replace(2); });
+    run(|| { let c = RefCell::new(1); let b = c.borrow(); c.replace_with(|x| *x); });
+    run(|| { let c = RefCell::new(1); let b = c.borrow_mut(); c.clone(); });
+    run(|| { let c = RefCell::new(1); let d = RefCell::new(2); let b = c.borrow(); c.swap(&d); });
+    run(|| { let c = RefCell::new(1); let b = c.borrow(); c.take(); });
+    run(|| { None::<u8>.unwrap(); });
+    run(|| { None::<u8>.expect("no value"); });
+    run(|| { Some(1).ok_or(2).unwrap_err(); });
+    run(|| { Err::<u8, _>("bad").unwrap(); });
+    run(|| { Err::<u8, _>("bad").expect("wanted"); });
+    run(|| { Ok::<_, u8>("good").unwrap_err(); });
+    run(|| { Ok::<_, u8>("good").expect_err("wanted"); });
+    run(|| { v().split_at(9); });
+    run(|| { v().split_at_mut(9); });
+    run(|| { v().copy_from_slice(&[1]); });
+    run(|| { v().clone_from_slice(&[1]); });
+    run(|| { v().swap(0, 9); });
+    run(|| { v().chunks(z()); });
+    run(|| { v().chunks_mut(z()); });
+    run(|| { v().chunks_exact(z()); });
+    run(|| { v().rchunks(z()); });
+    run(|| { v().windows(z()); });
+    run(|| { v().rotate_left(9); });
+    run(|| { v().rotate_right(9); });
+    run(|| { v().copy_within(2..9, 0); });
+    run(|| { v().copy_within(2..3, 9); });
+    run(|| { v().select_nth_unstable(9); });
+    run(|| { v().swap_with_slice(&mut [1]); });
+    run(|| { v().remove(9); });
+    run(|| { v().insert(9, 1); });
+    run(|| { v().swap_remove(9); });
+    run(|| { v().drain(2..9); });
+    run(|| { v().drain(3..2); });
+    run(|| { v().split_off(9); });
+    run(|| { v().extend_from_within(2..9); });
+    run(|| { v().splice(2..9, [1]); });
+    run(|| { v()[2..9].len(); });
+    run(|| { v()[3..2].len(); });
+    run(|| { v()[9..].len(); });
+    run(|| { v()[..9].len(); });
+    run(|| { v()[..=9].len(); });
+    run(|| { v()[2..=usize::MAX].len(); });
+    run(|| { Vec::<u64>::with_capacity(usize::MAX); });
+    run(|| { v().reserve(usize::MAX); });
+    run(|| { v().reserve_exact(usize::MAX); });
+    run(|| { v().resize(usize::MAX, 1); });
+    run(|| { s().remove(9); });
+    run(|| { s().remove(2); });
+    run(|| { s().insert(9, 'c'); });
+    run(|| { s().insert(2, 'c'); });
+    run(|| { s().insert_str(2, "c"); });
+    run(|| { s().drain(1..9); });
+    run(|| { s().drain(2..); });
+    run(|| { s().split_off(9); });
+    run(|| { s().split_off(2); });
+    run(|| { s().truncate(2); });
+    run(|| { s().replace_range(2.., "x"); });
+    run(|| { s().replace_range(1..99, "x"); });
+    run(|| { s()[2..].len(); });
+    run(|| { s()[1..99].len(); });
+    run(|| { s()[3..1].len(); });
+    run(|| { s().split_at(2); });
+    run(|| { s().split_at(99); });
+    run(|| { s().repeat(usize::MAX); });
+    run(|| { String::with_capacity(usize::MAX); });
+    run(|| { char::from_digit(1, 99); });
+    run(|| { 'a'.to_digit(99); });
+    run(|| { 'a'.is_digit(1); });
+    run(|| { q()[9]; });
+    run(|| { q().swap(9, 1); });
+    run(|| { q().insert(99, 1); });
+    run(|| { q().split_off(9); });
+    run(|| { q().range(2..9); });
+    run(|| { q().drain(2..9); });
+    run(|| { q().rotate_left(9); });
+    run(|| { HashMap::<u8, u8>::new()[&1]; });
+    run(|| { BTreeMap::<u8, u8>::new()[&1]; });
+    run(|| { BTreeMap::from([(1, 2)]).range(5..2); });
+    run(|| { BTreeMap::from([(1, 2)]).range((Bound::Excluded(2), Bound::Excluded(2))); });
+    run(|| { BTreeSet::from([1]).range(5..2); });
+    run(|| { Duration::from_secs_f64(-1.0); });
+    run(|| { Duration::from_secs_f32(f32::NAN); });
+    run(|| { Duration::from_secs(1) - Duration::from_secs(2); });
+    run(|| { Duration::MAX + Duration::from_secs(1); });
+    run(|| { Duration::MAX * 2; });
+    run(|| { Duration::from_secs(1) / z() as u32; });
+    run(|| { Duration::new(u64::MAX, 2_000_000_000); });
+    run(|| { Duration::MAX.mul_f64(2.0); });
+    run(|| { let mut d = Duration::ZERO; d -= Duration::from_secs(1); });
+    run(|| { Instant::now() + Duration::MAX; });
+    run(|| { UNIX_EPOCH - Duration::MAX; });
+    run(|| { [1, 2].iter().step_by(z()); });
+    run(|| { bb(0u8).ilog2(); });
+    run(|| { bb(0u8).ilog10(); });
+    run(|| { bb(5u8).ilog(1); });
+    run(|| { bb(-5i8).isqrt(); });
+    run(|| { bb(5i8).div_euclid(z() as i8); });
+    run(|| { bb(5i8).rem_euclid(z() as i8); });
+    run(|| { bb(i8::MIN).div_euclid(-1); });
+    run(|| { bb(i8::MIN).rem_euclid(-1); });
+    run(|| { bb(5u8).div_ceil(z() as u8); });
+    run(|| { bb(5u8).next_multiple_of(z() as u8); });
+    run(|| { bb(250u8).strict_add(100); });
+    run(|| { bb(5u8).strict_sub(100); });
+    run(|| { bb(5u8).strict_div(z() as u8); });
+    run(|| { bb(i8::MIN).wrapping_div(z() as i8); });
+    run(|| { bb(5u8).overflowing_rem(z() as u8); });
+    run(|| { bb(1u8).wrapping_rem(z() as u8); });
+    run(|| { i32::from_str_radix("1", 99); });
+    run(|| { u8::from_str_radix("1", 1); });
+    run(|| { "x".parse::<i32>().unwrap(); });
+    run(|| { u8::try_from(bb(300)).unwrap(); });
+    run(|| { String::from_utf8(vec![255]).unwrap(); });
+    run(|| { bb(1.0f32).clamp(3.0, 2.0); });
+    run(|| { bb(1).clamp(3, 2); });
+    run(|| { AtomicU8::new(1).load(bb(Ordering::Release)); });
+    run(|| { AtomicU8::new(1).store(1, bb(Ordering::Acquire)); });
+    run(|| { AtomicU8::new(1).compare_exchange(1, 2, Ordering::SeqCst, bb(Ordering::Release)); });
+    run(|| { AtomicBool::new(true).load(bb(Ordering::AcqRel)); });
+    run(|| { fence(bb(Ordering::Relaxed)); });
+    run(|| { <[u8; 2]>::try_from(&[1u8, 2, 3][..]).unwrap(); });
+    run(|| { Layout::from_size_align(1, 3).unwrap(); });
+    run(|| { let (t, r) = channel::<u8>(); drop(t); r.recv().unwrap(); });
+    run(|| { let (t, r) = channel::<u8>(); drop(r); t.send(1).unwrap(); });
+    run(|| { Weak::<u8>::new().upgrade().unwrap(); });
+    run(|| { unreachable!(); });
+    run(|| { unreachable!("with {}", 1); });
+    run(|| { todo!(); });
+    run(|| { todo!("later"); });
+    run(|| { unimplemented!("not {}", 2); });
+    run(|| { assert!(z() == 1); });
+    run(|| { assert!(z() == 1, "z is {}", z()); });
+    run(|| { assert_eq!(z(), 1); });
+    run(|| { assert_eq!(z(), 1, "with {}", "text"); });
+    run(|| { assert_ne!(z(), 0); });
+    run(|| { assert!(matches!(z(), 5)); });
+    run(|| { panic!(); });
+    run(|| { panic!("one {:?}", "two"); });
+    run(|| { std::panic::panic_any(5); });
+    run(|| { std::panic::resume_unwind(Box::new(6)); });
+    run(|| { iter::repeat_n(1, 3).nth(5).unwrap(); });
+    run(|| { [3, 1, 2].binary_search(&9).unwrap(); });
+    run(|| { CString::new("a\0b").unwrap(); });
+    run(|| { CStr::from_bytes_with_nul(b"ab").unwrap(); });
+    run(|| { std::env::var("NO_SUCH_VARIABLE_HERE").unwrap(); });
+    run(|| { Rc::try_unwrap({ let r = Rc::new(1); std::mem::forget(r.clone()); r }).unwrap(); });
+    run(|| { NonZeroU8::new(z() as u8).unwrap(); });
+    run(|| { "ab".chars().nth(5).unwrap(); });
+    run(|| { LazyLock::<u8>::new(|| panic!("lazy")).count_ones(); });
+    run(|| { thread_local!(static T: Cell<u8> = panic!("local")); T.get(); });
+    run(|| { "a".repeat(3).as_str()[1..5].len(); });
+    run(|| { [[1, 2], [3, 4]].concat()[7]; });
+    run(|| { bb(&[1, 2, 3][..]).first_chunk::<5>().unwrap(); });
+    run(|| { Wrapping(bb(1u8)) / Wrapping(z() as u8); });
+    run(|| { Saturating(bb(1u8)) / Saturating(z() as u8); });
+    run(|| { bb(vec![[(); usize::MAX]; 2]).into_flattened(); });
+    run(|| { bb([[(); usize::MAX]; 2]).as_flattened(); });
+}
+-- wasm lacks unwinding
+-- prints
+31:65 RefCell already mutably borrowed
+32:61 RefCell already borrowed
+33:61 RefCell already borrowed
+34:61 RefCell already borrowed
+35:65 RefCell already mutably borrowed
+library RefCell already borrowed
+library RefCell already borrowed
+38:25 called `Option::unwrap()` on a `None` value
+39:25 no value
+40:31 called `Result::unwrap_err()` on an `Ok` value: 1
+41:34 called `Result::unwrap()` on an `Err` value: "bad"
+42:34 wanted: "bad"
+43:34 called `Result::unwrap_err()` on an `Ok` value: "good"
+44:34 wanted: "good"
+45:18 mid > len
+46:18 mid > len
+47:18 copy_from_slice: source slice length (1) does not match destination slice length (4)
+48:18 copy_from_slice: source slice length (1) does not match destination slice length (4)
+49:18 index out of bounds: the len is 4 but the index is 9
+50:18 chunk size must be non-zero
+51:18 chunk size must be non-zero
+52:18 chunk size must be non-zero
+53:18 chunk size must be non-zero
+54:18 window size must be non-zero
+library assertion failed: mid <= self.len()
+library assertion failed: k <= self.len()
+57:18 range end index 9 out of range for slice of length 4
+58:18 dest is out of bounds
+library partition_at_index index 9 greater than length of slice 4
+60:18 destination and source slices have different lengths
+61:18 removal index (is 9) should be < len (is 4)
+62:18 insertion index (is 9) should be <= len (is 4)
+library swap_remove index (is 9) should be < len (is 4)
+library range end index 9 out of range for slice of length 4
+library slice index starts at 3 but ends at 2
+66:18 `at` split index (is 9) should be <= len (is 4)
+library range end index 9 out of range for slice of length 4
+library range end index 9 out of range for slice of length 4
+69:17 range end index 9 out of range for slice of length 4
+70:17 slice index starts at 3 but ends at 2
+71:17 range start index 9 out of range for slice of length 4
+72:17 range end index 9 out of range for slice of length 4
+73:17 range end index 9 out of range for slice of length 4
+74:17 range end index 18446744073709551615 out of range for slice of length 4
+library capacity overflow
+library capacity overflow
+library capacity overflow
+library capacity overflow
+79:18 start byte index 9 is out of bounds for string of length 7
+80:18 start byte index 2 is not a char boundary; it is inside 'é' (bytes 1..3 of string)
+81:18 assertion failed: self.is_char_boundary(idx)
+82:18 assertion failed: self.is_char_boundary(idx)
+83:18 assertion failed: self.is_char_boundary(idx)
+84:18 range end index 9 out of range for slice of length 7
+85:18 assertion failed: self.is_char_boundary(start)
+86:18 assertion failed: self.is_char_boundary(at)
+87:18 assertion failed: self.is_char_boundary(at)
+88:18 assertion failed: self.is_char_boundary(new_len)
+89:18 start of range should be a character boundary
+90:18 range end index 99 out of range for slice of length 7
+91:17 start byte index 2 is not a char boundary; it is inside 'é' (bytes 1..3 of string)
+92:17 end byte index 99 is out of bounds for string of length 7
+93:17 byte range starts at 3 but ends at 1
+library end byte index 2 is not a char boundary; it is inside 'é' (bytes 1..3 of string)
+library end byte index 99 is out of bounds for string of length 7
+library capacity overflow
+library capacity overflow
+library from_digit: radix is too high (maximum 36)
+library to_digit: invalid radix -- radix must be in the range 2 to 36 inclusive
+library to_digit: invalid radix -- radix must be in the range 2 to 36 inclusive
+101:17 out of bounds access
+library assertion failed: i < self.len()
+library index out of bounds
+library `at` out of bounds
+library range end index 9 out of range for slice of length 4
+library range end index 9 out of range for slice of length 4
+library assertion failed: n <= self.len()
+108:38 no entry found for key
+109:39 no entry found for key
+library range start is greater than range end in BTreeMap
+library range start and end are equal and excluded in BTreeMap
+library range start is greater than range end in BTreeSet
+library cannot convert float seconds to Duration: value is negative
+library cannot convert float seconds to Duration: value is either too big or NaN
+library overflow when subtracting durations
+library overflow when adding durations
+library overflow when multiplying duration by scalar
+118:14 divide by zero error when dividing duration by scalar
+library overflow in Duration::new
+library cannot convert float seconds to Duration: value is either too big or NaN
+library overflow when subtracting durations
+122:14 overflow when adding duration to instant
+123:14 overflow when subtracting duration from `SystemTime`
+library assertion failed: step != 0
+125:22 argument of integer logarithm must be positive
+126:22 argument of integer logarithm must be positive
+127:22 base of integer logarithm must be at least 2
+128:23 argument of integer square root cannot be negative
+129:22 attempt to divide by zero
+130:22 attempt to calculate the remainder with a divisor of zero
+131:26 attempt to divide with overflow
+132:26 attempt to calculate the remainder with overflow
+133:22 attempt to divide by zero
+library attempt to calculate the remainder with a divisor of zero
+135:24 attempt to add with overflow
+136:22 attempt to subtract with overflow
+137:22 attempt to divide by zero
+138:26 attempt to divide by zero
+139:22 attempt to calculate the remainder with a divisor of zero
+140:22 attempt to calculate the remainder with a divisor of zero
+library from_ascii_bytes_radix: radix must lie in the range `[2, 36]` - found 99
+library from_ascii_bytes_radix: radix must lie in the range `[2, 36]` - found 1
+143:33 called `Result::unwrap()` on an `Err` value: ParseIntError { kind: InvalidDigit }
+144:36 called `Result::unwrap()` on an `Err` value: TryFromIntError(PosOverflow)
+145:43 called `Result::unwrap()` on an `Err` value: FromUtf8Error { bytes: [255], error: Utf8Error { valid_up_to: 0, error_len: Some(1) } }
+library min > max, or either was NaN. min = 3.0, max = 2.0
+147:20 min > max. min = 3, max = 2
+library there is no such thing as a release load
+library there is no such thing as an acquire store
+library there is no such thing as a release failure ordering
+library there is no such thing as an acquire-release load
+library there is no such thing as a relaxed fence
+153:52 called `Result::unwrap()` on an `Err` value: TryFromSliceError(())
+154:44 called `Result::unwrap()` on an `Err` value: LayoutError
+155:62 called `Result::unwrap()` on an `Err` value: RecvError
+156:63 called `Result::unwrap()` on an `Err` value: SendError { .. }
+157:42 called `Option::unwrap()` on a `None` value
+158:14 internal error: entered unreachable code
+159:14 internal error: entered unreachable code: with 1
+160:14 not yet implemented
+161:14 not yet implemented: later
+162:14 not implemented: not 2
+163:14 assertion failed: z() == 1
+164:14 z is 0
+165:14 assertion `left == right` failed
+  left: 0
+ right: 1
+166:14 assertion `left == right` failed: with text
+  left: 0
+ right: 1
+167:14 assertion `left != right` failed
+  left: 0
+ right: 0
+168:14 assertion failed: matches!(z(), 5)
+169:14 explicit panic
+170:14 one "two"
+171:14 (no text)
+173:42 called `Option::unwrap()` on a `None` value
+174:42 called `Result::unwrap()` on an `Err` value: 3
+175:35 called `Result::unwrap()` on an `Err` value: NulError(1, [97, 0, 98])
+176:47 called `Result::unwrap()` on an `Err` value: NotNulTerminated
+177:53 called `Result::unwrap()` on an `Err` value: NotPresent
+178:85 called `Result::unwrap()` on an `Err` value: 1
+179:40 called `Option::unwrap()` on a `None` value
+180:34 called `Option::unwrap()` on a `None` value
+181:37 lazy
+182:49 local
+183:36 end byte index 5 is out of bounds for string of length 3
+184:39 index out of bounds: the len is 4 but the index is 7
+185:52 called `Option::unwrap()` on a `None` value
+library attempt to divide by zero
+library attempt to divide by zero
+library the product of vec len and N shouldn't overflow
+library slice len overflow
+== the frames of a backtrace
+use std::backtrace::{Backtrace, BacktraceStatus};
+use std::hint::black_box;
+
+struct Wrap<T>(T);
+trait Speak {
+    fn speak(&self) -> Backtrace;
+}
+impl<T> Speak for Wrap<T> {
+    #[inline(never)]
+    fn speak(&self) -> Backtrace {
+        let trace = Backtrace::force_capture();
+        black_box(&self.0);
+        trace
+    }
+}
+impl<T: Speak> Wrap<T> {
+    #[inline(never)]
+    fn both(&self) -> [Backtrace; 2] {
+        let traces = [self.0.speak(), self.speak()];
+        black_box(&self.0);
+        traces
+    }
+}
+#[inline(never)]
+fn deep(n: u32) -> Backtrace {
+    let trace = if n == 0 { Wrap(1u8).speak() } else { deep(n - 1) };
+    black_box(n);
+    trace
+}
+/// The names of the functions of this program, without their paths.
+fn own_frames(trace: &Backtrace) -> Vec<String> {
+    let text = trace.to_string();
+    let frames = text.lines().filter_map(|line| line.split_once(": "));
+    let frames = frames.filter(|(number, _)| number.trim().parse::<u32>().is_ok());
+    let names = frames.map(|(_, name)| name.split(" as ").last().unwrap());
+    let own = names.filter(|name| name.contains("Speak") || name.contains("Wrap") || name.contains("deep"));
+    own.map(|name| name.rsplit("::").next().unwrap().to_string()).collect()
+}
+struct Checked;
+impl Drop for Checked {
+    #[inline(never)]
+    fn drop(&mut self) {
+        let trace = Backtrace::force_capture();
+        assert!(trace.to_string().contains("drop"));
+        println!("in a destructor: {:?}", std::thread::panicking());
+    }
+}
+fn main() {
+    println!("{:?} {:?}", Backtrace::disabled().status(), Backtrace::capture().status());
+    println!("{} {:?}", Backtrace::disabled(), Backtrace::disabled());
+    let traces = Wrap(Wrap(0u64)).both();
+    for trace in traces.iter().chain([&deep(0), &deep(3)]) {
+        assert_eq!(trace.status(), BacktraceStatus::Captured);
+        println!("{:?}", own_frames(trace));
+    }
+    let of_thread = std::thread::spawn(|| own_frames(&deep(1))).join().unwrap();
+    println!("{of_thread:?}");
+    let caught = std::panic::catch_unwind(|| {
+        let _checked = Checked;
+        black_box(());
+        std::panic::resume_unwind(Box::new(1));
+    });
+    println!("{}", caught.is_err());
+}
+-- wasm lacks the frames of its calls
+-- prints
+Disabled Disabled
+disabled backtrace <disabled>
+["speak", "both"]
+["speak", "both"]
+["speak", "deep"]
+["speak", "deep", "deep", "deep", "deep"]
+["speak", "deep", "deep"]
+in a destructor: true
+true
+== arithmetic of the library that overflows
+use std::hint::black_box as bb;
+use std::num::NonZero;
+use std::panic::{UnwindSafe, catch_unwind};
+// With the checks `f` fails, and without them it wraps.
+fn run<T: PartialEq>(f: impl FnOnce() -> T + UnwindSafe, wrapped: T, message: &str) {
+    let is_right = match catch_unwind(f) {
+        Ok(n) => !cfg!(debug_assertions) && n == wrapped,
+        Err(e) => cfg!(debug_assertions) && e.downcast_ref::<&str>() == Some(&message),
+    };
+    println!("{is_right}");
+}
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    let negated = "attempt to negate with overflow";
+    run(|| -bb(NonZero::<i8>::MIN), NonZero::<i8>::MIN, negated);
+    run(|| -&bb(NonZero::<i64>::MIN), NonZero::<i64>::MIN, negated);
+    run(|| bb(NonZero::<i32>::MIN).abs(), NonZero::<i32>::MIN, negated);
+    run(|| bb(100i8).pow(2), 16, "attempt to exponentiate with overflow");
+    run(|| bb(200u8).next_power_of_two(), 0, "attempt to add with overflow");
+    run(|| [100u8, 200].iter().sum::<u8>(), 44, "attempt to add with overflow");
+    let e = catch_unwind(|| bb(100u8).strict_pow(2)).unwrap_err();
+    println!("{}", e.downcast_ref::<&str>().unwrap());
+}
+-- wasm lacks unwinding
+-- prints
+true
+true
+true
+true
+true
+true
+attempt to exponentiate with overflow
+== a panic in each part of a chain of conditions
+use std::panic::{AssertUnwindSafe, catch_unwind};
+struct D(u32);
+impl Drop for D {
+    fn drop(&mut self) { print!("d{} ", self.0); }
+}
+enum E { Two(D, D), One(D) }
+/// Panics at the call with the number `fail`.
+struct Calls { made: u32, fail: u32 }
+impl Calls {
+    fn call(&mut self) {
+        self.made += 1;
+        if self.made == self.fail { panic!("call") }
+    }
+    fn is(&mut self, value: bool) -> bool { self.call(); value }
+    fn one(&mut self, n: u32) -> E { self.call(); E::One(D(n)) }
+}
+fn choose(c: &mut Calls, a: E, last: bool) -> u32 {
+    match a {
+        E::One(x) if c.is(true) && let E::One(y) = c.one(2) && c.is(last) => { c.call(); x.0 + y.0 }
+        E::Two(..) => 0,
+        _ => { let z = D(3); c.call(); z.0 }
+    }
+}
+fn value(c: &mut Calls, a: E, last: bool) -> u32 {
+    let is = matches!(a, E::One(_)) && matches!(c.one(4), E::One(_)) && c.is(last);
+    c.call();
+    is as u32
+}
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    for f in [choose, value] {
+        for last in [true, false] {
+            for fail in 0..6 {
+                let mut c = Calls { made: 0, fail };
+                let run = AssertUnwindSafe(|| f(&mut c, E::One(D(1)), last));
+                let result = catch_unwind(run).ok();
+                println!("{result:?}");
+            }
+        }
+    }
+}
+-- wasm lacks unwinding
+-- prints
+d2 d1 Some(3)
+d1 None
+d1 None
+d2 d1 None
+d2 d1 None
+d2 d1 Some(3)
+d2 d3 d1 Some(3)
+d1 None
+d1 None
+d2 d1 None
+d2 d3 d1 None
+d2 d3 d1 Some(3)
+d4 d1 Some(1)
+d1 None
+d4 d1 None
+d4 d1 None
+d4 d1 Some(1)
+d4 d1 Some(1)
+d4 d1 Some(0)
+d1 None
+d4 d1 None
+d4 d1 None
+d4 d1 Some(0)
+d4 d1 Some(0)
+== a program can use the unwinder of the platform
+#[cfg(unix)]
+mod unwinder {
+    use std::ffi::{c_int, c_void};
+    type Trace = extern "C" fn(*mut c_void, *mut c_void) -> c_int;
+    unsafe extern "C" {
+        fn _Unwind_Backtrace(trace: Trace, argument: *mut c_void) -> c_int;
+        fn _Unwind_GetIP(context: *mut c_void) -> usize;
+        fn _Unwind_GetCFA(context: *mut c_void) -> usize;
+        fn _Unwind_FindEnclosingFunction(pc: *mut c_void) -> *mut c_void;
+    }
+    extern "C" fn frame(context: *mut c_void, argument: *mut c_void) -> c_int {
+        let frames = unsafe { &mut *argument.cast::<Vec<(usize, usize)>>() };
+        let (pc, cfa) = unsafe { (_Unwind_GetIP(context), _Unwind_GetCFA(context)) };
+        let function = unsafe { _Unwind_FindEnclosingFunction(pc as *mut c_void) };
+        frames.push((function as usize, cfa));
+        0
+    }
+    /// The function and the stack of each frame.
+    #[inline(never)]
+    pub fn frames() -> Vec<(usize, usize)> {
+        let mut frames = Vec::new();
+        unsafe { _Unwind_Backtrace(frame, (&raw mut frames).cast()) };
+        frames
+    }
+}
+#[cfg(unix)]
+fn trace() -> Vec<(usize, usize)> {
+    unwinder::frames()
+}
+#[cfg(not(unix))]
+fn trace() -> Vec<(usize, usize)> {
+    vec![(inner as fn(u32) -> _ as usize, 1), (outer as fn(u32) -> _ as usize, 2)]
+}
+#[inline(never)]
+fn inner(n: u32) -> (Vec<(usize, usize)>, u32) {
+    let found = trace();
+    (std::hint::black_box(found), n + 1)
+}
+#[inline(never)]
+fn outer(n: u32) -> (Vec<(usize, usize)>, u32) {
+    let (found, n) = inner(std::hint::black_box(n));
+    (found, n * 2)
+}
+fn main() {
+    let (frames, n) = outer(1);
+    let at = |f: fn(u32) -> (Vec<(usize, usize)>, u32)| {
+        frames.iter().position(|(function, _)| *function == f as usize)
+    };
+    let (inner, outer) = (at(inner), at(outer));
+    println!("{n} {} {} {}", inner.is_some(), outer.is_some(), inner < outer);
+    println!("{}", frames.is_sorted_by_key(|(_, stack)| *stack));
+}
+-- prints
+4 true true true
+true
+== the place of a panic in the library is that of the call
+#![allow(warnings)]
+use std::alloc::Layout;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::hint::black_box as bb;
+use std::num::NonZero;
+use std::panic::{self, AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
+use std::sync::{Mutex, Once};
+use std::time::Duration;
+
+/// The line of the last panic, if it is in this file.
+static LAST: Mutex<Option<u32>> = Mutex::new(None);
+
+macro_rules! calls {
+    ($($call:expr;)*) => { [$(|| drop($call)),*] };
+}
+
+fn main() {
+    let file = file!();
+    panic::set_hook(Box::new(move |info| {
+        let place = info.location().unwrap();
+        *LAST.lock().unwrap() = (place.file() == file).then_some(place.line());
+    }));
+    let first = line!() + 2;
+    let calls: &[fn()] = &calls! {
+        [1u8].chunks(bb(0));
+        [1u8].chunks_exact(bb(0));
+        [1u8].chunks_mut(bb(0));
+        [1u8].chunks_exact_mut(bb(0));
+        [1u8].rchunks(bb(0));
+        [1u8].rchunks_exact(bb(0));
+        [1u8].rchunks_mut(bb(0));
+        [1u8].windows(bb(0));
+        [1u8].split_at(bb(2));
+        [1u8].split_at_mut(bb(2));
+        [1u8, 2].swap(bb(0), bb(2));
+        [1u8, 2].copy_from_slice(&[1u8; 3][..bb(3)]);
+        [1u8, 2].clone_from_slice(&[1u8; 3][..bb(3)]);
+        [1u8, 2].swap_with_slice(&mut [1u8; 3][..bb(3)]);
+        [1u8, 2].copy_within(bb(1)..bb(3), 0);
+        [1u8, 2][bb(1)..bb(3)].len();
+        [1u8, 2][bb(2)..bb(1)].len();
+        [1u8, 2][bb(3)..].len();
+        [1u8, 2][..=bb(2)].len();
+        [1u8, 2][..=bb(usize::MAX)].len();
+        [1u8, 2][bb(2)];
+        "héllo"[bb(2)..].len();
+        "abc"[bb(2)..bb(1)].len();
+        "abc"[bb(9)..].len();
+        String::from("héllo").insert(bb(2), 'x');
+        String::from("héllo").insert_str(bb(2), "x");
+        String::from("héllo").remove(bb(9));
+        String::from("héllo").truncate(bb(2));
+        String::from("héllo").split_off(bb(2));
+        String::from("héllo").drain(bb(2)..).count();
+        String::from("héllo").replace_range(bb(2).., "");
+        vec![1u8].remove(bb(1));
+        vec![1u8].insert(bb(2), 1);
+        vec![1u8].split_off(bb(2));
+        vec![1u8][bb(1)];
+        vec![1u8][bb(1)..bb(9)].len();
+        VecDeque::from([1u8])[bb(1)];
+        HashMap::<u8, u8>::new()[&1];
+        BTreeMap::<u8, u8>::new()[&1];
+        { let c = RefCell::new(1u8); let _a = c.borrow_mut(); let _ = c.borrow(); };
+        { let c = RefCell::new(1u8); let _a = c.borrow(); let _ = c.borrow_mut(); };
+        { let c = RefCell::new(1u8); let _a = c.borrow(); c.replace(2); };
+        { let c = RefCell::new(1u8); let _a = c.borrow_mut(); let _ = c.clone(); };
+        { let c = RefCell::new(1u8); let _a = c.borrow(); c.replace_with(|x| *x); };
+        Duration::MAX / bb(0);
+        { let mut d = Duration::MAX; d /= bb(0); };
+        None::<u8>.unwrap();
+        None::<u8>.expect("x");
+        Err::<u8, u8>(1).unwrap();
+        Err::<u8, u8>(1).expect("x");
+        Ok::<u8, u8>(1).unwrap_err();
+        Ok::<u8, u8>(1).expect_err("x");
+        bb(1u8).div_euclid(bb(0));
+        bb(1i8).rem_euclid(bb(0));
+        bb(i8::MIN).div_euclid(bb(-1));
+        bb(1u8).div_ceil(bb(0));
+        bb(0u8).ilog2();
+        bb(0u8).ilog10();
+        bb(1u8).ilog(bb(1));
+        bb(-1i8).isqrt();
+        bb(1u8).wrapping_div(bb(0));
+        bb(1u8).overflowing_rem(bb(0));
+        bb(1u8).saturating_div(bb(0));
+        bb(1u8).checked_div(bb(0)).unwrap();
+        bb(1u8) / bb(0);
+        bb(1i8) % bb(0);
+        bb(i32::MIN) / bb(-1);
+        bb(255u8).strict_add(bb(1));
+        bb(0u8).strict_sub(bb(1));
+        bb(128u8).strict_mul(bb(2));
+        bb(2u8).strict_pow(bb(9));
+        bb(1u8).strict_shl(bb(8));
+        bb(i8::MIN).strict_neg();
+        bb(i8::MIN).strict_abs();
+        bb(1u8).strict_div(bb(0));
+        bb(1u8).clamp(bb(2), bb(1));
+        char::from_u32(bb(0xD800)).unwrap();
+        NonZero::new(bb(0u8)).unwrap();
+        [1u8, 2].iter().map(|x| x / bb(0)).sum::<u8>();
+        Rc::new(1u8).clone().checked_sub(2).unwrap();
+        Layout::from_size_align(1, bb(3)).unwrap();
+        Box::<[u8]>::from(&[1u8][..])[bb(1)];
+        <[u8; 2]>::try_from(&[1u8, 2, 3][..bb(3)]).unwrap();
+        std::array::from_fn::<u8, 3, _>(|i| [1u8, 2][i]);
+        [[1u8; 4]].concat().chunks(bb(0)).count();
+        bb("x").parse::<u8>().unwrap();
+        std::mem::take(&mut None::<u8>).unwrap();
+    };
+    for (line, call) in (first..).zip(calls) {
+        *LAST.lock().unwrap() = None;
+        let panicked = catch_unwind(AssertUnwindSafe(call)).is_err();
+        let place = *LAST.lock().unwrap();
+        if !panicked || place != Some(line) {
+            println!("call {}: {panicked} {place:?}", line - first);
+        }
+    }
+    println!("{} calls", calls.len());
+    // The first panic makes later calls panic.
+    let once = Once::new();
+    let _ = catch_unwind(AssertUnwindSafe(|| once.call_once(|| panic!())));
+    let _ = catch_unwind(AssertUnwindSafe(|| once.call_once(|| {})));
+    println!("{}", *LAST.lock().unwrap() == Some(line!() - 1));
+}
+-- wasm lacks unwinding
+-- prints
+87 calls
+true

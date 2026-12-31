@@ -778,8 +778,22 @@ def access_counts(text: str, arch: str) -> tuple[int, int, int, int]:
 # registers in 9 fixtures, 20 saves (0.2599 -> 0.2666). In the 9-argument
 # function of long_double_parameter_shapes.c gcc -O2 keeps the same eight
 # doubles across the call, in one callee-saved register and 7 stack slots.
+#
+# aarch64 0.268 -> 0.270: an expression that a loop computes in several places
+# is computed once, and its value lives through the checks between them. In the
+# loops over the lanes of vectors that takes a callee-saved register, which
+# pays: `check_s16x8` of vector_shifts_by_a_vector_of_counts.c saves three for
+# two and has 3,858 instructions for 3,982, each weighed by 10 to the depth of
+# its loop (0.2659 -> 0.2686).
+#
+# aarch64 0.270 -> 0.277: 17 new fixtures, whose drivers keep tables and counts
+# in registers through the calls that they check, with 63 saves in 200
+# functions. The functions that were there before keep theirs (0.2636 -> 0.2641).
+#
+# aarch64 0.277 -> 0.279: 5 new fixtures, whose drivers do the same, with 11 saves
+# in 55 functions (0.2764 -> 0.2774). Those from before have as many as they had.
 SAVED_PER_FUNCTION: dict[str, float] = {
-    "aarch64": 0.268,
+    "aarch64": 0.279,
     "x64": 0.426,
 }
 

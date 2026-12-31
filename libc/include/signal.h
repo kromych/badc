@@ -526,6 +526,10 @@ typedef struct {
 #endif
 #define SS_ONSTACK 1
 int sigaltstack(const stack_t *ss, stack_t *oss);
+
+// POSIX has <signal.h> define mcontext_t and ucontext_t, which the third
+// argument of an SA_SIGINFO handler points to.
+#include <sys/ucontext.h>
 #endif
 
 #if defined(__APPLE__) || defined(__linux__)

@@ -26,32 +26,32 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	leaq	<rip>, %rcx # <addr>
-               	leaq	0xc(%rcx), %rax
-               	movq	<rip>, %rdx # <addr>
-               	cmpq	%rax, %rdx
+               	leaq	<rip>, %rdx # <addr>
+               	leaq	0xc(%rdx), %rax
+               	movq	<rip>, %rcx # <addr>
+               	cmpq	%rax, %rcx
                	jne	<addr>
                	cmpq	%rax, <rip> # <addr>
                	jne	<addr>
                	movq	<rip>, %rsi # <addr>
                	cmpq	%rax, 0x8(%rsi)
                	jne	<addr>
-               	cmpq	%rcx, (%rsi)
+               	cmpq	%rdx, (%rsi)
                	je	<addr>
                	movl	$0x1, %eax
                	retq
-               	cmpl	$0x6, 0x8(%rdx)
+               	cmpl	$0x6, 0x8(%rcx)
                	jne	<addr>
                	movq	(%rsi), %rax
                	cmpl	$0x2, 0x4(%rax)
                	je	<addr>
                	movl	$0x2, %eax
                	retq
-               	movq	<rip>, %rax # <addr>
-               	leaq	0xc(%rax), %rcx
-               	subq	%rax, %rcx
-               	xorl	%eax, %eax
+               	leaq	0xc(%rcx), %rax
+               	subq	%rcx, %rax
+               	xorl	%ecx, %ecx
                	movl	$0x3, %edx
-               	cmpq	$0xc, %rcx
-               	cmovneq	%rdx, %rax
+               	cmpq	$0xc, %rax
+               	movq	%rdx, %rax
+               	cmoveq	%rcx, %rax
                	retq

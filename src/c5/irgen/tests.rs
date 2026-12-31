@@ -2,6 +2,7 @@ use super::super::ast::{Ast, SrcPos};
 use super::super::token::Token;
 use super::*;
 use crate::badc_codegen::ir::{BinOp, Inst};
+use crate::badc_codegen::ssa::bodies::BodyOptions;
 use crate::badc_codegen::symbol::Symbol;
 
 fn empty_symbols() -> alloc::vec::Vec<Symbol> {
@@ -26,9 +27,12 @@ fn walk(
         syms,
         &[],
         &Default::default(),
-        Target::LinuxAarch64,
-        false,
-        true,
+        BodyOptions {
+            target: Target::LinuxAarch64,
+            optimize: false,
+            jump_tables: true,
+            strict_align: false,
+        },
         Default::default(),
         false,
         (crate::badc_codegen::X86Features::NONE, false, false),

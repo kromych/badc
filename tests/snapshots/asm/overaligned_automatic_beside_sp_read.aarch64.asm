@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -34,10 +34,11 @@ Disassembly of section .text:
                	sub	sp, sp, #0x40
                	mov	x16, sp
                	and	sp, x16, #0xffffffffffffffc0
-               	mov	x0, sp
-               	mov	x1, #0x3                // =3
-               	mov	x2, #0x40               // =64
-               	bl	<addr>
+               	mov	x0, #0x303030303030303  // =217020518514230019
+               	stp	x0, x0, [sp]
+               	stp	x0, x0, [sp, #0x10]
+               	stp	x0, x0, [sp, #0x20]
+               	stp	x0, x0, [sp, #0x30]
                	sub	x16, x29, #0x8
                	stur	x16, [x29, #-0x30]
                	mov	x0, sp
@@ -68,8 +69,7 @@ Disassembly of section .text:
                	cset	x3, ne
                	orr	x2, x2, x3, lsl #1
                	sub	x3, x0, x1
-               	mov	x17, #0x1000            // =4096
-               	cmp	x3, x17
+               	cmp	x3, #0x1, lsl #12       // =0x1000
                	cset	x3, hi
                	cmp	x0, x1
                	mov	x16, #0x1               // =1
@@ -97,10 +97,11 @@ Disassembly of section .text:
                	sub	sp, sp, #0x40
                	mov	x16, sp
                	and	sp, x16, #0xffffffffffffffc0
-               	mov	x0, sp
-               	mov	x1, #0x3                // =3
-               	mov	x2, #0x40               // =64
-               	bl	<addr>
+               	mov	x0, #0x303030303030303  // =217020518514230019
+               	stp	x0, x0, [sp]
+               	stp	x0, x0, [sp, #0x10]
+               	stp	x0, x0, [sp, #0x20]
+               	stp	x0, x0, [sp, #0x30]
                	stur	x19, [x29, #-0x30]
                	mov	x19, xzr
                	mov	x20, xzr
@@ -131,8 +132,7 @@ Disassembly of section .text:
                	cset	x2, ne
                	orr	x1, x1, x2, lsl #1
                	sub	x2, x0, x20
-               	mov	x17, #0x1000            // =4096
-               	cmp	x2, x17
+               	cmp	x2, #0x1, lsl #12       // =0x1000
                	cset	x2, hi
                	cmp	x0, x20
                	mov	x16, #0x1               // =1

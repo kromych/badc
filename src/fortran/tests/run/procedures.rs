@@ -5291,3 +5291,198 @@ end program copy_in
 "#;
     assert_eq!(run_all(src), 266);
 }
+
+/// The name of a contained procedure is no global identifier, so every call of
+/// it is in its unit: one with a single call is a part of its host once
+/// optimized, and no copy of it stays.
+#[test]
+#[cfg(all(feature = "optimizer", feature = "std"))]
+fn a_contained_procedure_with_one_call_is_a_part_of_its_host() {
+    let src = r#"
+real(8) function settled(steps)
+  implicit none
+  integer, intent(in) :: steps
+  real(8) :: x(8), v(8)
+  integer :: s, i
+  do i = 1, 8
+    x(i) = i
+    v(i) = 9 - i
+  end do
+  do s = 1, steps
+    call advance(0.01d0)
+  end do
+  settled = dot_product(x, v)
+contains
+  subroutine advance(dt)
+    real(8), intent(in) :: dt
+    integer :: i, j
+    real(8) :: d, m
+    do i = 1, 8
+      do j = i + 1, 8
+        d = x(i) - x(j)
+        m = dt / (d * d + 1.0d0)
+        v(i) = v(i) - d * m
+        v(j) = v(j) + d * m
+      end do
+    end do
+    do i = 1, 8
+      x(i) = x(i) + dt * v(i)
+      if (x(i) > 9.0d0) then
+        x(i) = 18.0d0 - x(i)
+        v(i) = -v(i)
+      end if
+    end do
+  end subroutine advance
+end function settled
+
+program p
+  implicit none
+  real(8), external :: settled
+  if (abs(settled(10) - 138.453367262339924d0) > 1.0d-12) stop 1
+end program
+"#;
+    assert_eq!(run_all(src), 0);
+    for target in [
+        #[cfg(badc_x86_64)]
+        Target::LinuxX64,
+        #[cfg(badc_aarch64)]
+        Target::LinuxAarch64,
+    ] {
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(src, &opts).unwrap();
+        let native = crate::NativeOptions {
+            output_kind: crate::OutputKind::Relocatable,
+            ..crate::NativeOptions::new().with_optimize()
+        };
+        let object = crate::emit_native_with_options(&prog, target, native).unwrap();
+        let names = |name: &str| object.windows(name.len()).any(|w| w == name.as_bytes());
+        assert!(names("settled_") && !names("advance"), "{target:?}");
+    }
+}
+
+/// The table that a host passes to a contained procedure holds the addresses of
+/// its variables, which stay where they are while the procedure runs. The
+/// length of a deferred-length variable may change and is no part of it.
+#[test]
+#[cfg(feature = "linker")]
+fn the_addresses_of_host_variables_are_read_at_the_entry() {
+    use crate::badc_codegen::ir::{Inst, LoadKind};
+    let src = r#"
+program p
+  implicit none
+  integer :: a(100), b(100)
+  character(:), allocatable :: s
+  a = 1
+  b = 2
+  s = 'ab'
+  call add(100)
+  if (sum(b) /= 300) stop 1
+  call grow
+  if (s /= 'abab' .or. len(s) /= 4) stop 2
+  stop 42
+contains
+  subroutine add(m)
+    integer, intent(in) :: m
+    integer :: i
+    do i = 1, m
+      b(i) = b(i) + a(i)
+    end do
+  end subroutine
+  subroutine grow
+    s = s // s
+    if (len(s) /= 4) stop 3
+  end subroutine
+end program
+"#;
+    assert_eq!(run_all(src), 42);
+    let prog = compile_source(src).unwrap();
+    let funcs = crate::badc_codegen::ssa::bodies::prebuilt(&prog);
+    let f = funcs.iter().find(|f| f.name.ends_with("_add")).unwrap();
+    let words: Vec<u32> = (0..f.insts.len() as u32)
+        .filter(|&v| {
+            matches!(
+                f.insts[v as usize],
+                Inst::Load {
+                    kind: LoadKind::I64,
+                    ..
+                }
+            )
+        })
+        .collect();
+    assert_eq!(words.len(), 4);
+    let entry = &f.blocks[0].inst_range;
+    assert!(words.iter().all(|v| entry.contains(v)));
+}
+
+/// `ALLOCATE` of a small object takes a block and fills it with zeros, which
+/// the stores to the object replace; an array comes from `calloc`.
+#[test]
+#[cfg(feature = "linker")]
+fn a_small_object_is_allocated_without_calloc() {
+    let source = |object: &str, bounds: &str| {
+        format!(
+            r#"
+module m
+  implicit none
+  type node
+    integer :: a, b
+    type(node), pointer :: next => null()
+    integer, allocatable :: list(:)
+  end type
+  {object}, pointer :: head{bounds}
+end module
+program p
+  use m
+  implicit none
+  allocate(head{size})
+  if (.not. associated(head)) stop 1
+  stop 42
+end program
+"#,
+            size = if bounds.is_empty() { "" } else { "(4)" },
+        )
+    };
+    for (object, bounds, called, other) in [
+        ("type(node)", "", "malloc", "calloc"),
+        ("real(8)", "", "malloc", "calloc"),
+        ("real(8)", "(:)", "calloc", "malloc"),
+    ] {
+        let src = source(object, bounds);
+        assert_eq!(run_all(&src), 42, "{src}");
+        let prog = compile_source(&src).unwrap();
+        let native = crate::NativeOptions {
+            output_kind: crate::OutputKind::Relocatable,
+            ..crate::NativeOptions::new().with_optimize()
+        };
+        let target = crate::Target::LinuxX64;
+        let code = crate::emit_native_with_options(&prog, target, native).unwrap();
+        let names = |name: &str| {
+            let name = format!("\0{name}\0");
+            code.windows(name.len()).any(|w| w == name.as_bytes())
+        };
+        assert!(names(called) && !names(other), "{src}");
+    }
+    let src = r#"
+program p
+  implicit none
+  type node
+    integer :: a = 5, b
+    type(node), pointer :: next => null()
+    integer, allocatable :: list(:)
+  end type
+  type(node), pointer :: head
+  integer :: i
+  do i = 1, 100
+    allocate(head)
+    if (head%a /= 5 .or. associated(head%next) .or. allocated(head%list)) stop 1
+    head%a = i
+    allocate(head%list(i))
+    head%next => head
+    deallocate(head%list)
+    deallocate(head)
+  end do
+  stop 42
+end program
+"#;
+    assert_eq!(run_all(src), 42);
+}

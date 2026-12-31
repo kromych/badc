@@ -105,307 +105,201 @@ Disassembly of section .text:
                	retq
 
 <positions>:
-               	subq	$0x28, %rsp
-               	pushq	%rbp
-               	pushq	%rbx
+               	subq	$0x38, %rsp
                	subq	$0x20, %rsp
-               	movq	%rdi, %rbx
-               	movq	%rsi, %rbp
-               	movq	%rbx, %rcx
-               	movq	%rbp, %rdx
+               	movq	%rdi, %rcx
+               	movq	%rsi, %rdx
+               	movq	%rcx, 0x48(%rsp)
+               	movq	%rdx, 0x40(%rsp)
                	callq	<addr>
-               	cmpq	$0x17, %rax
+               	movq	%rax, %rcx
+               	cmpq	$0x17, %rcx
                	je	<addr>
                	movl	$0x1, %eax
                	addq	$0x20, %rsp
-               	popq	%rbx
-               	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x38, %rsp
                	retq
-               	movq	%rbx, %rcx
-               	movq	%rbp, %rdx
-               	callq	<addr>
-               	cmpq	$0x17, %rax
+               	cmpq	$0x17, %rcx
                	je	<addr>
                	movl	$0x2, %eax
                	addq	$0x20, %rsp
-               	popq	%rbx
-               	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x38, %rsp
                	retq
-               	movq	%rbx, %rcx
-               	movq	%rbp, %rdx
-               	callq	<addr>
-               	cmpq	$0x17, %rax
+               	cmpq	$0x17, %rcx
                	je	<addr>
                	movl	$0x3, %eax
                	addq	$0x20, %rsp
-               	popq	%rbx
-               	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x38, %rsp
                	retq
-               	leaq	-<rip>, %rax # <addr>
-               	movq	%rax, 0x48(%rsp)
-               	movq	%rbx, %rcx
-               	movq	%rbp, %rdx
-               	callq	<addr>
-               	cmpq	$0x17, %rax
+               	cmpq	$0x17, %rcx
                	je	<addr>
                	movl	$0x4, %eax
                	addq	$0x20, %rsp
-               	popq	%rbx
-               	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x38, %rsp
                	retq
-               	movq	%rbx, %rcx
-               	movq	%rbp, %rdx
-               	callq	<addr>
-               	cmpq	$0x17, %rax
+               	cmpq	$0x17, %rcx
                	je	<addr>
                	movl	$0x5, %eax
                	addq	$0x20, %rsp
-               	popq	%rbx
-               	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x38, %rsp
                	retq
-               	movq	%rbx, %rcx
-               	movq	%rbp, %rdx
-               	callq	<addr>
-               	cmpq	$0x17, %rax
+               	cmpq	$0x17, %rcx
                	je	<addr>
                	movl	$0x6, %eax
                	addq	$0x20, %rsp
-               	popq	%rbx
-               	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x38, %rsp
                	retq
-               	movq	%rbx, %rdi
-               	movq	%rbp, %rsi
+               	movq	%rcx, 0x30(%rsp)
+               	movq	0x48(%rsp), %rdi
+               	movq	0x40(%rsp), %rsi
                	callq	<addr>
-               	cmpq	$0x9, %rax
+               	movq	%rax, %rdx
+               	movq	0x30(%rsp), %rcx
+               	cmpq	$0x9, %rdx
                	je	<addr>
                	movl	$0x7, %eax
                	addq	$0x20, %rsp
-               	popq	%rbx
-               	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x38, %rsp
                	retq
-               	movq	%rbx, %rcx
-               	movq	%rbp, %rdx
+               	movq	%rcx, 0x30(%rsp)
+               	movq	%rdx, 0x28(%rsp)
+               	movq	0x48(%rsp), %rcx
+               	movq	0x40(%rsp), %rdx
                	callq	*<rip> # <addr>
+               	movq	0x30(%rsp), %rcx
+               	movq	0x28(%rsp), %rdx
                	cmpq	$0x17, %rax
                	je	<addr>
                	movl	$0x8, %eax
                	addq	$0x20, %rsp
-               	popq	%rbx
-               	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x38, %rsp
                	retq
-               	movq	%rbx, %rcx
-               	movq	%rbp, %rdx
-               	callq	<addr>
-               	cmpq	$0x17, %rax
+               	cmpq	$0x17, %rcx
                	je	<addr>
                	movl	$0x9, %eax
                	addq	$0x20, %rsp
-               	popq	%rbx
-               	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x38, %rsp
                	retq
-               	movq	%rbx, %rdi
-               	movq	%rbp, %rsi
-               	callq	<addr>
-               	movq	%rax, 0x38(%rsp)
-               	movq	%rbx, %rdi
-               	movq	%rbp, %rsi
-               	callq	<addr>
-               	imulq	$0x64, %rax, %rax
-               	movq	%rax, %r10
-               	movq	0x38(%rsp), %rax
-               	addq	%r10, %rax
+               	imulq	$0x64, %rdx, %rax
+               	addq	%rdx, %rax
                	cmpq	$0x38d, %rax            # imm = 0x38D
                	je	<addr>
                	movl	$0xa, %eax
                	addq	$0x20, %rsp
-               	popq	%rbx
-               	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x38, %rsp
                	retq
-               	movq	%rbx, %rdi
-               	movq	%rbp, %rsi
-               	callq	<addr>
-               	imulq	$0x64, %rax, %r10
+               	imulq	$0x64, %rdx, %r10
                	movq	%r10, 0x38(%rsp)
-               	movq	%rbx, %rdi
-               	movq	%rbp, %rsi
+               	movq	%rcx, 0x30(%rsp)
+               	movq	%rdx, 0x28(%rsp)
+               	movq	0x48(%rsp), %rdi
+               	movq	0x40(%rsp), %rsi
                	callq	<addr>
-               	movq	%rax, %r10
-               	movq	0x38(%rsp), %rax
-               	addq	%r10, %rax
-               	cmpq	$0x38f, %rax            # imm = 0x38F
+               	movq	0x30(%rsp), %rcx
+               	movq	0x28(%rsp), %rdx
+               	movq	0x38(%rsp), %rsi
+               	addq	%rax, %rsi
+               	cmpq	$0x38f, %rsi            # imm = 0x38F
                	je	<addr>
                	movl	$0xb, %eax
                	addq	$0x20, %rsp
-               	popq	%rbx
-               	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x38, %rsp
                	retq
-               	movq	%rbx, %rdi
-               	movq	%rbp, %rsi
-               	callq	<addr>
-               	imulq	$0x64, %rax, %r10
-               	movq	%r10, 0x38(%rsp)
-               	movq	%rbx, %rdi
-               	movq	%rbp, %rsi
-               	callq	<addr>
-               	movq	%rax, %r10
-               	movq	0x38(%rsp), %rax
-               	addq	%r10, %rax
-               	cmpq	$0x38f, %rax            # imm = 0x38F
+               	imulq	$0x64, %rdx, %rsi
+               	addq	%rax, %rsi
+               	cmpq	$0x38f, %rsi            # imm = 0x38F
                	je	<addr>
                	movl	$0xc, %eax
                	addq	$0x20, %rsp
-               	popq	%rbx
-               	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x38, %rsp
                	retq
-               	movq	%rbx, %rdi
-               	movq	%rbp, %rsi
-               	callq	<addr>
-               	imulq	$0x64, %rax, %r10
-               	movq	%r10, 0x38(%rsp)
-               	movq	%rbx, %rdi
-               	movq	%rbp, %rsi
-               	callq	<addr>
-               	movq	%rax, %r10
-               	movq	0x38(%rsp), %rax
-               	addq	%r10, %rax
+               	imulq	$0x64, %rax, %rax
+               	addq	%rdx, %rax
                	cmpq	$0x455, %rax            # imm = 0x455
                	je	<addr>
                	movl	$0xd, %eax
                	addq	$0x20, %rsp
-               	popq	%rbx
-               	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x38, %rsp
                	retq
-               	movq	%rbx, %rcx
-               	movq	%rbp, %rdx
-               	callq	<addr>
-               	cmpq	$0x17, %rax
+               	cmpq	$0x17, %rcx
                	je	<addr>
                	movl	$0xe, %eax
                	addq	$0x20, %rsp
-               	popq	%rbx
-               	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x38, %rsp
                	retq
-               	movq	%rbx, %rcx
-               	movq	%rbp, %rdx
-               	callq	<addr>
-               	imulq	$0x64, %rax, %r10
-               	movq	%r10, 0x38(%rsp)
-               	movq	%rbx, %rdi
-               	movq	%rbp, %rsi
-               	callq	<addr>
-               	movq	%rax, %r10
-               	movq	0x38(%rsp), %rax
-               	addq	%r10, %rax
+               	imulq	$0x64, %rcx, %rax
+               	addq	%rdx, %rax
                	cmpq	$0x905, %rax            # imm = 0x905
                	je	<addr>
                	movl	$0xf, %eax
                	addq	$0x20, %rsp
-               	popq	%rbx
-               	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x38, %rsp
                	retq
-               	movq	%rbx, %rcx
-               	movq	%rbp, %rdx
-               	callq	*0x48(%rsp)
-               	cmpq	$0x17, %rax
+               	cmpq	$0x17, %rcx
                	je	<addr>
                	movl	$0x10, %eax
                	addq	$0x20, %rsp
-               	popq	%rbx
-               	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x38, %rsp
                	retq
-               	movq	%rbx, %rcx
-               	movq	%rbp, %rdx
-               	callq	<addr>
-               	cmpq	$0x17, %rax
+               	cmpq	$0x17, %rcx
                	je	<addr>
                	movl	$0x11, %eax
                	addq	$0x20, %rsp
-               	popq	%rbx
-               	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x38, %rsp
                	retq
                	movsd	<rip>, %xmm1
                	movsd	<rip>, %xmm3
+               	movq	%rcx, 0x30(%rsp)
+               	movq	%rdx, 0x28(%rsp)
                	movl	$0x1, %ecx
                	movl	$0x3, %r8d
                	callq	<addr>
+               	movq	0x30(%rsp), %rcx
+               	movq	0x28(%rsp), %rdx
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
                	je	<addr>
                	movl	$0x14, %eax
                	addq	$0x20, %rsp
-               	popq	%rbx
-               	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x38, %rsp
                	retq
                	movsd	<rip>, %xmm0
                	movsd	<rip>, %xmm1
+               	movq	%rcx, 0x30(%rsp)
+               	movq	%rdx, 0x28(%rsp)
                	movl	$0x1, %edi
                	movl	$0x3, %esi
                	callq	<addr>
+               	movq	0x30(%rsp), %rcx
+               	movq	0x28(%rsp), %rdx
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
                	je	<addr>
                	movl	$0x15, %eax
                	addq	$0x20, %rsp
-               	popq	%rbx
-               	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x38, %rsp
                	retq
-               	movq	%rbx, %rcx
-               	movq	%rbp, %rdx
-               	callq	<addr>
-               	cmpq	$0x17, %rax
+               	cmpq	$0x17, %rcx
                	je	<addr>
                	movl	$0x16, %eax
                	addq	$0x20, %rsp
-               	popq	%rbx
-               	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x38, %rsp
                	retq
-               	movq	%rbx, %rdi
-               	movq	%rbp, %rsi
-               	callq	<addr>
-               	cmpq	$0x9, %rax
+               	cmpq	$0x9, %rdx
                	je	<addr>
                	movl	$0x17, %eax
                	addq	$0x20, %rsp
-               	popq	%rbx
-               	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x38, %rsp
                	retq
-               	movq	%rbx, %rcx
-               	movq	%rbp, %rdx
-               	callq	<addr>
-               	cmpq	$0x17, %rax
+               	cmpq	$0x17, %rcx
                	je	<addr>
                	movl	$0x18, %eax
                	addq	$0x20, %rsp
-               	popq	%rbx
-               	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x38, %rsp
                	retq
                	xorl	%eax, %eax
                	addq	$0x20, %rsp
-               	popq	%rbx
-               	popq	%rbp
-               	addq	$0x28, %rsp
+               	addq	$0x38, %rsp
                	retq
 
 <casts>:
@@ -491,12 +385,11 @@ Disassembly of section .text:
                	movl	$0x4, %edi
                	movl	$0x3, %esi
                	callq	<addr>
-               	movslq	%eax, %rax
-               	testq	%rax, %rax
+               	testl	%eax, %eax
                	je	<addr>
                	popq	%r11
                	retq
                	movl	$0x4, %edi
                	movl	$0x3, %esi
-               	callq	<addr>
+               	popq	%r11
                	jmp	<addr>

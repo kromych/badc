@@ -432,16 +432,14 @@ Disassembly of section .text:
                	cmpl	$0xa, %r14d
                	jae	<addr>
                	leaq	0x38(%rsp), %rax
-               	imulq	$0x18, %r14, %rsi
-               	addq	%rsi, %rax
+               	imulq	$0x18, %r14, %rcx
+               	addq	%rcx, %rax
                	cmpl	$0x0, 0x10(%rax)
                	je	<addr>
                	movsd	0x128(%rsp), %xmm14
                	movsd	%xmm14, 0x28(%rsp)
                	movslq	0x8(%rax), %rdx
                	movl	0xc(%rax), %ecx
-               	leaq	0x38(%rsp), %rax
-               	addq	%rsi, %rax
                	movl	0x10(%rax), %eax
                	xorl	%esi, %esi
                	testl	%ecx, %ecx
@@ -574,7 +572,7 @@ Disassembly of section .text:
                	cmoveq	%rbx, %rcx
                	cmpl	%r15d, %ecx
                	jne	<addr>
-               	leaq	0x38(%rsp), %rax
+               	leaq	%cs:0x38(%rsp), %rax
                	imulq	$0x18, %r14, %rcx
                	addq	%rcx, %rax
                	movsd	(%rax), %xmm0

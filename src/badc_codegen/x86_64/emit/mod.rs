@@ -44,7 +44,7 @@ use alloc::vec::Vec;
 
 use super::super::ir::{
     AsmSeg, BinOp, BitCountOp, FpCastKind, FunctionSsa, IndexExt, Inst, LoadKind, StoreKind,
-    Terminator,
+    Terminator, VecBits,
 };
 use super::GotFixup;
 use super::encode::{
@@ -69,6 +69,7 @@ use super::ssa::reg_alloc::{Allocation, ArgSet, Place, VecWidth};
 use super::table::Mnem;
 use super::text as t;
 use super::{AddrPart, DataFixup};
+use crate::badc_codegen::fixups::LiteralUse;
 use crate::badc_codegen::target::Target;
 
 // The submodules reach the parent-level items as `super::<item>`, the
@@ -80,8 +81,8 @@ use call::*;
 use early_exit::*;
 use frame::*;
 pub(crate) use frame::{
-    Frame, asm_binds_directly, asm_bound_scratch_suffices, asm_site_bound_values,
-    asm_site_write_masks, asm_staged_hints, bound_scratch_candidates, frame_pointer_free,
+    Frame, asm_binds_directly, asm_bound_scratch_suffices, asm_hints, asm_site_bound_values,
+    asm_site_write_masks, bound_scratch_candidates, frame_pointer_free,
 };
 pub(crate) use function::emit_function;
 use function::*;
@@ -89,6 +90,7 @@ pub use inline_asm::asm_mem_size;
 use inline_asm::*;
 pub(crate) use inline_asm::{encode_x86_file_asm_section_code, jcc_cond, short_branch_opcode};
 use inst::*;
+pub(crate) use intrinsic::reads_memory;
 use intrinsic::*;
 use mem::*;
 
@@ -478,12 +480,22 @@ fn v128_spill_addr(frame: Frame, slot: u32) -> (Reg, i32) {
     spill_slot_addr(frame, slot + 1)
 }
 
-/// An `IntReg` source is the zero a fill stores; `movq` clears the upper half.
 fn materialize_v128(code: &mut CodeBuf, place: Place, scratch: Reg, frame: Frame) -> Option<Reg> {
+    materialize_v128_shifted(code, place, scratch, frame, 0)
+}
+
+/// An `IntReg` source is the zero a fill stores; `movq` clears the upper half.
+fn materialize_v128_shifted(
+    code: &mut CodeBuf,
+    place: Place,
+    scratch: Reg,
+    frame: Frame,
+    sp_shift: u32,
+) -> Option<Reg> {
     match place {
         Place::FpReg(r) => Some(Reg(r)),
         Place::Spill(slot) => {
-            let (sb, off) = v128_spill_addr(frame, slot);
+            let (sb, off) = spill_slot_addr_shifted(frame, slot + 1, sp_shift);
             match code.holding(sb.0, off, SpillWidth::Vector(16)) {
                 Some(r) if r == scratch.0 => {}
                 Some(r) => emit_movapd_xmm_xmm(code, scratch, Reg(r)),
@@ -557,8 +569,6 @@ fn emit_wide_mov(code: &mut CodeBuf, w: VecWidth, dst: Reg, src: Reg) {
     }
 }
 
-/// [`materialize_v128`] for a value of any vector width; `vmovq` clears the
-/// bits above 64.
 fn materialize_wide(
     code: &mut CodeBuf,
     w: VecWidth,
@@ -566,10 +576,23 @@ fn materialize_wide(
     scratch: Reg,
     frame: Frame,
 ) -> Option<Reg> {
+    materialize_wide_shifted(code, w, place, scratch, frame, 0)
+}
+
+/// [`materialize_v128_shifted`] for a value of any vector width; `vmovq`
+/// clears the bits above 64.
+fn materialize_wide_shifted(
+    code: &mut CodeBuf,
+    w: VecWidth,
+    place: Place,
+    scratch: Reg,
+    frame: Frame,
+    sp_shift: u32,
+) -> Option<Reg> {
     match place {
         Place::FpReg(r) => Some(Reg(r)),
         Place::Spill(slot) => {
-            let (sb, off) = wide_spill_addr(frame, w, slot);
+            let (sb, off) = spill_slot_addr_shifted(frame, slot + w.units() - 1, sp_shift);
             match code.holding(sb.0, off, wide_spill_width(w)) {
                 Some(r) if r == scratch.0 => {}
                 Some(r) => emit_wide_mov(code, w, scratch, Reg(r)),
@@ -878,9 +901,8 @@ struct Out<'a, 'b> {
     asm_text_abs_refs: &'b mut Vec<super::AsmTextAbsRef>,
     asm_text_labels: &'b mut Vec<super::AsmTextLabel>,
     abs_addr_refs: &'b mut Vec<super::AbsAddrRef>,
-    /// `(displacement offset, bits, width)` per floating constant or mask
-    /// read from a read-only literal.
-    fp_literals: Vec<(usize, u64, u8)>,
+    /// Constants and masks of the vector registers read from literals.
+    literals: Vec<LiteralUse>,
 }
 
 /// The length of every output buffer at one point of the emission.

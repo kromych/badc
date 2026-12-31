@@ -31,10 +31,12 @@ const CONFLICT_GROUPS = [
   ["-mstrict-align", "-mno-strict-align"],
   ["--m2-checks", "--m2-no-checks"],
   ["--c3-checks", "--c3-no-checks"],
+  ["--rust-checks", "--rust-no-checks"],
+  ["--rust-debug-assertions", "--rust-no-debug-assertions"],
 ];
 
 function flagPrefixKey(tok) {
-  for (const p of ["-std=", "--target=", "--subsystem=", "--entry=", "--m2-dialect=", "--zig-mode=", "--inline-cap=", "-mcmodel=", "-ffp-contract=", "-ftrivial-auto-var-init=", "-march=", "-mcpu="]) {
+  for (const p of ["-std=", "--target=", "--subsystem=", "--entry=", "--m2-dialect=", "--zig-mode=", "--edition=", "--inline-cap=", "-mcmodel=", "-ffp-contract=", "-ftrivial-auto-var-init=", "-march=", "-mcpu="]) {
     if (tok.startsWith(p)) return p;
   }
   return null;

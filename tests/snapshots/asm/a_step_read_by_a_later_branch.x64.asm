@@ -36,21 +36,12 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	subq	$0x1, %rdi
                	jb	<addr>
-               	leaq	-0x1(%rcx), %rdx
-               	testq	%rcx, %rcx
-               	jne	<addr>
+               	subq	$0x1, %rcx
+               	jae	<addr>
                	testq	%rdi, %rdi
                	je	<addr>
                	incl	%eax
                	movl	$0x2, %ecx
-               	subq	$0x1, %rdi
-               	jae	<addr>
-               	jmp	<addr>
-               	movq	%rdx, %rcx
-               	subq	$0x1, %rdi
-               	jae	<addr>
-               	jmp	<addr>
-               	movq	%rdx, %rcx
                	subq	$0x1, %rdi
                	jae	<addr>
                	retq
@@ -66,7 +57,7 @@ Disassembly of section .text:
                	movsbq	(%rdi,%rcx), %rax
                	cmpl	$0x30, %eax
                	jge	<addr>
-               	leaq	0x2(%rcx), %r8
+               	leaq	%cs:0x2(%rcx), %r8
                	movabsq	$-0x5555555555555555, %r9 # imm = 0xAAAAAAAAAAAAAAAB
                	movq	%r8, %rax
                	mulq	%r9
@@ -79,22 +70,13 @@ Disassembly of section .text:
                	incq	%rdi
                	movsbq	-0x1(%rdi), %rax
                	movb	%al, -0x1(%rsi)
-               	leaq	-0x1(%r8), %rax
-               	testq	%r8, %r8
-               	jne	<addr>
+               	subq	$0x1, %r8
+               	jae	<addr>
                	testq	%rcx, %rcx
                	je	<addr>
                	incq	%rsi
                	movb	$0x2c, -0x1(%rsi)
                	movl	$0x2, %r8d
-               	subq	$0x1, %rcx
-               	jae	<addr>
-               	jmp	<addr>
-               	movq	%rax, %r8
-               	subq	$0x1, %rcx
-               	jae	<addr>
-               	jmp	<addr>
-               	movq	%rax, %r8
                	subq	$0x1, %rcx
                	jae	<addr>
                	incq	%rsi

@@ -77,7 +77,7 @@ function escapeRegExp(s) {
 
 /**
  * Locate the 1-based line number of a function/procedure definition across
- * C, Modula-2, Zig, C3, Hare, Fortran, and assembly files in a playground
+ * C, Modula-2, Zig, C3, Hare, Fortran, Rust, and assembly files in a playground
  * project. Prefers exact case matches, falling back to case-insensitive
  * matching; Fortran names match in any case.
  */
@@ -101,6 +101,8 @@ function findFunctionLine(files, fnName, preferredFile = null) {
     const m2Re = new RegExp(`^\\s*PROCEDURE\\s+${esc}\\b`, flags);
     // Zig / C3 / Hare: [pub|export] fn [ret] name(
     const fnRe = new RegExp(`^\\s*(?:(?:pub|export|inline|static|extern)\\s+)*fn\\b[^;\\n]*?\\b${esc}\\s*\\(`, flags);
+    // Rust: [pub(crate) const async unsafe extern "C"] fn name
+    const rsRe = new RegExp(`^\\s*(?:[a-z]+(?:\\([^)]*\\))?\\s+(?:"[^"]*"\\s+)?)*fn\\s+${esc}\\b`, flags);
     // C: [quals/type] name( ...  (not a control keyword, not ending in ';')
     const cRe = new RegExp(`^\\s*(?!if\\b|else\\b|for\\b|while\\b|switch\\b|return\\b|sizeof\\b|#)[A-Za-z_][^;=]*?\\b${esc}\\s*\\(`, flags);
     // Asm label: name:
@@ -117,6 +119,7 @@ function findFunctionLine(files, fnName, preferredFile = null) {
       const isM2 = /\.(mod|def|m2|mi)$/.test(lower);
       const isAsm = /\.(s|asm)$/.test(lower);
       const isFortran = /\.(f90|f95|f03|f08|f|for|f77|ftn)$/.test(lower);
+      const isRust = lower.endsWith(".rs");
 
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
@@ -148,7 +151,7 @@ function findFunctionLine(files, fnName, preferredFile = null) {
           }
           return { file: f.name, line: i + 1 };
         }
-        if (fnRe.test(line) || (!isM2 && !isAsm && cRe.test(line))) {
+        if (isRust ? rsRe.test(line) : fnRe.test(line) || (!isM2 && !isAsm && cRe.test(line))) {
           // Skip forward declarations ending with ';' before any '{'.
           let bodyStart = -1;
           for (let j = i; j < Math.min(lines.length, i + 6); j++) {

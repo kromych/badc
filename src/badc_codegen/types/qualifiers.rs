@@ -2,8 +2,9 @@
 //! pointer level leaves the bits in place. Removing one clears its bits.
 //! The base and first four pointer levels fit directly in the tag. A
 //! qualification further out replaces the pointer field with an index
-//! into this translation unit's table. Always use the inline form when
-//! possible so ordinary tag equality still compares all qualifiers.
+//! into this translation unit's table, as does an alignment that a type
+//! name lowers. Always use the inline form when possible so ordinary tag
+//! equality still compares all qualifiers.
 
 use super::*;
 use alloc::collections::BTreeMap;
@@ -12,6 +13,11 @@ const C: u8 = 1;
 const V: u8 = 2;
 const R: u8 = 4;
 const A: u8 = 8;
+/// The alignment that a type name gives its type below the natural one (GCC,
+/// Common Type Attributes): its logarithm and one. Types that differ in it are
+/// compatible.
+const ALIGN: u8 = 0xF0;
+const ALIGN_SHIFT: u32 = 4;
 const BASE: u32 = 34;
 const POINTERS: u32 = 44;
 const INLINE: usize = 4;
@@ -26,12 +32,16 @@ pub const CONST_BIT: i64 = (C as i64) << BASE;
 pub const RESTRICT_BIT: i64 = (R as i64) << BASE;
 pub const ATOMIC_BIT: i64 = (A as i64) << BASE;
 
-type Pointers = [u8; MAX_PTR_LEVELS as usize];
+/// The qualifiers and the alignment at each derivation level. The base comes
+/// first, whose qualifiers are always in the tag.
+type Levels = [u8; MAX_PTR_LEVELS as usize + 1];
+
+const NO_LEVELS: Levels = [0; MAX_PTR_LEVELS as usize + 1];
 
 #[derive(Debug, Default, Clone)]
 struct Entries {
-    values: Vec<Pointers>,
-    indices: BTreeMap<Pointers, usize>,
+    values: Vec<Levels>,
+    indices: BTreeMap<Levels, usize>,
     exhausted: bool,
 }
 
@@ -86,33 +96,27 @@ impl QualifierTable {
             .then_some("more than 131072 distinct deep pointer qualifications")
     }
 
-    fn pointers(&self, ty: i64) -> Pointers {
+    fn levels(&self, ty: i64) -> Levels {
         if ty & EXTENDED != 0 && ty >= 0 {
             let index = ((ty & INDEX) >> POINTERS) as usize;
             // A debugger expansion request may carry an invalid type tag.
-            return self
-                .entries()
-                .values
-                .get(index)
-                .copied()
-                .unwrap_or([0; MAX_PTR_LEVELS as usize]);
+            let entries = self.entries();
+            return entries.values.get(index).copied().unwrap_or(NO_LEVELS);
         }
-        let mut levels = [0; MAX_PTR_LEVELS as usize];
-        for (i, level) in levels[..INLINE].iter_mut().enumerate() {
+        let mut levels = NO_LEVELS;
+        for (i, level) in levels[1..=INLINE].iter_mut().enumerate() {
             *level = ((ty >> (POINTERS as usize + i * 4)) & 15) as u8;
         }
         levels
     }
 
-    fn encode(&self, ty: i64, levels: Pointers) -> i64 {
+    fn encode(&self, ty: i64, levels: Levels) -> i64 {
         let ty = ty & !POINTER_MASK;
-        if levels[INLINE..].iter().all(|&q| q == 0) {
-            return levels[..INLINE]
-                .iter()
-                .enumerate()
-                .fold(ty, |tag, (i, &q)| {
-                    tag | (i64::from(q) << (POINTERS as usize + i * 4))
-                });
+        let (inline, further) = levels.split_at(INLINE + 1);
+        if further.iter().all(|&q| q == 0) && inline.iter().all(|&q| q & ALIGN == 0) {
+            return inline[1..].iter().enumerate().fold(ty, |tag, (i, &q)| {
+                tag | (i64::from(q) << (POINTERS as usize + i * 4))
+            });
         }
         let mut entries = self.entries();
         let index = if let Some(&i) = entries.indices.get(&levels) {
@@ -141,45 +145,78 @@ impl QualifierTable {
         }
     }
 
-    pub(super) fn at(&self, ty: i64, level: i64) -> u8 {
+    /// The qualifiers at `level`: `const`, `volatile`, `restrict`, and `_Atomic` from bit 0 on.
+    pub(super) fn qualifiers_at(&self, ty: i64, level: i64) -> u8 {
+        self.at(ty, level) & !ALIGN
+    }
+
+    fn at(&self, ty: i64, level: i64) -> u8 {
         if ty < 0 || !(0..=MAX_PTR_LEVELS).contains(&level) {
             return 0;
         }
-        if let Some(shift) = Self::inline_shift(ty, level) {
-            ((ty >> shift) & 15) as u8
-        } else if ty & EXTENDED != 0 {
-            self.pointers(ty)[level as usize - 1]
-        } else {
-            0
+        let inline = Self::inline_shift(ty, level).map_or(0, |shift| ((ty >> shift) & 15) as u8);
+        if ty & EXTENDED == 0 {
+            return inline;
         }
+        inline | self.levels(ty)[level as usize]
     }
 
-    fn change(&self, ty: i64, level: i64, remove: u8, add: u8) -> i64 {
+    fn change(&self, mut ty: i64, level: i64, mut remove: u8, mut add: u8) -> i64 {
         if ty < 0 || !(0..=MAX_PTR_LEVELS).contains(&level) {
             return ty;
         }
         if let Some(shift) = Self::inline_shift(ty, level) {
-            return (ty & !(i64::from(remove) << shift)) | (i64::from(add) << shift);
+            let bits = |q: u8| i64::from(q & !ALIGN) << shift;
+            ty = (ty & !bits(remove)) | bits(add);
+            (remove, add) = (remove & ALIGN, add & ALIGN);
         }
-        if ty & EXTENDED == 0 && add == 0 {
+        if add == 0 && (remove == 0 || ty & EXTENDED == 0) {
             return ty;
         }
-        let mut levels = self.pointers(ty);
-        let q = &mut levels[level as usize - 1];
+        let mut levels = self.levels(ty);
+        let q = &mut levels[level as usize];
         *q = (*q & !remove) | add;
         self.encode(ty, levels)
     }
 
     fn without(&self, ty: i64, mask: u8) -> i64 {
-        let ty = ty & !(i64::from(mask) << BASE);
+        let inline = i64::from(mask & !ALIGN);
+        let ty = ty & !(inline << BASE);
         if ty & EXTENDED == 0 {
-            return ty & !((i64::from(mask) * 0x1111) << POINTERS);
+            return ty & !((inline * 0x1111) << POINTERS);
         }
-        let mut levels = self.pointers(ty);
+        let mut levels = self.levels(ty);
         for q in &mut levels {
             *q &= !mask;
         }
         self.encode(ty, levels)
+    }
+
+    /// `ty` with the alignment `align` of a type name, a power of two below
+    /// that of the type.
+    pub fn with_lowered_align(&self, ty: i64, align: u32) -> i64 {
+        let code = (align.trailing_zeros() as u8 + 1) << ALIGN_SHIFT;
+        self.change(ty, ptr_depth_of(ty), ALIGN, code)
+    }
+
+    /// `ty` as aligned as it is without the name that lowers it.
+    pub fn naturally_aligned(&self, ty: i64) -> i64 {
+        self.change(ty, ptr_depth_of(ty), ALIGN, 0)
+    }
+
+    /// `ty` without the alignment that a name gives any of its levels, by which compatible
+    /// types can differ.
+    pub fn without_aligns(&self, ty: i64) -> i64 {
+        self.without(ty, ALIGN)
+    }
+
+    /// The alignment of an object of the type, in bytes, if a type name lowers it.
+    pub fn lowered_align(&self, ty: i64) -> Option<u32> {
+        if ty & EXTENDED == 0 {
+            return None;
+        }
+        let code = self.at(ty, ptr_depth_of(ty)) >> ALIGN_SHIFT;
+        (code != 0).then(|| 1 << (code - 1))
     }
 
     pub fn has_volatile_marker(&self, ty: i64) -> bool {
@@ -190,11 +227,11 @@ impl QualifierTable {
         if ty & EXTENDED == 0 {
             return ty & (BASE_VOLATILE | (0x2222 << POINTERS)) != 0;
         }
-        ty & BASE_VOLATILE != 0 || self.pointers(ty).iter().any(|q| q & V != 0)
+        ty & BASE_VOLATILE != 0 || self.levels(ty).iter().any(|q| q & V != 0)
     }
 
     pub fn without_level_qual_bits(&self, ty: i64) -> i64 {
-        self.without(ty, C | V | R)
+        self.without(ty, C | V | R | ALIGN)
     }
 
     pub fn is_volatile_object_ty(&self, ty: i64) -> bool {
@@ -234,21 +271,24 @@ impl QualifierTable {
     }
 
     pub fn unqualified_at_level(&self, ty: i64, level: i64) -> i64 {
-        self.change(ty, level, C | V | R | A, 0)
+        self.change(ty, level, C | V | R | A | ALIGN, 0)
     }
 
     /// Lvalue conversion, retaining volatility for accesses through the value.
     pub fn strip_object_const(&self, ty: i64) -> i64 {
-        self.change(ty, ptr_depth_of(ty), C | R | A, 0)
+        self.change(ty, ptr_depth_of(ty), C | R | A | ALIGN, 0)
     }
 
     /// C23 typeof_unqual and C17 type compatibility ignore the qualifiers
-    /// of the object itself, keeping all levels below it.
+    /// of the object itself, keeping all levels below it. No level has an
+    /// alignment of its own.
     pub fn unqualified_version_ty(&self, ty: i64) -> i64 {
+        let ty = self.without(ty, ALIGN);
         self.exact_volatile_ty(self.unqualified_at_level(ty, ptr_depth_of(ty)))
     }
 
     pub fn unqualified_pointee_ty(&self, ty: i64) -> i64 {
+        let ty = self.without(ty, ALIGN);
         let ty = self.unqualified_at_level(ty, ptr_depth_of(ty));
         self.exact_volatile_ty(self.change(ty, ptr_depth_of(ty) - 1, C | V | R, 0))
     }
@@ -327,9 +367,9 @@ impl QualifierTable {
     pub fn absorb_function_level(&self, ty: i64, level: i64) -> i64 {
         let mut out = remove_ptr_level(ty);
         if ty & EXTENDED != 0 && (1..=MAX_PTR_LEVELS).contains(&level) {
-            let mut levels = self.pointers(ty);
-            levels.copy_within(level as usize.., level as usize - 1);
-            levels[MAX_PTR_LEVELS as usize - 1] = 0;
+            let mut levels = self.levels(ty);
+            levels.copy_within(level as usize + 1.., level as usize);
+            levels[MAX_PTR_LEVELS as usize] = 0;
             out = self.encode(out, levels);
         } else if (1..=INLINE as i64).contains(&level) {
             let shift = POINTERS + 4 * (level as u32 - 1);
@@ -400,15 +440,13 @@ impl QualifierTable {
 
         let depth = elem_depth.clamp(0, MAX_PTR_LEVELS) as usize;
         let markers = (ty & VOLATILE_BIT) | segment;
-        if depth == 0 {
-            return markers | (ty & POINTER_MASK);
-        }
         if ty & EXTENDED == 0 {
             return markers | (((ty & INDEX) >> (4 * depth.min(INLINE))) & INDEX);
         }
-        let mut levels = self.pointers(ty);
+        let mut levels = self.levels(ty);
         levels.copy_within(depth.., 0);
-        levels[MAX_PTR_LEVELS as usize - depth..].fill(0);
+        levels[0] = 0;
+        levels[MAX_PTR_LEVELS as usize + 1 - depth..].fill(0);
         self.encode(markers, levels)
     }
 }
@@ -439,14 +477,54 @@ mod tests {
         );
     }
 
+    /// An alignment stays at its level under more pointers and goes with it, beside the
+    /// qualifiers. Compatible types do not have it.
+    #[test]
+    fn an_alignment_stays_at_its_level() {
+        let q = QualifierTable::default();
+        let int = Ty::Int as i64;
+        let low = q.with_lowered_align(int, 1);
+        assert_eq!(
+            (q.lowered_align(int), q.lowered_align(low)),
+            (None, Some(1))
+        );
+        let pointer = q.apply_qual_bits(add_ptr_level(low), CONST_BIT);
+        assert_eq!(q.lowered_align(pointer), None);
+        assert!(q.is_const_object_ty(pointer));
+        assert_eq!(q.pointee_ty(pointer), low);
+        assert_eq!(q.strip_object_const(low), int);
+        assert_eq!(q.unqualified_version_ty(pointer), add_ptr_level(int));
+        assert_eq!(q.pointer_conversion_key(pointer), add_ptr_level(int));
+
+        // A pointer at an address of any parity, to a constant.
+        let to_const = q.pointer_to_const(int);
+        let low_pointer = q.with_lowered_align(to_const, 2);
+        assert_eq!(q.lowered_align(low_pointer), Some(2));
+        assert_eq!(q.strip_object_const(low_pointer), to_const);
+        assert_eq!(q.pointee_ty(low_pointer), q.add_object_const(int));
+        let above = q.apply_qual_bits(add_ptr_levels(low_pointer, 4), VOLATILE_BIT);
+        assert_eq!(q.lowered_align(remove_ptr_level(above)), None);
+        assert_eq!(
+            q.lowered_align(remove_ptr_level(above) - 3 * Ty::Ptr as i64),
+            Some(2)
+        );
+        assert_eq!(strip_unsigned(above), add_ptr_levels(int, 5));
+
+        // The element of an array has its own levels, and those of a pointer to it move down.
+        assert_eq!(q.ptr_quals_over_array(add_ptr_level(low), 0), 0);
+        let row = q.apply_qual_bits(add_ptr_level(low_pointer), CONST_BIT);
+        assert_eq!(
+            q.ptr_quals_over_array(row, 1),
+            CONST_BIT << (POINTERS - BASE)
+        );
+    }
+
     #[test]
     fn pointer_qualifiers_reject_an_unrepresentable_index() {
         let q = QualifierTable::default();
         // Populate just the forward table to reach the limit without
         // constructing a translation unit with 131072 distinct types.
-        q.entries()
-            .values
-            .resize(1 << 17, [0; MAX_PTR_LEVELS as usize]);
+        q.entries().values.resize(1 << 17, NO_LEVELS);
         let plain = add_ptr_levels(Ty::Int as i64, MAX_PTR_LEVELS);
         q.apply_qual_bits(plain, CONST_BIT);
         assert!(q.limit_error().is_some());

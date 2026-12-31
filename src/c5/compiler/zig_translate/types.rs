@@ -253,7 +253,7 @@ impl<'c> Tr<'c> {
         if s.is_enum || s.enum_underlying.is_some() {
             return self.opaque_demotes.contains(&id);
         }
-        if s.is_array || s.is_vector || s.name == "__int128" {
+        if s.is_array || s.is_vector || s.is_int128() {
             return false;
         }
         !s.is_complete
@@ -332,7 +332,7 @@ impl<'c> Tr<'c> {
             let elem = self.base_ty(elem)?;
             return Ok(format!("@Vector({len}, {elem})"));
         }
-        if s.name == "__int128" {
+        if s.is_int128() {
             return Ok(if ct::is_unsigned_ty(base) {
                 "u128"
             } else {
@@ -443,7 +443,7 @@ impl<'c> Tr<'c> {
             return "false".to_string();
         }
         match tag_id(base) {
-            Some(id) if self.c.structs[id].name == "__int128" => "0".to_string(),
+            Some(id) if self.c.structs[id].is_int128() => "0".to_string(),
             Some(_) => zeroes(),
             None if ct::is_void_ty(base) => zeroes(),
             None => "0".to_string(),

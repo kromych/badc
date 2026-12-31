@@ -20,7 +20,8 @@ impl Compiler {
             || self.freestanding
             || self.preprocessed
             || self.library_name_is_opaque(name)
-            || super::super::headers::header_declaring(name, self.target).is_none()
+            || super::super::headers::header_declaring(name, self.target)
+                .is_none_or(|h| self.undeclaring_headers.iter().any(|u| u == h))
     }
 
     /// External function `name` with its builtin's prototype, in the slot
@@ -89,7 +90,7 @@ impl Compiler {
             return;
         }
         let x87 = kind == crate::badc_codegen::target::LongDoubleKind::X87;
-        let int128 = self.structs.iter().any(|s| s.name == "__int128");
+        let int128 = self.structs.iter().any(|s| s.is_int128());
         for &(tf, xf, proto) in LONG_DOUBLE_LIBCALLS {
             let slot = self.resolve_symbol_named(&alloc::format!("{tf}.libcall"));
             if self.symbols[slot].class != 0 || (!int128 && proto.contains("__int128")) {
@@ -190,8 +191,8 @@ impl Compiler {
             "wint_t" => {
                 use crate::badc_codegen::target::Target;
                 match self.target {
-                    Target::WindowsX64 | Target::WindowsAarch64 => unsigned_ty(Ty::Short as i64),
-                    Target::LinuxX64 | Target::LinuxAarch64 => unsigned_ty(Ty::Int as i64),
+                    Target::PeX64(_) | Target::PeAarch64(_) => unsigned_ty(Ty::Short as i64),
+                    Target::ElfX64(_) | Target::ElfAarch64(_) => unsigned_ty(Ty::Int as i64),
                     Target::MacOSAarch64
                     | Target::Wasm32
                     | Target::Wasm32Wasi

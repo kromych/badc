@@ -23,7 +23,8 @@
 //! incoming included, and the driver in [`super::simplify_branches`]
 //! alternates this pass with the prune to a fixed point.
 
-use crate::badc_codegen::ir::{BlockId, FunctionSsa, Inst, Terminator};
+use super::drop_redundant_extend::compute_high_observed;
+use crate::badc_codegen::ir::{BlockId, FunctionSsa, Inst, Terminator, ValueId};
 
 /// Fold every constant-condition terminator in `func`. Returns whether
 /// any terminator changed, so a driver can iterate with the prune.
@@ -252,7 +253,7 @@ pub(crate) fn fold_converging_arms(func: &mut FunctionSsa) -> bool {
 /// symbol address, a range-settled comparison), so stripping it any
 /// earlier starves them.
 pub(crate) fn strip_zero_test_conds(func: &mut FunctionSsa) -> bool {
-    use crate::badc_codegen::ir::{BinOp, LoadKind};
+    use crate::badc_codegen::ir::BinOp;
     use crate::badc_codegen::ssa::operands::{compute_use_counts, for_each_operand};
     // `(lhs, negate)` when `v` is an integer zero test of `lhs`;
     // `negate` for the `==` form, which inverts the branch sense.
@@ -282,23 +283,10 @@ pub(crate) fn strip_zero_test_conds(func: &mut FunctionSsa) -> bool {
         Some((lhs, negate, super::narrow::is_cmp32(&func.cmp32, v)))
     };
     let mut uses = compute_use_counts(func);
-    let low_word_of =
-        |func: &FunctionSsa, uses: &[u32], v: crate::badc_codegen::ir::ValueId| match func
-            .insts
-            .get(v as usize)?
-        {
-            Inst::Extend {
-                value,
-                kind: LoadKind::I32 | LoadKind::U32,
-                ..
-            }
-            | Inst::BinopI {
-                op: BinOp::And,
-                lhs: value,
-                rhs_imm: 0xFFFF_FFFF,
-            } if uses[v as usize] == 1 => Some((*value, false, true)),
-            _ => None,
-        };
+    let low_word_of = |func: &FunctionSsa, uses: &[u32], v: ValueId| {
+        let word = extended_word(func.insts.get(v as usize)?)?;
+        (uses[v as usize] == 1).then_some((word, false, true))
+    };
     let mut changed = false;
     for bidx in 0..func.blocks.len() {
         // Chains (`(x != 0) != 0`) resolve one link per round; the
@@ -500,7 +488,7 @@ pub(crate) fn low_word_xor_to_compare(func: &mut FunctionSsa, is_x86: bool) -> b
                 ..
             } => {
                 is_x86
-                    || crate::badc_codegen::aarch64::emit::cmp_imm12(rhs_imm).is_some()
+                    || crate::badc_codegen::aarch64::emit::cmp_imm(rhs_imm).is_some()
                     || crate::badc_codegen::aarch64::encode::encode_logical_imm(
                         rhs_imm as u64,
                         true,
@@ -531,24 +519,71 @@ pub(crate) fn low_word_xor_to_compare(func: &mut FunctionSsa, is_x86: bool) -> b
     changed
 }
 
+/// The value whose low word `inst` extends to 64 bits.
+fn extended_word(inst: &Inst) -> Option<ValueId> {
+    use crate::badc_codegen::ir::{BinOp, LoadKind};
+    match *inst {
+        Inst::Extend {
+            value,
+            kind: LoadKind::I32 | LoadKind::U32,
+            ..
+        }
+        | Inst::BinopI {
+            op: BinOp::And,
+            lhs: value,
+            rhs_imm: 0xFFFF_FFFF,
+        } => Some(value),
+        _ => None,
+    }
+}
+
 /// A branch on a counter `x` whose block computes its decrement `y = x - 1`
-/// tests `y != -1` instead, the same test, when nothing else reads `x` past
-/// `y` and `x` is not live out of the block. `x` then ends at `y`, so the
-/// two share a register, and the decrement can set the flags the branch
-/// reads. Runs after [`strip_zero_test_conds`]: a low-word test compares
-/// the low words.
+/// tests `y` instead when nothing else reads `x` past `y` and `x` is not live
+/// out of the block. `x` then ends at `y`, so the two share a register, and the
+/// decrement can set the flags the branch reads. `x != 0` is `y != -1`. For
+/// signed numbers `x > 0` is `y <u m` with the greatest number `m` of their
+/// width; this takes the place of a comparison only right behind `y`, where the
+/// flags answer it. Runs after [`strip_zero_test_conds`]: a low-word test
+/// compares the low words. So does the test of an `x` that is the extension of
+/// a low word, and `y` steps that word itself if nothing reads more of `y`.
 pub(crate) fn test_decrements(func: &mut FunctionSsa) {
-    use crate::badc_codegen::ir::{BinOp, NO_VALUE, ValueId};
+    use crate::badc_codegen::ir::{BinOp, NO_VALUE};
+    use crate::badc_codegen::passes::narrow::is_cmp32;
     use crate::badc_codegen::ssa::liveness::{self, AT_END};
     use crate::badc_codegen::ssa::mem2reg::{predecessors, successors};
     use crate::badc_codegen::ssa::operands::compute_use_counts;
-    use crate::badc_codegen::ssa::tape::{self, At, Insertion};
+    use crate::badc_codegen::ssa::tape::{self, Insertion};
     let live = compute_use_counts(func);
-    let mut cand: alloc::vec::Vec<(BlockId, ValueId, ValueId)> = alloc::vec::Vec::new();
+    struct Test {
+        block: BlockId,
+        x: ValueId,
+        y: ValueId,
+        /// The comparison of `x`, unless the branch reads `x` itself.
+        compare: Option<ValueId>,
+    }
+    let silent = |i: ValueId| {
+        let inst = &func.insts[i as usize];
+        inst.is_lifetime_marker() || live[i as usize] == 0 && func.is_pure(inst)
+    };
+    let mut cand: alloc::vec::Vec<Test> = alloc::vec::Vec::new();
     for (b, block) in func.blocks.iter().enumerate() {
-        let (Terminator::Bz { cond: x, .. } | Terminator::Bnz { cond: x, .. }) = block.terminator
-        else {
+        let (Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. }) = block.terminator else {
             continue;
+        };
+        if cond == NO_VALUE {
+            continue;
+        }
+        let (x, compare) = match func.insts[cond as usize] {
+            Inst::BinopI { op, lhs, rhs_imm }
+                if matches!(
+                    (op, rhs_imm),
+                    (BinOp::Gt | BinOp::Le, 0) | (BinOp::Ge | BinOp::Lt, 1)
+                ) && live[cond as usize] == 1
+                    && block.inst_range.contains(&cond) =>
+            {
+                (lhs, Some(cond))
+            }
+            _ => (cond, None),
         };
         let decrement = |i: &Inst| {
             matches!(*i, Inst::BinopI { op: BinOp::Add, lhs, rhs_imm: -1 }
@@ -557,27 +592,40 @@ pub(crate) fn test_decrements(func: &mut FunctionSsa) {
         let y = (block.inst_range.clone())
             .find(|&i| live[i as usize] > 0 && decrement(&func.insts[i as usize]));
         if let Some(y) = y
-            && x != NO_VALUE
+            && (compare.is_none()
+                || (y + 1..block.inst_range.end).all(|i| Some(i) == compare || silent(i)))
         {
-            cand.push((b as BlockId, x, y));
+            cand.push(Test {
+                block: b as BlockId,
+                x,
+                y,
+                compare,
+            });
         }
     }
     if cand.is_empty() {
         return;
     }
-    let of = cand.iter().map(|c| c.1).collect();
+    let of = cand.iter().map(|c| c.x).collect();
     let (uses, def_block) = liveness::uses_of(func, &of);
     let preds = predecessors(func);
     let mut ins: alloc::vec::Vec<Insertion> = alloc::vec::Vec::new();
-    let mut tests: alloc::vec::Vec<(BlockId, bool)> = alloc::vec::Vec::new();
-    for (b, x, y) in cand {
+    let mut tests: alloc::vec::Vec<(BlockId, bool, Option<ValueId>)> = alloc::vec::Vec::new();
+    let mut high_read: Option<alloc::vec::Vec<bool>> = None;
+    // The decrements that step the word under an extension, with that word.
+    let mut of_word: alloc::vec::Vec<(ValueId, ValueId)> = alloc::vec::Vec::new();
+    for Test {
+        block: b,
+        x,
+        y,
+        compare,
+    } in cand
+    {
         let us = &uses[&x];
-        let past_y = us.iter().filter(|&&(ub, at)| ub == b && at > y).count();
-        let ends = us
-            .iter()
-            .filter(|&&(ub, at)| ub == b && at == AT_END)
-            .count();
-        if past_y != 1 || ends != 1 {
+        let reads = |at: u32| at > y && (at == AT_END || !silent(at));
+        let mut past_y = (us.iter()).filter(|&&(ub, at)| ub == b && reads(at));
+        let reader = compare.unwrap_or(AT_END);
+        if past_y.next().is_some_and(|&(_, at)| at != reader) || past_y.next().is_some() {
             continue;
         }
         let block = &func.blocks[b as usize];
@@ -590,40 +638,63 @@ pub(crate) fn test_decrements(func: &mut FunctionSsa) {
         if succs.iter().any(|&s| into[s as usize]) {
             continue;
         }
+        let word = extended_word(&func.insts[x as usize]).filter(|_| {
+            let read = high_read.get_or_insert_with(|| compute_high_observed(func));
+            compare.is_none() && !read[y as usize]
+        });
+        of_word.extend(word.map(|word| (y, word)));
+        let low_word = match compare {
+            Some(c) => is_cmp32(&func.cmp32, c),
+            None => word.is_some() || func.low_word_tests.get(b as usize) == Some(&true),
+        };
+        let greatest = crate::badc_codegen::ssa::emit_common::greatest(low_word);
+        let (op, rhs_imm) = match compare.map(|c| &func.insts[c as usize]) {
+            None => (BinOp::Ne, -1),
+            Some(Inst::BinopI {
+                op: BinOp::Gt | BinOp::Ge,
+                ..
+            }) => (BinOp::Ult, greatest),
+            Some(_) => (BinOp::Uge, greatest),
+        };
         ins.push(Insertion {
-            at: At::After(block.inst_range.end - 1),
+            at: tape::at_end(func, b),
             inst: Inst::BinopI {
-                op: BinOp::Ne,
+                op,
                 lhs: y,
-                rhs_imm: -1,
+                rhs_imm,
             },
             is_f32: false,
             copy_of: None,
         });
-        let low_word = func
-            .low_word_tests
-            .get(b as usize)
-            .copied()
-            .unwrap_or(false);
-        tests.push((b, low_word));
+        tests.push((b, low_word, compare));
     }
     if ins.is_empty() {
         return;
     }
     let rewrite = tape::insert(func, &ins);
-    for (j, &(b, low_word)) in tests.iter().enumerate() {
+    for (y, word) in of_word {
+        if let Inst::BinopI { lhs, .. } = &mut func.insts[rewrite.remap[y as usize] as usize] {
+            *lhs = rewrite.remap[word as usize];
+        }
+    }
+    for (j, &(b, low_word, compare)) in tests.iter().enumerate() {
         let c = rewrite.ids[j];
         if let Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } =
             &mut func.blocks[b as usize].terminator
         {
             *cond = c;
         }
+        if let Some(old) = compare {
+            func.blank(rewrite.remap[old as usize] as usize);
+        }
         if low_word {
             if func.cmp32.len() <= c as usize {
                 func.cmp32.resize(func.insts.len(), false);
             }
             func.cmp32[c as usize] = true;
-            func.low_word_tests[b as usize] = false;
+            if let Some(low_word_test) = func.low_word_tests.get_mut(b as usize) {
+                *low_word_test = false;
+            }
         }
     }
 }
@@ -746,10 +817,10 @@ mod tests {
             use_counts: Default::default(),
             settled: Default::default(),
             cfg: Default::default(),
-            seh_scopes: Vec::new(),
-            block_seh: Vec::new(),
-            predicted: Vec::new(),
-            funclet_slots: Vec::new(),
+            seh_scopes: Default::default(),
+            block_seh: Default::default(),
+            predicted: Default::default(),
+            funclet_slots: Default::default(),
             name: alloc::string::String::new(),
             ent_pc: 0,
             end_pc: 0,
@@ -761,6 +832,7 @@ mod tests {
             is_always_inline: false,
             is_noinline: false,
             is_naked: false,
+            on_frames: Default::default(),
             is_noreturn: false,
             conv: crate::badc_codegen::target::CallConv::Target,
             general_regs_only: false,
@@ -774,11 +846,12 @@ mod tests {
             is_internal: false,
             const_params: 0,
             restrict_params: 0,
+            param_objects: Default::default(),
             inst_src: alloc::vec![crate::badc_codegen::ir::InstSrc::default(); insts.len()],
             f32_values: alloc::vec![false; insts.len()].into(),
             cmp32: Vec::new().into(),
             div32: Vec::new().into(),
-            low_word_tests: Vec::new(),
+            low_word_tests: Default::default(),
             param_fp_mask: crate::badc_codegen::ir::FpMask::EMPTY,
             param_widths: crate::badc_codegen::ir::ArgWidths::default(),
             agg_descs: alloc::vec::Vec::new(),
@@ -790,30 +863,32 @@ mod tests {
             ret_type_tag: None,
             indirect_result_slot: 0,
             computed_goto_targets: Default::default(),
-            label_data_relocs: Vec::new(),
+            label_data_relocs: Default::default(),
             jump_tables: Default::default(),
-            synthetic_base: 0,
             multi_cell_slots: Vec::new(),
-            array_slots: Vec::new(),
-            vector_objects: Vec::new(),
-            owned_params: Vec::new(),
+            array_slots: Default::default(),
+            vector_objects: Default::default(),
+            owned_params: Default::default(),
+            synthetic_base: 0,
+            unshared: Default::default(),
+            result_param: false,
             over_aligned: Default::default(),
             frame_align: 0,
             realign_region_bytes: 0,
             has_returns_twice_call: false,
-            did_unroll: false,
             did_inline: false,
             frees_rbp: false,
             edges_split: false,
             fenv_access: false,
             ret_low_word: false,
+            short_addresses: false,
             insts: insts.into(),
             blocks: blocks.into(),
-            extern_call_refs: Vec::new(),
-            extern_imm_code_refs: Vec::new(),
-            extern_imm_data_refs: Vec::new(),
-            extern_tls_refs: Vec::new(),
-            extra_param_widths: alloc::vec::Vec::new(),
+            extern_call_refs: Default::default(),
+            extern_imm_code_refs: Default::default(),
+            extern_imm_data_refs: Default::default(),
+            extern_tls_refs: Default::default(),
+            extra_param_widths: Default::default(),
         }
     }
 

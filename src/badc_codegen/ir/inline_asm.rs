@@ -116,7 +116,7 @@ pub struct AsmOperand {
     /// (`asm::asm_operand_static`): no register, no slot, and its definition
     /// may be dead. Set by `asm::mark_static_operands` before allocation.
     pub static_arg: bool,
-    /// A 16-byte SIMD operand passing its value, not the object's address.
+    /// A SIMD operand passing its value, not the object's address.
     /// An output's value, one per statement at most, is the instruction's
     /// own, and its argument `NO_VALUE`.
     pub value: bool,
@@ -126,10 +126,10 @@ pub struct AsmOperand {
     /// `&` output: the template writes it before it has read every input,
     /// so it may not share a register with one.
     pub early_clobber: bool,
-    /// The SIMD registers an `Fp` operand may take, as a mask over the FP
-    /// register file: AArch64 `x` / `y` the first 16 / 8, x86 `Yz` and a
-    /// named register one; 0 for any.
-    pub fp_regs: u32,
+    /// The registers of its file that an operand may take, as a mask: for an
+    /// `Fp` one AArch64 `x` / `y` the first 16 / 8, x86 `Yz` and a named
+    /// register one; for a general one x86 `Q` four; 0 for any.
+    pub regs: u32,
 }
 
 /// A parsed GNU C extended-asm statement (`asm(template : outputs :
@@ -150,6 +150,9 @@ pub struct AsmBlock {
     /// register file (independent of `clobber_regs`): any view of a SIMD
     /// register on AArch64, an `xmm` register on x86-64.
     pub clobber_fp_regs: u32,
+    /// The registers of both files among these that the template overwrites only after it has read
+    /// its inputs: an input may have one if no other register is free.
+    pub late_clobbers: (u32, u32),
     /// A `"memory"` clobber was listed: an ordering barrier for memory
     /// accesses (C practice for `asm volatile("" ::: "memory")`).
     pub clobber_memory: bool,
@@ -172,6 +175,11 @@ pub(crate) fn asm_operand_class(operands: &[AsmOperand], i: usize) -> AsmConstra
 }
 
 impl AsmBlock {
+    /// Whether an operand is a vector of 32 or 64 bytes.
+    pub(crate) fn has_wide_operand(&self) -> bool {
+        self.operands.iter().any(|o| o.width >= 32)
+    }
+
     /// [`asm_operand_class`] of operand `i`.
     pub(crate) fn operand_class(&self, i: usize) -> AsmConstraint {
         asm_operand_class(&self.operands, i)

@@ -93,7 +93,7 @@ pub(crate) struct Work {
     pub loop_saves_preds_asked: u64,
     pub mem2reg_incoming_searches: u64,
     pub edge_list_reads: u64,
-    pub coalesce_listed: u64,
+    pub coalesce_swept: u64,
     pub coalesce_spanned: u64,
     pub store_forward_state_copies: u64,
     pub build_call_cache_visits: u64,
@@ -122,7 +122,7 @@ impl Work {
             loop_saves_preds_asked,
             mem2reg_incoming_searches,
             edge_list_reads,
-            coalesce_listed,
+            coalesce_swept,
             coalesce_spanned,
             store_forward_state_copies,
             build_call_cache_visits,
@@ -145,7 +145,7 @@ impl Work {
         self.loop_saves_preds_asked += loop_saves_preds_asked;
         self.mem2reg_incoming_searches += mem2reg_incoming_searches;
         self.edge_list_reads += edge_list_reads;
-        self.coalesce_listed += coalesce_listed;
+        self.coalesce_swept += coalesce_swept;
         self.coalesce_spanned += coalesce_spanned;
         self.store_forward_state_copies += store_forward_state_copies;
         self.build_call_cache_visits += build_call_cache_visits;

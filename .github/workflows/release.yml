@@ -76,7 +76,7 @@ jobs:
       - name: cargo test
         run: python scripts/cargo_test.py --locked --features full --verbose
 
-      # The Modula-2, Hare, C3, Zig and Fortran frontends `badx` adds,
+      # The Modula-2, Hare, C3, Zig, Fortran and Rust frontends `badx` adds,
       # tested as the gate's frontends step tests them.
       - name: cargo test (frontends)
         run: |
@@ -97,7 +97,7 @@ jobs:
 
       # Select frontends at build time. Stage each executable before Cargo
       # reuses the target directory. Verify the runtime in every driver.
-      - name: Build and check the seven drivers
+      - name: Build and check the drivers
         run: >-
           python scripts/build_drivers.py --profile dist --target ${{ matrix.target }}
           --sets "${{ runner.temp }}"
@@ -244,12 +244,14 @@ jobs:
             target="${dir#final/final-}"
             target="${target%/}"
             case "$target" in *windows*) ext=.exe ;; *) ext="" ;; esac
-            for name in badc badz badh badf badc3 badm2 badx; do
+            for name in badc badz badh badf badc3 badm2 badr badx; do
               stage="$name-$ref-$target"
               mkdir -p "dist/stage/$stage"
               cp "$dir$name$ext" "dist/stage/$stage/"
               chmod +x "dist/stage/$stage/$name$ext"
               cp README.md LICENSE* "dist/stage/$stage/"
+              # Builds the packages of Cargo with the Rust frontend.
+              case "$name" in badr|badx) cp scripts/badr_cargo.py "dist/stage/$stage/" ;; esac
               if [ -n "$ext" ]; then
                 (cd dist/stage && zip -qr "../$stage.zip" "$stage")
               else

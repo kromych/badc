@@ -58,7 +58,7 @@ fn register_output(op: &AsmOperand) -> bool {
         | AsmConstraint::Fixed(_)
         | AsmConstraint::RegOrImm { reg: Some(_), .. }
         | AsmConstraint::Flags(_) => matches!(op.width, 1 | 2 | 4 | 8),
-        AsmConstraint::Fp => matches!(op.width, 4 | 8 | 16),
+        AsmConstraint::Fp => matches!(op.width, 4 | 8 | 16 | 32 | 64),
         _ => false,
     };
     op.is_output && !op.value && !op.volatile_object && op.seg == AsmSeg::None && width_ok
@@ -76,6 +76,8 @@ fn kinds(op: &AsmOperand) -> (LoadKind, LoadKind, StoreKind) {
     match (op.constraint, op.width) {
         (AsmConstraint::Fp, 4) => (LoadKind::F32, LoadKind::F32, StoreKind::F32),
         (AsmConstraint::Fp, 8) => (LoadKind::F64, LoadKind::F64, StoreKind::F64),
+        (AsmConstraint::Fp, 32) => (LoadKind::V256, LoadKind::V256, StoreKind::V256),
+        (AsmConstraint::Fp, 64) => (LoadKind::V512, LoadKind::V512, StoreKind::V512),
         (AsmConstraint::Fp, _) => (LoadKind::V128, LoadKind::V128, StoreKind::V128),
         // A flag output's `set<cc>` zero-extends its byte.
         (AsmConstraint::Flags(_), _) => (LoadKind::U8, int.0, int.1),
@@ -274,7 +276,7 @@ mod tests {
             value: false,
             volatile_object: false,
             early_clobber: false,
-            fp_regs: 0,
+            regs: 0,
         }
     }
 
@@ -285,6 +287,7 @@ mod tests {
                 operands,
                 clobber_regs: 0,
                 clobber_fp_regs: 0,
+                late_clobbers: (0, 0),
                 clobber_memory: false,
                 basic: false,
                 volatile: true,

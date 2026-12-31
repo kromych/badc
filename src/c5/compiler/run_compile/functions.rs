@@ -469,8 +469,7 @@ impl Compiler {
                     if let Some(idx) = param.sym {
                         return idx as usize;
                     }
-                    let idx = self.symbols.len();
-                    self.symbols.push(Default::default());
+                    let idx = self.push_symbol(Default::default());
                     self.shadow_symbol(idx);
                     self.symbols[idx].class = Token::Loc as i64;
                     self.symbols[idx].type_ = ty;
@@ -976,8 +975,7 @@ impl Compiler {
 
         // A `long double` wider than `double` takes a local of the platform
         // format the body reads. The callee fills it from the image the
-        // convention passes; under `ms_abi`, which has no image descriptor,
-        // it converts the binary64 the caller passes in one 8-byte cell.
+        // convention passes or from the caller's copy.
         if self.target.long_double() != crate::badc_codegen::target::LongDoubleKind::F64 {
             for &idx in params.indices.iter() {
                 let pty = self.symbols[idx].type_;
@@ -1295,7 +1293,7 @@ impl Compiler {
                 // An array of unknown or zero length has no element cells.
                 let array_size = v.array_size.max(0);
                 if array_size == 0
-                    && crate::badc_codegen::types::is_vector_ty(&self.structs, v.type_tag)
+                    && self.is_register_vector(v.type_tag)
                     && !vector_objects.contains(&v.fp_slot)
                 {
                     vector_objects.push(v.fp_slot);

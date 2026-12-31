@@ -1209,6 +1209,8 @@ fn compute_wasm_high_observed(
                                     | Intrinsic::StackPointer
                                     | Intrinsic::WasmMemorySize
                                     | Intrinsic::WasmMemoryGrow
+                                    | Intrinsic::WasmMemoryCopy
+                                    | Intrinsic::WasmMemoryFill
                                     | Intrinsic::CpuRelax
                                     | Intrinsic::AtomicThreadFence
                                     | Intrinsic::AtomicAcquireFence
@@ -1514,6 +1516,7 @@ fn inst_effect_class(inst: &Inst, direct_param_ref: bool) -> EffectClass {
         | Inst::BlockAddr(_)
         | Inst::LocalAddr(_)
         | Inst::Copy { .. }
+        | Inst::NonZero(_)
         | Inst::Extend { .. }
         | Inst::Select { .. }
         | Inst::ParamRef { .. }

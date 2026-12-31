@@ -37,7 +37,7 @@ fn run_badc(dir: &Path, args: &[&str]) -> std::process::Output {
 fn must_badc(dir: &Path, args: &[&str]) -> std::process::Output {
     let out = run_badc(dir, args);
     assert!(
-        out.status.success(),
+        out.status.success() && common::signatures_match(&out),
         "badc {:?} failed:\nstdout: {}\nstderr: {}",
         args,
         String::from_utf8_lossy(&out.stdout),
@@ -214,6 +214,18 @@ fn wasi_main_signatures_and_custom_entry() {
             &["--entry=custom_go"],
             23,
         ),
+        (
+            "pragma_entry.c",
+            "#pragma entrypoint(begin)\nint begin(void) { return 31; }\n",
+            &[],
+            31,
+        ),
+        (
+            "wide_int.c",
+            "long long main(long long argc, char **argv) { return argc == 3 && argv[2][0] == 'h' ? 29 : 4; }\n",
+            &[],
+            29,
+        ),
     ];
 
     for &(file, src, extra, want) in cases {
@@ -238,6 +250,92 @@ fn wasi_main_signatures_and_custom_entry() {
                 assert_eq!(res.stdout.trim(), "void-ok");
             }
         }
+    }
+}
+
+/// The startup code passes `argc`, `argv`, and `envp`, of which the entry takes as many as it has
+/// parameters. It has nothing to pass for a fourth parameter, and no value of another type.
+#[test]
+fn wasi_an_entry_that_the_startup_code_cannot_call_warns_and_traps() {
+    let dir = tempdir("main_unlike");
+    let cases = [
+        (
+            "four.c",
+            "int main(int c, char **v, char **e, char **a) { return a == 0; }\n",
+            "i32, i32, i32, i32",
+        ),
+        (
+            "floating.c",
+            "int main(double x) { return x == 0; }\n",
+            "f64",
+        ),
+    ];
+    for (file, src, params) in cases {
+        write_src(&dir, file, src);
+        let args = [
+            "-q",
+            "-w",
+            "--target=wasm32-wasi",
+            file,
+            "-o",
+            "unlike.wasm",
+        ];
+        let silent = run_badc(&dir, &args);
+        assert!(silent.status.success() && common::signatures_match(&silent));
+        let out = run_badc(&dir, &[&args[..1], &args[2..]].concat());
+        let err = String::from_utf8_lossy(&out.stderr);
+        let text = format!(
+            "`main` is `({params}) -> i32` in `{file}`, and `runtime/runtime.c` calls it as \
+             `(i32, i32, i32) -> i32`"
+        );
+        assert!(out.status.success() && err.contains(&text), "{err}");
+        if common::requires("node", common::node_runs()) {
+            let run = run_wasi(&dir.join("unlike.wasm"), &["prog"], &[], &[], b"");
+            assert!(
+                run.exit != 0 && run.stderr.contains("unreachable"),
+                "{}",
+                run.stderr
+            );
+        }
+    }
+}
+
+/// C17 7.1.3p1 reserves the names of the library, whose functions call one another by name. A
+/// definition of the program replaces one, and a call from the library to it is as any other.
+#[test]
+fn wasi_a_program_function_with_a_library_name_and_another_signature_warns() {
+    let dir = tempdir("reserved");
+    write_src(
+        &dir,
+        "own.c",
+        "int puts(const char *);\n\
+         double fwrite(double x) { return x * 2; }\n\
+         int main(int argc, char **argv) {\n\
+             return argc > 1 ? puts(argv[1]) : (int)fwrite(1.5);\n\
+         }\n",
+    );
+    let args = [
+        "-q",
+        "-fno-builtin",
+        "--target=wasm32-wasi",
+        "own.c",
+        "-o",
+        "own.wasm",
+    ];
+    let out = run_badc(&dir, &args);
+    let err = String::from_utf8_lossy(&out.stderr);
+    let text = "function signature mismatch: `fwrite` is `(f64) -> f64` in `own.c`";
+    assert!(out.status.success() && err.contains(text), "{err}");
+    if common::requires("node", common::node_runs()) {
+        let run = run_wasi(&dir.join("own.wasm"), &["own"], &[], &[], b"");
+        assert_eq!(run.exit, 3, "{}", run.stderr);
+        // The trace of the trap names the function.
+        let run = run_wasi(&dir.join("own.wasm"), &["own", "text"], &[], &[], b"");
+        assert!(
+            run.stderr.contains("signature_mismatch:fwrite"),
+            "{}",
+            run.stderr
+        );
     }
 }
 
@@ -299,6 +397,123 @@ int main(void) {
         }
         assert_eq!(res.exit, 0, "opt={opt} stderr={}", res.stderr);
     }
+}
+
+/// `off_t` has 64 bits, and `struct stat` one layout, whichever header comes first.
+#[test]
+fn wasi_off_t_does_not_depend_on_the_order_of_headers() {
+    let dir = tempdir("off_t");
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).expect("create work dir");
+    let body = r#"
+#include <fcntl.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+_Static_assert(sizeof(off_t) == 8 && sizeof(struct stat) == 112, "the layout of the library");
+
+int main(void) {
+    struct { struct stat st; char after[16]; } info;
+    memset(&info, 0x5a, sizeof info);
+    FILE *f = fopen("/tmp/f", "w+");
+    if (!f || fwrite("hello world", 1, 11, f) != 11 || fflush(f)) return 1;
+    if (fstat(fileno(f), &info.st) || info.st.st_size != 11 || info.st.st_mtime < 1000) return 2;
+    for (int i = 0; i < 16; i++) if (info.after[i] != 0x5a) return 3;
+    off_t far = (off_t)5 << 30;
+    if (fseeko(f, far, SEEK_SET) || ftello(f) != far) return 4;
+    if (lseek(fileno(f), 3, SEEK_SET) != 3) return 5;
+    return fclose(f) || unlink("/tmp/f") ? 6 : 0;
+}
+"#;
+    for (file, first) in [("stdio.c", "stdio.h"), ("types.c", "sys/types.h")] {
+        let source = format!("#include <{first}>\n#include <stdio.h>\n{body}");
+        write_src(&dir, file, &source);
+        let out_name = format!("{file}.wasm");
+        must_badc(&dir, &["--target=wasm32-wasi", "-o", &out_name, file]);
+        if common::requires("node", common::node_runs()) {
+            let preopens: &[(&str, &Path)] = &[("/tmp", &work)];
+            let res = run_wasi(&dir.join(&out_name), &["off"], &[], preopens, b"");
+            assert_eq!(res.exit, 0, "{file}: {}", res.stderr);
+        }
+    }
+}
+
+/// POSIX `chdir`: the directory is where a path without a leading `/` starts.
+#[test]
+fn wasi_relative_paths_start_at_the_working_directory() {
+    let dir = tempdir("chdir");
+    let (named, initial) = (dir.join("named"), dir.join("initial"));
+    std::fs::create_dir_all(named.join("a/b")).expect("create the named directory");
+    std::fs::create_dir_all(initial.join("tmp")).expect("create the initial directory");
+    write_src(
+        &dir,
+        "chdir.c",
+        r#"
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int is_at(const char *want) {
+    char cwd[256];
+    return getcwd(cwd, sizeof cwd) && strcmp(cwd, want) == 0;
+}
+static int makes(const char *path, const char *same) {
+    struct stat a, b;
+    FILE *f = fopen(path, "w");
+    return f && !fclose(f) && !stat(path, &a) && !stat(same, &b) && a.st_ino == b.st_ino;
+}
+int main(void) {
+    struct stat st;
+    // A name of the initial directory, not of the directory `/tmp`.
+    if (!is_at("/") || !makes("tmp/x", "./tmp/x") || !stat("/tmp/x", &st)) return 1;
+    if (chdir("tmp") || !is_at("/tmp") || !makes("y", "../tmp/y") || !stat("/tmp/y", &st)) return 2;
+    if (!chdir("../..") || !is_at("/tmp")) return 3;
+    if (chdir("/tmp/a/./b//") || !is_at("/tmp/a/b") || !makes("f", "/tmp/a/b/f")) return 4;
+    if (chdir("..") || !is_at("/tmp/a") || rename("b/f", "g") || stat("/tmp/a/g", &st)) return 5;
+    if (!chdir("g") || errno != ENOTDIR || !chdir("no") || errno != ENOENT) return 6;
+    if (!is_at("/tmp/a") || chdir("../a/../a") || unlink("g") || !stat("/tmp/a/g", &st)) return 7;
+    return 0;
+}
+"#,
+    );
+    must_badc(
+        &dir,
+        &["--target=wasm32-wasi", "-o", "chdir.wasm", "chdir.c"],
+    );
+    if !common::requires("node", common::node_runs()) {
+        return;
+    }
+    // Without a directory of the first kind the initial one is the root, and so is its parent.
+    write_src(
+        &dir,
+        "root.c",
+        r#"
+#include <string.h>
+#include <unistd.h>
+int main(void) {
+    char cwd[256];
+    if (chdir("..") || !getcwd(cwd, sizeof cwd) || strcmp(cwd, "/")) return 1;
+    return chdir("a/../a/b") || !getcwd(cwd, sizeof cwd) || strcmp(cwd, "/a/b") ? 2 : 0;
+}
+"#,
+    );
+    must_badc(&dir, &["--target=wasm32-wasi", "-o", "root.wasm", "root.c"]);
+    let preopens: &[(&str, &Path)] = &[("/", &named)];
+    let res = run_wasi(&dir.join("root.wasm"), &["root"], &[], preopens, b"");
+    assert_eq!(res.exit, 0, "stderr={}", res.stderr);
+
+    let wasm = dir.join("chdir.wasm");
+    let preopens: &[(&str, &Path)] = &[("/tmp", &named), (".", &initial)];
+    let res = run_wasi(&wasm, &["chdir"], &[], preopens, b"");
+    if res.exit != 0
+        && let Some(calls) = res.host_lacks()
+    {
+        return common::skip(&format!("node's WASI lacks {calls}"));
+    }
+    assert_eq!(res.exit, 0, "stderr={}", res.stderr);
 }
 
 #[test]
@@ -625,23 +840,38 @@ int main(void) {
 }
 "#;
 
+/// The fixture `name` returns 0 on the WASI targets, optimized or not.
+fn wasi_runs_fixture(name: &str) {
+    let dir = tempdir(name);
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/c")
+        .join(name);
+    let src = fixture.to_str().expect("a UTF-8 path");
+    for target in ["--target=wasm32-wasi", "--target=wasm64-wasi"] {
+        for opt in ["-O0", "-O"] {
+            must_badc(&dir, &["-q", target, opt, src, "-o", "a.wasm"]);
+            if common::engine_runs(&dir.join("a.wasm")) {
+                let res = run_wasi(&dir.join("a.wasm"), &["a"], &[], &[], b"");
+                let output = res.stdout + &res.stderr;
+                assert_eq!(res.exit, 0, "{target} {opt}: {output}");
+            }
+        }
+    }
+}
+
 /// C17 7.12p8 on the WASI targets: ilogb returns <math.h>'s FP_ILOGB0 for a
 /// zero and FP_ILOGBNAN for a NaN.
 #[test]
 fn wasi_ilogb_returns_fp_ilogb0_and_fp_ilogbnan() {
-    let dir = tempdir("ilogb");
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/c/libc_math_ilogb_zero_and_nan.c");
-    let src = fixture.to_str().expect("a UTF-8 path");
-    for target in ["--target=wasm32-wasi", "--target=wasm64-wasi"] {
-        for opt in ["-O0", "-O"] {
-            must_badc(&dir, &["-q", target, opt, src, "-o", "ilogb.wasm"]);
-            if common::engine_runs(&dir.join("ilogb.wasm")) {
-                let res = run_wasi(&dir.join("ilogb.wasm"), &["ilogb"], &[], &[], b"");
-                assert_eq!(res.exit, 0, "{target} {opt}: {}", res.stderr);
-            }
-        }
-    }
+    wasi_runs_fixture("libc_math_ilogb_zero_and_nan.c");
+}
+
+/// A word that some paths read as a double keeps every bit where paths join,
+/// also as a signaling NaN: only the arithmetic of the engine may change a
+/// NaN, not a load, a store, or a local.
+#[test]
+fn wasi_nans_keep_their_bits_across_joins() {
+    wasi_runs_fixture("nans_across_joins.c");
 }
 
 /// C17 7.1.4p2: a program may declare a library function itself. Every
@@ -866,6 +1096,60 @@ int main(void) {
         pmain < pam && pam < pac && pac < pda && pac < pdm,
         "atexit/dtor order: {lines:?}"
     );
+}
+
+/// The functions that a unit puts into `.init_array` and `.fini_array` run
+/// like its constructors and destructors, also those of another unit.
+#[test]
+fn wasi_functions_in_init_array_and_fini_array_run() {
+    let dir = tempdir("init_array");
+    write_src(
+        &dir,
+        "other.c",
+        r#"
+#include <stdio.h>
+void other(void) { puts("other"); }
+void last(void) { puts("last"); }
+"#,
+    );
+    write_src(
+        &dir,
+        "main.c",
+        r#"
+#include <stdio.h>
+#define IN(s) __attribute__((used, section(s))) static void (*const
+extern void other(void), last(void);
+static void first(void) { puts("first"); }
+static void second(void) { puts("second"); }
+__attribute__((constructor)) static void constructor(void) { puts("constructor"); }
+__attribute__((destructor)) static void destructor(void) { puts("destructor"); }
+IN(".init_array") a[])(void) = {second, other};
+IN(".init_array.00101") b)(void) = first;
+IN(".fini_array.00101") c)(void) = last;
+int main(void) { puts("main"); return 0; }
+"#,
+    );
+    for (target, level) in [
+        ("wasm32-wasi", "-O0"),
+        ("wasm32-wasi", "-O"),
+        ("wasm64-wasi", "-O"),
+    ] {
+        let target = format!("--target={target}");
+        must_badc(
+            &dir,
+            &[&target, level, "-o", "tables.wasm", "main.c", "other.c"],
+        );
+        let wasm = dir.join("tables.wasm");
+        if !common::engine_runs(&wasm) {
+            continue;
+        }
+        let res = run_wasi(&wasm, &["tables"], &[], &[], b"");
+        assert_eq!(res.exit, 0, "stderr={}", res.stderr);
+        assert_eq!(
+            res.stdout, "first\nsecond\nother\nconstructor\nmain\ndestructor\nlast\n",
+            "{target} {level}"
+        );
+    }
 }
 
 #[test]

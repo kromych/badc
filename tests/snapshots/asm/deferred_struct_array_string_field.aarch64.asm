@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -64,98 +64,229 @@ Disassembly of section .text:
                	ret
 
 <main>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x40
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
+               	adrp	x3, <page>
+               	add	x3, x3, <lo12>
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	adrp	x2, <page>
-               	add	x2, x2, <lo12>
-               	bl	<addr>
-               	cbnz	w0, <addr>
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	ldrsw	x1, [x0, #0x8]
-               	cmp	w1, #0x1
+               	adrp	x6, <page>
+               	add	x6, x6, <lo12>
+               	ldr	x0, [x3]
+               	ldrb	w0, [x0]
+               	cmp	w0, #0x61
                	b.ne	<addr>
-               	ldrsw	x0, [x0, #0x18]
-               	cmp	w0, #0x2
+               	ldr	x0, [x3, #0x10]
+               	ldrb	w0, [x0]
+               	cmp	w0, #0x62
                	b.eq	<addr>
                	mov	x0, #0x2                // =2
-               	add	sp, sp, #0x40
-               	ldp	x29, x30, [sp], #0x10
                	ret
+               	ldr	x2, [x3]
+               	mov	x0, #0x0                // =0
+               	ldrb	w4, [x1, x0]
+               	cbnz	x4, <addr>
+               	ldrb	w4, [x2, x0]
+               	cbz	x4, <addr>
+               	ldrb	w4, [x2, x0]
+               	ldrb	w5, [x1, x0]
+               	cmp	w4, w5
+               	b.ne	<addr>
+               	add	x0, x0, #0x1
+               	ldrb	w4, [x1, x0]
+               	cbnz	x4, <addr>
+               	b	<addr>
+               	ldr	x1, [x3, #0x10]
+               	mov	x0, #0x0                // =0
+               	ldrb	w2, [x6, x0]
+               	cbnz	x2, <addr>
+               	ldrb	w2, [x1, x0]
+               	cbz	x2, <addr>
+               	ldrb	w2, [x1, x0]
+               	ldrb	w3, [x6, x0]
+               	cmp	w2, w3
+               	b.ne	<addr>
+               	add	x0, x0, #0x1
+               	ldrb	w2, [x6, x0]
+               	cbnz	x2, <addr>
+               	b	<addr>
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
+               	ldrsw	x0, [x0, #0x8]
+               	cmp	w0, #0x1
+               	b.ne	<addr>
+               	adrp	x0, <page>
+               	add	x0, x0, <lo12>
+               	ldrsw	x0, [x0, #0x18]
+               	cmp	w0, #0x2
+               	b.ne	<addr>
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	adrp	x2, <page>
                	add	x2, x2, <lo12>
-               	bl	<addr>
-               	cbnz	w0, <addr>
+               	adrp	x3, <page>
+               	add	x3, x3, <lo12>
+               	ldr	x0, [x1]
+               	ldrb	w0, [x0]
+               	cmp	w0, #0x63
+               	b.ne	<addr>
+               	ldr	x0, [x1, #0x10]
+               	ldrb	w0, [x0]
+               	cmp	w0, #0x64
+               	b.eq	<addr>
+               	mov	x0, #0x3                // =3
+               	ret
+               	ldr	x4, [x1]
+               	mov	x0, #0x0                // =0
+               	ldrb	w5, [x2, x0]
+               	cbnz	x5, <addr>
+               	ldrb	w5, [x4, x0]
+               	cbz	x5, <addr>
+               	ldrb	w5, [x4, x0]
+               	ldrb	w6, [x2, x0]
+               	cmp	w5, w6
+               	b.ne	<addr>
+               	add	x0, x0, #0x1
+               	ldrb	w5, [x2, x0]
+               	cbnz	x5, <addr>
+               	b	<addr>
+               	ldr	x1, [x1, #0x10]
+               	mov	x0, #0x0                // =0
+               	ldrb	w2, [x3, x0]
+               	cbnz	x2, <addr>
+               	ldrb	w2, [x1, x0]
+               	cbz	x2, <addr>
+               	ldrb	w2, [x1, x0]
+               	ldrb	w4, [x3, x0]
+               	cmp	w2, w4
+               	b.ne	<addr>
+               	add	x0, x0, #0x1
+               	ldrb	w2, [x3, x0]
+               	cbnz	x2, <addr>
+               	b	<addr>
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	ldrsw	x0, [x0, #0x18]
                	cmp	w0, #0x4
-               	b.eq	<addr>
-               	mov	x0, #0x3                // =3
-               	add	sp, sp, #0x40
-               	ldp	x29, x30, [sp], #0x10
+               	b.ne	<addr>
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
+               	adrp	x2, <page>
+               	add	x2, x2, <lo12>
+               	adrp	x3, <page>
+               	add	x3, x3, <lo12>
+               	mov	x0, #0x0                // =0
+               	ldrb	w4, [x1, x0]
+               	cbnz	x4, <addr>
+               	ldrb	w4, [x3, x0]
+               	cbz	x4, <addr>
+               	ldrb	w4, [x3, x0]
+               	ldrb	w5, [x1, x0]
+               	cmp	w4, w5
+               	b.ne	<addr>
+               	add	x0, x0, #0x1
+               	ldrb	w4, [x1, x0]
+               	cbnz	x4, <addr>
+               	b	<addr>
+               	mov	x0, #0x4                // =4
                	ret
-               	mov	x0, sp
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	ldp	x16, x17, [x1]
-               	stp	x16, x17, [x0]
-               	ldp	x16, x17, [x1, #0x10]
-               	stp	x16, x17, [x0, #0x10]
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	adrp	x2, <page>
-               	add	x2, x2, <lo12>
-               	bl	<addr>
-               	cbnz	w0, <addr>
-               	add	x0, sp, #0x20
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	ldp	x16, x17, [x1]
-               	stp	x16, x17, [x0]
-               	ldp	x16, x17, [x1, #0x10]
-               	stp	x16, x17, [x0, #0x10]
+               	mov	x0, #0x0                // =0
+               	ldrb	w3, [x2, x0]
+               	cbnz	x3, <addr>
+               	ldrb	w3, [x1, x0]
+               	cbz	x3, <addr>
+               	ldrb	w3, [x1, x0]
+               	ldrb	w4, [x2, x0]
+               	cmp	w3, w4
+               	b.ne	<addr>
+               	add	x0, x0, #0x1
+               	ldrb	w3, [x2, x0]
+               	cbnz	x3, <addr>
+               	b	<addr>
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	adrp	x2, <page>
                	add	x2, x2, <lo12>
-               	bl	<addr>
-               	cbnz	w0, <addr>
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
+               	adrp	x3, <page>
+               	add	x3, x3, <lo12>
+               	mov	x0, #0x0                // =0
+               	ldrb	w4, [x1, x0]
+               	cbnz	x4, <addr>
+               	ldrb	w4, [x3, x0]
+               	cbz	x4, <addr>
+               	ldrb	w4, [x3, x0]
+               	ldrb	w5, [x1, x0]
+               	cmp	w4, w5
+               	b.ne	<addr>
+               	add	x0, x0, #0x1
+               	ldrb	w4, [x1, x0]
+               	cbnz	x4, <addr>
+               	b	<addr>
+               	mov	x0, #0x5                // =5
+               	ret
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
+               	mov	x0, #0x0                // =0
+               	ldrb	w3, [x2, x0]
+               	cbnz	x3, <addr>
+               	ldrb	w3, [x1, x0]
+               	cbz	x3, <addr>
+               	ldrb	w3, [x1, x0]
+               	ldrb	w4, [x2, x0]
+               	cmp	w3, w4
+               	b.ne	<addr>
+               	add	x0, x0, #0x1
+               	ldrb	w3, [x2, x0]
+               	cbnz	x3, <addr>
+               	b	<addr>
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	adrp	x2, <page>
                	add	x2, x2, <lo12>
-               	bl	<addr>
-               	cbnz	w0, <addr>
+               	adrp	x3, <page>
+               	add	x3, x3, <lo12>
+               	ldr	x0, [x1]
+               	ldrb	w0, [x0]
+               	cmp	w0, #0x6a
+               	b.ne	<addr>
+               	ldr	x0, [x1, #0x10]
+               	ldrb	w0, [x0]
+               	cmp	w0, #0x6b
+               	b.eq	<addr>
+               	mov	x0, #0x7                // =7
+               	ret
+               	ldr	x4, [x1]
+               	mov	x0, #0x0                // =0
+               	ldrb	w5, [x2, x0]
+               	cbnz	x5, <addr>
+               	ldrb	w5, [x4, x0]
+               	cbz	x5, <addr>
+               	ldrb	w5, [x4, x0]
+               	ldrb	w6, [x2, x0]
+               	cmp	w5, w6
+               	b.ne	<addr>
+               	add	x0, x0, #0x1
+               	ldrb	w5, [x2, x0]
+               	cbnz	x5, <addr>
+               	b	<addr>
+               	ldr	x1, [x1, #0x10]
+               	mov	x0, #0x0                // =0
+               	ldrb	w2, [x3, x0]
+               	cbnz	x2, <addr>
+               	ldrb	w2, [x1, x0]
+               	cbz	x2, <addr>
+               	ldrb	w2, [x1, x0]
+               	ldrb	w4, [x3, x0]
+               	cmp	w2, w4
+               	b.ne	<addr>
+               	add	x0, x0, #0x1
+               	ldrb	w2, [x3, x0]
+               	cbnz	x2, <addr>
+               	b	<addr>
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	ldrsw	x0, [x0, #0x8]
                	cmp	w0, #0xa
-               	b.eq	<addr>
-               	mov	x0, #0x7                // =7
-               	add	sp, sp, #0x40
-               	ldp	x29, x30, [sp], #0x10
-               	ret
+               	b.ne	<addr>
                	mov	x0, #0x0                // =0
-               	add	sp, sp, #0x40
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0x5                // =5
-               	add	sp, sp, #0x40
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0x4                // =4
-               	add	sp, sp, #0x40
-               	ldp	x29, x30, [sp], #0x10
                	ret

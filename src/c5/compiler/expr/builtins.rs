@@ -4,6 +4,10 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use crate::badc_codegen::diag::Site;
+use crate::badc_codegen::target::{CallConv, VaListX64};
+use crate::c5::compiler::type_layout::va_list_name;
+
 use super::{
     BuiltinCall, C5Error, Code, Compiler, FnType, MAX_MEM_TRANSFER_ALIGN, MemOrder, Token, Ty,
     add_ptr_level, is_floating_scalar, is_pointer_ty, is_struct_ty, is_struct_value_ty,
@@ -241,8 +245,9 @@ impl Compiler {
                 | Form::Extract
                 | Form::Insert
                 | Form::MoveMask
+                | Form::FromInt
                 | Form::ToInt => i == 0,
-                Form::Vv | Form::VvI => i < 2,
+                Form::Vv | Form::VvI | Form::Count | Form::Flag => i < 2,
                 Form::Vvv | Form::VvvI => i < 3,
                 Form::CmpMask => i < 2,
                 Form::MaskBlend => i != 1,
@@ -988,6 +993,20 @@ impl Compiler {
                     },
                     pos,
                 );
+                self.ty = ty;
+                self.ast_acc = Some(id);
+                return Ok(());
+            }
+            // An instruction of WebAssembly takes any count.
+            (Some(op), _) if self.target.is_wasm() => {
+                use crate::badc_codegen::op::Intrinsic;
+                let kind = match op {
+                    MemTransferOp::Fill => Intrinsic::WasmMemoryFill,
+                    _ => Intrinsic::WasmMemoryCopy,
+                } as i64;
+                self.mark_emit_other();
+                let pos = self.ast_src_pos();
+                let id = (self.ast).push_expr(Expr::Intrinsic { kind, args, ty }, pos);
                 self.ty = ty;
                 self.ast_acc = Some(id);
                 return Ok(());
@@ -1840,21 +1859,14 @@ impl Compiler {
         // address the intrinsic returns is read through a pointer to the type
         // the caller passed, then converted to `T`.
         if let Some((res_ty, res_fn)) = va_arg_result_ty {
-            let slot_ty = self.va_arg_slot_ty(res_ty);
             if let Some(child) = self.ast_acc {
-                self.ast_emit_cast(child, self.ptr_level(slot_ty));
+                self.ast_emit_cast(child, self.ptr_level(res_ty));
             }
             if !(is_struct_value_ty(res_ty)) {
                 self.mark_emit_scalar_load();
             }
-            self.ty = slot_ty;
+            self.ty = res_ty;
             self.ast_apply_unary(crate::c5::ast::UnOp::Deref);
-            if slot_ty != res_ty
-                && let Some(read) = self.ast_acc
-            {
-                self.ast_emit_cast(read, res_ty);
-                self.ty = res_ty;
-            }
             // The value has the type the call names, its function type
             // included (C99 7.15.1.1p2).
             if let (Some((f, depth)), Some(id)) = (res_fn, self.ast_acc) {
@@ -2010,6 +2022,7 @@ impl Compiler {
             // The `va_list`, then the rightmost fixed parameter (`va_start`, C99
             // 7.15.1.4) or the source `va_list` (`va_copy`), both as addresses.
             // Both macros write the first (C17 6.5.16p2).
+            let at = self.site();
             self.expr(Token::Assign as i64)?;
             // An array `va_list` (System V x86-64) decays to its element's address.
             let va_ty = if is_struct_ty(self.ty) && struct_ptr_depth(self.ty) > 0 {
@@ -2018,7 +2031,10 @@ impl Compiler {
                 self.ty
             };
             self.require_modifiable(va_ty, &format!("`{fn_name}` operand"))?;
-            self.va_list_operand_address();
+            let list = self.va_list_operand(fn_name, at)?;
+            if is(Intrinsic::VaStart) {
+                self.require_own_va_list(fn_name, list, at)?;
+            }
             if let Some(a) = self.ast_acc {
                 ast_intrinsic_args.push(a);
             }
@@ -2032,8 +2048,20 @@ impl Compiler {
             self.next()?;
             let at = self.site();
             self.expr(Token::Assign as i64)?;
+            let mut copied = None;
             if is(Intrinsic::VaCopy) {
-                self.va_list_operand_address();
+                let from = self.va_list_operand(fn_name, at)?;
+                if from != list {
+                    return Err(self.compile_err_at(
+                        Code::INCOMPATIBLE_TYPES,
+                        at.line,
+                        format!("the operands of `{fn_name}` are lists of two calling conventions"),
+                    ));
+                }
+                copied = self.foreign_va_list(list).map(|form| match form {
+                    VaListX64::SysV => 24,
+                    VaListX64::Ms => 8,
+                });
             } else {
                 self.check_va_start_operand(self.ast_acc, at);
                 self.va_operand_take_address();
@@ -2041,9 +2069,13 @@ impl Compiler {
             if let Some(a) = self.ast_acc {
                 ast_intrinsic_args.push(a);
             }
+            if let Some(size) = copied {
+                ast_intrinsic_args.push(self.ast_emit_int_lit(size, Ty::Int as i64));
+            }
         } else if is(Intrinsic::VaEnd) {
+            let at = self.site();
             self.expr(Token::Assign as i64)?;
-            self.va_list_operand_address();
+            self.va_list_operand(fn_name, at)?;
             if let Some(a) = self.ast_acc {
                 ast_intrinsic_args.push(a);
             }
@@ -2143,30 +2175,17 @@ impl Compiler {
         Ok(())
     }
 
-    /// The type a variadic argument of type `ty` travels as: a `long double`
-    /// wider than `double` that the convention does not pass as its image is
-    /// passed as the binary64 badc computes with.
-    fn va_arg_slot_ty(&self, ty: i64) -> i64 {
-        if crate::badc_codegen::types::is_long_double_scalar(ty)
-            && self.target.long_double() != crate::badc_codegen::target::LongDoubleKind::F64
-            && crate::c5::compiler::long_double_agg_desc(self.target, self.current_func_conv)
-                .is_none()
-        {
-            Ty::Double as i64
-        } else {
-            ty
-        }
-    }
-
     /// The `va_arg` class of a `long double` passed as its image, by its
     /// classification: memory on System V, a vector register on AAPCS64.
-    fn long_double_va_kind(&self, ty: i64) -> Option<u8> {
+    fn long_double_va_kind(&self, conv: CallConv, ty: i64) -> Option<u8> {
         use crate::badc_codegen::abi_classify::{AggClass, RegClass, classify_aggregate};
+        use crate::badc_codegen::aggregate::{LongDoubleAbi, long_double_abi};
         if !crate::badc_codegen::types::is_long_double_scalar(ty) {
             return None;
         }
-        let conv = self.current_func_conv;
-        let desc = crate::c5::compiler::long_double_agg_desc(self.target, conv)?;
+        let LongDoubleAbi::Bytes(desc) = long_double_abi(self.target, conv) else {
+            return None;
+        };
         let abi = self.target.abi_for(conv);
         match classify_aggregate(&desc, abi, false) {
             AggClass::ByStack => Some(crate::badc_codegen::op::VaArgDesc::MEMORY),
@@ -2183,12 +2202,11 @@ impl Compiler {
     /// lies, EIGHTBYTES with the class of each eightbyte for any other in
     /// registers whose eightbytes are not all INTEGER, `None` otherwise --
     /// whole INTEGER eightbytes lie in order in the general-register area.
-    fn sysv_va_arg_eightbytes(&self, ty: i64) -> Option<(u8, u8)> {
+    fn sysv_va_arg_eightbytes(&self, conv: CallConv, ty: i64) -> Option<(u8, u8)> {
         use crate::badc_codegen::abi_classify::{
             AggClass, RegClass, classify_aggregate, register_slots,
         };
         use crate::badc_codegen::op::VaArgDesc;
-        let conv = self.current_func_conv;
         let abi = self.target.abi_for(conv);
         if !abi.sysv_host_variadic() || !is_struct_value_ty(ty) || is_vector_ty(&self.structs, ty) {
             return None;
@@ -2221,6 +2239,56 @@ impl Compiler {
                 }
         });
         Some((VaArgDesc::EIGHTBYTES, codes))
+    }
+
+    /// Reduces the `va_list` operand of `fn_name` just parsed to the address of
+    /// its storage. Returns its form where the target has two.
+    fn va_list_operand(&mut self, fn_name: &str, at: Site) -> Result<Option<VaListX64>, C5Error> {
+        let form = self.va_list_form(self.ty);
+        if let Some(takes) = crate::c5::preprocessor::builtins::va_list_form(fn_name)
+            && form != Some(takes)
+        {
+            let ty = self.quals.format_type(self.ty, &self.structs);
+            let text = format!("`{fn_name}` takes a `{}`, not `{ty}`", va_list_name(takes));
+            return Err(self.compile_err_at(Code::INCOMPATIBLE_TYPES, at.line, text));
+        }
+        self.va_list_operand_address();
+        Ok(form)
+    }
+
+    /// `form` where it is not the one of the current function's convention.
+    fn foreign_va_list(&self, form: Option<VaListX64>) -> Option<VaListX64> {
+        form.filter(|_| form != VaListX64::of(self.target, self.current_func_conv))
+    }
+
+    /// `va_start` initializes the list of the function it appears in, whose
+    /// form on x86-64 is the one of its convention.
+    pub(in crate::c5::compiler) fn require_own_va_list(
+        &self,
+        fn_name: &str,
+        form: Option<VaListX64>,
+        at: Site,
+    ) -> Result<(), C5Error> {
+        let own = VaListX64::of(self.target, self.current_func_conv);
+        let (Some(foreign), Some(own)) = (self.foreign_va_list(form), own) else {
+            return Ok(());
+        };
+        let native = VaListX64::of(self.target, CallConv::Target) == Some(own);
+        let name = if native { "va_list" } else { va_list_name(own) };
+        let convention = |form| match form {
+            VaListX64::SysV => "System V",
+            VaListX64::Ms => "Microsoft x64",
+        };
+        Err(self.compile_err_at(
+            Code::INVALID_ARGUMENTS,
+            at.line,
+            format!(
+                "`{fn_name}` of a {} list in a function with the {} convention, \
+                 which takes a `{name}`",
+                convention(foreign),
+                convention(own)
+            ),
+        ))
     }
 
     /// C99 7.15.1.4p1: `va_start` reaches the variable arguments of the
@@ -2306,8 +2374,9 @@ impl Compiler {
     ) -> Result<(i64, Option<(FnType, i64)>), C5Error> {
         // The first operand is reduced to the `va_list`'s storage address;
         // the second is the packed `VaArgDesc`.
+        let at = self.site();
         self.expr(Token::Assign as i64)?;
-        self.va_list_operand_address();
+        let form = self.va_list_operand(fn_name, at)?;
         if let Some(a) = self.ast_acc {
             args.push(a);
         }
@@ -2346,18 +2415,21 @@ impl Compiler {
         self.require_complete_value(arg_ty, Code::INVALID_ARGUMENTS, |t| {
             format!("second operand of `{fn_name}` has incomplete type `{t}`")
         })?;
-        let size = self.size_of_type(self.va_arg_slot_ty(arg_ty)) as i64;
+        let size = self.size_of_type(arg_ty) as i64;
         // C99 6.5.2.2p6: a floating argument past the promotions is `double`
         // and rides the fp save area; a pointer or integer the gp save area.
         // A 64- or 128-bit vector rides the fp save area too, one whole
         // register per argument (System V AMD64 psABI 3.2.3, AAPCS64 6.4.2
         // C.1), which the third class selects.
+        use crate::badc_codegen::aggregate::va_arg_align;
         use crate::badc_codegen::op::VaArgDesc;
+        // The arguments of a list arrived by the convention it belongs to.
+        let conv = form.map_or(CallConv::Target, VaListX64::conv);
         let by_ref = !is_pointer
             && crate::badc_codegen::aggregate::passes_by_reference(
                 &self.structs,
                 self.target,
-                crate::badc_codegen::target::CallConv::Target,
+                conv,
                 arg_ty,
                 true,
             );
@@ -2380,9 +2452,8 @@ impl Compiler {
         let sysv = if is_pointer || by_ref {
             None
         } else {
-            self.sysv_va_arg_eightbytes(arg_ty)
+            self.sysv_va_arg_eightbytes(conv, arg_ty)
         };
-        let conv = self.current_func_conv;
         let in_nothing = !is_pointer
             && crate::c5::compiler::host_abi_agg_desc_conv(
                 &self.structs,
@@ -2399,19 +2470,16 @@ impl Compiler {
         } else if homogeneous.is_some() {
             (
                 VaArgDesc::HOMOGENEOUS,
-                crate::badc_codegen::aggregate::va_arg_align(&self.structs, self.target, arg_ty),
+                va_arg_align(&self.structs, self.target, conv, arg_ty),
             )
         } else if let Some((kind, _)) = sysv {
-            (
-                kind,
-                crate::badc_codegen::aggregate::va_arg_align(&self.structs, self.target, arg_ty),
-            )
-        } else if let Some(kind) = self.long_double_va_kind(arg_ty) {
+            (kind, va_arg_align(&self.structs, self.target, conv, arg_ty))
+        } else if let Some(kind) = self.long_double_va_kind(conv, arg_ty) {
             (kind, 16)
         } else if is_vector_ty(&self.structs, arg_ty) && matches!(size, 8 | 16) {
             (
                 VaArgDesc::VECTOR,
-                crate::badc_codegen::aggregate::va_arg_align(&self.structs, self.target, arg_ty),
+                va_arg_align(&self.structs, self.target, conv, arg_ty),
             )
         } else if is_floating_scalar(arg_ty) {
             let align = if crate::badc_codegen::types::is_long_double_scalar(arg_ty)
@@ -2425,7 +2493,7 @@ impl Compiler {
         } else {
             (
                 VaArgDesc::INT,
-                crate::badc_codegen::aggregate::va_arg_align(&self.structs, self.target, arg_ty),
+                va_arg_align(&self.structs, self.target, conv, arg_ty),
             )
         };
         let descriptor = VaArgDesc {
@@ -2435,9 +2503,10 @@ impl Compiler {
             by_ref,
             elements: homogeneous.map_or(0, |h| h.count() as u8),
             eightbytes: sysv.map_or(0, |(_, e)| e),
+            list: self.foreign_va_list(form),
         }
         .pack();
-        let desc_id = self.ast_emit_int_lit(descriptor, Ty::Int as i64);
+        let desc_id = self.ast_emit_int_lit(descriptor, Ty::LongLong as i64);
         args.push(desc_id);
         if homogeneous.is_some() || kind == VaArgDesc::EIGHTBYTES {
             let slots = self.slots_of_type(arg_ty);

@@ -16,7 +16,11 @@ mod finish;
 mod frontend;
 mod linker;
 mod mode;
+#[cfg(feature = "rust")]
+mod rust;
 use codegen::sanitize_option;
+#[cfg(feature = "rust")]
+pub(crate) use rust::RustOptions;
 
 /// A rejected command line. `styled` routes the text through the
 /// severity colorizer; the spellings that print it raw keep it clear.
@@ -253,6 +257,8 @@ pub(crate) struct FrontEnd {
     /// `-lc`, which has a Zig translation take the C library's macros.
     #[cfg(feature = "zig")]
     pub(crate) zig_link_libc: bool,
+    #[cfg(feature = "rust")]
+    pub(crate) rust: RustOptions,
     /// Override Fortran source form (`-ffree-form`, `-ffixed-form`, `--fortran-form=...`).
     #[cfg(feature = "fortran")]
     pub(crate) fortran_form: Option<badc::fortran::SourceForm>,
@@ -297,6 +303,10 @@ pub(crate) struct Codegen {
     pub(crate) wasm_exceptions: bool,
     pub(crate) wasm_atomics: bool,
     pub(crate) strict_align: bool,
+    /// `-ffunction-sections`.
+    pub(crate) function_sections: bool,
+    /// `-fdata-sections`.
+    pub(crate) data_sections: bool,
     pub(crate) jump_tables: bool,
     pub(crate) conserve_stack: bool,
     pub(crate) zero_init_in_bss: bool,
@@ -354,6 +364,8 @@ impl Default for Codegen {
             wasm_exceptions: false,
             wasm_atomics: false,
             strict_align: false,
+            function_sections: false,
+            data_sections: false,
             jump_tables: true,
             conserve_stack: false,
             zero_init_in_bss: true,
@@ -387,14 +399,17 @@ impl Default for Codegen {
 /// A link input list entry besides the positional files.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum LinkMarker {
-    /// `-l<name>`.
-    Lib(String),
+    /// `-l<name>`, or ld64's `-weak-l<name>`.
+    Lib { name: String, is_weak: bool },
     /// `--start-group` / `-(` when true, `--end-group` / `-)` when false.
     Group(bool),
     /// `--whole-archive` when true, `--no-whole-archive` when false.
     WholeArchive(bool),
-    /// `-framework <name>`: a Mach-O framework's library.
-    Framework(String),
+    /// `-framework <name>` or `-weak_framework <name>`: a Mach-O framework's
+    /// library.
+    Framework { name: String, is_weak: bool },
+    /// `-weak_library <path>`.
+    WeakPath(String),
 }
 
 /// Options that shape a link.
@@ -417,6 +432,13 @@ pub(crate) struct Link {
     /// `-F<dir>`: the directories `-framework` searches ahead of the
     /// sysroot's.
     pub(crate) framework_paths: Vec<String>,
+    /// `-dead_strip_dylibs`: no load command for a library that nothing refers to.
+    pub(crate) dead_strip_dylibs: bool,
+    /// `-rpath`: the directories an ELF or Mach-O image names to its loader.
+    pub(crate) rpath: Vec<String>,
+    /// `-ObjC`: take the archive members with Objective-C classes or
+    /// categories, or with Swift metadata, without a reference to them.
+    pub(crate) objc_members: bool,
     /// `-T` / `--script`: switches to the per-input-section engine.
     pub(crate) script_path: Option<PathBuf>,
     pub(crate) orphan_handling: badc::OrphanHandling,
@@ -441,6 +463,9 @@ pub(crate) struct Link {
     pub(crate) symbolic_functions: bool,
     /// `--emit-relocs`: keep the resolved relocations in the image.
     pub(crate) emit_relocs: bool,
+    /// `--no-dynamic-linker`: a position-independent executable names no
+    /// program interpreter.
+    pub(crate) no_interp: bool,
     /// The last of GNU ld's `--gc-sections` / `--no-gc-sections` and
     /// ld64's `-dead_strip`, if any; [`Cli::gc_sections`] applies it.
     pub(crate) gc_sections: Option<bool>,
@@ -508,18 +533,39 @@ impl Undefined {
 }
 
 impl Link {
+    /// Take a directory for the loader. One that is there keeps its place, as
+    /// under GNU ld and ld64.
+    fn add_rpath(&mut self, dir: String) {
+        if !self.rpath.contains(&dir) {
+            self.rpath.push(dir);
+        }
+    }
+
     /// The `-l` names, in command-line order.
     pub(crate) fn lib_names(&self) -> impl Iterator<Item = &str> {
         self.markers.iter().filter_map(|(_, m)| match m {
-            LinkMarker::Lib(name) => Some(name.as_str()),
+            LinkMarker::Lib { name, .. } => Some(name.as_str()),
             _ => None,
         })
     }
 
     /// Whether the command names a library to link: `-l` or `-framework`.
     pub(crate) fn names_libraries(&self) -> bool {
-        (self.markers.iter())
-            .any(|(_, m)| matches!(m, LinkMarker::Lib(_) | LinkMarker::Framework(_)))
+        let is_library = |m: &LinkMarker| match m {
+            LinkMarker::Lib { .. } | LinkMarker::Framework { .. } | LinkMarker::WeakPath(_) => true,
+            LinkMarker::Group(_) | LinkMarker::WholeArchive(_) => false,
+        };
+        self.markers.iter().any(|(_, m)| is_library(m))
+    }
+
+    /// Whether an option of ld64 names a library that may be missing when
+    /// the program starts.
+    fn names_weak_libraries(&self) -> bool {
+        self.markers.iter().any(|(_, m)| match m {
+            LinkMarker::Lib { is_weak, .. } | LinkMarker::Framework { is_weak, .. } => *is_weak,
+            LinkMarker::WeakPath(_) => true,
+            LinkMarker::Group(_) | LinkMarker::WholeArchive(_) => false,
+        })
     }
 
     /// Group bounds on the command line pair up without nesting; a group a
@@ -557,6 +603,9 @@ impl Default for Link {
             bundle_loader: None,
             library_paths: Vec::new(),
             framework_paths: Vec::new(),
+            dead_strip_dylibs: false,
+            rpath: Vec::new(),
+            objc_members: false,
             script_path: None,
             orphan_handling: badc::OrphanHandling::Place,
             build_id: badc::BuildId::None,
@@ -572,6 +621,7 @@ impl Default for Link {
             symbolic: false,
             symbolic_functions: false,
             emit_relocs: false,
+            no_interp: false,
             gc_sections: None,
             export_all: false,
             export_data: false,
@@ -785,6 +835,18 @@ impl Cli {
                 ),
                 "it shapes a WebAssembly module",
             )
+        } else if !mach_o && link.dead_strip_dylibs {
+            (
+                String::from("-dead_strip_dylibs"),
+                "it is ld64's, for a Mach-O image",
+            )
+        } else if !mach_o && link.names_weak_libraries() {
+            (
+                String::from("-weak-l / -weak_library / -weak_framework"),
+                "they are ld64's, for a Mach-O image",
+            )
+        } else if !mach_o && link.objc_members {
+            (String::from("-ObjC"), "it is ld64's, for a Mach-O image")
         } else if !mach_o && link.undefined.is_some() {
             (
                 String::from("-undefined"),
@@ -799,6 +861,11 @@ impl Cli {
             (
                 String::from("-bundle / -bundle_loader / -flat_namespace"),
                 "they are ld64's, for a Mach-O image",
+            )
+        } else if !elf && !mach_o && !link.rpath.is_empty() {
+            (
+                String::from("-rpath"),
+                "only the loader of an ELF or Mach-O image has a search path",
             )
         } else if link.bundle_loader.is_some() && !link.mach_o.bundle {
             (
@@ -820,7 +887,7 @@ impl Cli {
                 )
             } else if link.lib_names().next().is_some() {
                 (String::from("-l"), "a -T link takes its archives by path")
-            } else if link.fix_cortex_a53_843419 && !matches!(self.target, Target::LinuxAarch64) {
+            } else if link.fix_cortex_a53_843419 && !matches!(self.target, Target::ElfAarch64(_)) {
                 (
                     String::from("--fix-cortex-a53-843419"),
                     "it applies to AArch64 code",
@@ -828,6 +895,12 @@ impl Cli {
             } else {
                 return None;
             }
+        } else if link.no_interp {
+            // TODO: a PIE with a startup that applies its own relocations.
+            (
+                String::from("--no-dynamic-linker"),
+                "without -T only --freestanding makes a static image",
+            )
         } else if link.orphan_handling != badc::OrphanHandling::Place {
             (
                 String::from("--orphan-handling"),
@@ -1204,7 +1277,8 @@ fn read_args(p: &mut Parser, argv: Vec<String>) -> Result<Option<Parsed>, ParseE
                     || a.starts_with("-l")
                     || a.starts_with("-L")
                     || a.starts_with("-F")
-                    || a == "-framework";
+                    || a.starts_with("-weak")
+                    || matches!(a, "-framework" | "-rpath");
                 if saw_positional && !is_link {
                     break;
                 }
@@ -1222,6 +1296,9 @@ fn read_args(p: &mut Parser, argv: Vec<String>) -> Result<Option<Parsed>, ParseE
                         | "-l"
                         | "-F"
                         | "-framework"
+                        | "-weak_framework"
+                        | "-weak_library"
+                        | "-rpath"
                         | "-u"
                         | "-T"
                         | "-e"
@@ -1319,8 +1396,15 @@ fn read_args(p: &mut Parser, argv: Vec<String>) -> Result<Option<Parsed>, ParseE
         // positionals and is classified by extension, becoming a phantom
         // input path. `-` alone is the stdin source.
         if arg.starts_with('-') && arg != "-" {
+            #[cfg(feature = "rust")]
+            let help = rust::own_name_of(&arg, iter.peek().map(String::as_str));
+            #[cfg(not(feature = "rust"))]
+            let help: Option<&str> = None;
+            let help = help.map_or(String::new(), |own| {
+                format!("; rustc's option is {own} here")
+            });
             return Err(ParseError::diag(format!(
-                "badc: error: unknown option `{arg}`"
+                "badc: error: unknown option `{arg}`{help}"
             )));
         }
         if let Some(kind) = p.language {
@@ -1507,6 +1591,7 @@ fn source_language(name: &str) -> Result<Option<SourceKind>, ParseError> {
                 cpp: name.ends_with("-cpp-input"),
             }
         ),
+        "rust" | "rs" => frontend!("rust", "badr", SourceKind::Rust),
         _ => {
             return Err(ParseError::diag(format!(
                 "badc: error: language `{name}` not recognized"
@@ -1526,6 +1611,7 @@ impl Parser {
             || self.fortran_option(arg, iter)?
             || self.c3_option(arg, iter)?
             || self.zig_option(arg, iter)?
+            || self.rust_option(arg, iter)?
             || self.preprocess_option(arg, iter)?
             || self.assembler_option(arg, iter)?
             || self.codegen_option(arg)?
@@ -1660,6 +1746,8 @@ impl Codegen {
         opts.wasm_atomics = self.wasm_atomics;
         opts.frame_larger_than = self.frame_larger_than;
         opts.strict_align = self.strict_align;
+        opts.function_sections = self.function_sections;
+        opts.data_sections = self.data_sections;
         opts.jump_tables = self.jump_tables;
         opts.conserve_stack = self.conserve_stack;
         opts.zero_init_in_bss = self.zero_init_in_bss;

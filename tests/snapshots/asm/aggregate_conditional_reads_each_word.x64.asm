@@ -27,11 +27,12 @@ Disassembly of section .text:
 
 <main>:
                	movslq	<rip>, %rax # <addr>
-               	movl	$0x5, %ecx
-               	xorl	%edx, %edx
-               	cmpl	$0x0, <rip> # <addr>
-               	cmovlq	%rdx, %rcx
-               	xorl	%ecx, %eax
+               	movl	<rip>, %ecx # <addr>
+               	movl	$0x5, %edx
+               	xorl	%esi, %esi
+               	testl	%ecx, %ecx
+               	cmovlq	%rsi, %rdx
+               	xorl	%edx, %eax
                	movl	%eax, <rip> # <addr>
                	cmpl	$0x5, %eax
                	je	<addr>

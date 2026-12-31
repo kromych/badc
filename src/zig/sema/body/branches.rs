@@ -1,16 +1,17 @@
 //! Conditional expressions and result locations shared by branches and loop exits.
 
+use super::super::Peer;
 use super::super::comptime_val::*;
+use super::super::eval::HeldOperand;
 use super::{
     BreakOperandFn, FnAnalyzer, LocalEntry, ResultLoc, Scope, after_effects, comptime_number,
-    known_bool, leaves_inline_iteration, literal_val, take_constant,
+    known_bool, literal_val, take_constant,
 };
 use crate::zig::ast::*;
 use crate::zig::hir::*;
 use crate::zig::span::Span;
 use crate::zig::types::*;
 use alloc::boxed::Box;
-use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -36,9 +37,9 @@ impl<'a> FnAnalyzer<'a> {
         let mut sc = Scope::new();
         sc.label = Some((String::from(name), id));
         sc.break_rl = rl.clone();
-        self.scopes.push(sc);
+        self.enter(sc);
         let h = self.check_loop_else_value(e, rl, is_statement);
-        let sc = self.scopes.pop().unwrap();
+        let sc = self.leave();
         let label = (!sc.breaks.is_empty()).then_some(id);
         scope.breaks.extend(sc.breaks);
         (h, label)
@@ -123,29 +124,16 @@ impl<'a> FnAnalyzer<'a> {
             return TypeId::NORETURN;
         }
         if let Some(e) = else_hir.filter(|e| e.ty != TypeId::NORETURN) {
-            sc.breaks.push((e.ty, Some(e.span)));
+            sc.breaks.push(self.peer_of(e, e.span));
         }
         let count = sc.breaks.len();
         let ty = self
             .merge_peers(&sc.break_rl, span, sc.breaks)
             .unwrap_or_else(|| else_hir.map_or(TypeId::VOID, |e| e.ty));
         if count > 1 && self.sema.comptime_only(ty) {
-            self.err_runtime_merge(ty, span, None);
+            self.sema.err_runtime_merge(self.file, ty, span, None);
         }
         ty
-    }
-
-    /// Whether the unrolled iteration `body` leaves the loop of scope `sidx`
-    /// on every path: it ends in a jump out, and no `continue` beyond the
-    /// scope's `conts` before it reaches the next iteration at run time.
-    pub(super) fn leaves_iteration(
-        &self,
-        body: &HirExpr,
-        iter_lid: u32,
-        sidx: usize,
-        conts: u32,
-    ) -> bool {
-        self.scopes[sidx].continues == conts && leaves_inline_iteration(body, iter_lid)
     }
 
     /// The operand of the one `break` to `id` in `stmts`, taken out when
@@ -223,13 +211,29 @@ impl<'a> FnAnalyzer<'a> {
     /// The `{}` that an `else`-less loop yields when it completes, if its
     /// `break`s or its result type make that a value to merge.
     pub(super) fn loop_completion(&mut self, sc: &Scope, span: Span) -> Option<HirExpr> {
-        if sc.break_rl.ty().is_none_or(|t| t == TypeId::VOID)
-            && sc.breaks.iter().all(|p| p.0 == TypeId::VOID)
-        {
+        let ty = sc.break_rl.value_ty();
+        if ty.is_none_or(|t| t == TypeId::VOID) && sc.breaks.iter().all(|p| p.ty == TypeId::VOID) {
             return None;
         }
-        let t = self.result_type(sc.break_rl.ty());
-        self.void_under(t, span)
+        let t = self.result_type(ty);
+        let v = self.void_under(t, span)?;
+        Some(self.give(v, &sc.break_rl))
+    }
+
+    /// The branches of an `if`, whose `else` may be implicit, as peers.
+    fn branch_peers(
+        &self,
+        then_branch: (ExprId, &HirExpr),
+        else_branch: (Option<ExprId>, &HirExpr),
+    ) -> [Peer; 2] {
+        let (else_expr, eb) = else_branch;
+        [
+            self.peer_of(then_branch.1, self.expr_span(then_branch.0)),
+            match else_expr {
+                Some(e) => self.peer_of(eb, self.expr_span(e)),
+                None => Peer::typed(eb.ty, None),
+            },
+        ]
     }
 
     pub(super) fn loop_peer_type(
@@ -293,9 +297,9 @@ impl<'a> FnAnalyzer<'a> {
     ) {
         for s in stmts {
             match s {
-                HirStmt::InitLocal { value: Some(e), .. } | HirStmt::Expr(e) => {
-                    self.map_breaks_in_expr(e, target_lid, f)
-                }
+                HirStmt::InitLocal { value: Some(e), .. }
+                | HirStmt::Activate { holder: e, .. }
+                | HirStmt::Expr(e) => self.map_breaks_in_expr(e, target_lid, f),
                 HirStmt::Assign { lhs, rhs, .. } => {
                     self.map_breaks_in_expr(lhs, target_lid, f);
                     self.map_breaks_in_expr(rhs, target_lid, f);
@@ -309,7 +313,7 @@ impl<'a> FnAnalyzer<'a> {
     /// subexpression: a `break` may sit in any operand, and an operand of a
     /// `break` may hold `break`s to the same label, as the loop `else` that
     /// `labeled_value` puts a block around does.
-    fn map_breaks_in_expr(
+    pub(super) fn map_breaks_in_expr(
         &mut self,
         expr: &mut HirExpr,
         target_lid: u32,
@@ -391,18 +395,8 @@ impl<'a> FnAnalyzer<'a> {
             return;
         }
         let cond_span = self.sema.files[self.file.0 as usize].ast.expr(cond).span;
-        self.err_runtime_merge(ty, span, Some(cond_span));
-    }
-
-    /// Reports the merge at `span` of values of the comptime-only type `ty`,
-    /// which only comptime control flow may choose between.
-    pub(super) fn err_runtime_merge(&mut self, ty: TypeId, span: Span, flow: Option<Span>) {
-        let name = self.sema.types.type_name(ty);
-        let msg = format!("value with comptime-only type `{name}` depends on runtime control flow");
-        let notes = (flow.into_iter())
-            .map(|at| (at, String::from("runtime control flow here")))
-            .collect();
-        self.sema.err_with_notes(self.file, span, &msg, notes);
+        self.sema
+            .err_runtime_merge(self.file, ty, span, Some(cond_span));
     }
 
     /// An `if` whose condition is comptime-known analyzes only the branch
@@ -410,7 +404,7 @@ impl<'a> FnAnalyzer<'a> {
     #[allow(clippy::too_many_arguments)]
     fn check_comptime_if(
         &mut self,
-        cond: (ExprId, TypedComptime),
+        cond: (ExprId, &HirExpr, TypedComptime),
         capture: Option<&Capture>,
         then_expr: ExprId,
         else_capture: Option<&Capture>,
@@ -418,7 +412,11 @@ impl<'a> FnAnalyzer<'a> {
         rl: &ResultLoc,
         span: Span,
     ) -> Option<HirExpr> {
-        let (cond_expr, cv) = cond;
+        let (cond_expr, cond, cv) = cond;
+        let held = match capture {
+            Some(c) if c.is_ptr => self.held_operand(cond, &cv),
+            _ => HeldOperand::TEMPORARY,
+        };
         let cv = self.sema.capture_condition(cv, capture);
         match self.sema.types.get(cv.ty).clone() {
             TypeKind::Bool => {
@@ -450,32 +448,26 @@ impl<'a> FnAnalyzer<'a> {
                 let Some(taken) = taken else {
                     return Some(self.void_expr(span));
                 };
-                self.scopes.push(Scope::new());
+                self.enter(Scope::new());
                 if let Some(cap) = bind {
-                    let v = self
-                        .sema
-                        .bind_payload(cap.is_ptr, None, (cv.ty, None), ty, val);
+                    let step = (cv.ty, Some(ComptimePathStep::Payload));
+                    let v = self.sema.bind_payload(cap.is_ptr, held, step, ty, val);
                     self.bind_local(cap.name.clone(), LocalEntry::Comptime(v));
                 }
                 let res = self.check_expr_rl(taken, rl);
-                self.scopes.pop();
+                self.leave();
                 Some(res)
             }
             TypeKind::Optional(inner_ty) => Some(match cv.val {
                 ComptimeVal::Optional(Some(inner)) => {
-                    self.scopes.push(Scope::new());
+                    self.enter(Scope::new());
                     if let Some(cap) = capture {
-                        let v = self.sema.bind_payload(
-                            cap.is_ptr,
-                            None,
-                            (cv.ty, None),
-                            inner_ty,
-                            *inner,
-                        );
+                        let step = (cv.ty, Some(ComptimePathStep::Payload));
+                        let v = (self.sema).bind_payload(cap.is_ptr, held, step, inner_ty, *inner);
                         self.bind_local(cap.name.clone(), LocalEntry::Comptime(v));
                     }
                     let res = self.check_expr_rl(then_expr, rl);
-                    self.scopes.pop();
+                    self.leave();
                     res
                 }
                 _ => {
@@ -503,7 +495,7 @@ impl<'a> FnAnalyzer<'a> {
     ) -> HirExpr {
         let (target_ty, elems) = (rl.ty(), rl.elems());
 
-        let cond = self.check_expr(cond_expr, None);
+        let cond = self.check_captured(cond_expr, capture.is_some_and(|c| c.is_ptr));
         if !self
             .sema
             .check_condition(self.file, cond_expr, cond.ty, capture, else_capture)
@@ -514,7 +506,7 @@ impl<'a> FnAnalyzer<'a> {
             .known_operand(&cond)
             .filter(|v| !self.sema.null_unknown(&v.val))
             && let Some(h) = self.check_comptime_if(
-                (cond_expr, cv),
+                (cond_expr, &cond, cv),
                 capture,
                 then_expr,
                 else_capture,
@@ -543,16 +535,13 @@ impl<'a> FnAnalyzer<'a> {
             true => TypeKind::Optional(cond.ty),
             false => self.sema.types.get(cond.ty).clone(),
         };
+        let flow = self.condition(self.expr_span(cond_expr));
         match kind {
             TypeKind::Optional(inner_ty) => {
                 // `if (opt) |val|` or `if (opt) |*ptr|`
                 let is_ptr_cap = capture.is_some_and(|c| c.is_ptr);
                 let (cond_bool, opt_ref_expr, init_stmt) = if is_ptr_cap {
-                    let opt_addr = HirExpr {
-                        kind: HirExprKind::AddrOf(Box::new(cond.clone())),
-                        ty: self.sema.types.intern_one_ptr(cond.ty, false),
-                        span,
-                    };
+                    let opt_addr = self.addr_of(cond.clone(), span);
                     let ploc =
                         self.alloc_local(String::from("__optp"), opt_addr.ty, false, None, span);
                     let deref = HirExpr {
@@ -596,26 +585,20 @@ impl<'a> FnAnalyzer<'a> {
                 // As for an error union's, the branch a `?noreturn` never
                 // takes is not analyzed.
                 let never_some = inner_ty == TypeId::NORETURN;
-                self.scopes.push(Scope::new());
+                let flow = flow.filter(|_| !never_some);
+                self.enter_under(flow, Scope::new());
                 let mut then_stmts = Vec::new();
                 if let Some(cap) = capture
                     && cap.name != "_"
                     && !never_some
                 {
+                    let holder = opt_ref_expr.ty;
                     let unwrap = self.payload_hir(opt_ref_expr, inner_ty, c_ptr, span);
-                    let (cap_ty, cap_init) = if cap.is_ptr {
-                        let pty = self.sema.types.intern_one_ptr(inner_ty, false);
-                        (
-                            pty,
-                            HirExpr {
-                                kind: HirExprKind::AddrOf(Box::new(unwrap)),
-                                ty: pty,
-                                span,
-                            },
-                        )
-                    } else {
-                        (inner_ty, unwrap)
+                    let cap_init = match cap.is_ptr {
+                        true => self.payload_addr(unwrap, holder, span),
+                        false => unwrap,
                     };
+                    let cap_ty = cap_init.ty;
                     let cloc = self.alloc_local(cap.name.clone(), cap_ty, false, None, cap.span);
                     self.bind_local(
                         cap.name.clone(),
@@ -636,24 +619,17 @@ impl<'a> FnAnalyzer<'a> {
                     false => self.check_expr_rl(then_expr, rl),
                 };
                 let then_body = self.check_branch(then_body, target_ty);
-                self.scopes.pop();
+                self.leave();
 
                 let eb = match else_expr {
                     Some(ee) => {
-                        let eb = self.check_expr_rl(ee, rl);
+                        let eb = self.under(flow, |s| s.check_expr_rl(ee, rl));
                         self.check_branch(eb, target_ty)
                     }
                     None => self.void_expr(span),
                 };
-                let then_at = Some(self.expr_span(then_expr));
-                let else_at = else_expr.map(|e| self.expr_span(e));
-                let p = self.merge_in(
-                    target_ty,
-                    span,
-                    (then_body.ty, then_at),
-                    (eb.ty, else_at),
-                    elems,
-                );
+                let peers = self.branch_peers((then_expr, &then_body), (else_expr, &eb));
+                let p = self.merge_in(target_ty, span, peers, elems);
                 let merged = [then_body.ty, eb.ty].map(|t| t != TypeId::NORETURN);
                 self.check_runtime_merge(target_ty.unwrap_or(p), merged, cond_expr, span);
                 let res_ty = target_ty.unwrap_or(p);
@@ -698,11 +674,7 @@ impl<'a> FnAnalyzer<'a> {
                 let is_ptr_cap = capture.is_some_and(|c| c.is_ptr);
                 let eu_ty = cond.ty;
                 let held = match is_ptr_cap {
-                    true => HirExpr {
-                        ty: self.sema.types.intern_one_ptr(eu_ty, false),
-                        kind: HirExprKind::AddrOf(Box::new(cond)),
-                        span,
-                    },
+                    true => self.addr_of(cond, span),
                     false => cond,
                 };
                 let tmp = self.alloc_local(String::from("__eu"), held.ty, false, None, span);
@@ -748,7 +720,8 @@ impl<'a> FnAnalyzer<'a> {
                 // payload of a `!noreturn`, the error of an empty error set.
                 let never_ok = payload == TypeId::NORETURN;
                 let never_err = self.sema.error_set_empty(err_ty);
-                self.scopes.push(Scope::new());
+                let flow = flow.filter(|_| !never_ok && !never_err);
+                self.enter_under(flow, Scope::new());
                 let mut then_stmts = Vec::new();
                 if let Some(cap) = capture
                     && cap.name != "_"
@@ -760,11 +733,7 @@ impl<'a> FnAnalyzer<'a> {
                         span,
                     };
                     if cap.is_ptr {
-                        value = HirExpr {
-                            ty: self.sema.types.intern_one_ptr(payload, false),
-                            kind: HirExprKind::AddrOf(Box::new(value)),
-                            span,
-                        };
+                        value = self.payload_addr(value, eu_ty, span);
                     }
                     let cty = value.ty;
                     let cloc = self.alloc_local(cap.name.clone(), cty, false, None, cap.span);
@@ -787,13 +756,13 @@ impl<'a> FnAnalyzer<'a> {
                     false => self.check_expr_rl(then_expr, rl),
                 };
                 let then_body = self.check_branch(then_body, target_ty);
-                self.scopes.pop();
+                self.leave();
 
                 let else_body = else_expr.map(|ee| {
                     if never_err {
                         return (Vec::new(), self.unreachable_expr(span));
                     }
-                    self.scopes.push(Scope::new());
+                    self.enter_under(flow, Scope::new());
                     let mut estmts = Vec::new();
                     if let Some(ec) = else_capture
                         && ec.name != "_"
@@ -813,25 +782,18 @@ impl<'a> FnAnalyzer<'a> {
                             span: ec.span,
                         });
                     }
-                    let then_at = Some(self.expr_span(then_expr));
+                    let then_peer = self.peer_of(&then_body, self.expr_span(then_expr));
                     let name = else_capture.map(|c| c.name.as_str());
-                    let eb = self.check_err_handler(ee, name, (then_body.ty, then_at), rl);
+                    let eb = self.check_err_handler(ee, name, then_peer, rl);
                     let eb = self.check_branch(eb, target_ty);
-                    self.scopes.pop();
+                    self.leave();
                     (estmts, eb)
                 });
                 let (estmts, eb) = else_body.unwrap_or_else(|| (Vec::new(), self.void_expr(span)));
-                let then_at = Some(self.expr_span(then_expr));
-                let else_at = else_expr.map(|e| self.expr_span(e));
+                let peers = self.branch_peers((then_expr, &then_body), (else_expr, &eb));
                 let res_ty = match target_ty {
                     Some(t) => t,
-                    None => (self.sema).peer_type_in(
-                        self.file,
-                        span,
-                        (then_body.ty, then_at),
-                        (eb.ty, else_at),
-                        elems,
-                    ),
+                    None => (self.sema).peer_types_in(self.file, span, &peers, elems),
                 };
                 let merged = [then_body.ty, eb.ty].map(|t| t != TypeId::NORETURN);
                 self.check_runtime_merge(res_ty, merged, cond_expr, span);
@@ -884,24 +846,17 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             _ => {
-                let then_b = self.check_expr_rl(then_expr, rl);
+                let then_b = self.under(flow, |s| s.check_expr_rl(then_expr, rl));
                 let then_b = self.check_branch(then_b, target_ty);
                 let eb = match else_expr {
                     Some(ee) => {
-                        let eb = self.check_expr_rl(ee, rl);
+                        let eb = self.under(flow, |s| s.check_expr_rl(ee, rl));
                         self.check_branch(eb, target_ty)
                     }
                     None => self.void_expr(span),
                 };
-                let then_at = Some(self.expr_span(then_expr));
-                let else_at = else_expr.map(|e| self.expr_span(e));
-                let p = self.merge_in(
-                    target_ty,
-                    span,
-                    (then_b.ty, then_at),
-                    (eb.ty, else_at),
-                    elems,
-                );
+                let peers = self.branch_peers((then_expr, &then_b), (else_expr, &eb));
+                let p = self.merge_in(target_ty, span, peers, elems);
                 let merged = [then_b.ty, eb.ty].map(|t| t != TypeId::NORETURN);
                 self.check_runtime_merge(target_ty.unwrap_or(p), merged, cond_expr, span);
                 let res_ty = match target_ty {

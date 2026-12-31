@@ -119,13 +119,9 @@ Disassembly of section .text:
                	movl	$0x8, %eax
                	addq	$0x58, %rsp
                	retq
-               	leaq	<rip>, %rax # <addr>
-               	leaq	0x4(%rax), %rsi
-               	leaq	0x38(%rsp), %rdi
-               	movl	$0x8, %edx
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	testq	%rax, %rax
+               	movq	0x38(%rsp), %rax
+               	movabsq	$0x6261393837363534, %r11 # imm = 0x6261393837363534
+               	cmpq	%r11, %rax
                	je	<addr>
                	movl	$0x9, %eax
                	addq	$0x58, %rsp
@@ -196,13 +192,7 @@ Disassembly of section .text:
                	movl	$0x10, %eax
                	addq	$0x58, %rsp
                	retq
-               	leaq	<rip>, %rax # <addr>
-               	leaq	0x2(%rax), %rsi
-               	leaq	0x38(%rsp), %rdi
-               	movl	$0x4, %edx
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	testq	%rax, %rax
+               	cmpl	$0x35343332, 0x38(%rsp) # imm = 0x35343332
                	je	<addr>
                	movl	$0x11, %eax
                	addq	$0x58, %rsp

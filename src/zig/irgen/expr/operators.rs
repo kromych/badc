@@ -396,11 +396,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         {
             let a_addr = self.as_addr(lv, lty);
             let b_addr = self.as_addr(rv, rty);
-            let foff = self.types().optional_flag_offset(child) as i64;
-            let af_addr = self.b.binop_imm(BinOp::Add, a_addr, foff);
-            let bf_addr = self.b.binop_imm(BinOp::Add, b_addr, foff);
-            let af = self.b.load(af_addr, LoadKind::U8);
-            let bf = self.b.load(bf_addr, LoadKind::U8);
+            let flag = self.types().optional_flag_offset(child);
+            let [af, bf] = [a_addr, b_addr].map(|addr| {
+                let flag = addr.at(&mut self.b, flag);
+                flag.load(&mut self.b, LoadKind::U8)
+            });
             let af_b = self.b.binop_imm(BinOp::Ne, af, 0);
             let bf_b = self.b.binop_imm(BinOp::Ne, bf, 0);
             let flags_eq = self.b.binop(BinOp::Eq, af_b, bf_b);

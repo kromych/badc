@@ -10,6 +10,7 @@ export function createSourceView(host) {
   let bandElemByLine = new Map();
   let activeTrackedElems = [];
   let lastLineNumberKey = "";
+  let ownCodeTop = 0; // the position scrollToOwnCode gave the output
   function srcLineKey(file, line) {
     return `${file}:${line}`;
   }
@@ -492,11 +493,25 @@ export function createSourceView(host) {
     refreshGutter();
   }
 
+  // Opens a new listing at the first function from the file in the editor: those
+  // of a library can come before it. A position the reader chose is kept.
+  function scrollToOwnCode(pre) {
+    const body = pre.closest(".output-body");
+    if (body.scrollTop !== 0 && body.scrollTop !== ownCodeTop) return;
+    const name = host.projectContext.currentFile().name;
+    const rows = [...pre.children];
+    let at = rows.findIndex((el) => el.dataset.srcFile === name);
+    while (at > 0 && !/^(?:[^\s.].*:|fn\b.*)\s*$/.test(rows[at].textContent)) at--;
+    body.scrollTop = at > 0 ? rows[at].offsetTop - rows[0].offsetTop : 0;
+    ownCodeTop = body.scrollTop;
+  }
+
   function showAsm(rawMap) {
     asmLineMap = buildAsmLineMap(rawMap);
     resetTracking();
     renderAsm();
     refreshGutter();
+    scrollToOwnCode(els.asmPre);
   }
 
   function showSsa(rawMap) {
@@ -504,6 +519,7 @@ export function createSourceView(host) {
     resetTracking();
     renderSsa();
     refreshGutter();
+    scrollToOwnCode(els.ssaPre);
   }
 
   function clearAsm(message) {

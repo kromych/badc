@@ -16,12 +16,14 @@ use super::{
     ArgCopies, CODE_POSITION_FIELD, CODE_POSITION_FIELD_32, CallLink, Flow, Frame, Memory, Program,
     branch, collect_call_args, ctfe_track_addr, decode_import_addr, dispatch_callext,
     dispatch_host_or_lib, enter_frame, eval_phis, finish_agg_return, function_at, pass_sve_args,
-    run_inst, slot_addr, stage_main_args,
+    run_inst, slot_addr, stage_main_args, word_at,
 };
 use crate::badc_backend::host::{Host, HostCall};
-use crate::badc_backend::vm::{Launch, RunOptions, host_index};
+use crate::badc_backend::vm::{Launch, RunOptions, host_index, host_index_u64};
 use crate::badc_codegen::error::C5Error;
-use crate::badc_codegen::ir::{CallOperands, FunctionSsa, Inst, NO_VALUE, ValueId};
+use crate::badc_codegen::ir::{
+    CallOperands, FunctionSsa, Inst, NO_VALUE, OnFrames, Terminator, ValueId,
+};
 use crate::badc_codegen::op::Intrinsic;
 
 /// A frame of a run: the function's [`Frame`], where it resumes, the call
@@ -30,7 +32,47 @@ pub(in super::super) struct Live<'a, D> {
     frame: Frame<'a>,
     cursor: Cursor,
     wait: Wait,
+    landings: Vec<Landing>,
     pub(in super::super) data: D,
+}
+
+/// Where the call of `setjmp` at instruction `v` of a frame returns when it
+/// is jumped to, and the top of the stack then.
+#[derive(Clone)]
+struct Landing {
+    buffer: usize,
+    v: ValueId,
+    block_idx: usize,
+    cursor: Cursor,
+    stack_top: usize,
+}
+
+/// What a function of <setjmp.h> does (C99 7.13).
+enum Jump {
+    Set,
+    Go,
+}
+
+impl Jump {
+    fn of(name: &str) -> Option<Self> {
+        match name {
+            "setjmp" | "_setjmp" | "_setjmpex" | "sigsetjmp" | "_sigsetjmp" | "__sigsetjmp"
+            | "__c5_msvcrt_setjmp" => Some(Self::Set),
+            "longjmp"
+            | "_longjmp"
+            | "siglongjmp"
+            | "_siglongjmp"
+            | "__longjmp_chk"
+            | "__c5_msvcrt_longjmp" => Some(Self::Go),
+            _ => None,
+        }
+    }
+}
+
+/// Whether the engine runs the library function `name`, which calls the
+/// program back or jumps.
+pub(super) fn runs(name: &str) -> bool {
+    sort::NAMES.contains(&name) || Jump::of(name).is_some()
 }
 
 /// The frames of the root or of a coroutine during a run, and its stack
@@ -111,6 +153,7 @@ pub(in super::super) struct StackFrame<D> {
     pack_len: usize,
     pub(in super::super) cursor: Cursor,
     wait: Wait,
+    landings: Vec<Landing>,
     pub(in super::super) data: D,
 }
 
@@ -120,6 +163,7 @@ impl<D> StackFrame<D> {
             frame,
             cursor,
             wait,
+            landings,
             data,
         } = live;
         Self {
@@ -139,6 +183,7 @@ impl<D> StackFrame<D> {
             pack_len: frame.pack_len,
             cursor,
             wait,
+            landings,
             data,
         }
     }
@@ -165,6 +210,7 @@ impl<D> StackFrame<D> {
             frame,
             cursor: self.cursor,
             wait: self.wait,
+            landings: self.landings,
             data: self.data,
         }
     }
@@ -310,7 +356,9 @@ pub(in super::super) trait Monitor {
     }
 
     /// The top frame goes to block `to`.
-    fn goto(&mut self, _data: &mut Self::Data, _to: usize) {}
+    fn goto(&mut self, _data: &mut Self::Data, _to: usize) -> Result<(), C5Error> {
+        Ok(())
+    }
 }
 
 /// A run with no observer.
@@ -414,7 +462,7 @@ impl Monitor for Ctfe<'_> {
         }
         // A transitively pure function of scalar arguments: its result is
         // memoized by them.
-        let pure = prog.ctfe_memo_eligible.get(call.callee).copied() == Some(true)
+        let pure = prog.is_ctfe_scalar(call.callee)
             && call.arg_aggs.iter().all(Option::is_none)
             && call.arg_is_addr.iter().all(|&a| !a);
         let key = pure.then(|| (func.ent_pc, call.args.to_vec()));
@@ -454,6 +502,11 @@ impl Monitor for Ctfe<'_> {
     ) -> Result<(), C5Error> {
         ctfe_track_addr(mem, frame, v)
     }
+
+    /// The blocks of a loop can be empty.
+    fn goto(&mut self, _: &mut Self::Data, _: usize) -> Result<(), C5Error> {
+        self.charge()
+    }
 }
 
 /// How a run stopped.
@@ -470,7 +523,7 @@ pub(in super::super) enum Outcome {
 enum Exit {
     Stop,
     /// The instruction calls, operates on coroutines, or calls a library
-    /// function that calls the program back.
+    /// function that calls the program back or jumps.
     Call(ValueId),
     Return(Option<i64>),
     Fault(C5Error),
@@ -653,6 +706,7 @@ impl<'a, D> Live<'a, D> {
             frame,
             cursor: Cursor::default(),
             wait: Wait::Nothing,
+            landings: Vec::new(),
             data,
         }
     }
@@ -699,7 +753,7 @@ fn run_frame<'a, H: Host, M: Monitor>(
             let engine_runs = match &func.insts[v as usize] {
                 Inst::Call { .. } | Inst::CallIndirect { .. } => true,
                 Inst::CallExt { binding_idx, .. } => cx.prog.runs_in_engine(*binding_idx),
-                Inst::Intrinsic { kind, .. } => is_coroutine(cx.prog, *kind),
+                Inst::Intrinsic { kind, .. } => is_control(cx.prog, *kind),
                 _ => false,
             };
             if engine_runs {
@@ -721,8 +775,10 @@ fn run_frame<'a, H: Host, M: Monitor>(
         }
         match branch(frame, cx.mem, block.terminator) {
             Ok(Flow::Goto(b)) => {
-                if M::OBSERVES {
-                    cx.monitor.goto(data, b);
+                if M::OBSERVES
+                    && let Err(e) = cx.monitor.goto(data, b)
+                {
+                    break 'run Exit::Fault(e);
                 }
                 prev_block = Some(frame.block_idx as u32);
                 frame.block_idx = b;
@@ -741,10 +797,114 @@ fn run_frame<'a, H: Host, M: Monitor>(
     exit
 }
 
-/// `CoroInit` and `CoroSwitch` run in the engine, which holds the stacks;
-/// the translation-time evaluation refuses them in [`run_inst`].
-fn is_coroutine(prog: &Program<'_>, kind: i64) -> bool {
-    (kind == Intrinsic::CoroInit as i64 || kind == Intrinsic::CoroSwitch as i64) && !prog.ctfe
+/// Coroutine operations and jumps run in the engine, which holds the
+/// stacks; the translation-time evaluation refuses them in [`run_inst`].
+fn is_control(prog: &Program<'_>, kind: i64) -> bool {
+    let is_it = matches!(
+        Intrinsic::from_i64(kind),
+        Some(
+            Intrinsic::CoroInit
+                | Intrinsic::CoroSwitch
+                | Intrinsic::SetjmpAArch64
+                | Intrinsic::LongjmpAArch64
+        )
+    );
+    is_it && !prog.ctfe
+}
+
+/// `setjmp(buffer)` at instruction `v` of the top frame.
+fn set_jump<H: Host, M: Monitor>(
+    cx: &mut Cx<'_, '_, H, M>,
+    active: &mut Stack<'_, M::Data>,
+    v: ValueId,
+    buffer: usize,
+) -> Result<(), C5Error> {
+    let top = active.frames.last_mut().expect("the calling frame");
+    top.frame.regs[v as usize] = 0;
+    top.cursor.pos += 1;
+    top.landings.retain(|l| l.buffer != buffer);
+    top.landings.push(Landing {
+        buffer,
+        v,
+        block_idx: top.frame.block_idx,
+        cursor: top.cursor,
+        stack_top: cx.mem.stack_top,
+    });
+    completed(cx, active, v)
+}
+
+/// The call `v` of a function that leaves frames ([`OnFrames::Leaves`]), beginning with
+/// the top one: they end up to one whose block has a cleanup for the call in it. The two frame
+/// addresses are at `frames`.
+fn leave_frames<H: Host, M: Monitor>(
+    cx: &mut Cx<'_, '_, H, M>,
+    active: &mut Stack<'_, M::Data>,
+    mut v: ValueId,
+    frames: usize,
+) -> Result<(), C5Error> {
+    let border = host_index_u64(word_at(cx.mem, frames + 8));
+    while let Some(top) = active.frames.last_mut() {
+        let frame = &mut top.frame;
+        let block = &frame.func.blocks[frame.block_idx];
+        if let Terminator::Invoke { cleanup, .. } = block.terminator
+            && crate::badc_codegen::passes::invokes::last_call(frame.func, block) == Some(v)
+        {
+            cx.mem
+                .write_bytes(frames, &(frame.record as u64).to_le_bytes())?;
+            top.cursor = Cursor {
+                prev_block: Some(frame.block_idx as u32),
+                ..Cursor::default()
+            };
+            frame.block_idx = cleanup as usize;
+            return Ok(());
+        }
+        if frame.record == border {
+            break;
+        }
+        let stack_base = frame.stack_base;
+        active.frames.pop();
+        cx.mem.release_frame(stack_base);
+        let Some(caller) = active.frames.last_mut() else {
+            break;
+        };
+        let Wait::Call {
+            v: call, copies, ..
+        } = core::mem::take(&mut caller.wait)
+        else {
+            break;
+        };
+        cx.mem.release_frame(copies);
+        v = call;
+    }
+    Err(C5Error::Runtime(
+        "vm_ssa: a panic left a cleanup, or a frame of another language".to_string(),
+    ))
+}
+
+/// `longjmp(buffer, value)`: the frames above that of the `setjmp` end.
+fn jump<H: Host, M: Monitor>(
+    cx: &mut Cx<'_, '_, H, M>,
+    active: &mut Stack<'_, M::Data>,
+    buffer: usize,
+    value: i32,
+) -> Result<(), C5Error> {
+    let found = active.frames.iter().enumerate().rev().find_map(|(i, f)| {
+        let landing = f.landings.iter().find(|l| l.buffer == buffer)?;
+        Some((i, landing.clone()))
+    });
+    let Some((index, landing)) = found else {
+        return Err(C5Error::Runtime(
+            "vm_ssa: longjmp to a function that has ended or never called setjmp".to_string(),
+        ));
+    };
+    active.frames.truncate(index + 1);
+    cx.mem.release_frame(landing.stack_top);
+    let top = active.frames.last_mut().expect("the frame of the setjmp");
+    top.wait = Wait::Nothing;
+    top.cursor = landing.cursor;
+    top.frame.block_idx = landing.block_idx;
+    top.frame.regs[landing.v as usize] = if value == 0 { 1 } else { value.into() };
+    Ok(())
 }
 
 /// The top frame of `active` completed instruction `v`.
@@ -778,9 +938,7 @@ fn call<'a, H: Host, M: Monitor>(
     let prog = cx.prog;
     let top = active.frames.last_mut().expect("the calling frame");
     match &top.frame.func.insts[v as usize] {
-        Inst::Call { .. } if prog.ctfe && prog.ctfe_foreign[top.frame.func_idx].contains(&v) => {
-            Err(ctfe_external())
-        }
+        Inst::Call { .. } if prog.is_ctfe_foreign(top.frame.func_idx, v) => Err(ctfe_external()),
         Inst::CallExt { .. } if prog.ctfe => Err(ctfe_external()),
         Inst::Call { target_pc, call } => {
             let callee = prog.lookup(*target_pc).ok_or_else(|| {
@@ -823,6 +981,17 @@ fn call<'a, H: Host, M: Monitor>(
             coro_init(cx, &top.frame, args)?;
             top.cursor.pos += 1;
             completed(cx, active, v)?;
+            Ok(None)
+        }
+        Inst::Intrinsic { kind, args } if *kind == Intrinsic::SetjmpAArch64 as i64 => {
+            let buffer = host_index(top.frame.regs[args[0] as usize]);
+            set_jump(cx, active, v, buffer)?;
+            Ok(None)
+        }
+        Inst::Intrinsic { kind, args } if *kind == Intrinsic::LongjmpAArch64 as i64 => {
+            let buffer = host_index(top.frame.regs[args[0] as usize]);
+            let value = top.frame.regs[args[1] as usize] as i32;
+            jump(cx, active, buffer, value)?;
             Ok(None)
         }
         Inst::Intrinsic { args, .. } => {
@@ -896,6 +1065,21 @@ fn enter<'a, H: Host, M: Monitor>(
     if call.must_tail {
         return tail_enter(cx, active, v, callee, call);
     }
+    match cx.prog.funcs[callee].on_frames {
+        OnFrames::Nothing => {}
+        OnFrames::Leaves => {
+            let top = active.frames.last().expect("the calling frame");
+            let frames = host_index(top.frame.regs[call.args[0] as usize]);
+            return leave_frames(cx, active, v, frames);
+        }
+        // The value of a constant cannot depend on the frames of the interpreter.
+        OnFrames::Finds if cx.prog.ctfe => return Err(ctfe_external()),
+        OnFrames::Finds => {
+            let top = active.frames.last_mut().expect("the calling frame");
+            top.cursor.pos += 1;
+            return completed(cx, active, v);
+        }
+    }
     let CallOperands {
         arg_aggs,
         args,
@@ -944,7 +1128,7 @@ fn enter<'a, H: Host, M: Monitor>(
             return Err(e);
         }
     };
-    let link = frame.link_to(cx.prog.target, callee, v);
+    let link = frame.link_to(cx.mem, cx.prog.target, callee, v);
     let regs = cx.pool.pop().unwrap_or_default();
     let frame = match enter_frame(
         cx.prog,
@@ -972,6 +1156,7 @@ fn enter<'a, H: Host, M: Monitor>(
         frame,
         cursor: Cursor::default(),
         wait: Wait::Nothing,
+        landings: Vec::new(),
         data,
     });
     Ok(())
@@ -1066,6 +1251,14 @@ fn library<'a, H: Host, M: Monitor>(
     if call.pack {
         args.extend(frame.pack_cells(cx.mem)?);
     }
+    if let Some(operation) = Jump::of(name).filter(|_| !cx.prog.ctfe) {
+        let arg = |i: usize| args.get(i).copied().unwrap_or(0);
+        match operation {
+            Jump::Set => set_jump(cx, active, v, host_index(arg(0)))?,
+            Jump::Go => jump(cx, active, host_index(arg(0)), arg(1) as i32)?,
+        }
+        return Ok(None);
+    }
     let (ret_agg, ret_slot) = (call.ret_agg, call.ret_slot_local);
     let Some(sort) = Sort::start(name, &args, cx.mem) else {
         return match dispatch_host_or_lib(name, &args, cx.mem, cx.host)? {
@@ -1152,7 +1345,7 @@ fn compare<'a, H: Host, M: Monitor>(
         match cx.monitor.enter(cx.prog, cx.mem, entering)? {
             Entered::Answered(r) => answer = Some(r),
             Entered::Frame(data) => {
-                let link = frame.link_to(cx.prog.target, callee, lib.v);
+                let link = frame.link_to(cx.mem, cx.prog.target, callee, lib.v);
                 let regs = cx.pool.pop().unwrap_or_default();
                 let callee = enter_frame(
                     cx.prog,
@@ -1358,8 +1551,10 @@ pub(in super::super) fn load(
         launch.stdio,
         target,
         options.memory_limit,
+        super::STACK_BYTES,
     )?
     .with_track_pointers(options.track_pointers);
+    mem.check_align = options.check_align;
     mem.data_start = launch.data_start;
     if let Some(slots) = &launch.wasm_heap {
         for &(addr, addend) in slots {
@@ -1369,6 +1564,7 @@ pub(in super::super) fn load(
     }
     mem.sve_vl_bytes = options.sve_vl_bytes;
     mem.procs = prog.binding_names.to_vec();
+    mem.process.args = options.args.clone();
     Ok((mem, main_args))
 }
 

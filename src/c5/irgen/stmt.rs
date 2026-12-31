@@ -123,7 +123,14 @@ impl<'a> Walker<'a> {
                 let asm = self.ast.asm_blocks[*idx as usize].clone();
                 let mut args: alloc::vec::Vec<ValueId> =
                     alloc::vec::Vec::with_capacity(asm.operand_exprs.len());
-                for &e in &asm.operand_exprs {
+                for (&e, op) in asm.operand_exprs.iter().zip(&asm.block.operands) {
+                    // TODO: a copy on each edge, as `walk_inline_asm` makes one.
+                    if self.needs_aligned_copy(e, op) {
+                        return Err(WalkError::UnsupportedExpr {
+                            id: e,
+                            kind: "an operand of `asm goto` that is less aligned than its type",
+                        });
+                    }
                     args.push(self.walk_expr_rvalue(b, e)?);
                 }
                 let fall = b.new_block();

@@ -9,5 +9,5 @@
 - **badc: Debug with Pointer Tracking** runs with `--track-pointers`: a
   heap access out of bounds or after a free, or a bad `free`, stops the
   program, its stack intact.
-- C, Modula-2, Hare, C3, Zig and Fortran programs debug; assembly does not
-  run in the interpreter.
+- C, C3, Fortran, Hare, Modula-2, Rust, and Zig programs debug; assembly
+  does not run in the interpreter.

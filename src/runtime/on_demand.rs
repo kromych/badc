@@ -41,6 +41,7 @@ impl OnDemandSources {
         let sources: Vec<(String, &'static str)> = if target.is_wasm() {
             const WASM_RT: &[&str] = &[
                 "compiler_rt.c",
+                "mem.c",
                 "divti3.c",
                 "ti3.c",
                 "float16.c",

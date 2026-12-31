@@ -26,9 +26,6 @@ const MACHO_WEAK: &str = "a Mach-O link refuses a weak reference no input define
 const SIZE_T_LONG: &str = "it takes `size_t` as `unsigned long`, which LLP64 makes 32 bits";
 const LONG_64: &str = "it takes `long` as 64 bits, which LLP64 makes 32";
 const REJECTED: &str = "a C17 constraint rejects it; the VLA tests lock in the diagnostic";
-/// The JIT refuses such a program with a diagnostic naming thread-local
-/// storage; `jit::refused_fixtures_are_refused` drives each row.
-pub(crate) const JIT_TLS: &str = "the JIT runs no thread-local storage";
 /// The CLI sweep builds these at -O, where the call they make from a
 /// statically dead branch is deleted before the link.
 pub(crate) const NEEDS_O: &str = "it links only once -O deletes a call in a dead branch";
@@ -37,6 +34,7 @@ const NO_REFERENCE: &str = "neither gcc nor clang builds it, so no reference sta
 const NO_ONE_STATUS: &str =
     "gcc and clang return different statuses for it across optimization levels or hosts";
 const SVE_LENGTH: &str = "its status depends on the SVE vector length";
+const PAST_A_BLOCK: &str = "it reads past a block of the heap, which faults where memory ends there";
 
 /// One fixture: the exit status every runner expects of it, and the
 /// runners it does not run on.
@@ -152,6 +150,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("ssse3_abs_sign_horizontal_and_alignr_follow_the_sdm.c", 0),
     row("sse2_averages_minmax_and_count_shifts_follow_the_sdm.c", 0),
     row("vector_casts_keep_the_bits.c", 0),
+    row("constant_vectors.c", 42),
     row("max_alignment_placement.c", 0),
     row("neon_raid6_checksum.c", 0),
     row("long_double_math.c", 0),
@@ -234,6 +233,8 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("attribute_weak_alias.c", 0),
     row("alias_extern_redeclaration.c", 0),
     row("asm_label_rename.c", 0),
+    row("functions_that_declarations_name_again.c", 0),
+    row("functions_that_return_what_a_call_does.c", 0),
     row("asm_template_names_renamed_static.c", 0),
     row("alias_target_assembler_name.c", 0),
     row("overflow_builtin_result_pointer_operand.c", 0),
@@ -250,8 +251,8 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("code_slot_read_by_a_later_initializer.c", 0),
     row("function_address_arithmetic_counts_bytes.c", 0),
     row("function_address_offset_outside_the_text.c", 0),
-    row("thread_local_reads_a_code_slot.c", 0).skip(JIT, JIT_TLS),
-    row("thread_local_slot_escapes_a_function.c", 0).skip(JIT, JIT_TLS),
+    row("thread_local_reads_a_code_slot.c", 0),
+    row("thread_local_slot_escapes_a_function.c", 0),
     row("function_slot_names_a_file_scope_asm_function.c", 0),
     row("weak_definition_references_by_symbol.c", 0),
     row("const_through_a_pointer_typedef.c", 0),
@@ -268,7 +269,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
         0,
     ),
     row("pragma_weak_binds_names_and_aliases.c", 0),
-    row("weak_thread_local_definition_by_symbol.c", 0).skip(JIT, JIT_TLS),
+    row("weak_thread_local_definition_by_symbol.c", 0),
     row("library_function_address_is_one_pointer.c", 0),
     row("attribute_section_placement.c", 0),
     row("named_code_section_bounds.c", 0),
@@ -338,6 +339,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("sroa_block_copies.c", 0),
     row("sroa_copies_between_objects.c", 0),
     row("register_aggregates_beside_copies.c", 0),
+    row("remainders_past_the_registers.c", 0),
     row("address_phi_object_or_pointer.c", 0),
     row("zero_stored_through_an_index.c", 0),
     row("range_unproved_comparisons_stay.c", 0),
@@ -388,6 +390,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("arrays_basic.c", 0),
     row("function_pointer_typedefs.c", 0),
     row("unions_basic.c", 0),
+    row("arguments_read_through_pointers.c", 0),
     row("array_initializers.c", 0),
     row("double_int_initializer.c", 0),
     row("tentative_definitions.c", 0),
@@ -415,6 +418,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("always_inline_returns_an_aggregate_from_any_address.c", 0),
     row("noreturn_calls_end_their_block.c", 0),
     row("read_before_store_promotes.c", 0),
+    row("reads_after_a_callee_steps_a_pointer.c", 0),
     row("queens.c", 0),
     row("inline_keyword_uncaps.c", 0),
     row("inline_transitive_body_cap.c", 0),
@@ -442,6 +446,9 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("win64_xmm_callee_save_paths.c", 0),
     row("win64_fp_callee_saved_pressure.c", 0),
     row("ms_abi_calling_convention.c", 0),
+    row("ms_abi_long_double.c", 0),
+    row("variadic_other_convention.c", 0),
+    row("over_aligned_stack_arguments.c", 0),
     row("variadic_fnptr_proto_erased.c", 0),
     row("union_bitfield_layout.c", 0),
     row("init_float_to_int.c", 0),
@@ -463,6 +470,9 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("fnptr_array_call.c", 0),
     row("call_arg_extend_drop.c", 0),
     row("int_compare_narrow_width.c", 0),
+    row("index_from_a_wrapped_int.c", 0),
+    row("loop_from_a_quotient.c", 0),
+    row("tests_of_a_count_around_its_step.c", 0),
     row("stacked_sign_extend_collapse.c", 0),
     row("indirect_call_narrow_scalar_args.c", 0),
     row("indirect_call_ten_scalar_args.c", 0),
@@ -483,6 +493,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("libc_math_minmax.c", 0),
     row("libc_math_round.c", 0),
     row("libc_math_libm.c", 0),
+    row("math_calls_with_constant_arguments.c", 0),
     row("libc_math_hyperbolic.c", 0),
     row("libc_math_special.c", 0),
     row("libc_math_nextafter.c", 0),
@@ -536,6 +547,10 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("strength_reduce_compound_divmod.c", 0),
     row("strength_reduce_inlined_divmod.c", 0),
     row("return_callee_saved_value.c", 0),
+    row("calls_that_end_an_arm.c", 0),
+    row("calls_that_repeat.c", 0),
+    row("walks_over_a_few_elements.c", 0),
+    row("tables_of_constants.c", 0),
     row("spill_slot_reuse_disjoint_calls.c", 0),
     row("rotate_variable_count.c", 0),
     row("rotate_32bit_words.c", 0),
@@ -544,6 +559,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("bits_between_register_files.c", 0),
     row("vector_lane_runs_keep_what_they_do_not_write.c", 0),
     row("vector_parts_of_wider_vectors.c", 0),
+    row("vectorized_loop_reads_frame_arrays.c", 0),
     row("values_saved_around_calls.c", 0),
     row("values_saved_around_loops.c", 0),
     row("values_saved_around_branch_arms.c", 0),
@@ -769,6 +785,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("fn_ptr_multi_deref.c", 0),
     row("stringize_whitespace.c", 0),
     row("kr_old_style_def.c", 0),
+    row("unprototyped_calls_pass_aggregates.c", 0),
     row("fn_ptr_return_type.c", 0),
     row("fn_ptr_return_via_fn_ptr_var.c", 0),
     row("fn_type_typedef_ptr.c", 0),
@@ -832,6 +849,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("always_inline_frame_address.c", 0),
     row("zero_length_array.c", 0),
     row("nested_compound_literal.c", 0),
+    row("nested_iterator_loops.c", 0),
     row("indirect_struct_return.c", 0),
     row("indirect_struct_return_outptr.c", 0),
     row("bitfield_incdec.c", 0),
@@ -858,7 +876,6 @@ pub(crate) const FIXTURES: &[Fixture] = &[
         .skip(X64 | CLI_X64, A64_ASM)
         .skip(PE_ARM64, "a COFF object has no relocation for its `:got:` operands; clang refuses them too"),
     row("inline_asm_a64_tls_operators.c", 42)
-        .skip(JIT, JIT_TLS)
         .skip(ELF, "a single-file image applies no relocation operator; the link does"),
     row("inline_asm_a64_ccmp.c", 42),
     row("inline_asm_a64_bitfield.c", 42),
@@ -1150,6 +1167,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     // except in an in-process image on AArch64, which takes the inline
     // `Intrinsic::SetjmpAArch64` / `Intrinsic::LongjmpAArch64` pair.
     row("setjmp_longjmp_roundtrip.c", 0),
+    row("longjmp_ends_the_functions_above.c", 0),
     // POSIX sigsetjmp / siglongjmp (savemask 0) mapped onto the same
     // per-target setjmp / longjmp machinery.
     row("sigsetjmp_roundtrip.c", 0),
@@ -1302,11 +1320,6 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("quick_exit_runs_its_handlers.c", 5),
     row("popen_reads_command_output.c", 0),
     row("pthread_lifecycle.c", 0),
-    // pthread_lifecycle.c and pthread_once_keys.c run as executables and
-    // under `badc --jit`, not in process: an in-process run unmaps a
-    // program once its main returns, while a detached thread may still run
-    // the program's code, and calls main on a thread whose exit runs the
-    // destructors main's keys leave set.
     row("pthread_mutex_cond.c", 0),
     row("pthread_once_keys.c", 0)
         .skip(JIT, "an in-process run calls main on a thread whose exit runs the key destructors main left"),
@@ -1548,10 +1561,10 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     // _tls_index plumbing as the x64 PE; the lowering pulls
     // tls_array out of `[x18 + 0x58]` (TEB->ThreadLocalStoragePointer)
     // instead of gs:[0x58].
-    row("thread_local_basic.c", 0).skip(JIT, JIT_TLS),
-    row("msvc_decl_decorators.c", 0).skip(JIT, JIT_TLS),
+    row("thread_local_basic.c", 0),
+    row("msvc_decl_decorators.c", 0),
     row("msvc_pragma_operator.c", 0),
-    row("thread_local_gnu.c", 0).skip(JIT, JIT_TLS),
+    row("thread_local_gnu.c", 0),
     row("wmem_functions.c", 0),
     row("posix_module_headers.c", 0),
     row("library_name_defined_by_program.c", 0),
@@ -1560,10 +1573,11 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("for_init_multiple_declarators.c", 0),
     row("compound_literal_member_operand.c", 0),
     row("signal_nsig.c", 0),
-    row("thread_local_initializer.c", 0).skip(JIT, JIT_TLS),
-    row("thread_local_address_init.c", 0).skip(JIT, JIT_TLS),
-    row("thread_local_fn_pointer_defined_later.c", 0).skip(JIT, JIT_TLS),
-    row("thread_local_library_function_slot.c", 0).skip(JIT, JIT_TLS),
+    row("signal_returns_the_previous_disposition.c", 0),
+    row("thread_local_initializer.c", 0),
+    row("thread_local_address_init.c", 0),
+    row("thread_local_fn_pointer_defined_later.c", 0),
+    row("thread_local_library_function_slot.c", 0),
     // On Native:
     // Per-thread isolation -- spawns a pthread, has the child
     // mutate a TLS variable, joins, and verifies the main
@@ -1577,27 +1591,25 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     // On ElfX64:
     // Per-thread isolation via pthread_create.
     row("thread_local_per_thread.c", 0)
-        .skip(JIT, JIT_TLS)
         .skip(
             WINDOWS,
             "it resolves `pthread_create` with `dlsym`, and no Windows DLL exports it",
         ),
     row("thread_local_address_per_thread.c", 0)
-        .skip(JIT, JIT_TLS)
         .skip(
             WINDOWS,
             "it resolves `pthread_create` with `dlsym`, and no Windows DLL exports it",
         ),
-    row("thread_local_object_alignment.c", 0).skip(JIT, JIT_TLS),
-    row("thread_local_image_alignment.c", 0).skip(JIT, JIT_TLS),
-    row("thread_local_tentative_array.c", 0).skip(JIT, JIT_TLS),
-    row("thread_local_tentative_completed_later.c", 0).skip(JIT, JIT_TLS),
-    row("thread_local_block_static_shadow.c", 0).skip(JIT, JIT_TLS),
-    row("thread_local_zero_images.c", 0).skip(JIT, JIT_TLS),
+    row("thread_local_object_alignment.c", 0),
+    row("thread_local_image_alignment.c", 0),
+    row("thread_local_tentative_array.c", 0),
+    row("thread_local_tentative_completed_later.c", 0),
+    row("thread_local_block_static_shadow.c", 0),
+    row("thread_local_zero_images.c", 0),
     // Every thread-local read folds at compile time; nothing reaches a
     // thread-local block at run time.
     row("thread_local_const_fold.c", 0),
-    row("thread_local_aggregate_initializers.c", 0).skip(JIT, JIT_TLS),
+    row("thread_local_aggregate_initializers.c", 0),
     // On Native:
     // Struct-value locals + `.` field access on macOS arm64.
     // On Elf:
@@ -2077,6 +2089,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("inline_asm_x64_cmov.c", 42).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_x64_bound_operands.c", 42).skip(A64 | CLI_A64, X64_ASM).skip(PE_X64, WIN_ASM),
     row("inline_asm_x64_bound_scratch_pressure.c", 42).skip(A64 | CLI_A64, X64_ASM),
+    row("inline_asm_x64_named_vector_inputs.c", 42).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_x64_cdqe.c", 42).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_x64_movnti.c", 42).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_x64_raid6_syndrome.c", 0).skip(A64 | CLI_A64, X64_ASM),
@@ -2154,6 +2167,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("crt_initializer_tables_run.c", 0),
     row("tls_callbacks_run.c", 0),
     row("constructor_table_entry_names_its_slot.c", 0),
+    row("helpers_that_constructors_call.c", 0),
     row("environ_address_names_the_vector.c", 0),
     row("isa_availability_follows_cpuid.c", 0),
     row("interlocked_functions_out_of_line.c", 0),
@@ -2253,6 +2267,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("array_field_designator_local.c", 0),
     row("array_init_constant_expression.c", 0),
     row("array_typedef_dimensions_propagate.c", 0),
+    row("arrays_beside_other_members.c", 0),
     no_status("asm_call_function_operand.c", NO_REFERENCE),
     row("asm_goto_immediate_operand_no_frame.c", 0).skip(X64 | CLI_X64, "its `.align 3` is 8 bytes on AArch64 and a byte count that is not a power of two on x86-64"),
     row("asm_matching_constraint_is_its_whole_number.c", 0),
@@ -2274,8 +2289,8 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("bitop_common_type.c", 0),
     row("block_extern_shadows_file_scope_name.c", 0),
     row("block_scope_fn_typedef_extern_decay.c", 0),
-    row("block_scope_object_alignment.c", 0).skip(JIT, JIT_TLS),
-    row("block_scope_thread_local.c", 0).skip(JIT, JIT_TLS),
+    row("block_scope_object_alignment.c", 0),
+    row("block_scope_thread_local.c", 0),
     row("bool_bitfield_zero_extends.c", 0),
     row("brace_elided_struct_array_init.c", 0),
     row("brace_elided_toplevel_struct_array.c", 0),
@@ -2327,6 +2342,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("const_scalar_load_folds.c", 0).skip(CLI, NEEDS_O),
     row("const_struct_array_inline_accessor.c", 0).skip(CLI, NEEDS_O),
     row("const_time_des_round_wide_imm.c", 24),
+    row("copies_that_read_what_they_write.c", 0),
     no_status("cpu_relax_hint.c", NO_REFERENCE),
     no_status("data_pack_object_align.c", NO_REFERENCE),
     row("dead_arm_config_predicate_undefined.c", 0).skip(CLI, NEEDS_O),
@@ -2335,12 +2351,13 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("decl_specifier_order_const_after_type.c", 0),
     row("deferred_array_designator.c", 0),
     row("deferred_array_typedef.c", 0),
-    row("deferred_jit_thread_local.c", 0).skip(JIT, JIT_TLS),
+    row("deferred_jit_thread_local.c", 0),
     row("deferred_libc_vfprintf_va_list.c", 0),
     row("deferred_struct_array_row_designator.c", 0),
     row("deferred_struct_array_string_field.c", 0),
     row("designated_initializers.c", 0),
     row("designator_array_field_compound.c", 0),
+    row("divisions_that_round_down.c", 0),
     row("divq_udiv_qrnnd.c", 0).skip(A64 | CLI_A64, X64_ASM),
     no_status("double_free.c", NO_ONE_STATUS),
     row("elf_header_types.c", 0).skip(WINDOWS | NATIVE, "the target has no `<elf.h>`"),
@@ -2365,6 +2382,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("float_is_four_bytes.c", 0),
     row("float_long_double_suffix.c", 0),
     row("float_ternary_promote.c", 0),
+    row("float_to_int_through_a_wider_type.c", 0),
     row("float_variadic_promotion.c", 0),
     row("fnptr_param_indirection.c", 0),
     row("for_init_declaration.c", 0),
@@ -2434,6 +2452,11 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("local_template_byte_probe.c", 0).skip(CLI, NEEDS_O),
     row("long_double_constant_image.c", 0),
     row("long_double_computes_in_its_format.c", 0),
+    row("loops_that_read_a_scalar_through_a_pointer.c", 0),
+    row("loops_whose_first_iteration_differs.c", 0),
+    row("loops_with_several_ends.c", 0),
+    row("loops_with_several_indices.c", 0),
+    row("loops_that_end_at_a_pointer.c", 0),
     row("macro_arg_blue_paint.c", 0),
     row("macro_argument_rescan.c", 0),
     row("macro_paste_empty_arg_placemarker.c", 0),
@@ -2445,13 +2468,14 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("mcpy_temp_aliases_src.c", 0),
     row("member_array_designator.c", 0),
     no_status("memcpy_oob_dst.c", NO_ONE_STATUS),
-    row("memcpy_oob_src.c", 0),
+    no_status("memcpy_oob_src.c", PAST_A_BLOCK),
     no_status("memset_oob.c", NO_ONE_STATUS),
     row("minmax_signedness_chain.c", 0),
     row("mixed_signed_unsigned_div.c", 0),
     row("multichar_constant.c", 0),
     row("multidim_array_designator.c", 0),
     row("multidim_struct_array_designator.c", 0),
+    row("nans_across_joins.c", 0),
     no_status("negative_size_memset.c", NO_ONE_STATUS),
     row("nested_block_shadow_restore.c", 0),
     row("nested_struct_array_initializer.c", 0),
@@ -2484,6 +2508,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("range_implied_dispatch_dead_arm.c", 0).skip(CLI, NEEDS_O),
     row("range_minmax_constant_p_sign.c", 0).skip(CLI, NEEDS_O),
     row("rdtsc_host_ticks.c", 0).skip(A64 | CLI_A64, X64_ASM),
+    row("records_of_doubles_across_loops.c", 0),
     row("reg_alloc_callee_bank_call_block_before_loop.c", 0),
     row("return_int_widens_to_double.c", 0),
     row("return_narrows_to_type_width.c", 0),
@@ -2529,10 +2554,13 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("struct_array_init_from_elem_values.c", 0),
     row("struct_fn_ptr_field_deref_call.c", 0),
     row("struct_member_array_range_designator.c", 0),
+    row("structures_through_helpers.c", 0),
+    row("subscripts_that_wrap.c", 0),
     row("switch_break_calls.c", 44).skip(WINDOWS, WIN_STATUS),
     row("switch_no_jump_tables.c", 0),
     row("syscall_numbers.c", 0).skip(WINDOWS, "the target has no `<sys/syscall.h>`"),
     no_status("syscall_ptr_table.c", NO_ONE_STATUS),
+    row("tests_of_minimums_in_loops.c", 0),
     no_status("trap_seals_unreachable_tail.c", NO_REFERENCE),
     no_status("trigraphs_iso_dialect.c", NO_REFERENCE),
     row("trivial_auto_var_init.c", 0).skip(
@@ -2568,6 +2596,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("unsigned_arith_high_half.c", 0),
     row("unsigned_div_mod.c", 0).skip(WINDOWS, WIN_STATUS),
     row("unsigned_right_shift.c", 0).skip(WINDOWS, WIN_STATUS),
+    row("unsigned_tests_behind_unsigned_tests.c", 0),
     no_status("use_after_free.c", NO_ONE_STATUS),
     row("utf16_utf32_string_literals.c", 0),
     row("va_copy.c", 0),
@@ -2593,6 +2622,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("zero_fill_narrow_member_guard.c", 0).skip(CLI, NEEDS_O),
     row("zero_fill_sizes.c", 0),
     row("zero_literal_assign.c", 0),
+    row("sibling_bodies_share_a_small_stack.c", 0),
     no_status("zero_size_static_distinct.c", NO_ONE_STATUS),
 ];
 

@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -83,8 +83,6 @@ Disassembly of section .text:
                	bl	<addr>
                	str	q0, [sp, #0x50]
                	add	x0, sp, #0x50
-               	ldp	x16, x17, [x20]
-               	stp	x16, x17, [x21]
                	ldp	x16, x17, [x0]
                	stp	x16, x17, [x21]
                	stp	x9, x10, [sp, #-0x40]!
@@ -109,26 +107,25 @@ Disassembly of section .text:
                	ldp	x9, x10, [sp], #0x40
                	mov	x0, x16
                	cbz	x0, <addr>
-               	adrp	x4, <addr>
-               	add	x4, x4, <lo12>
-               	ldp	x1, x2, [x4]
+               	adrp	x3, <addr>
+               	add	x3, x3, <lo12>
+               	ldp	x1, x2, [x3]
                	add	x0, sp, #0x98
                	stp	x1, x2, [sp, #0x98]
                	add	x1, sp, #0x60
-               	ldp	x2, x5, [sp, #0x98]
-               	add	x3, x2, #0x1
-               	cmp	x3, x2
-               	cset	x2, lo
-               	add	x5, x5, #0x1
-               	add	x2, x5, x2
+               	ldp	x2, x4, [sp, #0x98]
+               	add	x5, x2, #0x1
+               	cmn	x2, #0x1
+               	add	x2, x4, #0x1
+               	cinc	x2, x2, eq
                	ldp	x16, x17, [x0]
                	stp	x16, x17, [x1]
-               	stp	x3, x2, [sp, #0x60]
+               	stp	x5, x2, [sp, #0x60]
                	stp	x9, x10, [sp, #-0x40]!
                	stp	x11, x12, [sp, #0x10]
                	stp	x13, x14, [sp, #0x20]
                	str	x15, [sp, #0x30]
-               	mov	x9, x4
+               	mov	x9, x3
                	mov	x14, x0
                	mov	x15, x1
                	ldp	x10, x11, [x14]

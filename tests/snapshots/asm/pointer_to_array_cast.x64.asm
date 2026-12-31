@@ -27,36 +27,15 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x38, %rsp
-               	movl	$0x30, %ecx
-               	leaq	(%rsp), %rdx
+               	leaq	(%rsp), %rcx
                	xorl	%eax, %eax
-               	vpxor	%xmm0, %xmm0, %xmm0
-               	movl	$0x1, %esi
-               	vpinsrw	$0x1, %esi, %xmm0, %xmm0
-               	movl	$0x2, %esi
-               	vpinsrw	$0x2, %esi, %xmm0, %xmm0
-               	movl	$0x3, %esi
-               	vpinsrw	$0x3, %esi, %xmm0, %xmm0
-               	movl	$0x4, %esi
-               	vpinsrw	$0x4, %esi, %xmm0, %xmm0
-               	movl	$0x5, %esi
-               	vpinsrw	$0x5, %esi, %xmm0, %xmm0
-               	movl	$0x6, %esi
-               	vpinsrw	$0x6, %esi, %xmm0, %xmm0
-               	movl	$0x7, %esi
-               	vpinsrw	$0x7, %esi, %xmm0, %xmm0
-               	movl	$0x8, %r11d
-               	vmovd	%r11d, %xmm1
-               	vpbroadcastw	%xmm1, %xmm1
-               	movl	$0x3, %r11d
-               	vmovd	%r11d, %xmm2
-               	vpbroadcastw	%xmm2, %xmm2
-               	vpmullw	%xmm2, %xmm0, %xmm3
-               	leaq	(%rdx,%rax), %rsi
-               	movups	%xmm3, (%rsi)
-               	vpaddw	%xmm1, %xmm0, %xmm0
+               	vmovdqu	<rip>, %xmm0
+               	vpmullw	<rip>, %xmm0, %xmm1
+               	leaq	(%rcx,%rax), %rdx
+               	movups	%xmm1, (%rdx)
+               	vpaddw	<rip>, %xmm0, %xmm0
                	addq	$0x10, %rax
-               	cmpq	%rcx, %rax
+               	cmpq	$0x30, %rax
                	jne	<addr>
                	leaq	(%rsp), %rax
                	leaq	0x10(%rax), %rcx

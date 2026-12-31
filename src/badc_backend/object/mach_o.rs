@@ -11,7 +11,7 @@ mod segments;
 
 use super::code_signature;
 use crate::badc_codegen::diag::Code;
-use crate::badc_codegen::{EhFrameTarget, PointerSlot};
+use crate::badc_codegen::{DylibLoad, EhFrameTarget, PointerSlot};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
@@ -48,10 +48,12 @@ const LC_SYMTAB: u32 = 0x2;
 const LC_DYSYMTAB: u32 = 0xB;
 const LC_LOAD_DYLINKER: u32 = 0xE;
 const LC_LOAD_DYLIB: u32 = 0xC;
+const LC_LOAD_WEAK_DYLIB: u32 = 0x18 | LC_REQ_DYLD;
 const LC_ID_DYLIB: u32 = 0xD;
 const LC_DYLD_INFO_ONLY: u32 = 0x22 | LC_REQ_DYLD;
 const LC_MAIN: u32 = 0x28 | LC_REQ_DYLD;
 const LC_BUILD_VERSION: u32 = 0x32;
+const LC_RPATH: u32 = 0x1c | LC_REQ_DYLD;
 const LC_UUID: u32 = 0x1b;
 const LC_CODE_SIGNATURE: u32 = 0x1d;
 /// `linkedit_data_command`: cmd, cmdsize, dataoff, datasize.
@@ -330,17 +332,18 @@ struct BuildVersionCommand {
 const BUILD_VERSION_COMMAND_SIZE: usize = 24;
 const _: () = assert!(core::mem::size_of::<BuildVersionCommand>() == BUILD_VERSION_COMMAND_SIZE);
 
-/// `dylinker_command` header (without the trailing NUL-padded path).
+/// `dylinker_command` and `rpath_command` header (without the trailing
+/// NUL-padded path).
 #[repr(C)]
 #[derive(Copy, Clone)]
-struct DylinkerCommandHead {
+struct PathCommandHead {
     cmd: u32,
     cmdsize: u32,
     name_offset: u32,
 }
 
-const DYLINKER_COMMAND_HEAD_SIZE: usize = 12;
-const _: () = assert!(core::mem::size_of::<DylinkerCommandHead>() == DYLINKER_COMMAND_HEAD_SIZE);
+const PATH_COMMAND_HEAD_SIZE: usize = 12;
+const _: () = assert!(core::mem::size_of::<PathCommandHead>() == PATH_COMMAND_HEAD_SIZE);
 
 /// `dylib_command` header (without the trailing NUL-padded name).
 #[repr(C)]
@@ -850,14 +853,24 @@ fn variable_lc_cmdsize(head_size: usize, path: &str) -> u32 {
 
 /// `LC_LOAD_DYLINKER` -- tells dyld it is the dynamic linker.
 fn load_dylinker(path: &str) -> Vec<u8> {
-    let cmdsize = variable_lc_cmdsize(DYLINKER_COMMAND_HEAD_SIZE, path);
+    path_command(LC_LOAD_DYLINKER, path)
+}
+
+/// `LC_RPATH` -- a directory that dyld puts in the place of `@rpath`.
+fn rpath(path: &str) -> Vec<u8> {
+    path_command(LC_RPATH, path)
+}
+
+/// A load command that is one path.
+fn path_command(cmd: u32, path: &str) -> Vec<u8> {
+    let cmdsize = variable_lc_cmdsize(PATH_COMMAND_HEAD_SIZE, path);
     let mut out = Vec::with_capacity(cmdsize as usize);
     write_struct(
         &mut out,
-        &DylinkerCommandHead {
-            cmd: LC_LOAD_DYLINKER,
+        &PathCommandHead {
+            cmd,
             cmdsize,
-            name_offset: DYLINKER_COMMAND_HEAD_SIZE as u32,
+            name_offset: PATH_COMMAND_HEAD_SIZE as u32,
         },
     );
     out.extend_from_slice(path.as_bytes());
@@ -868,9 +881,14 @@ fn load_dylinker(path: &str) -> Vec<u8> {
 }
 
 /// `LC_LOAD_DYLIB` -- declare a dependency on a shared library that dyld
-/// must load before our entry point runs.
-fn load_dylib(path: &str) -> Vec<u8> {
-    dylib_command(LC_LOAD_DYLIB, path)
+/// must load before our entry point runs -- or `LC_LOAD_WEAK_DYLIB`, for one
+/// that may be missing.
+fn load_dylib(library: &crate::badc_codegen::ResolvedDylib) -> Vec<u8> {
+    let command = match library.load {
+        DylibLoad::Weak => LC_LOAD_WEAK_DYLIB,
+        _ => LC_LOAD_DYLIB,
+    };
+    dylib_command(command, &library.path)
 }
 
 /// `LC_ID_DYLIB` -- this image's install name.
@@ -1357,7 +1375,7 @@ impl BindSource {
             BindSource::Flat
         } else if dylibs
             .get(imp.dylib_index)
-            .is_some_and(|d| d.main_executable)
+            .is_some_and(|d| d.load == DylibLoad::MainExecutable)
         {
             BindSource::MainExecutable
         } else {
@@ -1559,6 +1577,7 @@ const MAX_PATH_LEN: u64 = 1024;
 struct Commands {
     dylinker: Vec<u8>,
     dylib_lcs: Vec<Vec<u8>>,
+    rpath_lcs: Vec<Vec<u8>>,
     build_version: Vec<u8>,
     uuid: Vec<u8>,
     /// `LC_ID_DYLIB` for a shared library; an executable takes `LC_MAIN`
@@ -1772,6 +1791,23 @@ struct UnwindFunction {
     lsda: Option<u64>,
 }
 
+impl UnwindFunction {
+    /// A function that the FDE at `fde` in `__eh_frame` describes. The encoding
+    /// has 24 bits for the offset. For one past them it holds 0, as those of
+    /// Apple's linker do, and an unwinder searches the section.
+    fn by_fde(fde: u32) -> Self {
+        let hint = if fde > UNWIND_ARM64_DWARF_SECTION_OFFSET {
+            0
+        } else {
+            fde
+        };
+        Self {
+            encoding: UNWIND_ARM64_MODE_DWARF | hint,
+            ..Self::default()
+        }
+    }
+}
+
 /// The image's unwind tables. `__eh_frame` holds the inputs' tables back to
 /// back, each padded to 4 bytes inside its last record. `__unwind_info`
 /// gives each function start an input's own entry, else the FDE an input
@@ -1806,18 +1842,6 @@ impl UnwindTables {
             eh_frame.resize(end + pad, 0);
             super::eh_frame::absorb_padding(&mut eh_frame, start, end, pad);
         }
-        let dwarf = |fde: u32| {
-            if fde > UNWIND_ARM64_DWARF_SECTION_OFFSET {
-                return Err(MachOWriter::internal(format!(
-                    "Mach-O writer: an FDE at `__eh_frame` offset {fde:#x} is past the 24 bits \
-                     a compact encoding holds"
-                )));
-            }
-            Ok(UnwindFunction {
-                encoding: UNWIND_ARM64_MODE_DWARF | fde,
-                ..UnwindFunction::default()
-            })
-        };
         let mut at: BTreeMap<u64, UnwindFunction> = (build.func_ent_pcs.iter())
             .filter_map(|&pc| build.pc_to_native.get(pc).filter(|&&n| n != usize::MAX))
             .map(|&n| (n as u64, UnwindFunction::default()))
@@ -1838,7 +1862,7 @@ impl UnwindTables {
             );
         }
         for (&text, &fde) in &fdes {
-            at.insert(text, dwarf(fde)?);
+            at.insert(text, UnwindFunction::by_fde(fde));
         }
         for e in &build.compact_unwind {
             let function = if e.encoding & UNWIND_ARM64_MODE_MASK == UNWIND_ARM64_MODE_DWARF {
@@ -1849,7 +1873,7 @@ impl UnwindTables {
                         e.text_offset
                     ))
                 })?;
-                dwarf(*fde)?
+                UnwindFunction::by_fde(*fde)
             } else {
                 UnwindFunction {
                     encoding: e.encoding & !(UNWIND_HAS_LSDA | UNWIND_PERSONALITY_MASK),
@@ -2162,7 +2186,7 @@ mod tests {
             dylibs: vec![ResolvedDylib {
                 name: "libc".into(),
                 path: "/usr/lib/libSystem.B.dylib".into(),
-                main_executable: false,
+                load: Default::default(),
             }],
         };
         build.abi = crate::badc_codegen::Target::MacOSAarch64.abi();
@@ -2205,6 +2229,7 @@ mod tests {
             steps,
             exits: Vec::new(),
             saves: Vec::new(),
+            landings: Vec::new(),
         };
         let pair = S::SaveReg {
             fp: false,
@@ -2239,6 +2264,15 @@ mod tests {
         );
         assert_eq!(encoding(0x44), Some(UNWIND_ARM64_MODE_FRAMELESS));
         assert_eq!(encoding(0x50), None, "the table ends with the text");
+    }
+
+    /// The offset of an FDE past the 24 bits of an encoding is left out.
+    #[test]
+    fn an_encoding_holds_the_offsets_that_fit() {
+        let encoding = |fde| UnwindFunction::by_fde(fde).encoding;
+        assert_eq!(encoding(0x1c), UNWIND_ARM64_MODE_DWARF | 0x1c);
+        assert_eq!(encoding(0xff_fffc), UNWIND_ARM64_MODE_DWARF | 0xff_fffc);
+        assert_eq!(encoding(0x100_0000), UNWIND_ARM64_MODE_DWARF);
     }
 
     /// An entry's encoding indexes its personality routine's slot, in
@@ -2628,12 +2662,12 @@ mod tests {
             ResolvedDylib {
                 name: "libfoo".into(),
                 path: "/usr/lib/libfoo.dylib".into(),
-                main_executable: false,
+                load: Default::default(),
             },
             ResolvedDylib {
                 name: "libSystem".into(),
                 path: "/usr/lib/libSystem.B.dylib".into(),
-                main_executable: false,
+                load: Default::default(),
             },
         ];
         assert_eq!(tlv_bootstrap_ordinal(&dylibs).unwrap(), 2);
@@ -2685,7 +2719,7 @@ mod tests {
             .map(|i| ResolvedDylib {
                 name: format!("lib{i}"),
                 path: format!("/lib{i}.dylib"),
-                main_executable: false,
+                load: Default::default(),
             })
             .collect();
         let imports = ResolvedImports {
@@ -2730,12 +2764,12 @@ mod tests {
             ResolvedDylib {
                 name: "libSystem".into(),
                 path: "/usr/lib/libSystem.B.dylib".into(),
-                main_executable: false,
+                load: Default::default(),
             },
             ResolvedDylib {
                 name: "host".into(),
                 path: "host".into(),
-                main_executable: true,
+                load: DylibLoad::MainExecutable,
             },
         ];
         assert_eq!(import_library_ordinal(&sample_import(0, false), &dylibs), 1);

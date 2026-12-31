@@ -20,6 +20,7 @@ use crate::badc_codegen::aggregate::{
 use crate::badc_codegen::ir::{
     AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId,
 };
+use crate::badc_codegen::library_fns::LibraryFn;
 use crate::badc_codegen::program::{Binding, DylibSpec};
 use crate::badc_codegen::program::{ExportedFunction, Program, VariableInfo};
 use crate::badc_codegen::ssa::build::{CCallee, SsaBuilder, prototype_arg_widths};
@@ -257,7 +258,8 @@ pub(crate) struct ModuleIrGen<'a> {
     /// The extern symbols bound to the C library's `stdin`, `stdout`, and `stderr`
     /// objects, once referenced.
     pub std_syms: [Option<u32>; 3],
-    pub string_cache: BTreeMap<Vec<u8>, i64>,
+    /// The places of the constants, by alignment and contents.
+    const_cache: BTreeMap<(usize, Vec<u8>), i64>,
 
     pub ssa_funcs: Vec<FunctionSsa>,
     pub exports: Vec<ExportedFunction>,
@@ -375,7 +377,7 @@ impl<'a> ModuleIrGen<'a> {
             bindings: Vec::new(),
             binding_map: BTreeMap::new(),
             std_syms: [None; 3],
-            string_cache: BTreeMap::new(),
+            const_cache: BTreeMap::new(),
             ssa_funcs: Vec::new(),
             exports: Vec::new(),
             exported_objects: Vec::new(),
@@ -534,11 +536,17 @@ impl<'a> ModuleIrGen<'a> {
         if nul_terminate {
             key.push(0);
         }
-        if let Some(&off) = self.string_cache.get(&key) {
+        self.intern_const(key, 1)
+    }
+
+    /// The place of read-only `bytes`, which every use of the same constant shares.
+    pub(crate) fn intern_const(&mut self, bytes: Vec<u8>, align: usize) -> i64 {
+        let key = (align, bytes);
+        if let Some(&off) = self.const_cache.get(&key) {
             return off;
         }
-        let off = self.alloc_data(&key, 1, true);
-        self.string_cache.insert(key, off);
+        let off = self.alloc_data(&key.1, align, true);
+        self.const_cache.insert(key, off);
         off
     }
 
@@ -639,7 +647,7 @@ impl<'a> ModuleIrGen<'a> {
                 let addr = b.local_addr(rs);
                 b.return_(addr);
             }
-            RetAbi::ComplexOutPtr { .. } if self.target == Target::WindowsX64 => {
+            RetAbi::ComplexOutPtr { .. } if matches!(self.target, Target::PeX64(_)) => {
                 b.return_(out_ptr_arg.unwrap_or(res));
             }
             RetAbi::CStruct { .. } => b.return_(out_ptr_arg.unwrap_or(res)),
@@ -1310,6 +1318,7 @@ impl<'a> ModuleIrGen<'a> {
 
         Program {
             target: self.target,
+            strict_align: false,
             data: self.data,
             file_asm: Vec::new(),
             asm_weak_names: Vec::new(),
@@ -1330,6 +1339,7 @@ impl<'a> ModuleIrGen<'a> {
             data_pad_ranges: self.data_pad_ranges,
             data_align_marks: self.data_align_marks,
             entry_pc: self.entry_pc,
+            frames: Default::default(),
             warnings: Vec::new(),
             diag_control: Default::default(),
             notes: Vec::new(),
@@ -1370,10 +1380,10 @@ impl<'a> ModuleIrGen<'a> {
             linker_directives: Vec::new(),
             auto_includes: Vec::new(),
             freestanding: false,
+            library_fns: LibraryFn::ALL.to_vec(),
             x86_features: crate::badc_codegen::X86Features::NONE,
             no_fp_regs: false,
             wasm_simd128: false,
-            strlen_folds: false,
             subsystem: None,
             bodies: crate::badc_codegen::ssa::bodies::Bodies::new(
                 crate::badc_codegen::ssa::bodies::SsaBodies(self.ssa_funcs),
@@ -1404,7 +1414,7 @@ pub(crate) fn ret_tag_for_abi(ret: &RetAbi, target: Target) -> i64 {
     match ret {
         RetAbi::Scalar(bt) => c5_base_tag(*bt),
         RetAbi::AltReturnI32 => Ty::Int as i64,
-        RetAbi::ComplexOutPtr { .. } if target == Target::WindowsX64 => Ty::LongLong as i64,
+        RetAbi::ComplexOutPtr { .. } if matches!(target, Target::PeX64(_)) => Ty::LongLong as i64,
         RetAbi::ComplexRegs { .. } => Ty::LongLong as i64,
         RetAbi::CStruct { ty, .. } => *ty,
         RetAbi::Void | RetAbi::CharHidden | RetAbi::HiddenPtr | RetAbi::ComplexOutPtr { .. } => {
@@ -1467,7 +1477,7 @@ pub(crate) fn complex_agg_desc(kind: u8) -> AggDesc {
                 },
             ],
             homogeneous: HomogeneousAggregate::new(ScalarKind::F32, 4, 2),
-            vector: false,
+            kind: crate::badc_codegen::ir::AggKind::Composite,
         }
     } else {
         AggDesc {
@@ -1491,7 +1501,7 @@ pub(crate) fn complex_agg_desc(kind: u8) -> AggDesc {
                 },
             ],
             homogeneous: HomogeneousAggregate::new(ScalarKind::F64, 8, 2),
-            vector: false,
+            kind: crate::badc_codegen::ir::AggKind::Composite,
         }
     }
 }
@@ -1535,7 +1545,7 @@ pub(crate) fn configure_builder_ret_abi(
             b.set_ret_type_tag(Ty::Int as i64, target);
             false
         }
-        RetAbi::ComplexOutPtr { .. } if target == Target::WindowsX64 => {
+        RetAbi::ComplexOutPtr { .. } if matches!(target, Target::PeX64(_)) => {
             b.set_ret_is_fp(false);
             b.set_ret_type_tag(Ty::LongLong as i64, target);
             false
@@ -1662,7 +1672,7 @@ pub(crate) fn classify_ret_abi(
         BaseType::Character(_) => RetAbi::CharHidden,
         BaseType::Derived(_) => RetAbi::HiddenPtr,
         BaseType::Complex(k) => {
-            if target.is_wasm() || (target == Target::WindowsX64 && k >= 8) {
+            if target.is_wasm() || (matches!(target, Target::PeX64(_)) && k >= 8) {
                 RetAbi::ComplexOutPtr { kind: k }
             } else {
                 RetAbi::ComplexRegs {

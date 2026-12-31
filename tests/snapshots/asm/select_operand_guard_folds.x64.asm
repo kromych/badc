@@ -38,18 +38,19 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	movq	$0x0, <rip> # <addr>
-               	movq	<rip>, %rax # <addr>
-               	testl	$0x400000, (%rax)       # imm = 0x400000
+               	xorl	%eax, %eax
+               	movq	%rax, <rip> # <addr>
+               	movq	<rip>, %rcx # <addr>
+               	testl	$0x400000, (%rcx)       # imm = 0x400000
                	je	<addr>
                	movl	$0x1, %eax
                	retq
                	movq	$0x400000, <rip> # imm = 0x400000
                                                 # <addr>
-               	movq	<rip>, %rax # <addr>
-               	testl	$0x400000, (%rax)       # imm = 0x400000
+               	movq	<rip>, %rcx # <addr>
+               	testl	$0x400000, (%rcx)       # imm = 0x400000
                	je	<addr>
-               	movl	$0x0, <rip> # <addr>
+               	movl	%eax, <rip> # <addr>
                	movq	$0x1000, <rip> # imm = 0x1000
                                                 # <addr>
                	movl	$0x1, <rip> # <addr>
@@ -63,15 +64,12 @@ Disassembly of section .text:
                	movl	$0x1, <rip> # <addr>
                	cmpl	$0x0, <rip> # <addr>
                	je	<addr>
-               	xorl	%eax, %eax
                	movl	%eax, <rip> # <addr>
                	cmpl	$0x0, <rip> # <addr>
                	je	<addr>
-               	cmpl	$0x0, <rip> # <addr>
-               	je	<addr>
-               	movl	$0x7, %eax
+               	movl	%eax, <rip> # <addr>
                	retq
-               	movl	%eax, <rip> # <addr>
+               	movl	$0x7, %eax
                	retq
                	movl	$0x6, %eax
                	retq

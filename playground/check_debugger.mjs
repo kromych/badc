@@ -69,9 +69,9 @@ function debugCmd(op, extra = {}) {
 
 // Compiles, then begins with the start action and the breakpoints, as the
 // page does once the worker reports the program ready.
-function debugStart({ target = "linux-x64", flags = "-Wall", startAction = "pause", files, breakpoints = [] }) {
+function debugStart({ target = "linux-x64", flags = "-Wall", startAction = "pause", files, activeFile, breakpoints = [] }) {
   resetOutput();
-  const ready = callJson(wasm.wasm_debug_start, encodeDebugStart({ target, flags, files }));
+  const ready = callJson(wasm.wasm_debug_start, encodeDebugStart({ target, flags, files, activeFile }));
   if (!ready.ok) return ready;
   assert.equal(ready.status, "ready");
   assert.ok(Array.isArray(ready.diagnostics));
@@ -250,7 +250,7 @@ int main(void) {
   console.log("4. Infinite loop yield & pause: ok");
 }
 
-// 5. C3, Modula-2, Hare, and Zig debugging through WASM (params, locals, and globals)
+// 5. C3, Modula-2, Hare, Zig, Fortran, and Rust debugging through WASM (params, locals, and globals)
 {
   const c3Res = debugStart({
     files: [{
@@ -348,7 +348,28 @@ int main(void) {
   assert.equal(debugCmd("continue").exit_code, 0);
   endOutput();
   assert.equal(out[1], "42\n");
-  console.log("5. C3, Modula-2, Hare, Zig and Fortran WASM debugging (params, locals, globals): ok");
+
+  const rustRes = debugStart({
+    files: [{
+      name: "main.rs",
+      content: "static BIAS: i32 = 5;\nfn inc(x: i32) -> i32 {\n    let y = x + BIAS;\n    y\n}\nfn main() {\n    std::process::exit(inc(37));\n}\n",
+    }],
+    startAction: "continue",
+    breakpoints: [{ file: "main.rs", line: 4 }],
+  });
+  assert.equal(rustRes.status, "paused", JSON.stringify(rustRes));
+  assert.equal(rustRes.location.file, "main.rs");
+  assert.equal(rustRes.location.line, 4);
+  assert.equal(findVar(rustRes.variables.params, "x").value, "37");
+  assert.equal(findVar(rustRes.variables.locals, "y").value, "42");
+  assert.equal(findVar(rustRes.variables.globals, "BIAS").value, "5");
+  assert.equal(debugCmd("continue").exit_code, 42);
+  // The active file names the program among several.
+  const programs = [3, 4].map((n) => ({ name: `p${n}.rs`, content: `fn main() {\n    std::process::exit(${n});\n}\n` }));
+  for (const [i, { name }] of programs.entries()) {
+    assert.equal(debugStart({ files: programs, activeFile: name, startAction: "continue" }).exit_code, i + 3, name);
+  }
+  console.log("5. C3, Modula-2, Hare, Zig, Fortran, and Rust WASM debugging (params, locals, globals): ok");
 }
 
 // 6. Breakpoint line adjustment, pending expand, and path disambiguation unit checks

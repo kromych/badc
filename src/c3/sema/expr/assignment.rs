@@ -1452,11 +1452,9 @@ impl Analyzer {
                     this.check_field_typed(*inner_base, name, span)
                 });
                 self.reject_non_addressable_target(&fld, span);
-                if matches!(
-                    fld.kind,
-                    TypedExprKind::FnRef(_) | TypedExprKind::ExternFnRef(_)
-                ) || (matches!(fld.kind, TypedExprKind::BlockExpr { .. })
-                    && matches!(self.types.get(fld.ty).kind, TypeKind::FnPtr { .. }))
+                if matches!(fld.kind, TypedExprKind::FnRef(_))
+                    || (matches!(fld.kind, TypedExprKind::BlockExpr { .. })
+                        && matches!(self.types.get(fld.ty).kind, TypeKind::FnPtr { .. }))
                 {
                     return fld;
                 }
@@ -1689,11 +1687,9 @@ impl Analyzer {
         }
         // In C3, `&func` produces a function pointer value of type `fn Ret(Params...)`,
         // not a pointer-to-function-pointer.
-        if matches!(
-            e.kind,
-            TypedExprKind::FnRef(_) | TypedExprKind::ExternFnRef(_)
-        ) || (matches!(e.kind, TypedExprKind::AnyPtr(_))
-            && matches!(self.types.get(e.ty).kind, TypeKind::FnPtr { .. }))
+        if matches!(e.kind, TypedExprKind::FnRef(_))
+            || (matches!(e.kind, TypedExprKind::AnyPtr(_))
+                && matches!(self.types.get(e.ty).kind, TypeKind::FnPtr { .. }))
         {
             return e;
         }

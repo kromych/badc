@@ -394,6 +394,9 @@ catalog! {
     6016, "link", [], Error, Hard,
         [], Live,
         "a link-time failure with no more specific row";
+    6017, "signature-mismatch", [], Warning, Controllable,
+        [DEFAULT], Live,
+        "a WebAssembly object calls a function with another signature than its definition has, and the call traps";
     7001, "unknown-argument", ["D9002"], Error, Hard,
         [], Live,
         "command-line option or operand the driver does not implement";
@@ -459,6 +462,7 @@ impl Code {
     pub const MALFORMED_INPUT: Code = Code::new(6014);
     pub const OBJECT_FORMAT: Code = Code::new(6015);
     pub const LINK: Code = Code::new(6016);
+    pub const SIGNATURE_MISMATCH: Code = Code::new(6017);
     pub const INTERNAL: Code = Code::new(9001);
 }
 

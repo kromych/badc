@@ -37,9 +37,7 @@ Disassembly of section .text:
 <two_bits>:
                	movslq	%esi, %rsi
                	movslq	%edx, %rdx
-               	movabsq	$-0x7fffffff80000000, %rax # imm = 0x8000000080000000
-               	andq	%rdi, %rax
-               	testl	%eax, %eax
+               	testl	$0x80000000, %edi       # imm = 0x80000000
                	movq	%rdx, %rax
                	cmovneq	%rsi, %rax
                	retq

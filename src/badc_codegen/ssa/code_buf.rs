@@ -114,6 +114,9 @@ pub struct CodeBuf {
     branched: bool,
     /// Where the current instruction's bytes begin.
     inst_start: usize,
+    /// Behind the last call instruction, where the callee returns, and whether the call's
+    /// arguments lie below where the body keeps the stack pointer.
+    call_end: (usize, bool),
     /// The keep slots the lowerings took since [`Self::take_kept`], one bit each.
     kept: u32,
     /// The current site's plan; the target's default with none set.
@@ -158,6 +161,7 @@ impl Default for CodeBuf {
             copies_at: 0,
             branched: false,
             inst_start: 0,
+            call_end: (0, false),
             kept: 0,
             scratch: None,
             between: None,
@@ -224,11 +228,27 @@ pub(crate) struct BranchWindows {
     pub(crate) prefixes: super::super::x86_64::prefix_pad::PrefixPads,
 }
 
+impl CodeBuf {
+    /// Notes that the instruction before this offset is a call, for which the stack pointer
+    /// was lowered if `is_lowered`.
+    pub(crate) fn end_call(&mut self, is_lowered: bool) {
+        self.call_end = (self.bytes.len(), is_lowered);
+    }
+
+    /// The last call if it is among the instructions from `start` on.
+    pub(crate) fn call_end_since(&self, start: usize) -> Option<(usize, bool)> {
+        Some(self.call_end).filter(|&(at, _)| at > start)
+    }
+}
+
 impl BranchWindows {
-    /// Block `b` begins: no group is open, and its own flags decide.
-    pub(crate) fn enter_block(&mut self, b: usize) {
-        self.open = None;
-        self.open_from = None;
+    /// Block `b` begins: no group is open but one that a step ahead of it
+    /// opened for its jump, and its own flags decide.
+    pub(crate) fn enter_block(&mut self, b: usize, step_ahead: bool) {
+        if !step_ahead {
+            self.open = None;
+            self.open_from = None;
+        }
         self.here = self.pad.get(b).copied().unwrap_or(true);
         self.here_calls = self.pad_calls.get(b).copied().unwrap_or(true);
     }
@@ -391,13 +411,21 @@ impl CodeBuf {
     /// A block begins here, which a branch may enter.
     pub(crate) fn begin_block(&mut self) {
         self.stored_len = 0;
+        self.begin_body();
+    }
+
+    /// The code behind a prologue begins: branches before it, also those of
+    /// the function ahead in the buffer, land nowhere in what follows.
+    pub(crate) fn begin_body(&mut self) {
         self.copies_len = 0;
+        self.branched = false;
     }
 
     /// The offset a later branch of the current lowering jumps back to: like
     /// a block start, it ends the tracked spill stores and register copies.
     pub(crate) fn loop_head(&mut self) -> usize {
-        self.begin_block();
+        self.stored_len = 0;
+        self.copies_len = 0;
         self.bytes.len()
     }
 
@@ -894,6 +922,22 @@ mod tests {
                 code.holding(4, 0x40, SpillWidth::Int),
                 (dst == 1).then_some(10)
             );
+        }
+    }
+
+    #[test]
+    fn a_body_and_a_block_begin_behind_every_branch() {
+        for (begin, is_known) in [
+            (CodeBuf::begin_body as fn(&mut CodeBuf), true),
+            (CodeBuf::begin_block, true),
+            (|code| _ = code.loop_head(), false),
+        ] {
+            let mut code = CodeBuf::default();
+            code.note_branch();
+            begin(&mut code);
+            code.extend_from_slice(&[0x48, 0x89, 0xC1]);
+            code.record_reg_copy(0, 1, 0);
+            assert_eq!(code.has_reg_copy(0, 1), is_known);
         }
     }
 

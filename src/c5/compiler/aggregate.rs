@@ -609,7 +609,8 @@ impl Compiler {
         let ms_align = if packed {
             1
         } else {
-            self.align_of_type(field_base).min(self.lex.current_pack())
+            self.member_align_of(field_base)
+                .min(self.lex.current_pack())
         };
         // Recorded so the post-body `packed` re-lay reproduces
         // the same placement: the member has no name, so
@@ -738,7 +739,7 @@ impl Compiler {
             // GCC's layout takes a typedef's alignment either way, MS a raise.
             let pack = self.lex.current_pack();
             let size = self.size_of_type(field_ty).max(1);
-            let natural = self.align_of_type(field_ty);
+            let natural = self.member_align_of(field_ty);
             let type_align = if type_align_override > 0 {
                 type_align_override
             } else {
@@ -848,7 +849,7 @@ impl Compiler {
             } else if typedef_align && !ms {
                 type_align_override
             } else {
-                self.align_of_type(field_ty)
+                self.member_align_of(field_ty)
             };
             // The field's explicit alignment sources; a nested
             // aggregate contributes its own attribute-derived part.
@@ -1051,10 +1052,10 @@ impl Compiler {
             self.zig_spell_implicit_typedef(tag);
             self.next()?;
             tag
-        } else if self.is_lex_va_list_spelling() {
+        } else if let Some(row) = self.lex_va_list() {
             // `__builtin_va_list` field: the target's `va_list`
             // representation.
-            let tag = self.builtin_va_list_tag();
+            let tag = self.builtin_va_list_tag(row);
             self.zig_spell_implicit_typedef(tag);
             self.next()?;
             tag
@@ -1826,7 +1827,7 @@ impl Compiler {
             .enumerate()
             .filter(|&(i, f)| f.bit_width > 0 && !promoted(i));
         let named = named.map(|(_, f)| match f.type_align {
-            0 => self.align_of_type(f.ty),
+            0 => self.member_align_of(f.ty),
             a => a as usize,
         });
         let unnamed = s

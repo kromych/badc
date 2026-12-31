@@ -25,7 +25,7 @@ fn asm_operand(constraint: AsmConstraint, is_output: bool, width: u8) -> AsmOper
         value: false,
         volatile_object: false,
         early_clobber: false,
-        fp_regs: 0,
+        regs: 0,
     }
 }
 
@@ -51,6 +51,7 @@ fn emit_asm(
         operands,
         clobber_regs: clobbers,
         clobber_fp_regs: 0,
+        late_clobbers: (0, 0),
         clobber_memory: memory,
         basic: false,
         volatile: true,

@@ -71,31 +71,15 @@ Disassembly of section .text:
                	retq
 
 <make_p1>:
-               	subq	$0x28, %rsp
-               	movq	%rdi, (%rsp)
-               	leaq	0x18(%rsp), %rcx
-               	movb	$0x6, 0x18(%rsp)
-               	movl	$0x4d, 0x19(%rsp)
-               	movq	(%rsp), %rax
-               	movl	(%rcx), %r10d
-               	movl	%r10d, (%rax)
-               	movzbq	0x4(%rcx), %r10
-               	movb	%r10b, 0x4(%rax)
-               	addq	$0x28, %rsp
+               	movq	%rdi, %rax
+               	movb	$0x6, (%rax)
+               	movl	$0x4d, 0x1(%rax)
                	retq
 
 <make_p2>:
-               	subq	$0x28, %rsp
-               	movq	%rdi, (%rsp)
-               	leaq	0x18(%rsp), %rcx
-               	movw	$0x4, 0x18(%rsp)
-               	movl	$0xb, 0x1a(%rsp)
-               	movq	(%rsp), %rax
-               	movl	(%rcx), %r10d
-               	movl	%r10d, (%rax)
-               	movzwq	0x4(%rcx), %r10
-               	movw	%r10w, 0x4(%rax)
-               	addq	$0x28, %rsp
+               	movq	%rdi, %rax
+               	movw	$0x4, (%rax)
+               	movl	$0xb, 0x2(%rax)
                	retq
 
 <make_p3>:
@@ -277,7 +261,7 @@ Disassembly of section .text:
                	movl	%r10d, (%rcx)
                	movzbq	0x4(%rax), %r10
                	movb	%r10b, 0x4(%rcx)
-               	cmpb	$0x5, 0x30(%rsp)
+               	cmpb	$0x5, 0x38(%rsp)
                	jne	<addr>
                	cmpl	$0x2a, 0x31(%rsp)
                	je	<addr>
@@ -347,7 +331,7 @@ Disassembly of section .text:
                	movl	%r10d, (%rax)
                	movzbq	0x4(%rdi), %r10
                	movb	%r10b, 0x4(%rax)
-               	cmpb	$0x6, 0x30(%rsp)
+               	cmpb	$0x6, 0x38(%rsp)
                	jne	<addr>
                	cmpl	$0x4d, 0x31(%rsp)
                	je	<addr>
@@ -382,9 +366,7 @@ Disassembly of section .text:
                	shrq	$0x18, %rcx
                	andl	$0xff, %eax
                	movb	%al, 0x20(%rsp)
-               	andl	$0xff, %edx
                	movb	%dl, 0x21(%rsp)
-               	andl	$0xff, %esi
                	movb	%sil, 0x22(%rsp)
                	andl	$0xff, %ecx
                	movb	%cl, 0x23(%rsp)

@@ -10,6 +10,7 @@ use super::code_buf::CodeBuf;
 use super::reg_alloc::{Allocation, Place};
 use super::sve_alloc::PredPlace;
 use crate::badc_codegen::diag::{Code, Diagnostic, Sink};
+use crate::badc_codegen::fixups::LiteralUse;
 use crate::badc_codegen::ir::CallOperands;
 
 mod lower;
@@ -418,28 +419,6 @@ pub(crate) fn region_frame_offsets(
         .collect()
 }
 
-/// The local slot (negative offset) the emitted form of `inst` addresses:
-/// a slot load / store / address-take, the alloca-top slot a non-zero
-/// `AllocaInit` names, and the result temp a call
-/// gathers an aggregate return into. Purely structural; whether the
-/// instruction is emitted at all is `is_dead_pure`'s decision, and the
-/// frame gate combines the two so it cannot disagree with the per-inst
-/// emit skip.
-fn local_named(inst: &super::super::ir::Inst) -> Option<i64> {
-    use super::super::ir::Inst;
-    let off = match *inst {
-        Inst::LoadLocal { off, .. }
-        | Inst::StoreLocal { off, .. }
-        | Inst::LocalAddr(off)
-        | Inst::AllocaInit(off) => off,
-        Inst::Call { ref call, .. }
-        | Inst::CallIndirect { ref call, .. }
-        | Inst::CallExt { ref call, .. } => call.ret_slot_local,
-        _ => 0,
-    };
-    (off < 0).then_some(off)
-}
-
 /// The locals an inline-asm statement reaches through a static operand,
 /// whose `LocalAddr` may be dead.
 fn asm_locals(
@@ -512,7 +491,7 @@ pub(crate) fn compute_frame_base(
         }
     }
     for (idx, i) in func.insts.iter().enumerate() {
-        if let Some(off) = local_named(i)
+        if let Some(off) = i.named_local()
             && !is_dead_pure(func, idx as super::super::ir::ValueId, alloc)
         {
             note(off);
@@ -910,10 +889,10 @@ pub(crate) trait EmitBackend {
 pub(crate) struct X64Backend {
     pub(crate) wide_regs: bool,
 }
-/// The aarch64 one collects the `(site, bits, single)` literal loads it emits.
+/// The aarch64 one collects the loads of literals that it emits.
 #[derive(Default)]
 pub(crate) struct Aarch64Backend {
-    pub(crate) fp_literals: core::cell::RefCell<alloc::vec::Vec<(usize, u64, bool)>>,
+    pub(crate) literals: core::cell::RefCell<alloc::vec::Vec<LiteralUse>>,
 }
 
 /// Emit a resolved FP location-to-location move. The four source/target
@@ -1273,6 +1252,76 @@ pub(crate) fn write_atomic_result<B: EmitBackend>(
     }
 }
 
+/// Whether a phi at the head of block `to` has a value for the edge from `from`.
+fn has_phi_from(
+    func: &super::super::ir::FunctionSsa,
+    to: super::super::ir::BlockId,
+    from: super::super::ir::BlockId,
+) -> bool {
+    use super::super::ir::Inst;
+    let mut insts = func.blocks[to as usize].inst_range.clone();
+    let phis = insts
+        .by_ref()
+        .map_while(|id| match &func.insts[id as usize] {
+            Inst::Phi { incoming, .. } => Some(incoming),
+            _ => None,
+        });
+    phis.flatten().any(|(p, _)| *p == from)
+}
+
+/// The end of a block whose call a panic can leave, until the layout of the function is final.
+pub(crate) struct OpenLanding {
+    pub call: super::super::ir::ValueId,
+    /// The offset of the return address.
+    pub call_end: usize,
+    /// The call's arguments lie below where the body keeps the stack pointer.
+    pub is_lowered: bool,
+    pub cleanup: super::super::ir::BlockId,
+    /// The code that makes good what the call would have done after its return, if there is any.
+    pub before: Option<usize>,
+}
+
+impl OpenLanding {
+    /// The landing of the call that ends `block`, whose code is in `code` from `start` on, unless
+    /// that call was lowered to other instructions.
+    pub(crate) fn of(
+        func: &super::super::ir::FunctionSsa,
+        block: &super::super::ir::Block,
+        cleanup: super::super::ir::BlockId,
+        code: &CodeBuf,
+        start: usize,
+    ) -> Option<Self> {
+        let (call_end, is_lowered) = code.call_end_since(start)?;
+        Some(Self {
+            call: super::super::passes::invokes::last_call(func, block)?,
+            call_end,
+            is_lowered,
+            cleanup,
+            before: None,
+        })
+    }
+
+    /// The registers to reload before the cleanup.
+    pub(crate) fn saves<'a>(
+        &self,
+        alloc: &'a super::reg_alloc::Allocation,
+    ) -> &'a [super::reg_alloc::CallSave] {
+        let site = alloc
+            .call_saves
+            .binary_search_by_key(&self.call, |&(site, _)| site);
+        site.map_or(&[], |i| alloc.call_saves[i].1.as_slice())
+    }
+
+    /// The landing at offsets from the function's start, `blocks` being those of its blocks.
+    pub(crate) fn at(&self, start: usize, blocks: &[usize]) -> crate::badc_codegen::Landing {
+        let cleanup = self.before.unwrap_or(blocks[self.cleanup as usize]);
+        crate::badc_codegen::Landing {
+            call_end: (self.call_end - start) as u32,
+            cleanup: (cleanup - start) as u32,
+        }
+    }
+}
+
 /// Emit the predecessor-exit phi moves for `self_block`: for each successor,
 /// collect every phi's incoming value into one integer and one FP parallel copy
 /// (the register files do not alias) and schedule each. An integer copy that
@@ -1291,7 +1340,7 @@ pub(crate) fn emit_phi_predecessor_moves<B: EmitBackend>(
     fp_hold: u8,
     fp_stage: u8,
 ) -> Emit {
-    use super::super::ir::{Inst, Terminator};
+    use super::super::ir::Terminator;
     use super::reg_alloc::Place;
     let succs: alloc::vec::Vec<super::super::ir::BlockId> =
         match func.blocks[self_block as usize].terminator {
@@ -1306,6 +1355,14 @@ pub(crate) fn emit_phi_predecessor_moves<B: EmitBackend>(
                 fall_through,
                 ..
             } => alloc::vec![target, fall_through],
+            // A panic passes over what follows the call, so that `split_crit_edges` has given
+            // the edge to a cleanup with phis a block of its own.
+            Terminator::Invoke { normal, cleanup } => {
+                if has_phi_from(func, cleanup, self_block) {
+                    return fail::<B, _>("Invoke: phi across an unsplit cleanup edge");
+                }
+                alloc::vec![normal]
+            }
             Terminator::GotoIndirect { .. } => {
                 // The branch reads an address-taken label's own block
                 // address, so `split_crit_edges` cannot route its edges
@@ -1313,17 +1370,8 @@ pub(crate) fn emit_phi_predecessor_moves<B: EmitBackend>(
                 // moves emitted here would run on every edge; refuse the
                 // function rather than clobber the alternate paths.
                 let targets = &func.computed_goto_targets;
-                if targets.len() > 1 {
-                    for &t in targets {
-                        for id in func.blocks[t as usize].inst_range.clone() {
-                            let Inst::Phi { incoming, .. } = &func.insts[id as usize] else {
-                                break;
-                            };
-                            if incoming.iter().any(|(p, _)| *p == self_block) {
-                                return fail::<B, _>("GotoIndirect: phi on a multi-target edge");
-                            }
-                        }
-                    }
+                if targets.len() > 1 && targets.iter().any(|&t| has_phi_from(func, t, self_block)) {
+                    return fail::<B, _>("GotoIndirect: phi on a multi-target edge");
                 }
                 targets.to_vec()
             }
@@ -1353,14 +1401,8 @@ pub(crate) fn emit_phi_predecessor_moves<B: EmitBackend>(
                         // trampoline reuses the fall-through path.
                         continue;
                     }
-                    let range = func.blocks[t as usize].inst_range.clone();
-                    for id in range {
-                        let Inst::Phi { incoming, .. } = &func.insts[id as usize] else {
-                            break;
-                        };
-                        if incoming.iter().any(|(p, _)| *p == self_block) {
-                            return fail::<B, _>("AsmGoto: phi across an unsplit label edge");
-                        }
+                    if has_phi_from(func, t, self_block) {
+                        return fail::<B, _>("AsmGoto: phi across an unsplit label edge");
                     }
                 }
                 alloc::vec![row[0]]
@@ -2163,7 +2205,7 @@ pub(super) fn unwind_free_jumps(
     let named = |binding: i64, name: &str| {
         (imports.imports.iter()).any(|i| i.binding_idx == binding && i.local_name == name)
     };
-    let arm64 = target == crate::badc_codegen::target::Target::WindowsAarch64;
+    let arm64 = target.is_aarch64();
     for f in funcs {
         for inst in &mut f.insts {
             let swap = match inst {
@@ -2541,13 +2583,9 @@ pub(crate) enum FlagStep<C> {
 /// The target side of [`flag_steps`].
 pub(crate) trait FlagStepTarget {
     type Cond: Copy;
-    /// The condition of `y == 0`, of `y != 0`, and of the borrow of a
-    /// decrement `y = x - 1` and its absence: a borrow exactly when `x == 0`,
-    /// that is when `y == -1`.
-    const EQ: Self::Cond;
-    const NE: Self::Cond;
-    const BORROW: Self::Cond;
-    const NO_BORROW: Self::Cond;
+    /// The condition of `y < 0` and of `y >= 0`, for a signed `y`.
+    const NEGATIVE: Self::Cond;
+    const NOT_NEGATIVE: Self::Cond;
     /// Whether the flags [`super::selection::flags_survive`] asks after are
     /// x86-64's.
     const X86: bool;
@@ -2555,19 +2593,61 @@ pub(crate) trait FlagStepTarget {
     fn takes_reg(place: Place) -> bool;
     /// Whether the step's add or subtract encodes `k`.
     fn encodes(k: i64) -> bool;
+    /// The condition of the comparison `op` of two integers that a
+    /// subtraction sets the flags for.
+    fn compared(op: super::super::ir::BinOp) -> Option<Self::Cond>;
+}
+
+/// The greatest signed number of the width that a comparison reads.
+pub(crate) fn greatest(w32: bool) -> i64 {
+    if w32 { i32::MAX.into() } else { i64::MAX }
+}
+
+/// Whether `v` tests a decrement `y = x - 1` right ahead of it for `y <u m`,
+/// with [`greatest`] for `m`, or for the opposite: for signed numbers this is
+/// `x > 0`, which the flags of the decrement answer.
+pub(crate) fn tests_decrement(func: &FunctionSsa, v: ValueId) -> bool {
+    use super::super::ir::BinOp;
+    let w32 = crate::badc_codegen::passes::narrow::is_cmp32(&func.cmp32, v);
+    match func.insts[v as usize] {
+        Inst::BinopI {
+            op: BinOp::Ult | BinOp::Uge,
+            lhs,
+            rhs_imm,
+        } if rhs_imm == greatest(w32) => matches!(
+            func.insts[lhs as usize],
+            Inst::BinopI {
+                op: BinOp::Add,
+                rhs_imm: -1,
+                ..
+            } | Inst::BinopI {
+                op: BinOp::Sub,
+                rhs_imm: 1,
+                ..
+            }
+        ),
+        _ => false,
+    }
 }
 
 /// Steps `y = x + k` whose flags answer the branch ending their block: a
-/// zero test of `y` -- the branch condition itself or a fused `==` / `!=`
-/// with 0 -- reads the zero flag, and `y != -1` of `y = x - 1` reads the
-/// borrow, which `x != 0` rules out. Nothing is emitted between the step
-/// and its comparison, and nothing after the step sets the flags. A
-/// low-word test takes the 32-bit form, which only a step whose upper half
-/// nothing reads may.
+/// test of `y` for zero -- the branch condition itself or a fused `==` / `!=`
+/// with 0 -- or for its sign. Those of `y = x - 1` are also those of the
+/// comparison of `x` with 1, so that they answer `y != -1`, which is `x != 0`,
+/// and [`tests_decrement`]. Nothing is emitted between the step and its
+/// comparison, and nothing after the step sets the flags. A low-word test takes
+/// the 32-bit form, which only a step whose upper half nothing reads may.
+///
+/// The step may also end the block ahead of the branch's, as in a loop with
+/// its test at the head, which stands behind the loop's body in the code. The
+/// branch then reads a phi for the step. `sole_entries` has the block ahead
+/// ([`super::block_plan::BlockPlan::sole_entries`]), and none for a target
+/// where the moves between two blocks can set the flags.
 pub(crate) fn flag_steps<T: FlagStepTarget>(
     func: &FunctionSsa,
     alloc: &Allocation,
     strict_align: bool,
+    sole_entries: &[super::super::ir::BlockId],
 ) -> alloc::vec::Vec<Option<FlagStep<T::Cond>>> {
     use super::super::ir::{BinOp, Terminator};
     let mut out = alloc::vec![None; func.insts.len()];
@@ -2587,6 +2667,26 @@ pub(crate) fn flag_steps<T: FlagStepTarget>(
     let silent = |u: ValueId| inst_emits_nothing(func, u, alloc);
     let in_reg =
         |v: ValueId| T::takes_reg(alloc.places.get(v as usize).copied().unwrap_or(Place::None));
+    let keeps = |u: ValueId| {
+        silent(u)
+            || alloc.selection.flags(func, u, T::X86, strict_align)
+                == super::selection::FlagEffect::Preserve
+    };
+    // The step at the end of the block ahead of `b` that the phi `cond` is.
+    let step_ahead = |b: usize, cond: ValueId| {
+        let ahead = *sole_entries.get(b)?;
+        let from = func.blocks.get(ahead as usize)?;
+        let Inst::Phi { incoming, .. } = &func.insts[cond as usize] else {
+            return None;
+        };
+        let y = incoming.iter().find(|i| i.0 == ahead)?.1;
+        let is_last = matches!(from.terminator, Terminator::Jmp(t) if t as usize == b)
+            && from.inst_range.contains(&y)
+            && (y + 1..from.inst_range.end).all(keeps)
+            && func.blocks[b].inst_range.clone().all(silent);
+        let moves = is_last.then(|| edge_moves(func, alloc, ahead, b as _))?;
+        (moves.fp_const.is_empty() && moves.pred.is_empty()).then_some(y)
+    };
     for (b, block) in func.blocks.iter().enumerate().skip(1) {
         let (Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. }) = block.terminator else {
             continue;
@@ -2594,9 +2694,10 @@ pub(crate) fn flag_steps<T: FlagStepTarget>(
         if !block.inst_range.contains(&cond) {
             continue;
         }
+        let low_word = func.low_word_tests.get(b).copied().unwrap_or(false);
         let (y, answer, w32) = if alloc.selection.branch_fused.get(cond as usize) == Some(&true) {
             let Inst::BinopI {
-                op: op @ (BinOp::Eq | BinOp::Ne),
+                op,
                 lhs: y,
                 rhs_imm,
             } = func.insts[cond as usize]
@@ -2608,27 +2709,29 @@ pub(crate) fn flag_steps<T: FlagStepTarget>(
             }
             let decrement = step(y).is_some_and(|(_, k)| k == -1);
             let cc = match (rhs_imm, op) {
-                (0, BinOp::Eq) => T::EQ,
-                (0, _) => T::NE,
-                (-1, BinOp::Eq) if decrement => T::BORROW,
-                (-1, _) if decrement => T::NO_BORROW,
-                _ => continue,
+                (0, BinOp::Eq | BinOp::Ne) => T::compared(op),
+                (0, BinOp::Lt) | (-1, BinOp::Le) => Some(T::NEGATIVE),
+                (0, BinOp::Ge) | (-1, BinOp::Gt) => Some(T::NOT_NEGATIVE),
+                (-1, BinOp::Eq) if decrement => T::compared(BinOp::Ult),
+                (-1, BinOp::Ne) if decrement => T::compared(BinOp::Uge),
+                (_, BinOp::Ult) if tests_decrement(func, cond) => T::compared(BinOp::Ge),
+                (_, BinOp::Uge) if tests_decrement(func, cond) => T::compared(BinOp::Lt),
+                _ => None,
             };
+            if cc.is_none() {
+                continue;
+            }
             (
                 y,
-                Some(cc),
+                cc,
                 crate::badc_codegen::passes::narrow::is_cmp32(&func.cmp32, cond),
             )
+        } else if let Some(y) = step_ahead(b, cond) {
+            (y, T::compared(BinOp::Ne), low_word)
         } else {
-            let keeps = |u: ValueId| {
-                silent(u)
-                    || alloc.selection.flags(func, u, T::X86, strict_align)
-                        == super::selection::FlagEffect::Preserve
-            };
             if !(cond + 1..block.inst_range.end).all(keeps) {
                 continue;
             }
-            let low_word = func.low_word_tests.get(b).copied().unwrap_or(false);
             (cond, None, low_word)
         };
         let Some((x, k)) = step(y) else { continue };

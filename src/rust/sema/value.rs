@@ -1,0 +1,343 @@
+//! The values of constants, and the expressions and patterns that they are.
+
+use core::cell::RefCell;
+
+use super::typeck::defs::Res;
+use super::*;
+
+/// The statics on the way to a part of a pattern, each of which refers to the next.
+const MAX_STATICS: usize = 128;
+
+/// The value of a constant of a type that goes with it.
+#[derive(Debug, Clone)]
+pub(crate) enum ConstVal {
+    Bool(bool),
+    Char(u32),
+    Int(i128),
+    /// A number, not a NaN.
+    Float(f64),
+    Str(String),
+    /// Any other value.
+    Object(Rc<HirObject>),
+}
+
+/// The integer of the kind `kind` in the little-endian `bytes`.
+fn int_of(kind: FixedInt, bytes: &[u8]) -> i128 {
+    let bytes = bytes.iter().rev();
+    kind.wrap(bytes.fold(0, |v: i128, &b| v << 8 | i128::from(b)))
+}
+
+fn float_of(kind: FloatKind, bytes: &[u8]) -> f64 {
+    let bits = int_of(FixedInt::U128, bytes) as u64;
+    match kind {
+        FloatKind::F32 => f32::from_bits(bits as u32).into(),
+        FloatKind::F64 => f64::from_bits(bits),
+    }
+}
+
+impl HirData {
+    /// The value to whose start the address at `at` points.
+    fn behind(&self, at: usize) -> Option<&HirData> {
+        self.addresses
+            .iter()
+            .find_map(|(place, address)| match address {
+                HirAddress::Object { object, addend: 0 } if *place == at => Some(&object.data),
+                _ => None,
+            })
+    }
+
+    /// The metadata of the pointer at `at` to a slice or a `str`.
+    fn length_at(&self, at: usize, word: Word) -> usize {
+        let size = word.bytes() as usize;
+        int_of(word.unsigned(), &self.bytes[at + size..][..size]) as usize
+    }
+
+    fn has_address(&self, at: usize, size: usize) -> bool {
+        let mut places = self.addresses.iter().map(|(place, _)| place);
+        places.any(|place| (at..at + size).contains(place))
+    }
+}
+
+impl ConstVal {
+    pub fn as_i128(&self) -> Option<i128> {
+        match self {
+            ConstVal::Int(v) => Some(*v),
+            ConstVal::Bool(b) => Some((*b).into()),
+            ConstVal::Char(c) => Some((*c).into()),
+            _ => None,
+        }
+    }
+
+    pub fn of(types: &TypeTable, ty: TypeId, data: HirData) -> Self {
+        let bytes = &data.bytes[..];
+        if ty == TY_STR_REF
+            && let Some(text) = data.behind(0)
+            && let Some(text) = text.bytes.get(..data.length_at(0, types.word()))
+            && let Ok(text) = core::str::from_utf8(text)
+        {
+            return ConstVal::Str(text.into());
+        }
+        if data.addresses.is_empty() {
+            match *types.get(ty) {
+                TypeKind::Bool => return ConstVal::Bool(bytes[0] != 0),
+                TypeKind::Char => return ConstVal::Char(int_of(FixedInt::U32, bytes) as u32),
+                TypeKind::Int(kind) => {
+                    return ConstVal::Int(int_of(kind.fixed(types.word()), bytes));
+                }
+                TypeKind::Float(kind) if !float_of(kind, bytes).is_nan() => {
+                    return ConstVal::Float(float_of(kind, bytes));
+                }
+                _ => {}
+            }
+        }
+        ConstVal::Object(HirObject::fixed(types, ty, data))
+    }
+
+    /// The value, which has the type `ty`, as an object.
+    pub fn object(&self, types: &TypeTable, ty: TypeId) -> Rc<HirObject> {
+        let size = types.size_of(ty) as usize;
+        let mut addresses = Vec::new();
+        let number = match self {
+            ConstVal::Object(object) => return Rc::clone(object),
+            ConstVal::Str(text) => {
+                addresses.push((0, HirAddress::bytes(text.as_bytes().to_vec())));
+                (text.len() as i128) << types.word().unsigned().bits()
+            }
+            ConstVal::Float(v) if size == 4 => i128::from((*v as f32).to_bits()),
+            ConstVal::Float(v) => i128::from(v.to_bits()),
+            value => value.as_i128().unwrap_or(0),
+        };
+        let mut bytes = number.to_le_bytes().to_vec();
+        bytes.resize(size, 0);
+        let data = HirData {
+            bytes,
+            addresses,
+            ..HirData::default()
+        };
+        HirObject::fixed(types, ty, data)
+    }
+}
+
+impl Sema {
+    /// The value as an expression.
+    pub(crate) fn const_expr(value: &ConstVal, ty: TypeId, span: Span) -> HirExpr {
+        let kind = match value {
+            ConstVal::Bool(b) => HirExprKind::BoolLit(*b),
+            ConstVal::Char(c) => HirExprKind::CharLit(*c),
+            ConstVal::Int(v) => HirExprKind::IntLit(*v),
+            ConstVal::Float(v) => HirExprKind::FloatLit(*v),
+            ConstVal::Str(text) => HirExprKind::StrLit(text.clone()),
+            ConstVal::Object(object) if object.data.bytes.is_empty() => HirExprKind::Unit,
+            ConstVal::Object(object) => HirExprKind::Value(Rc::clone(object)),
+        };
+        HirExpr { kind, ty, span }
+    }
+
+    /// The pattern that only values equal to `value` match. The value has to be equal to others by
+    /// its parts (Reference, `patterns.const.structural-equality`).
+    pub(crate) fn const_pat(&mut self, value: &ConstVal, ty: TypeId, span: Span) -> Res<HirPat> {
+        let adts = RefCell::default();
+        let object = value.object(&self.types, ty);
+        let data = self.with_statics(object.data.clone(), 0);
+        let found = self.pat_at((&data, 0), ty, span, &adts)?;
+        for ty in adts.into_inner() {
+            if !self.is_structural(ty) {
+                let name = self.types.type_name(ty);
+                let message = format!("constant of non-structural type `{name}` in a pattern");
+                return Err(RustError::new(Phase::Sema, span, message));
+            }
+        }
+        Ok(found)
+    }
+
+    /// The data with the values of the statics that it refers to and that cannot change (Reference,
+    /// `patterns.const.immutable`) in the place of their addresses.
+    fn with_statics(&mut self, mut data: HirData, depth: usize) -> HirData {
+        // A static can refer to itself. No pattern has an end then.
+        if depth > MAX_STATICS {
+            return data;
+        }
+        for (_, address) in &mut data.addresses {
+            let found = match address {
+                HirAddress::Global { id, addend: 0 } => self.fixed_value(*id),
+                HirAddress::Object { object, .. } if !object.data.addresses.is_empty() => {
+                    Some(Rc::clone(object))
+                }
+                _ => None,
+            };
+            let Some(found) = found else { continue };
+            let addend = match address {
+                HirAddress::Object { addend, .. } => *addend,
+                _ => 0,
+            };
+            let object = Rc::new(HirObject {
+                data: self.with_statics(found.data.clone(), depth + 1),
+                ..*found
+            });
+            *address = HirAddress::Object { object, addend };
+        }
+        data
+    }
+
+    /// The value of a static, if nothing can change it.
+    fn fixed_value(&mut self, id: GlobalId) -> Option<Rc<HirObject>> {
+        self.initialize(id).ok()?;
+        let global = &self.globals[id.0 as usize];
+        let ty = global.ty;
+        if global.is_mut || self.types.has_interior_mutability(ty) {
+            return None;
+        }
+        match global.init()? {
+            HirGlobalInit::Missing => None,
+            HirGlobalInit::Zero => {
+                let data = HirData::zero(self.types.size_of(ty) as usize);
+                Some(HirObject::fixed(&self.types, ty, data))
+            }
+            HirGlobalInit::Value(object) => Some(Rc::clone(object)),
+        }
+    }
+
+    /// Whether the struct or enum compares its values part by part: the impl of `PartialEq` for it
+    /// is derived, or the library says so.
+    fn is_structural(&mut self, ty: TypeId) -> bool {
+        let by = self.core_impl(("cmp", "PartialEq"), &[ty, ty]);
+        by.is_some_and(|i| self.trait_impls[i].block.is_derived)
+            || self
+                .core_impl(("marker", "StructuralPartialEq"), &[ty])
+                .is_some()
+    }
+
+    /// The pattern for the part of the type `ty` that begins at `at`. The structs and enums in it
+    /// are added to `adts`.
+    fn pat_at(
+        &self,
+        (data, at): (&HirData, usize),
+        ty: TypeId,
+        span: Span,
+        adts: &RefCell<Vec<TypeId>>,
+    ) -> Res<HirPat> {
+        let types = &self.types;
+        let size = types.size_of(ty) as usize;
+        let own = data.bytes.get(at..at + size).unwrap_or(&[]);
+        let error = |message: &str| RustError::new(Phase::Sema, span, message);
+        let unfit = || error("constant value cannot be used as a pattern");
+        let address = || {
+            error(
+                "function pointers and raw pointers not derived from integers in patterns behave \
+                 unpredictably and should not be relied upon",
+            )
+        };
+        let part =
+            |offset: u64, ty: TypeId| self.pat_at((data, at + offset as usize), ty, span, adts);
+        let fields = |of: &[StructFieldInfo]| {
+            let of = of.iter().enumerate();
+            let pats = of.map(|(i, f)| Ok((i, part(f.offset, f.ty)?)));
+            pats.collect::<Res<Vec<_>>>()
+        };
+        let kind = match types.get(ty) {
+            TypeKind::Bool => HirPatKind::BoolLit(own[0] != 0),
+            TypeKind::Char => HirPatKind::IntLit(int_of(FixedInt::U32, own)),
+            TypeKind::Int(kind) => HirPatKind::IntLit(int_of(kind.fixed(types.word()), own)),
+            TypeKind::Float(kind) => {
+                let value = float_of(*kind, own);
+                if value.is_nan() {
+                    return Err(error("cannot use NaN in patterns"));
+                }
+                HirPatKind::FloatLit(value)
+            }
+            TypeKind::Array { elem, len } => {
+                let stride = types.size_of(*elem);
+                // Without a size, all elements are the same.
+                let len = if stride == 0 { (*len).min(1) } else { *len };
+                let elems = (0..len).map(|i| Ok((i as usize, part(i * stride, *elem)?)));
+                HirPatKind::Array {
+                    elems: elems.collect::<Res<_>>()?,
+                }
+            }
+            TypeKind::Tuple(t) => {
+                let elems = t.elems.iter().zip(t.offsets.iter()).enumerate();
+                let elems = elems.map(|(i, (&ty, &offset))| Ok((i, part(offset, ty)?)));
+                HirPatKind::Tuple {
+                    elems: elems.collect::<Res<_>>()?,
+                }
+            }
+            TypeKind::Struct(s) => {
+                adts.borrow_mut().push(ty);
+                HirPatKind::Struct {
+                    fields: fields(&s.fields)?,
+                }
+            }
+            TypeKind::Enum(e) => {
+                adts.borrow_mut().push(ty);
+                let index = self.variant_at(e, data, at).ok_or_else(unfit)?;
+                let variant = &e.variants[index];
+                HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
+                    variant_idx: index,
+                    fields: fields(&variant.fields)?,
+                }))
+            }
+            TypeKind::Ref { inner, .. } => {
+                let length = || data.length_at(at, types.word());
+                let unsized_len = types.is_unsized(*inner).then(length);
+                let nothing = HirData::default();
+                let behind = match (data.behind(at), unsized_len) {
+                    (Some(found), _) => found,
+                    (None, Some(0)) => &nothing,
+                    // An address without a value behind it, such as that of `&()`.
+                    (None, _) if types.size_of(*inner) == 0 => &nothing,
+                    (None, _) => return Err(unfit()),
+                };
+                let text = |len: usize| behind.bytes.get(..len).ok_or_else(unfit);
+                let part = |at, ty| self.pat_at((behind, at), ty, span, adts);
+                match (types.get(*inner), unsized_len) {
+                    (TypeKind::Str, Some(len)) => {
+                        let text = core::str::from_utf8(text(len)?);
+                        HirPatKind::StrLit(text.map_err(|_| unfit())?.into())
+                    }
+                    (TypeKind::Slice(elem), Some(len)) if *elem == TY_U8 => {
+                        HirPatKind::ByteStrLit(text(len)?.to_vec())
+                    }
+                    (TypeKind::Slice(elem), Some(len)) => {
+                        let stride = types.size_of(*elem) as usize;
+                        let elems = (0..len).map(|i| part(i * stride, *elem));
+                        let kind = HirPatKind::Slice(Box::new(HirSlicePat {
+                            prefix: elems.collect::<Res<_>>()?,
+                            rest: HirRest::Absent,
+                            suffix: Vec::new(),
+                        }));
+                        let ty = *inner;
+                        HirPatKind::Deref(Box::new(HirPat { kind, ty, span }))
+                    }
+                    (_, None) => HirPatKind::Deref(Box::new(part(0, *inner)?)),
+                    _ => return Err(unfit()),
+                }
+            }
+            TypeKind::Ptr { inner, .. }
+                if !types.is_unsized(*inner) && !data.has_address(at, size) =>
+            {
+                HirPatKind::IntLit(int_of(types.word().unsigned(), own))
+            }
+            TypeKind::Ptr { .. } | TypeKind::FnPtr { .. } => return Err(address()),
+            TypeKind::Union(_) => return Err(error("cannot use unions in constant patterns")),
+            _ if own.is_empty() => HirPatKind::Wildcard,
+            _ => return Err(unfit()),
+        };
+        let is_empty = own.is_empty();
+        let kind = if is_empty { HirPatKind::Wildcard } else { kind };
+        Ok(HirPat { kind, ty, span })
+    }
+
+    /// The index of the variant that the value of the enum `e` at `at` is.
+    fn variant_at(&self, e: &EnumType, data: &HirData, at: usize) -> Option<usize> {
+        let bits = match e.tag_place() {
+            None => Some(0),
+            Some((offset, kind)) => {
+                let (start, size) = (at + offset as usize, kind.bytes() as usize);
+                let own = data.bytes.get(start..start + size)?;
+                let bits = int_of(FixedInt::U128, own) as u128;
+                (!data.has_address(start, size)).then_some(bits)
+            }
+        };
+        e.variant_with(bits)
+    }
+}

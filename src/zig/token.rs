@@ -141,7 +141,7 @@ pub enum TokenKind {
     Eof,
 }
 
-/// Each keyword as spelled.
+/// Each keyword as spelled, sorted.
 pub static KEYWORDS: [(&str, TokenKind); 46] = [
     ("addrspace", TokenKind::KwAddrspace),
     ("align", TokenKind::KwAlign),
@@ -191,72 +191,117 @@ pub static KEYWORDS: [(&str, TokenKind); 46] = [
     ("while", TokenKind::KwWhile),
 ];
 
-/// Each operator and delimiter as spelled, the longer spellings first, so
-/// the first one a source starts with is its token.
+/// Each operator and delimiter as spelled, sorted by the first byte, and for
+/// one first byte the longer spellings first.
 pub static PUNCTUATION: [(&str, TokenKind); 62] = [
-    ("<<|=", TokenKind::ShlPipeEq),
-    ("...", TokenKind::DotDotDot),
-    ("+%=", TokenKind::PlusPercentEq),
-    ("+|=", TokenKind::PlusPipeEq),
-    ("-%=", TokenKind::MinusPercentEq),
-    ("-|=", TokenKind::MinusPipeEq),
+    ("!=", TokenKind::BangEq),
+    ("!", TokenKind::Bang),
+    ("%=", TokenKind::PercentEq),
+    ("%", TokenKind::Percent),
+    ("&=", TokenKind::AmpEq),
+    ("&", TokenKind::Amp),
+    ("(", TokenKind::LParen),
+    (")", TokenKind::RParen),
     ("*%=", TokenKind::StarPercentEq),
     ("*|=", TokenKind::StarPipeEq),
-    ("<<=", TokenKind::ShlEq),
-    (">>=", TokenKind::ShrEq),
-    ("<<|", TokenKind::ShlPipe),
-    ("==", TokenKind::EqEq),
-    ("!=", TokenKind::BangEq),
-    ("<=", TokenKind::LtEq),
-    (">=", TokenKind::GtEq),
+    ("*=", TokenKind::StarEq),
+    ("*%", TokenKind::StarPercent),
+    ("*|", TokenKind::StarPipe),
+    ("*", TokenKind::Star),
+    ("+%=", TokenKind::PlusPercentEq),
+    ("+|=", TokenKind::PlusPipeEq),
     ("+=", TokenKind::PlusEq),
     ("+%", TokenKind::PlusPercent),
     ("+|", TokenKind::PlusPipe),
     ("++", TokenKind::PlusPlus),
+    ("+", TokenKind::Plus),
+    (",", TokenKind::Comma),
+    ("-%=", TokenKind::MinusPercentEq),
+    ("-|=", TokenKind::MinusPipeEq),
     ("-=", TokenKind::MinusEq),
     ("-%", TokenKind::MinusPercent),
     ("-|", TokenKind::MinusPipe),
     ("->", TokenKind::Arrow),
-    ("*=", TokenKind::StarEq),
-    ("*%", TokenKind::StarPercent),
-    ("*|", TokenKind::StarPipe),
-    ("/=", TokenKind::SlashEq),
-    ("%=", TokenKind::PercentEq),
-    ("&=", TokenKind::AmpEq),
-    ("|=", TokenKind::PipeEq),
-    ("||", TokenKind::PipePipe),
-    ("^=", TokenKind::CaretEq),
-    ("<<", TokenKind::Shl),
-    (">>", TokenKind::Shr),
-    ("=>", TokenKind::FatArrow),
+    ("-", TokenKind::Minus),
+    ("...", TokenKind::DotDotDot),
     ("..", TokenKind::DotDot),
     (".*", TokenKind::DotStar),
     (".?", TokenKind::DotQuestion),
-    ("(", TokenKind::LParen),
-    (")", TokenKind::RParen),
+    (".", TokenKind::Dot),
+    ("/=", TokenKind::SlashEq),
+    ("/", TokenKind::Slash),
+    (":", TokenKind::Colon),
+    (";", TokenKind::Semi),
+    ("<<|=", TokenKind::ShlPipeEq),
+    ("<<=", TokenKind::ShlEq),
+    ("<<|", TokenKind::ShlPipe),
+    ("<=", TokenKind::LtEq),
+    ("<<", TokenKind::Shl),
+    ("<", TokenKind::Lt),
+    ("==", TokenKind::EqEq),
+    ("=>", TokenKind::FatArrow),
+    ("=", TokenKind::Eq),
+    (">>=", TokenKind::ShrEq),
+    (">=", TokenKind::GtEq),
+    (">>", TokenKind::Shr),
+    (">", TokenKind::Gt),
+    ("?", TokenKind::Question),
     ("[", TokenKind::LBracket),
     ("]", TokenKind::RBracket),
-    ("{", TokenKind::LBrace),
-    ("}", TokenKind::RBrace),
-    (";", TokenKind::Semi),
-    (":", TokenKind::Colon),
-    (",", TokenKind::Comma),
-    (".", TokenKind::Dot),
-    ("?", TokenKind::Question),
-    ("!", TokenKind::Bang),
-    ("~", TokenKind::Tilde),
-    ("=", TokenKind::Eq),
-    ("<", TokenKind::Lt),
-    (">", TokenKind::Gt),
-    ("+", TokenKind::Plus),
-    ("-", TokenKind::Minus),
-    ("*", TokenKind::Star),
-    ("/", TokenKind::Slash),
-    ("%", TokenKind::Percent),
-    ("&", TokenKind::Amp),
-    ("|", TokenKind::Pipe),
+    ("^=", TokenKind::CaretEq),
     ("^", TokenKind::Caret),
+    ("{", TokenKind::LBrace),
+    ("|=", TokenKind::PipeEq),
+    ("||", TokenKind::PipePipe),
+    ("|", TokenKind::Pipe),
+    ("}", TokenKind::RBrace),
+    ("~", TokenKind::Tilde),
 ];
+
+/// The places in a table of spellings where those with each first byte begin,
+/// in the order of the bytes.
+struct FirstBytes([u8; 129]);
+
+impl FirstBytes {
+    const fn of(table: &[(&str, TokenKind)]) -> Self {
+        let mut begin = [0; 129];
+        let (mut byte, mut at) = (0, 0);
+        while byte < 128 {
+            begin[byte] = at as u8;
+            while at < table.len() && table[at].0.as_bytes()[0] as usize == byte {
+                at += 1;
+            }
+            byte += 1;
+        }
+        assert!(at == table.len(), "the table is sorted by the first byte");
+        begin[128] = at as u8;
+        Self(begin)
+    }
+
+    /// The spellings in `table` with this first byte.
+    fn group<'a, T>(&self, table: &'a [T], byte: u8) -> &'a [T] {
+        match self.0.get(byte as usize..byte as usize + 2) {
+            Some(&[from, to]) => &table[from as usize..to as usize],
+            _ => &[],
+        }
+    }
+}
+
+/// The keyword that is spelled `word`.
+pub fn keyword(word: &str) -> Option<TokenKind> {
+    static BEGIN: FirstBytes = FirstBytes::of(&KEYWORDS);
+    let group = BEGIN.group(&KEYWORDS, *word.as_bytes().first()?);
+    let (_, kind) = group.iter().find(|(w, _)| *w == word)?;
+    Some(kind.clone())
+}
+
+/// The longest operator or delimiter that `text` begins with, and its length.
+pub fn punctuation(text: &[u8]) -> Option<(TokenKind, usize)> {
+    static BEGIN: FirstBytes = FirstBytes::of(&PUNCTUATION);
+    let group = BEGIN.group(&PUNCTUATION, *text.first()?);
+    let (p, kind) = group.iter().find(|(p, _)| text.starts_with(p.as_bytes()))?;
+    Some((kind.clone(), p.len()))
+}
 
 /// A token as a diagnostic names it.
 impl core::fmt::Display for TokenKind {

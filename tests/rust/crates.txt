@@ -1,0 +1,1398 @@
+== an impl of a crate that is not used does not make a type ambiguous
+-- crate other
+pub struct Le(u16); impl PartialEq<Le> for u16 { fn eq(&self, o: &Le) -> bool { *self == o.0 } } impl From<u8> for Le { fn from(n: u8) -> Le { Le(n.into()) } }
+-- program
+fn main() { let n: u16 = 5; println!("{}", n == 5u8.into()); }
+-- prints
+true
+== a generic function uses the impls of its caller
+-- crate tools
+pub trait Name { fn name(&self) -> String; } pub fn show<T: Name>(x: T) -> String { format!("<{}>", x.name()) }
+-- crate more
+impl tools::Name for Own { fn name(&self) -> String { String::from("own") } } pub struct Own;
+-- program
+struct Mine; impl tools::Name for Mine { fn name(&self) -> String { String::from("mine") } }
+fn main() { println!("{} {}", tools::show(Mine), tools::show(more::Own)); }
+-- prints
+<mine> <own>
+== $crate in a macro that a macro of another crate declares
+-- crate base
+pub mod part { pub fn value() -> i32 { 3 } } #[macro_export] macro_rules! define { ($n:ident) => { macro_rules! $n { () => { $crate::part::value() }; } }; }
+-- crate middle
+pub mod part { pub fn value() -> i32 { 4 } } pub use base::define; #[macro_export] macro_rules! both { () => { $crate::part::value() * 10 + { $crate::define!(inner); inner!() } }; }
+-- program
+mod part { pub fn value() -> i32 { 5 } } base::define!(three); fn main() { println!("{} {} {}", three!(), middle::both!(), part::value()); }
+-- prints
+3 43 5
+== an item that is not public in its crate
+-- crate tools
+mod hidden { pub fn f() {} } pub mod open { pub(crate) fn g() {} pub fn h() {} }
+-- program
+fn main() { tools::open::h(); tools::open::g(); }
+-- error
+1:44 function `g` is private
+== an impl of a crate that a dependency uses makes a type ambiguous
+-- crate other
+pub struct Le(u16); impl PartialEq<Le> for u16 { fn eq(&self, o: &Le) -> bool { *self == o.0 } } impl From<u8> for Le { fn from(n: u8) -> Le { Le(n.into()) } }
+-- crate tools
+pub fn make() -> Option<other::Le> { None }
+-- program
+fn main() { let n: u16 = 5; println!("{} {}", tools::make().is_none(), n == 5u8.into()); }
+-- error
+* type annotations needed
+== an impl of `proc_macro` is no part of a program that does not name this crate
+fn main() { let v: Vec<char> = Vec::new(); assert_eq!(v.as_slice(), &[]); println!("{}", v.is_empty()); }
+-- prints
+true
+== a program that uses macros has nothing of what their crate depends on
+-- macros tools
+extern crate proc_macro; use proc_macro::TokenStream; #[proc_macro] pub fn same(t: TokenStream) -> TokenStream { t }
+-- program
+fn main() { let v: Vec<char> = Vec::new(); assert_eq!(v.as_slice(), &[]); println!("{}", tools::same!(v.is_empty())); }
+-- prints
+true
+== the impls of `proc_macro` come with a dependency that names it
+-- crate tools
+extern crate proc_macro as pm; pub fn is_there() -> bool { pm::is_available() }
+-- program
+fn main() { let v: Vec<char> = Vec::new(); assert_eq!(v.as_slice(), &[]); println!("{}", tools::is_there()); }
+-- error
+* type annotations needed
+== the constructor of a non-exhaustive tuple struct belongs to its crate
+-- crate shapes
+#[non_exhaustive]
+pub struct Open(pub u8);
+pub fn open() -> Open { Open(1) }
+-- program
+use shapes::*;
+fn main() {
+    let Open(x, ..) = open();
+    let y = Open(x);
+}
+-- error
+3:9 cannot match against a tuple struct which contains private fields
+== a non-exhaustive unit struct cannot be made in other crates
+-- crate shapes
+#[non_exhaustive]
+pub struct Unit;
+-- program
+fn main() {
+    let u = shapes::Unit;
+}
+-- error
+2:21 unit struct `Unit` is private
+== non-exhaustive structs in patterns of other crates
+-- crate shapes
+#[non_exhaustive]
+#[derive(Debug)]
+pub struct Unit;
+#[non_exhaustive]
+#[derive(Debug)]
+pub struct Pair(pub u8, pub u8);
+pub fn make() -> (Unit, Pair) { (Unit, Pair(1, 2)) }
+-- program
+use shapes::*;
+fn main() {
+    let (u, p) = make();
+    let Unit { .. } = u;
+    let Pair { 0: a, 1: b, .. } = p;
+    println!("{u:?} {p:?} {a} {b}");
+}
+-- prints
+Unit Pair(1, 2) 1 2
+== the code of a macro has the edition of its crate, edition 2024
+-- crate m, edition 2018
+#[macro_export]
+macro_rules! tail { ($v:expr) => { { let d = $crate::Loud("local"); let _ = &d; $crate::Loud($v).get() } }; }
+#[macro_export]
+macro_rules! iflet { ($v:expr) => { if let None = $crate::Loud($v).none() { println!("then"); } else { println!("else"); } }; }
+#[macro_export]
+macro_rules! iflet2 { ($v:expr) => { if let Some(_) = $crate::Loud($v).none() { println!("then"); } else { println!("else"); } }; }
+#[macro_export]
+macro_rules! capture { ($t:ident) => { { let c = || println!("{}", $t.0.0); size_of_val(&c) } }; }
+#[macro_export]
+macro_rules! capture_all { () => { { let t = ($crate::Loud("a"), $crate::Loud("b")); { let c = move || println!("{}", t.0.0); c(); } println!("after"); } }; }
+#[macro_export]
+macro_rules! array { () => { { let mut n = 0; for x in [1u8, 2].into_iter() { n += size_of_val(&x); } n } }; }
+#[macro_export]
+macro_rules! arg { ($e:expr) => { $e }; }
+#[macro_export]
+macro_rules! pats { ($p:pat) => { 1 }; ($($t:tt)*) => { 0 }; }
+#[macro_export]
+macro_rules! make_pats { ($n:ident) => { macro_rules! $n { ($p:pat) => { 1 }; ($a:tt | $b:tt) => { 0 }; } }; }
+pub struct Loud(pub &'static str);
+impl Drop for Loud { fn drop(&mut self) { println!("drop {}", self.0); } }
+impl Loud { pub fn get(&self) -> usize { self.0.len() } pub fn none(&self) -> Option<&u8> { None } }
+-- program
+use m::{Loud, arg, array, capture, capture_all, iflet, iflet2, make_pats, pats, tail};
+make_pats!(made);
+fn main() {
+    println!("tail {}", tail!("temp"));
+    println!("own tail {}", { let d = Loud("local"); let _ = &d; Loud("temp").get() });
+    iflet!("scrutinee");
+    iflet2!("scrutinee");
+    if let Some(_) = Loud("own").none() { println!("then"); } else { println!("else"); }
+    let t = (Loud("x"), Loud("y"));
+    println!("capture {}", capture!(t));
+    capture_all!();
+    println!("array {}", array!());
+    println!("arg {}", arg!({ let d = Loud("local"); let _ = &d; Loud("temp").get() }));
+    println!("pats {} {}", pats!(1 | 2), made!(1 | 2));
+}
+-- prints
+drop local
+tail 4
+drop temp
+drop temp
+drop local
+own tail 4
+then
+drop scrutinee
+else
+drop scrutinee
+drop own
+else
+capture 8
+a
+drop a
+drop b
+after
+array 16
+drop temp
+drop local
+arg 4
+pats 0 0
+drop x
+drop y
+-- wasm prints
+drop local
+tail 4
+drop temp
+drop temp
+drop local
+own tail 4
+then
+drop scrutinee
+else
+drop scrutinee
+drop own
+else
+capture 4
+a
+drop a
+drop b
+after
+array 8
+drop temp
+drop local
+arg 4
+pats 0 0
+drop x
+drop y
+== the code of a macro has the later edition of its crate, edition 2018
+-- crate m, edition 2024
+#[macro_export]
+macro_rules! tail { ($v:expr) => { { let d = $crate::Loud("local"); let _ = &d; $crate::Loud($v).get() } }; }
+#[macro_export]
+macro_rules! iflet { ($v:expr) => { if let None = $crate::Loud($v).none() { println!("then"); } else { println!("else"); } }; }
+#[macro_export]
+macro_rules! iflet2 { ($v:expr) => { if let Some(_) = $crate::Loud($v).none() { println!("then"); } else { println!("else"); } }; }
+#[macro_export]
+macro_rules! capture { ($t:ident) => { { let c = || println!("{}", $t.0.0); size_of_val(&c) } }; }
+#[macro_export]
+macro_rules! capture_all { () => { { let t = ($crate::Loud("a"), $crate::Loud("b")); { let c = move || println!("{}", t.0.0); c(); } println!("after"); } }; }
+#[macro_export]
+macro_rules! array { () => { { let mut n = 0; for x in [1u8, 2].into_iter() { n += size_of_val(&x); } n } }; }
+#[macro_export]
+macro_rules! arg { ($e:expr) => { $e }; }
+#[macro_export]
+macro_rules! pats { ($p:pat) => { 1 }; ($($t:tt)*) => { 0 }; }
+#[macro_export]
+macro_rules! make_pats { ($n:ident) => { macro_rules! $n { ($p:pat) => { 1 }; ($a:tt | $b:tt) => { 0 }; } }; }
+pub struct Loud(pub &'static str);
+impl Drop for Loud { fn drop(&mut self) { println!("drop {}", self.0); } }
+impl Loud { pub fn get(&self) -> usize { self.0.len() } pub fn none(&self) -> Option<&u8> { None } }
+-- program
+use m::{Loud, arg, array, capture, capture_all, iflet, iflet2, make_pats, pats, tail};
+make_pats!(made);
+fn main() {
+    println!("tail {}", tail!("temp"));
+    println!("own tail {}", { let d = Loud("local"); let _ = &d; Loud("temp").get() });
+    iflet!("scrutinee");
+    iflet2!("scrutinee");
+    if let Some(_) = Loud("own").none() { println!("then"); } else { println!("else"); }
+    let t = (Loud("x"), Loud("y"));
+    println!("capture {}", capture!(t));
+    capture_all!();
+    println!("array {}", array!());
+    println!("arg {}", arg!({ let d = Loud("local"); let _ = &d; Loud("temp").get() }));
+    println!("pats {} {}", pats!(1 | 2), made!(1 | 2));
+}
+-- prints
+drop temp
+drop local
+tail 4
+drop local
+own tail 4
+drop temp
+then
+drop scrutinee
+drop scrutinee
+else
+else
+drop own
+capture 8
+a
+after
+drop a
+drop b
+array 2
+drop local
+arg 4
+drop temp
+pats 1 1
+drop x
+drop y
+-- wasm prints
+drop temp
+drop local
+tail 4
+drop local
+own tail 4
+drop temp
+then
+drop scrutinee
+drop scrutinee
+else
+else
+drop own
+capture 4
+a
+after
+drop a
+drop b
+array 2
+drop local
+arg 4
+drop temp
+pats 1 1
+drop x
+drop y
+== the code of a procedural macro has the edition of its crate, edition 2024
+-- macros pm, edition 2018
+extern crate proc_macro;
+use proc_macro::*;
+fn with(ts: TokenStream, span: Span) -> TokenStream {
+    ts.into_iter().map(|mut t| {
+        if let TokenTree::Group(g) = &t { let mut n = Group::new(g.delimiter(), with(g.stream(), span)); n.set_span(span); return TokenTree::Group(n); }
+        t.set_span(span);
+        t
+    }).collect()
+}
+const TAIL: &str = "{ let d = Loud(\"local\"); let _ = &d; Loud(\"temp\").get() }";
+#[proc_macro]
+pub fn call(_: TokenStream) -> TokenStream { TAIL.parse().unwrap() }
+#[proc_macro]
+pub fn mixed(_: TokenStream) -> TokenStream { with(TAIL.parse().unwrap(), Span::mixed_site()) }
+#[proc_macro]
+pub fn input(ts: TokenStream) -> TokenStream { let span = ts.clone().into_iter().next().unwrap().span(); with(TAIL.parse().unwrap(), span) }
+#[proc_macro]
+pub fn same(ts: TokenStream) -> TokenStream { ts }
+#[proc_macro]
+pub fn located(ts: TokenStream) -> TokenStream { let span = ts.clone().into_iter().next().unwrap().span(); with(TAIL.parse().unwrap(), Span::call_site().located_at(span)) }
+#[proc_macro]
+pub fn resolved(ts: TokenStream) -> TokenStream { let span = ts.clone().into_iter().next().unwrap().span(); with(TAIL.parse().unwrap(), Span::call_site().resolved_at(span)) }
+#[proc_macro_attribute]
+pub fn keep(_: TokenStream, ts: TokenStream) -> TokenStream { ts }
+-- program
+pub struct Loud(pub &'static str);
+impl Drop for Loud { fn drop(&mut self) { println!("drop {}", self.0); } }
+impl Loud { pub fn get(&self) -> usize { self.0.len() } }
+#[pm::keep]
+fn kept() -> usize { let d = Loud("local"); let _ = &d; Loud("temp").get() }
+fn main() {
+    println!("call {}", pm::call!());
+    println!("mixed {}", pm::mixed!());
+    println!("input {}", pm::input!(x));
+    println!("same {}", pm::same!({ let d = Loud("local"); let _ = &d; Loud("temp").get() }));
+    println!("located {}", pm::located!(x));
+    println!("resolved {}", pm::resolved!(x));
+    println!("kept {}", kept());
+}
+-- prints
+drop local
+call 4
+drop temp
+drop local
+mixed 4
+drop temp
+drop temp
+drop local
+input 4
+drop temp
+drop local
+same 4
+drop local
+located 4
+drop temp
+drop temp
+drop local
+resolved 4
+drop temp
+drop local
+kept 4
+== the code of a procedural macro has the later edition of its crate, edition 2018
+-- macros pm, edition 2024
+extern crate proc_macro;
+use proc_macro::*;
+fn with(ts: TokenStream, span: Span) -> TokenStream {
+    ts.into_iter().map(|mut t| {
+        if let TokenTree::Group(g) = &t { let mut n = Group::new(g.delimiter(), with(g.stream(), span)); n.set_span(span); return TokenTree::Group(n); }
+        t.set_span(span);
+        t
+    }).collect()
+}
+const TAIL: &str = "{ let d = Loud(\"local\"); let _ = &d; Loud(\"temp\").get() }";
+#[proc_macro]
+pub fn call(_: TokenStream) -> TokenStream { TAIL.parse().unwrap() }
+#[proc_macro]
+pub fn mixed(_: TokenStream) -> TokenStream { with(TAIL.parse().unwrap(), Span::mixed_site()) }
+#[proc_macro]
+pub fn input(ts: TokenStream) -> TokenStream { let span = ts.clone().into_iter().next().unwrap().span(); with(TAIL.parse().unwrap(), span) }
+#[proc_macro]
+pub fn same(ts: TokenStream) -> TokenStream { ts }
+#[proc_macro]
+pub fn located(ts: TokenStream) -> TokenStream { let span = ts.clone().into_iter().next().unwrap().span(); with(TAIL.parse().unwrap(), Span::call_site().located_at(span)) }
+#[proc_macro]
+pub fn resolved(ts: TokenStream) -> TokenStream { let span = ts.clone().into_iter().next().unwrap().span(); with(TAIL.parse().unwrap(), Span::call_site().resolved_at(span)) }
+#[proc_macro_attribute]
+pub fn keep(_: TokenStream, ts: TokenStream) -> TokenStream { ts }
+-- program
+pub struct Loud(pub &'static str);
+impl Drop for Loud { fn drop(&mut self) { println!("drop {}", self.0); } }
+impl Loud { pub fn get(&self) -> usize { self.0.len() } }
+#[pm::keep]
+fn kept() -> usize { let d = Loud("local"); let _ = &d; Loud("temp").get() }
+fn main() {
+    println!("call {}", pm::call!());
+    println!("mixed {}", pm::mixed!());
+    println!("input {}", pm::input!(x));
+    println!("same {}", pm::same!({ let d = Loud("local"); let _ = &d; Loud("temp").get() }));
+    println!("located {}", pm::located!(x));
+    println!("resolved {}", pm::resolved!(x));
+    println!("kept {}", kept());
+}
+-- prints
+drop temp
+drop local
+call 4
+drop temp
+drop local
+mixed 4
+drop local
+input 4
+drop temp
+drop local
+same 4
+drop temp
+drop temp
+drop local
+located 4
+drop local
+resolved 4
+drop temp
+drop local
+drop temp
+kept 4
+== the edition of a procedural macro is that of its crate alone, edition 2018
+-- crate helper, edition 2018
+#[macro_export]
+macro_rules! declare {
+    ($n:ident => $f:path) => {
+        #[proc_macro]
+        pub fn $n(input: ::proc_macro::TokenStream) -> ::proc_macro::TokenStream { $f(input) }
+    };
+}
+-- macros pm, edition 2024
+extern crate proc_macro;
+fn first(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    "[String::from(\"a\")].into_iter().next().unwrap()".parse().unwrap()
+}
+helper::declare!(string => first);
+-- program
+fn main() {
+    let text: String = pm::string!();
+    println!("{text}");
+}
+-- prints
+a
+== a procedural macro gets a substituted fragment as a group
+-- macros pm
+extern crate proc_macro;
+use proc_macro::*;
+fn show(ts: TokenStream, out: &mut String) {
+    for t in ts {
+        match t {
+            TokenTree::Group(g) => {
+                let (a, b) = match g.delimiter() {
+                    Delimiter::Parenthesis => ("(", ")"),
+                    Delimiter::Brace => ("{", "}"),
+                    Delimiter::Bracket => ("[", "]"),
+                    Delimiter::None => ("<<", ">>"),
+                };
+                out.push_str(a);
+                show(g.stream(), out);
+                out.push_str(b);
+            }
+            TokenTree::Ident(i) => { out.push_str("i:"); out.push_str(&i.to_string()); }
+            TokenTree::Punct(p) => { out.push(p.as_char()); if p.spacing() == Spacing::Joint { out.push('~'); } }
+            TokenTree::Literal(l) => { out.push_str("l:"); out.push_str(&l.to_string()); }
+        }
+        out.push(' ');
+    }
+}
+#[proc_macro]
+pub fn dump(ts: TokenStream) -> TokenStream {
+    let mut out = String::new();
+    let text = ts.to_string();
+    show(ts, &mut out);
+    let out = format!("{out}| {text}");
+    TokenStream::from(TokenTree::Literal(Literal::string(&out)))
+}
+#[proc_macro_attribute]
+pub fn attr(args: TokenStream, ts: TokenStream) -> TokenStream {
+    let mut out = String::new();
+    show(args, &mut out);
+    out.push_str("=> ");
+    show(ts.clone(), &mut out);
+    let s = format!("pub fn dumped() -> &'static str {{ {out:?} }}");
+    s.parse().unwrap()
+}
+-- program
+extern crate pm;
+use pm::{attr, dump};
+macro_rules! d_expr { ($x:expr) => { dump!(<$x> $x) }; }
+macro_rules! t_expr { ($x:expr) => { e_expr!($x) }; }
+macro_rules! e_expr { ($x:expr) => { dump!($x) }; }
+macro_rules! d_literal { ($x:literal) => { dump!(<$x> $x) }; }
+macro_rules! t_literal { ($x:literal) => { e_literal!($x) }; }
+macro_rules! e_literal { ($x:literal) => { dump!($x) }; }
+macro_rules! d_ty { ($x:ty) => { dump!(<$x> $x) }; }
+macro_rules! t_ty { ($x:ty) => { e_ty!($x) }; }
+macro_rules! e_ty { ($x:ty) => { dump!($x) }; }
+macro_rules! d_pat { ($x:pat) => { dump!(<$x> $x) }; }
+macro_rules! t_pat { ($x:pat) => { e_pat!($x) }; }
+macro_rules! e_pat { ($x:pat) => { dump!($x) }; }
+macro_rules! d_path { ($x:path) => { dump!(<$x> $x) }; }
+macro_rules! t_path { ($x:path) => { e_path!($x) }; }
+macro_rules! e_path { ($x:path) => { dump!($x) }; }
+macro_rules! d_block { ($x:block) => { dump!(<$x> $x) }; }
+macro_rules! t_block { ($x:block) => { e_block!($x) }; }
+macro_rules! e_block { ($x:block) => { dump!($x) }; }
+macro_rules! d_stmt { ($x:stmt) => { dump!(<$x> $x) }; }
+macro_rules! t_stmt { ($x:stmt) => { e_stmt!($x) }; }
+macro_rules! e_stmt { ($x:stmt) => { dump!($x) }; }
+macro_rules! d_item { ($x:item) => { dump!(<$x> $x) }; }
+macro_rules! t_item { ($x:item) => { e_item!($x) }; }
+macro_rules! e_item { ($x:item) => { dump!($x) }; }
+macro_rules! d_vis { ($x:vis) => { dump!(<$x> $x) }; }
+macro_rules! t_vis { ($x:vis) => { e_vis!($x) }; }
+macro_rules! e_vis { ($x:vis) => { dump!($x) }; }
+macro_rules! d_meta { ($x:meta) => { dump!(<$x> $x) }; }
+macro_rules! t_meta { ($x:meta) => { e_meta!($x) }; }
+macro_rules! e_meta { ($x:meta) => { dump!($x) }; }
+macro_rules! d_ident { ($x:ident) => { dump!(<$x> $x) }; }
+macro_rules! t_ident { ($x:ident) => { e_ident!($x) }; }
+macro_rules! e_ident { ($x:ident) => { dump!($x) }; }
+macro_rules! d_tt { ($x:tt) => { dump!(<$x> $x) }; }
+macro_rules! t_tt { ($x:tt) => { e_tt!($x) }; }
+macro_rules! e_tt { ($x:tt) => { dump!($x) }; }
+macro_rules! x_lit { ($x:literal) => { d_expr!($x) }; }
+macro_rules! x_path { ($x:path) => { d_ty!($x) }; }
+macro_rules! tts { ($($t:tt)*) => { dump!($($t)*) }; }
+macro_rules! via { ($a:expr, $b:ty, $v:vis fn) => { tts!($a $b $v end) }; }
+macro_rules! make { ($v:vis $n:ident $t:ty, $e:expr, $m:meta, $l:literal) => { mod a { use super::*; #[attr($e, $l)] #[$m] $v struct $n($v u8, $t); } }; }
+make!(pub(crate) N u16, 1 + 2, allow(dead_code), 3);
+mod other { use super::*; make!( N u8, 1, allow(dead_code), 3); pub use self::a::dumped; }
+fn main() {
+    println!("expr {}", d_expr!(3));
+    println!("expr twice {}", t_expr!(3));
+    println!("expr {}", d_expr!(-3));
+    println!("expr twice {}", t_expr!(-3));
+    println!("expr {}", d_expr!(a));
+    println!("expr twice {}", t_expr!(a));
+    println!("expr {}", d_expr!(a::b));
+    println!("expr twice {}", t_expr!(a::b));
+    println!("expr {}", d_expr!((1)));
+    println!("expr twice {}", t_expr!((1)));
+    println!("expr {}", d_expr!({ 1 }));
+    println!("expr twice {}", t_expr!({ 1 }));
+    println!("expr {}", d_expr!(1 + 2));
+    println!("expr twice {}", t_expr!(1 + 2));
+    println!("expr {}", d_expr!("s"));
+    println!("expr twice {}", t_expr!("s"));
+    println!("literal {}", d_literal!(3));
+    println!("literal twice {}", t_literal!(3));
+    println!("literal {}", d_literal!(-3));
+    println!("literal twice {}", t_literal!(-3));
+    println!("literal {}", d_literal!("s"));
+    println!("literal twice {}", t_literal!("s"));
+    println!("ty {}", d_ty!(u8));
+    println!("ty twice {}", t_ty!(u8));
+    println!("ty {}", d_ty!(a::b));
+    println!("ty twice {}", t_ty!(a::b));
+    println!("ty {}", d_ty!((u8, i8)));
+    println!("ty twice {}", t_ty!((u8, i8)));
+    println!("ty {}", d_ty!(Vec<u8>));
+    println!("ty twice {}", t_ty!(Vec<u8>));
+    println!("pat {}", d_pat!(3));
+    println!("pat twice {}", t_pat!(3));
+    println!("pat {}", d_pat!(a));
+    println!("pat twice {}", t_pat!(a));
+    println!("pat {}", d_pat!(A::B));
+    println!("pat twice {}", t_pat!(A::B));
+    println!("pat {}", d_pat!(1 | 2));
+    println!("pat twice {}", t_pat!(1 | 2));
+    println!("path {}", d_path!(a));
+    println!("path twice {}", t_path!(a));
+    println!("path {}", d_path!(a::b));
+    println!("path twice {}", t_path!(a::b));
+    println!("path {}", d_path!(a<u8>));
+    println!("path twice {}", t_path!(a<u8>));
+    println!("block {}", d_block!({}));
+    println!("block twice {}", t_block!({}));
+    println!("block {}", d_block!({ 1 }));
+    println!("block twice {}", t_block!({ 1 }));
+    println!("stmt {}", d_stmt!(3));
+    println!("stmt twice {}", t_stmt!(3));
+    println!("stmt {}", d_stmt!(let x = 1));
+    println!("stmt twice {}", t_stmt!(let x = 1));
+    println!("stmt {}", d_stmt!(struct S;));
+    println!("stmt twice {}", t_stmt!(struct S;));
+    println!("item {}", d_item!(struct S;));
+    println!("item twice {}", t_item!(struct S;));
+    println!("item {}", d_item!(fn f() {}));
+    println!("item twice {}", t_item!(fn f() {}));
+    println!("vis {}", d_vis!(pub));
+    println!("vis twice {}", t_vis!(pub));
+    println!("vis {}", d_vis!(pub(crate)));
+    println!("vis twice {}", t_vis!(pub(crate)));
+    println!("meta {}", d_meta!(a));
+    println!("meta twice {}", t_meta!(a));
+    println!("meta {}", d_meta!(a = "s"));
+    println!("meta twice {}", t_meta!(a = "s"));
+    println!("meta {}", d_meta!(a(b)));
+    println!("meta twice {}", t_meta!(a(b)));
+    println!("ident {}", d_ident!(a));
+    println!("ident twice {}", t_ident!(a));
+    println!("tt {}", d_tt!(3));
+    println!("tt twice {}", t_tt!(3));
+    println!("tt {}", d_tt!((1)));
+    println!("tt twice {}", t_tt!((1)));
+    println!("tt {}", d_tt!(a));
+    println!("tt twice {}", t_tt!(a));
+    println!("{} {}", x_lit!(-3), x_path!(a::b));
+    println!("{}", via!(1, u8, fn));
+    println!("{}", via!(1 + 2, u8, pub fn));
+    println!("{}\n{}", a::dumped(), other::dumped());
+}
+-- prints
+expr < <<l:3 >> > <<l:3 >> | < 3 > 3
+expr twice <<l:3 >> | 3
+expr < <<- l:3 >> > <<- l:3 >> | < -3 > -3
+expr twice <<- l:3 >> | -3
+expr < <<i:a >> > <<i:a >> | < a > a
+expr twice <<i:a >> | a
+expr < <<i:a :~ : i:b >> > <<i:a :~ : i:b >> | < a::b > a::b
+expr twice <<i:a :~ : i:b >> | a::b
+expr < <<(l:1 ) >> > <<(l:1 ) >> | < (1) > (1)
+expr twice <<(l:1 ) >> | (1)
+expr < <<{l:1 } >> > <<{l:1 } >> | < { 1 } > { 1 }
+expr twice <<{l:1 } >> | { 1 }
+expr < <<l:1 + l:2 >> > <<l:1 + l:2 >> | < 1 + 2 > 1 + 2
+expr twice <<l:1 + l:2 >> | 1 + 2
+expr < <<l:"s" >> > <<l:"s" >> | < "s" > "s"
+expr twice <<l:"s" >> | "s"
+literal < <<l:3 >> > <<l:3 >> | < 3 > 3
+literal twice <<l:3 >> | 3
+literal < <<- l:3 >> > <<- l:3 >> | < -3 > -3
+literal twice <<- l:3 >> | -3
+literal < <<l:"s" >> > <<l:"s" >> | < "s" > "s"
+literal twice <<l:"s" >> | "s"
+ty < <<i:u8 >> > <<i:u8 >> | < u8 > u8
+ty twice <<i:u8 >> | u8
+ty < <<i:a :~ : i:b >> > <<i:a :~ : i:b >> | < a::b > a::b
+ty twice <<i:a :~ : i:b >> | a::b
+ty < <<(i:u8 , i:i8 ) >> > <<(i:u8 , i:i8 ) >> | < (u8, i8) > (u8, i8)
+ty twice <<(i:u8 , i:i8 ) >> | (u8, i8)
+ty < <<i:Vec < i:u8 > >> > <<i:Vec < i:u8 > >> | < Vec<u8> > Vec<u8>
+ty twice <<i:Vec < i:u8 > >> | Vec<u8>
+pat < <<l:3 >> > <<l:3 >> | < 3 > 3
+pat twice <<l:3 >> | 3
+pat < <<i:a >> > <<i:a >> | < a > a
+pat twice <<i:a >> | a
+pat < <<i:A :~ : i:B >> > <<i:A :~ : i:B >> | < A::B > A::B
+pat twice <<i:A :~ : i:B >> | A::B
+pat < <<l:1 | l:2 >> > <<l:1 | l:2 >> | < 1 | 2 > 1 | 2
+pat twice <<l:1 | l:2 >> | 1 | 2
+path < <<i:a >> > <<i:a >> | < a > a
+path twice <<i:a >> | a
+path < <<i:a :~ : i:b >> > <<i:a :~ : i:b >> | < a::b > a::b
+path twice <<i:a :~ : i:b >> | a::b
+path < <<i:a < i:u8 > >> > <<i:a < i:u8 > >> | < a<u8> > a<u8>
+path twice <<i:a < i:u8 > >> | a<u8>
+block < <<{} >> > <<{} >> | < {} > {}
+block twice <<{} >> | {}
+block < <<{l:1 } >> > <<{l:1 } >> | < { 1 } > { 1 }
+block twice <<{l:1 } >> | { 1 }
+stmt < <<l:3 >> > <<l:3 >> | < 3 > 3
+stmt twice <<l:3 >> | 3
+stmt < <<i:let i:x = l:1 >> > <<i:let i:x = l:1 >> | < let x = 1 > let x = 1
+stmt twice <<i:let i:x = l:1 >> | let x = 1
+stmt < <<i:struct i:S ; >> > <<i:struct i:S ; >> | < struct S; > struct S;
+stmt twice <<i:struct i:S ; >> | struct S;
+item < <<i:struct i:S ; >> > <<i:struct i:S ; >> | < struct S; > struct S;
+item twice <<i:struct i:S ; >> | struct S;
+item < <<i:fn i:f () {} >> > <<i:fn i:f () {} >> | < fn f() {} > fn f() {}
+item twice <<i:fn i:f () {} >> | fn f() {}
+vis < <<i:pub >> > <<i:pub >> | < pub > pub
+vis twice <<i:pub >> | pub
+vis < <<i:pub (i:crate ) >> > <<i:pub (i:crate ) >> | < pub(crate) > pub(crate)
+vis twice <<i:pub (i:crate ) >> | pub(crate)
+meta < <<i:a >> > <<i:a >> | < a > a
+meta twice <<i:a >> | a
+meta < <<i:a = l:"s" >> > <<i:a = l:"s" >> | < a = "s" > a = "s"
+meta twice <<i:a = l:"s" >> | a = "s"
+meta < <<i:a (i:b ) >> > <<i:a (i:b ) >> | < a(b) > a(b)
+meta twice <<i:a (i:b ) >> | a(b)
+ident < i:a > i:a | < a > a
+ident twice i:a | a
+tt < l:3 > l:3 | < 3> 3
+tt twice l:3 | 3
+tt < (l:1 ) > (l:1 ) | < (1)> (1)
+tt twice (l:1 ) | (1)
+tt < i:a > i:a | < a> a
+tt twice i:a | a
+< <<- l:3 >> > <<- l:3 >> | < -3 > -3 < <<i:a :~ : i:b >> > <<i:a :~ : i:b >> | < a::b > a::b
+<<l:1 >> <<i:u8 >> <<>> i:end | 1 u8  end
+<<l:1 + l:2 >> <<i:u8 >> <<i:pub >> i:end | 1 + 2 u8 pub end
+<<l:1 + l:2 >> , <<l:3 >> => # [<<i:allow (i:dead_code ) >> ] <<i:pub (i:crate ) >> i:struct i:N (<<i:pub (i:crate ) >> i:u8 , <<i:u16 >> ) ; 
+<<l:1 >> , <<l:3 >> => # [<<i:allow (i:dead_code ) >> ] <<>> i:struct i:N (<<>> i:u8 , <<i:u8 >> ) ; 
+== a crate with the name of the program
+-- crate program
+pub const PLACE: &str = "in the crate";
+#[macro_export]
+macro_rules! place { () => { $crate::PLACE } }
+macro_rules! define { () => { #[macro_export] macro_rules! defined { () => { $crate::PLACE } } } }
+define!();
+#[macro_export(local_inner_macros)]
+macro_rules! inner { () => { place!() } }
+pub fn function() -> &'static str { module_path!() }
+-- program
+const PLACE: &str = "in the program";
+macro_rules! own { () => { $crate::PLACE } }
+fn main() {
+    println!("{} {} {}", program::place!(), program::defined!(), program::inner!());
+    println!("{} {}", own!(), program::function());
+}
+-- prints
+in the crate in the crate in the crate
+in the program program
+== the names of all macro_use attributes of a crate
+-- crate source
+#[macro_export]
+macro_rules! first { () => { "first" } }
+#[macro_export]
+macro_rules! second { () => { "second" } }
+#[macro_export]
+macro_rules! third { () => { "third" } }
+-- program
+#[macro_use(first)]
+#[macro_use(second, third)]
+extern crate source;
+fn main() {
+    println!("{} {} {}", first!(), second!(), third!());
+}
+-- prints
+first second third
+== a crate that the root declares hides another one of the same name
+-- crate source
+pub mod fmt { pub fn name() -> &'static str { "the source" } }
+-- program
+extern crate source as std;
+fn main() {
+    ::core::assert_eq!(std::fmt::name(), "the source");
+    println!("{}", ::std::fmt::name());
+}
+-- prints
+the source
+== a crate of procedural macros exports only its macros
+-- macros helper
+extern crate proc_macro;
+use proc_macro::TokenStream;
+#[proc_macro]
+pub fn answer(_: TokenStream) -> TokenStream { "42".parse().unwrap() }
+-- program
+use helper::*;
+fn name() -> &'static str { "the program" }
+fn main() {
+    println!("{} {}", answer!(), name());
+}
+-- prints
+42 the program
+== the keyword for the own crate in an identifier fragment
+-- crate source
+#[macro_export]
+macro_rules! count { ($($name:ident)*) => { 0 $(+ { let _ = stringify!($name); 1 })* } }
+#[macro_export]
+macro_rules! own { () => { $crate::count!($crate a b) } }
+-- program
+fn main() {
+    println!("{}", source::own!());
+}
+-- prints
+3
+== the number of parameters without names in a crate of 2015, edition 2024
+-- crate old, edition 2015
+pub trait Shape { fn scale(&self, u32) -> u32; }
+pub struct Square(pub u32);
+impl Shape for Square { fn scale(&self, by: u32) -> u32 { self.0 * by } }
+pub fn dyn(x: u32) -> u32 { x + 1 }
+pub mod async { pub fn await() -> &'static str { "names in 2015" } }
+-- program
+use old::Shape;
+fn main() {
+    println!("{} {} {}", old::Square(3).scale(4), old::r#dyn(1), old::r#async::r#await());
+}
+-- prints
+12 2 names in 2015
+== a trait that is not public in its crate cannot be implemented
+-- crate source
+trait Hidden {}
+pub trait Shown {}
+pub mod inner { pub(crate) trait Near {} }
+-- program
+struct S;
+impl source::Hidden for S {}
+impl source::Shown for S {}
+impl source::inner::Near for S {}
+fn main() {}
+-- errors
+2:14 trait `Hidden` is private
+4:21 trait `Near` is private
+== an impl that another crate can add keeps inherent impls apart
+-- crate source
+pub trait Remote {}
+-- program
+struct A<X>(X);
+struct B<X>(X);
+struct Local;
+impl<T: source::Remote> A<T> { fn name(&self) {} }
+impl A<i16> { fn name(&self) {} }
+impl<T: source::Remote> B<T> { fn name(&self) {} }
+impl B<Local> { fn name(&self) {} }
+fn main() {}
+-- errors
+4:32 duplicate definitions with name `name`
+== non-exhaustive variants of another crate
+-- crate source
+pub enum Message {
+    #[non_exhaustive] Send { from: u32 },
+    #[non_exhaustive] Reaction(u32),
+    #[non_exhaustive] Quit,
+    Open(u8),
+}
+#[repr(u8)]
+pub enum Part { A, #[non_exhaustive] B }
+#[repr(u8)]
+pub enum Whole { A, B }
+pub fn message() -> Message { Message::Quit }
+-- program
+use source::{Message, Part, Whole, message};
+fn a() -> Message { Message::Send { from: 1 } }
+fn b() -> Message { Message::Reaction(1) }
+fn c() -> Message { Message::Quit }
+fn d() -> Message { Message::Open(1) }
+fn e() { match message() { Message::Quit => {} _ => {} } }
+fn f() { match message() { Message::Reaction(_) => {} _ => {} } }
+fn g() { match message() { Message::Send { from } => {} _ => {} } }
+fn h() {
+    match message() {
+        Message::Send { from, .. } => {}
+        Message::Reaction { 0: number, .. } => {}
+        Message::Quit { .. } => {}
+        Message::Open(_) => {}
+    }
+}
+fn i(p: Part) -> u8 { p as u8 }
+fn j(w: Whole) -> u8 { w as u8 }
+fn main() {}
+-- errors
+2:21 cannot create non-exhaustive variant using struct expression
+3:30 tuple variant `Reaction` is private
+4:30 unit variant `Quit` is private
+6:37 unit variant `Quit` is private
+7:37 tuple variant `Reaction` is private
+8:28 `..` required with variant marked as non-exhaustive
+17:23 *
+== derives before an attribute macro
+-- macros changes
+extern crate proc_macro;
+use proc_macro::{Delimiter, Group, TokenStream, TokenTree};
+/// Declares a constant with the text of the item.
+#[proc_macro_attribute]
+pub fn show(name: TokenStream, item: TokenStream) -> TokenStream {
+    let text = item.to_string();
+    let mut out: TokenStream = format!("pub const {name}: &str = {text:?};").parse().unwrap();
+    out.extend(item);
+    out
+}
+/// Adds a field to a struct.
+#[proc_macro_attribute]
+pub fn add(field: TokenStream, item: TokenStream) -> TokenStream {
+    let add = |tree| match tree {
+        TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
+            let mut fields = g.stream();
+            fields.extend(field.clone());
+            TokenTree::Group(Group::new(Delimiter::Brace, fields))
+        }
+        tree => tree,
+    };
+    item.into_iter().map(add).collect()
+}
+#[proc_macro_derive(Text, attributes(helper))]
+pub fn text(item: TokenStream) -> TokenStream {
+    let text = item.to_string();
+    format!("pub const TEXT: &str = {text:?};").parse().unwrap()
+}
+-- program
+use changes::{Text, add, show};
+#[derive(Clone)]
+#[show(A)]
+#[derive(Debug)]
+struct First(u8);
+#[derive(Clone, Text, Debug)]
+#[show(B)]
+#[helper(x)]
+#[derive(PartialEq)]
+struct Second {
+    #[helper]
+    a: u8,
+}
+#[derive(Debug)]
+#[add(b: u8)]
+#[derive(Clone, PartialEq)]
+struct Third {
+    a: u8,
+}
+fn main() {
+    println!("{A}\n{B}\n{}", TEXT.split_whitespace().collect::<String>());
+    println!("{:?} {:?}", First(1).clone(), Second { a: 2 }.clone());
+    let third = Third { a: 3, b: 4 };
+    println!("{third:?} {}", third.clone() == Third { a: 3, b: 5 });
+}
+-- prints
+#[derive(Debug)] struct First(u8);
+#[helper(x)] #[derive(PartialEq)] struct Second { #[helper] a: u8, }
+#[show(B)]#[helper(x)]#[derive(PartialEq)]structSecond{#[helper]a:u8,}
+First(1) Second { a: 2 }
+Third { a: 3 } false
+== what a program has once can be in a crate that it does not use
+-- crate other
+use std::alloc::{GlobalAlloc, Layout, System};
+struct Own;
+unsafe impl GlobalAlloc for Own {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 { unsafe { System.alloc(layout) } }
+    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) { unsafe { System.dealloc(at, layout) } }
+}
+#[global_allocator]
+static OTHER: Own = Own;
+-- program
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicBool, Ordering};
+static IS_USED: AtomicBool = AtomicBool::new(false);
+struct Mine;
+unsafe impl GlobalAlloc for Mine {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        IS_USED.store(true, Ordering::Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) { unsafe { System.dealloc(at, layout) } }
+}
+#[global_allocator]
+static ALLOCATOR: Mine = Mine;
+fn main() {
+    let all = vec![1, 2, 3];
+    println!("{} {}", all.len(), IS_USED.load(Ordering::Relaxed));
+}
+-- prints
+3 true
+== only std is at the root of a crate, edition 2015
+use std::mem;
+use core::cell;
+use alloc::vec;
+extern crate core as heart;
+use heart::fmt;
+mod inner { pub fn g() { ::std::mem::drop(1); std::mem::drop(1); use std::fmt; } }
+fn main() { inner::g(); mem::drop(1); }
+-- errors
+2:5 unresolved import `core`
+3:5 unresolved import `alloc`
+== paths that start at the root of a crate, edition 2015
+fn main() { ::core::mem::drop(1); ::std::mem::drop(1); std::mem::drop(1); core::mem::drop(1); let x: ::core::cell::Cell<u8>; }
+-- errors
+1:* *
+== only core is at the root of a crate without std, edition 2015
+#![no_std]
+#![crate_type = "lib"]
+use core::mem;
+use std::cell;
+extern crate alloc;
+use alloc::vec;
+pub fn f() { ::alloc::vec::Vec::<u8>::new(); mem::drop(1); }
+-- errors
+4:5 unresolved import `std`
+== macros see an item as `cfg` leaves it, and spaces between single tokens
+-- macros text
+extern crate proc_macro;
+use proc_macro::{TokenStream, TokenTree};
+fn name(item: &TokenStream) -> String {
+    let mut words = item.clone().into_iter().map(|tree| tree.to_string());
+    words.find(|word| word == "struct").unwrap();
+    words.next().unwrap()
+}
+/// Gives the type the text of the item, and that of its tokens put together again.
+#[proc_macro_derive(Text, attributes(helper))]
+pub fn text(item: TokenStream) -> TokenStream {
+    let name = name(&item);
+    let again: TokenStream = item.clone().into_iter().collect();
+    let text = [item.to_string(), again.to_string()];
+    let generics = if name == "Fields" { "<'a, U>" } else { "" };
+    format!("impl{generics} {name}{generics} {{ const TEXT: [&str; 2] = {text:?}; }}").parse().unwrap()
+}
+#[proc_macro_attribute]
+pub fn show(_: TokenStream, item: TokenStream) -> TokenStream {
+    let text = item.to_string();
+    let mut out: TokenStream = format!("const SHOWN: &str = {text:?};").parse().unwrap();
+    out.extend(item);
+    out
+}
+/// Joins the fields' types from their single tokens.
+#[proc_macro]
+pub fn types(input: TokenStream) -> TokenStream {
+    let mut types = vec![TokenStream::new()];
+    for tree in input {
+        match tree {
+            TokenTree::Punct(p) if p.as_char() == ',' => types.push(TokenStream::new()),
+            tree => types.last_mut().unwrap().extend([tree]),
+        }
+    }
+    let types: Vec<String> = types.iter().map(|t| format!("&[{t}]")).collect();
+    format!("{types:?}").parse().unwrap()
+}
+-- program
+#![allow(dead_code, unused_macros)]
+use text::{Text, show, types};
+#[derive(Text)]
+#[helper]
+struct Fields<'a, #[cfg(any())] T: Into<Vec<u8>>, U> {
+    #[cfg(any())] a: Vec<Vec<u8>>,
+    #[cfg_attr(all(), helper(1), cfg_attr(any(), helper(2)), cfg_attr(all(), helper(3)))] b: &'a U,
+    #[cfg_attr(all(), cfg(any()))] c: u8,
+    #[cfg_attr(any(), cfg(any()))] d: Vec<Vec<u8>>,
+}
+#[derive(Text)]
+struct Block([u8; {
+    const N: usize = { #[cfg(any())] { 1 } #[cfg_attr(any(), helper)] { 2 } };
+    #[cfg(any())] macro_rules! m { () => {} }
+    #[cfg(any())] use std::x;
+    struct Q { #[cfg(any())] z: u8, y: u8 }
+    impl Q {
+        #[cfg(any())] fn g() {}
+        fn h(y: u8) -> u8 {
+            let Q { #[cfg(any())] z, y } = Q { #[cfg(any())] z: 1, y };
+            let c = |#[cfg(any())] x: u8, y: u8| y;
+            match y { #[cfg(any())] 1 => 2, _ => c(#[cfg(any())] 1, y) }
+        }
+        fn i() { #![cfg(any())] }
+    }
+    trait R { #[cfg(any())] type A; fn j(); }
+    mod n { #![cfg(any())] }
+    N
+}]);
+#[show]
+#[cfg(all())]
+struct Shown { #[cfg(any())] a: u8, b: u8 }
+/// The text without its line breaks, whose places are not specified.
+fn on_a_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+fn main() {
+    println!("{}\n{}", on_a_line(Fields::<u8>::TEXT[0]), on_a_line(Fields::<u8>::TEXT[1]));
+    println!("{}\n{}", on_a_line(Block::TEXT[0]), SHOWN);
+    println!("{:?}", types!(u8, Vec<u8>, &'static str, a::B));
+}
+-- prints
+#[helper] struct Fields<'a, U> { #[helper(1)] #[helper(3)] b: &'a U, d: Vec<Vec<u8>>, }
+#[helper] struct Fields < 'a, U > { #[helper(1)] #[helper(3)] b: &'a U, d: Vec<Vec<u8>>, }
+struct Block([u8; { const N: usize = { { 2 } }; struct Q { y: u8 } impl Q { fn h(y: u8) -> u8 { let Q { y } = Q { y }; let c = |y: u8| y; match y { _ => c(y) } } } trait R { fn j(); } N }]);
+struct Shown { #[cfg(any())] a: u8, b: u8 }
+["&[u8]", "&[Vec < u8 >]", "&[& 'static str]", "&[a :: B]"]
+== an attribute macro that a fragment names has its arguments
+-- macros named
+extern crate proc_macro;
+use proc_macro::TokenStream;
+/// Declares a constant, named by the first argument, with the text of all and of the item.
+#[proc_macro_attribute]
+pub fn named(args: TokenStream, item: TokenStream) -> TokenStream {
+    let name = args.clone().into_iter().next().unwrap();
+    let text = [args.to_string(), item.to_string()];
+    let mut out: TokenStream = format!("const {name}: [&str; 2] = {text:?};").parse().unwrap();
+    out.extend(item);
+    out
+}
+-- program
+use named::named;
+macro_rules! functions {
+    ($($(#[$m:meta])* $n:ident -> $t:ty = $e:expr;)*) => { $($(#[$m])* fn $n() -> $t { $e })* };
+}
+functions! {
+    #[inline]
+    #[named(FIRST, (1), "a )")]
+    first -> u8 = 1 + 2;
+    #[named(SECOND)]
+    #[inline(never)]
+    second -> &'static str = "two";
+}
+fn main() {
+    let texts = [FIRST, SECOND].map(|[args, item]| (args, item.replace(" ()", "()")));
+    println!("{texts:?} {} {}", first(), second());
+}
+-- prints
+[("FIRST, (1), \"a )\"", "#[inline] fn first() -> u8 { 1 + 2 }"), ("SECOND", "#[inline(never)] fn second() -> &'static str { \"two\" }")] 3 two
+== attribute macros and derives define macros that are used before them
+-- macros makes
+extern crate proc_macro;
+use proc_macro::TokenStream;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+fn after(word: &str, item: &TokenStream) -> String {
+    let mut words = item.clone().into_iter().map(|t| t.to_string());
+    words.find(|w| w == word).unwrap();
+    words.next().unwrap()
+}
+/// A macro with the name of the static.
+#[proc_macro_attribute]
+pub fn list(_: TokenStream, item: TokenStream) -> TokenStream {
+    let name = after("static", &item);
+    let rules = "{ ($item:item) => { $item }; }";
+    let import = format!("pub use _macro_{name} as {name};");
+    format!("{item} #[macro_export] macro_rules! _macro_{name} {rules} {import}").parse().unwrap()
+}
+/// Gives the item to a macro.
+#[proc_macro_attribute]
+pub fn into(path: TokenStream, item: TokenStream) -> TokenStream {
+    format!("{path} ! {{ {item} }}").parse().unwrap()
+}
+/// A macro in textual scope after the item.
+#[proc_macro_attribute]
+pub fn rules(name: TokenStream, item: TokenStream) -> TokenStream {
+    format!("{item} macro_rules! {name} {{ () => {{ 7 }}; }}").parse().unwrap()
+}
+/// A module in place of the item.
+#[proc_macro_attribute]
+pub fn module(name: TokenStream, _: TokenStream) -> TokenStream {
+    let uses = "pub(crate) use inner as get; pub use makes::into as again;";
+    format!("pub mod {name} {{ macro_rules! inner {{ () => {{ 9 }}; }} {uses} }}").parse().unwrap()
+}
+#[proc_macro_derive(Get)]
+pub fn get(item: TokenStream) -> TokenStream {
+    let name = after("struct", &item);
+    format!("macro_rules! get_{name} {{ () => {{ stringify!({name}) }}; }}").parse().unwrap()
+}
+#[proc_macro]
+pub fn make(name: TokenStream) -> TokenStream {
+    let import = format!("pub(crate) use m_{name} as {name};");
+    format!("macro_rules! m_{name} {{ () => {{ 11 }}; }} {import}").parse().unwrap()
+}
+/// The number of invocations so far.
+#[proc_macro_attribute]
+pub fn count(_: TokenStream, item: TokenStream) -> TokenStream {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let (name, count) = (after("struct", &item), COUNT.fetch_add(1, Relaxed));
+    format!("{item} pub const COUNT_{name}: u32 = {count};").parse().unwrap()
+}
+-- program
+mod first {
+    use crate::lists::ROOTS;
+    #[makes::into(ROOTS)]
+    pub static ELEMENT: u8 = 3;
+    pub fn sum() -> u8 {
+        ROOTS! { static OTHER: u8 = 4; }
+        OTHER + ELEMENT
+    }
+    const _: () = {
+        use crate::lists::ROOTS;
+        #[makes::into(ROOTS)]
+        static OTHER: u8 = 5;
+        assert!(OTHER == 5);
+    };
+}
+pub mod lists {
+    #[makes::list]
+    pub static ROOTS: [u8; 2] = [1, 2];
+}
+fn second() -> i32 {
+    new::get!() + other!()
+}
+use names::other;
+mod names {
+    makes::make!(other);
+}
+#[new::again(crate::same)]
+fn third() -> i32 {
+    1
+}
+#[makes::module(new)]
+mod old {
+    compile_error!("an attribute macro replaces it");
+}
+#[macro_export]
+macro_rules! same { ($($t:tt)*) => { $($t)* }; }
+#[makes::rules(seven)]
+#[makes::count]
+struct A;
+const SEVEN: u8 = seven!();
+#[derive(Debug, makes::Get)]
+#[makes::rules(eight)]
+struct B;
+const BOTH: (u8, &str) = (eight!(), get_B!());
+mod inner {
+    #[makes::count]
+    #[derive(Clone, makes::Get)]
+    pub struct C;
+    pub const NAME: &str = get_C!();
+}
+#[makes::count]
+struct D;
+fn main() {
+    println!("{} {} {}", first::sum(), lists::ROOTS[1], second() + third());
+    println!("{SEVEN} {BOTH:?} {B:?} {}", inner::NAME);
+    println!("{COUNT_A} {} {COUNT_D}", inner::COUNT_C);
+}
+-- prints
+7 2 21
+7 (7, "B") B C
+0 1 2
+== a macro expands another one of its crate in an expression
+-- macros nested
+#![feature(proc_macro_expand)]
+extern crate proc_macro;
+use proc_macro::{Literal, TokenStream, TokenTree};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+static COUNT: AtomicUsize = AtomicUsize::new(0);
+/// The number of invocations before this one.
+#[proc_macro]
+pub fn count(_: TokenStream) -> TokenStream {
+    TokenTree::from(Literal::usize_unsuffixed(COUNT.fetch_add(1, Relaxed))).into()
+}
+/// The text of what the argument expands to, between those of the counts before and after it.
+#[proc_macro]
+pub fn show(item: TokenStream) -> TokenStream {
+    let before = COUNT.load(Relaxed);
+    let inner = item.expand_expr().map_or("an error".into(), |inner| inner.to_string());
+    let after = COUNT.load(Relaxed);
+    TokenTree::from(Literal::string(&format!("{before} {inner} {after}"))).into()
+}
+/// Invokes itself until the limit ends it.
+#[proc_macro]
+pub fn deep(_: TokenStream) -> TokenStream {
+    COUNT.fetch_add(1, Relaxed);
+    let inner = "nested::deep!()".parse::<TokenStream>().unwrap().expand_expr();
+    inner.unwrap_or_else(|_| TokenTree::from(Literal::usize_unsuffixed(0)).into())
+}
+-- program
+fn main() {
+    println!("{}", nested::show!(nested::count!()));
+    println!("{}", nested::show!(concat!("a", nested::count!(), nested::show!(nested::count!()))));
+    println!("{} {}", nested::show!(1 + 1), nested::count!());
+}
+-- prints
+0 0 1
+1 "a12 2 3" 3
+3 an error 3 3
+== the qualifiers of the functions of procedural macros
+-- macros pm
+extern crate proc_macro;
+use proc_macro::TokenStream;
+#[proc_macro] pub extern "Rust" fn two(_: TokenStream) -> TokenStream { "2".parse().unwrap() }
+#[proc_macro_derive(Three)] pub const fn three(t: TokenStream) -> TokenStream { std::mem::forget(t); panic!("three") }
+-- program
+fn main() { println!("{}", pm::two!()); }
+-- prints
+2
+== the attribute that names the crate
+#![crate_name = "stated"]
+mod inside { pub fn path() -> &'static str { module_path!() } }
+struct Type;
+fn main() { println!("{} {} {}", module_path!(), inside::path(), std::any::type_name::<Type>()); }
+-- prints
+stated stated::inside stated::Type
+== a crate without a name
+#![crate_name = ""]
+fn main() {}
+-- errors
+1:* crate name must not be empty
+== a character that is in no name of a crate
+#![crate_name = "two-words"]
+fn main() {}
+-- errors
+1:* invalid character '-' in crate name: `two-words`
+== a crate of procedural macros is nothing else
+#![crate_type = "proc-macro"]
+#![crate_type = "rlib"]
+fn main() {}
+-- error
+* cannot mix `proc-macro` crate type with others
+== what a crate of procedural macros exports
+#![crate_type = "proc-macro"]
+extern crate proc_macro;
+use proc_macro::TokenStream;
+pub fn function() {}
+pub struct Struct;
+pub mod module {}
+pub use proc_macro::Span;
+fn private() {}
+mod hidden { pub fn function() {} }
+pub(crate) fn of_the_crate() {}
+#[proc_macro] pub fn one(t: TokenStream) -> TokenStream { private(); hidden::function(); of_the_crate(); t }
+#[macro_export] macro_rules! exported { () => {} }
+-- errors
+4:1 `proc-macro` crate types currently cannot export any items other than functions tagged with `#[proc_macro]`, `#[proc_macro_derive]`, or `#[proc_macro_attribute]`
+5:1 `proc-macro` crate types currently cannot export any items other than functions tagged with `#[proc_macro]`, `#[proc_macro_derive]`, or `#[proc_macro_attribute]`
+6:1 `proc-macro` crate types currently cannot export any items other than functions tagged with `#[proc_macro]`, `#[proc_macro_derive]`, or `#[proc_macro_attribute]`
+7:1 `proc-macro` crate types currently cannot export any items other than functions tagged with `#[proc_macro]`, `#[proc_macro_derive]`, or `#[proc_macro_attribute]`
+12:17 cannot export macro_rules! macros from a `proc-macro` crate type currently
+== the functions of procedural macros are public ones in the root of their crate
+#![crate_type = "proc-macro"]
+extern crate proc_macro;
+use proc_macro::TokenStream;
+#[proc_macro] fn private(t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive(Derived)] pub(crate) fn of_the_crate(t: TokenStream) -> TokenStream { t }
+mod inside { use super::*; #[proc_macro] pub fn in_a_module(t: TokenStream) -> TokenStream { t } }
+fn function() { #[proc_macro_attribute] pub fn in_a_function(_: TokenStream, t: TokenStream) -> TokenStream { t } }
+#[proc_macro_attribute] pub fn cfg(_: TokenStream, t: TokenStream) -> TokenStream { t }
+-- errors
+4:15 functions tagged with `#[proc_macro]` must be `pub`
+5:31 functions tagged with `#[proc_macro_derive]` must be `pub`
+6:42 functions tagged with `#[proc_macro]` must currently reside in the root of the crate
+7:41 functions tagged with `#[proc_macro_attribute]` must currently reside in the root of the crate
+8:32 name `cfg` is reserved in attribute namespace
+== the types of the functions of procedural macros
+#![crate_type = "proc-macro"]
+extern crate proc_macro;
+use proc_macro::TokenStream;
+type Stream = TokenStream;
+#[proc_macro] pub fn named(t: Stream) -> proc_macro::TokenStream { t }
+#[proc_macro] pub extern "Rust" fn own_abi(t: TokenStream) -> TokenStream { t }
+#[proc_macro] pub extern "C" fn other_abi(t: TokenStream) -> TokenStream { t }
+#[proc_macro] pub fn two(t: TokenStream, _: TokenStream) -> TokenStream { t }
+#[proc_macro_attribute] pub fn one(t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive(Unsafe)] pub unsafe fn derived(t: TokenStream) -> TokenStream { t }
+#[proc_macro] pub fn text(t: TokenStream) -> String { t.to_string() }
+-- errors
+7:* function-like proc macro has incorrect signature
+8:* function-like proc macro has incorrect signature
+9:* attribute proc macro has incorrect signature
+10:* derive proc macro has incorrect signature
+11:* function-like proc macro has incorrect signature
+== the attributes for the name and the type of a crate have no condition
+#![cfg_attr(all(), crate_type = "bin")]
+fn main() {}
+-- errors
+1:* the `crate_type` attribute is forbidden within a `cfg_attr` attribute
+== a condition that does not hold hides the name of a crate
+#![cfg_attr(any(), crate_name = "hidden")]
+fn main() { println!("{}", module_path!() != "hidden"); }
+-- prints
+true
+== the attribute of a derive macro needs a list
+#![crate_type = "proc-macro"]
+extern crate proc_macro;
+use proc_macro::TokenStream;
+#[proc_macro_derive(A, attributes(a, b,),)] pub fn a(t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive(PartialEq)] pub fn b(t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive] pub fn c(t: TokenStream) -> TokenStream { t }
+-- error
+* malformed `proc_macro_derive` attribute input
+== the attribute of a derive macro names a derive macro by an identifier
+#![crate_type = "proc-macro"]
+extern crate proc_macro;
+use proc_macro::TokenStream;
+#[proc_macro_derive(A, attributes(a, b,),)] pub fn a(t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive(PartialEq)] pub fn b(t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive(m::C)] pub fn c(t: TokenStream) -> TokenStream { t }
+-- error
+* malformed `proc_macro_derive` attribute input
+== the attribute of a derive macro has only one more part
+#![crate_type = "proc-macro"]
+extern crate proc_macro;
+use proc_macro::TokenStream;
+#[proc_macro_derive(A, attributes(a, b,),)] pub fn a(t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive(PartialEq)] pub fn b(t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive(C, helper)] pub fn c(t: TokenStream) -> TokenStream { t }
+-- error
+* malformed `proc_macro_derive` attribute input
+== the attribute of a derive macro names the helpers by identifiers
+#![crate_type = "proc-macro"]
+extern crate proc_macro;
+use proc_macro::TokenStream;
+#[proc_macro_derive(A, attributes(a, b,),)] pub fn a(t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive(PartialEq)] pub fn b(t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive(C, attributes(c = ""))] pub fn c(t: TokenStream) -> TokenStream { t }
+-- error
+* malformed `proc_macro_derive` attribute input
+== the macros of a crate have different names
+#![crate_type = "proc-macro"]
+extern crate proc_macro;
+use proc_macro::TokenStream;
+#[proc_macro_derive(A)] pub fn first(t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive(A)] pub fn second(t: TokenStream) -> TokenStream { t }
+#[proc_macro_attribute] pub fn attribute(_: TokenStream, t: TokenStream) -> TokenStream { t }
+#[proc_macro_derive(attribute)] pub fn third(t: TokenStream) -> TokenStream { t }
+-- errors
+5:* the name `A` is defined multiple times
+7:* the name `attribute` is defined multiple times
+== a macro can be an instance of a generic function
+#![crate_type = "proc-macro"]
+extern crate proc_macro;
+use proc_macro::TokenStream;
+trait Project { type Out; }
+impl Project for () { type Out = TokenStream; }
+#[proc_macro] pub fn any<T>(_: T) -> TokenStream { TokenStream::new() }
+#[proc_macro] pub fn projected(t: <() as Project>::Out) -> <() as Project>::Out { t }
+#[proc_macro_attribute] pub fn same<T: Clone>(_: T, t: T) -> T { t }
+#[proc_macro] pub fn number<T: Copy>(t: T) -> T { t }
+-- errors
+9:* *
+== the tests of a crate of procedural macros
+#![crate_type = "proc-macro"]
+extern crate proc_macro;
+use proc_macro::TokenStream;
+#[proc_macro] pub fn nothing(_: TokenStream) -> TokenStream { TokenStream::new() }
+#[test] pub fn exported() { assert_eq!(1 + 1, 2); }
+-- tests
+
+running 1 test
+test exported ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+-- wasm lacks procedural macros
+== lints are for the crate that is compiled
+-- crate letters
+#[derive(Clone, Copy)] pub enum Letter { A, B }
+impl From<Letter> for u8 { fn from(A: Letter) -> u8 { A as u8 } }
+pub fn cut_off() -> u8 { 511 }
+-- program
+fn main() { println!("{} {}", u8::from(letters::Letter::B), letters::cut_off()); }
+-- prints
+1 255

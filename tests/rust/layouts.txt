@@ -1,0 +1,1120 @@
+== the size of a type does not depend on what its pointers point to
+trait Erased { type Storage: Copy; }
+macro_rules! erase { ($($t:ty),*) => { $(impl Erased for $t { type Storage = [u8; size_of::<$t>()]; })* } }
+#[derive(Clone, Copy)]
+struct Ty<'a>(&'a Kind<'a>);
+enum Kind<'a> { Ref(Ty<'a>), All(&'a All<'a>), Unit }
+struct All<'a> { one: Cache<Ty<'a>>, both: Cache<Option<(u64, Ty<'a>)>> }
+struct Cache<T: Erased> { at: Option<T::Storage> }
+erase!(Ty<'_>, Option<(u64, Ty<'_>)>);
+const _: () = assert!(size_of::<Ty<'static>>() == size_of::<<Ty<'static> as Erased>::Storage>());
+struct Node { next: Option<&'static Node>, data: [u8; size_of::<Option<&'static Node>>()] }
+struct Last { at: &'static Tail, len: u8 }
+struct Tail { first: [u16; size_of::<Last>()], last: str }
+fn main() {
+    let all = All { one: Cache { at: Some([0; size_of::<usize>()]) }, both: Cache { at: None } };
+    let kind = Kind::All(&all);
+    let ty = Ty(&kind);
+    println!("{} {} {}", size_of_val(&ty), size_of_val(&all.one), size_of_val(&all.both));
+    let Kind::All(back) = ty.0 else { return };
+    println!("{:?} {}", back.one.at, back.both.at.is_none());
+    println!("{} {}", matches!(Kind::Ref(ty), Kind::Ref(Ty(Kind::All(_)))), matches!(Kind::Unit, Kind::Unit));
+    static NODE: Node = Node { next: None, data: [1; size_of::<usize>()] };
+    println!("{} {:?} {}", size_of::<Node>(), NODE.data, NODE.next.is_none());
+    println!("{} {}", size_of::<Last>(), size_of::<&Tail>());
+}
+-- prints
+8 9 17
+Some([0, 0, 0, 0, 0, 0, 0, 0]) true
+true true
+16 [1, 1, 1, 1, 1, 1, 1, 1] true
+24 16
+-- wasm prints
+4 5 17
+Some([0, 0, 0, 0]) true
+true true
+8 [1, 1, 1, 1] true
+12 8
+== a type whose size depends on itself
+struct A { a: [u8; size_of::<A>()] }
+fn main() {}
+-- error
+1:20 cycle detected when evaluating type-level constant
+== discriminants that name earlier variants
+#[repr(u8)]
+#[derive(Clone, Copy)]
+enum E { A = 3, B = E::A as u8 + 1, C, D = E::C as u8 * 2 }
+fn main() { println!("{} {} {} {}", E::A as u8, E::B as u8, E::C as u8, E::D as u8); }
+-- prints
+3 4 5 10
+== pointers to a type that ends in a foreign type are thin
+#![feature(extern_types)]
+unsafe extern "C" { type Opaque; }
+struct Head { len: usize, rest: Opaque }
+trait Which { fn which(&self) -> &'static str; }
+impl<T> Which for &T { fn which(&self) -> &'static str { "sized" } }
+impl Which for &Head { fn which(&self) -> &'static str { "head" } }
+fn main() {
+    println!("{} {}", size_of::<&Head>(), size_of::<*const Opaque>());
+    let data = [7usize, 8];
+    let head = unsafe { &*(data.as_ptr() as *const Head) };
+    println!("{} {} {}", head.len, head.which(), (&1).which());
+}
+-- prints
+8 8
+7 head sized
+-- wasm prints
+4 4
+7 head sized
+== a struct with an unsized associated type at its end
+trait Part { type Last: ?Sized; }
+struct One; struct Many; struct Text;
+impl Part for One { type Last = u16; }
+impl Part for Many { type Last = [u16]; }
+impl Part for Text { type Last = str; }
+struct Whole<P: Part> { len: u32, last: P::Last }
+fn main() {
+    println!("{} {} {}", size_of::<&Whole<One>>(), size_of::<&Whole<Many>>(), size_of::<&Whole<Text>>());
+    let x = Whole::<One> { len: 1, last: 2 };
+    println!("{} {}", x.len, x.last);
+}
+-- prints
+8 16 16
+1 2
+-- wasm prints
+4 8 8
+1 2
+== a type that contains itself by way of an associated type
+trait Next { type Out; }
+struct A { b: <u8 as Next>::Out }
+impl Next for u8 { type Out = Option<A>; }
+fn main() { println!("{}", size_of::<A>()); }
+-- error
+2:1 cycle detected when computing layout of `A`
+== two types that contain each other
+struct A { b: Option<B> }
+struct B { a: Option<A> }
+fn main() {}
+-- error
+1:1 recursive types `A` and `B` have infinite size
+== a user type named like one of the library
+struct Pin<T> { pointer: T }
+impl<T> Pin<T> { fn get(&self) -> &T { &self.pointer } }
+trait Speak { fn speak(&self) -> u8; }
+impl Speak for u8 { fn speak(&self) -> u8 { *self } }
+fn main() {
+    let p = Pin { pointer: &5u8 as &dyn Speak };
+    println!("{} {}", p.get().speak(), size_of_val(&p));
+}
+-- prints
+5 16
+-- wasm prints
+5 8
+== an enum whose discriminants depend on its size
+enum E { A = size_of::<E>() as isize, B }
+fn main() { println!("{}", E::B as isize); }
+-- error
+1:14 cycle detected when
+== a foreign type has no size
+#![feature(extern_types)]
+unsafe extern "C" { type Opaque; }
+struct Head { len: usize, rest: Opaque }
+fn main() { println!("{}", size_of::<Head>()); }
+-- error
+4:38 the size for values of type `Opaque` cannot be known at compilation time
+== patterns through pointers to types without values
+enum Kind<T> { Pair(u8, T), One(Box<Kind<T>>), Never }
+struct Named<T> { a: u8, b: Option<Box<Named<T>>>, c: T }
+type Row = (u8, [u16; 2]);
+fn kind(x: Option<&Kind<u16>>) -> u16 {
+    match x { Some(Kind::Pair(a, b)) => *a as u16 + b, Some(Kind::One(k)) => kind(Some(k)), _ => 1 }
+}
+fn named(x: Option<&&mut Named<i64>>) -> u8 {
+    match x { Some(Named { a, b: Some(n), .. }) => a + n.a, Some(Named { a, .. }) => *a, None => 2 }
+}
+fn row(x: Option<&Row>) -> u16 { match x { Some(&(a, [b, c])) => a as u16 + b + c, None => 3 } }
+fn boxed(x: Option<Box<Kind<u32>>>) -> u16 { match x.map(|k| *k) { Some(Kind::Pair(..)) => 5, _ => 4 } }
+fn sum(x: &[Named<u8>]) -> u8 { x.iter().map(|&Named { a, .. }| a).sum() }
+fn at(x: *const Kind<bool>) -> bool { !x.is_null() && unsafe { matches!(*x, Kind::Never) } }
+fn main() {
+    println!("{} {} {} {}", kind(None), named(None), row(None), boxed(None));
+    println!("{} {}", sum(&[]), at(std::ptr::null()));
+}
+-- prints
+1 2 3 4
+0 false
+== variants in the free values of another one
+use std::cmp::Ordering;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Token {
+    End,
+    Flag(bool),
+    Comma,
+    Order(Ordering),
+    Semicolon,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Shape {
+    Empty,
+    Line { from: u16, to: u16 },
+    Text(&'static str, u32, bool),
+    Dot(u8, u8),
+    Whole,
+}
+
+#[inline(never)]
+fn pass<T>(x: T) -> T {
+    x
+}
+
+fn number(s: &Shape) -> u32 {
+    match s {
+        Shape::Empty => 0,
+        Shape::Line { from, to } => u32::from(from + to),
+        Shape::Text(text, n, flag) => text.len() as u32 + n + u32::from(*flag),
+        Shape::Dot(x, y) => u32::from(*x) * u32::from(*y),
+        Shape::Whole => u32::MAX,
+    }
+}
+
+fn is_mark(t: Token) -> bool {
+    match t {
+        Token::Comma | Token::Semicolon => true,
+        Token::Flag(b) => b,
+        _ => false,
+    }
+}
+
+const TOKENS: [Token; 6] = [
+    Token::End,
+    Token::Flag(true),
+    Token::Comma,
+    Token::Order(Ordering::Less),
+    Token::Order(Ordering::Greater),
+    Token::Semicolon,
+];
+static SHAPES: [Option<Shape>; 6] = [
+    Some(Shape::Empty),
+    Some(Shape::Line { from: 1, to: 65000 }),
+    Some(Shape::Text("four", 5, true)),
+    None,
+    Some(Shape::Dot(7, 8)),
+    Some(Shape::Whole),
+];
+
+fn main() {
+    println!("{} {}", size_of::<Token>(), size_of::<Option<Option<Token>>>());
+    println!("{} {}", size_of::<Shape>(), size_of::<Option<Option<Shape>>>());
+    for t in pass(TOKENS) {
+        println!("{:?} {} {:?}", pass(t), is_mark(pass(t)), pass(Some(Some(t))));
+    }
+    for s in &SHAPES {
+        println!("{:?} {:?}", pass(*s), pass(s.as_ref().map(number)));
+    }
+}
+-- prints
+2 2
+24 24
+End false Some(Some(End))
+Flag(true) true Some(Some(Flag(true)))
+Comma true Some(Some(Comma))
+Order(Less) false Some(Some(Order(Less)))
+Order(Greater) false Some(Some(Order(Greater)))
+Semicolon true Some(Some(Semicolon))
+Some(Empty) Some(0)
+Some(Line { from: 1, to: 65000 }) Some(65001)
+Some(Text("four", 5, true)) Some(10)
+None None
+Some(Dot(7, 8)) Some(56)
+Some(Whole) Some(4294967295)
+-- wasm prints
+2 2
+16 16
+End false Some(Some(End))
+Flag(true) true Some(Some(Flag(true)))
+Comma true Some(Some(Comma))
+Order(Less) false Some(Some(Order(Less)))
+Order(Greater) false Some(Some(Order(Greater)))
+Semicolon true Some(Some(Semicolon))
+Some(Empty) Some(0)
+Some(Line { from: 1, to: 65000 }) Some(65001)
+Some(Text("four", 5, true)) Some(10)
+None None
+Some(Dot(7, 8)) Some(56)
+Some(Whole) Some(4294967295)
+== the numbers of variants without a tag of their own
+use std::mem::{Discriminant, discriminant};
+
+#[derive(Clone, Copy)]
+enum Three<T> {
+    First,
+    Held(T),
+    Last,
+}
+
+#[derive(Clone, Copy, Debug)]
+#[repr(i8)]
+enum Signed {
+    Low = -128,
+    Middle = -1,
+    High = 127,
+}
+
+fn all<T: Copy>(held: T) -> [Discriminant<Three<T>>; 3] {
+    [Three::First, Three::Held(held), Three::Last].map(|x| discriminant(&x))
+}
+
+fn main() {
+    let of_char = all('\u{10ffff}');
+    println!("{:?}", of_char.map(|d| of_char.iter().position(|x| *x == d)));
+    println!("{}", of_char == [all('a')[0], all('b')[1], all('c')[2]]);
+    println!("{:?} {:?}", all(&1u8)[0], all(3u64)[2]);
+    for x in [Signed::Low, Signed::Middle, Signed::High] {
+        println!("{} {} {:?}", x as i64, x as u16, Some(x));
+    }
+    println!("{} {}", size_of::<Three<char>>(), size_of::<Three<u64>>());
+    println!("{} {}", size_of::<Three<Signed>>(), size_of::<Three<Three<Signed>>>());
+}
+-- prints
+[Some(0), Some(1), Some(2)]
+true
+Discriminant(0) Discriminant(2)
+-128 65408 Some(Low)
+-1 65535 Some(Middle)
+127 127 Some(High)
+4 16
+1 1
+== variants without values take no room
+use std::convert::Infallible;
+
+enum Never {}
+
+enum Mixed {
+    Number(u32),
+    Impossible(Infallible),
+    AlsoImpossible(!, ()),
+}
+
+fn number(m: Mixed) -> u32 {
+    match m {
+        Mixed::Number(n) => n,
+        Mixed::Impossible(x) => match x {},
+    }
+}
+
+fn main() {
+    println!("{} {}", size_of::<Mixed>(), size_of::<Result<u32, Never>>());
+    println!("{} {}", size_of::<Option<Never>>(), size_of::<Result<(), Infallible>>());
+    println!("{}", size_of::<Result<(u32, Never), u8>>());
+    println!("{}", number(Mixed::Number(7)));
+    let r: Result<u32, Never> = Ok(5);
+    let Ok(n) = r;
+    println!("{n}");
+    let none: Option<Never> = None;
+    println!("{}", none.is_none());
+}
+-- prints
+4 4
+0 0
+8
+7
+5
+true
+== options of library types
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, VecDeque};
+use std::mem::MaybeUninit;
+use std::num::{NonZero, NonZeroU128};
+use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
+
+macro_rules! sizes {
+    ($($t:ty)*) => { $(
+        println!("{}: {} {} {}", stringify!($t), size_of::<$t>(), size_of::<Option<$t>>(),
+            size_of::<Option<Option<$t>>>());
+    )* };
+}
+
+fn main() {
+    sizes!(bool char &u8 &str Box<u8> Box<dyn Fn()> *const dyn Fn() fn());
+    sizes!(Vec<u8> String Rc<u8> Weak<u8> VecDeque<u8> BTreeMap<u8, u8>);
+    sizes!(NonZero<i8> NonZero<char> NonZeroU128 Duration Instant);
+    sizes!(Cell<bool> RefCell<bool> MaybeUninit<bool> [bool; 3] (u8, bool) [Vec<u8>; 0]);
+}
+-- prints
+bool: 1 1 1
+char: 4 4 4
+&u8: 8 8 16
+&str: 16 16 24
+Box<u8>: 8 8 16
+Box<dyn Fn()>: 16 16 24
+*const dyn Fn(): 16 16 24
+fn(): 8 8 16
+Vec<u8>: 24 24 24
+String: 24 24 24
+Rc<u8>: 8 8 16
+Weak<u8>: 8 8 16
+VecDeque<u8>: 32 32 32
+BTreeMap<u8, u8>: 24 32 32
+NonZero<i8>: 1 1 2
+NonZero<char>: 4 4 4
+NonZeroU128: 16 16 32
+Duration: 16 16 16
+Instant: 16 16 16
+Cell<bool>: 1 2 2
+RefCell<bool>: 16 24 24
+MaybeUninit<bool>: 1 2 2
+[bool; 3]: 3 3 3
+(u8, bool): 2 2 2
+[Vec<u8>; 0]: 0 8 8
+-- wasm prints
+bool: 1 1 1
+char: 4 4 4
+&u8: 4 4 8
+&str: 8 8 12
+Box<u8>: 4 4 8
+Box<dyn Fn()>: 8 8 12
+*const dyn Fn(): 8 8 12
+fn(): 4 4 8
+Vec<u8>: 12 12 12
+String: 12 12 12
+Rc<u8>: 4 4 8
+Weak<u8>: 4 4 8
+VecDeque<u8>: 16 16 16
+BTreeMap<u8, u8>: 12 16 16
+NonZero<i8>: 1 1 2
+NonZero<char>: 4 4 4
+NonZeroU128: 16 16 32
+Duration: 16 16 16
+Instant: 16 16 16
+Cell<bool>: 1 2 2
+RefCell<bool>: 8 12 12
+MaybeUninit<bool>: 1 2 2
+[bool; 3]: 3 3 3
+(u8, bool): 2 2 2
+[Vec<u8>; 0]: 0 4 4
+== the order of fields
+use std::mem::offset_of;
+
+struct Mixed {
+    a: u8,
+    b: u32,
+    c: u8,
+    d: u16,
+    e: u64,
+}
+
+struct WithNiche {
+    a: u32,
+    b: bool,
+    c: [u8; 3],
+    d: u16,
+}
+
+#[repr(C)]
+struct AsWritten {
+    a: u8,
+    b: u32,
+    c: u8,
+}
+
+#[repr(C, align(16))]
+struct Aligned(u8, u16);
+
+struct Tail<T: ?Sized> {
+    a: u8,
+    b: u32,
+    tail: T,
+}
+
+fn main() {
+    println!("{:?}", [offset_of!(Mixed, a), offset_of!(Mixed, b), offset_of!(Mixed, c),
+        offset_of!(Mixed, d), offset_of!(Mixed, e), size_of::<Mixed>()]);
+    println!("{:?}", [offset_of!(WithNiche, a), offset_of!(WithNiche, b), offset_of!(WithNiche, c),
+        offset_of!(WithNiche, d), size_of::<WithNiche>(), size_of::<Option<WithNiche>>()]);
+    println!("{:?}", [offset_of!(AsWritten, b), offset_of!(AsWritten, c), size_of::<AsWritten>()]);
+    println!("{:?}", [offset_of!(Aligned, 1), size_of::<Aligned>(), align_of::<Aligned>()]);
+    println!("{:?}", [offset_of!(Tail<u16>, a), offset_of!(Tail<u16>, b), offset_of!(Tail<u16>, tail),
+        size_of::<Tail<u16>>()]);
+    println!("{} {}", size_of::<(u8, u32, u8)>(), size_of::<(u8, u16, u8, u32)>());
+    println!("{:?}", [offset_of!((u8, u32, u8), 0), offset_of!((u8, u32, u8), 1), offset_of!((u8, u32, u8), 2)]);
+    let boxed: Box<Tail<[u16]>> = Box::new(Tail { a: 1, b: 2, tail: [3, 4, 5] });
+    println!("{} {} {:?} {}", boxed.a, boxed.b, &boxed.tail, size_of_val(&*boxed));
+}
+-- prints
+[14, 8, 15, 12, 0, 16]
+[0, 9, 6, 4, 12, 12]
+[4, 8, 12]
+[2, 16, 16]
+[4, 0, 6, 8]
+8 8
+[4, 0, 5]
+1 2 [3, 4, 5] 12
+== pattern types
+#![feature(pattern_types, pattern_type_macro)]
+use std::mem::transmute;
+use std::pat::pattern_type;
+
+const LAST: u32 = 0xFFFF_FF00;
+
+#[derive(Clone, Copy)]
+struct Index {
+    number: pattern_type!(u32 is 0..=0xFFFF_FF00),
+}
+
+impl Index {
+    const fn new(number: u32) -> Index {
+        assert!(number <= LAST);
+        Index { number: unsafe { transmute(number) } }
+    }
+    const fn get(self) -> u32 {
+        unsafe { transmute(self.number) }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Place {
+    At(Index),
+    Start,
+    End,
+}
+
+fn number(p: Place) -> u32 {
+    match p {
+        Place::At(i) => i.get(),
+        Place::Start => 1,
+        Place::End => 2,
+    }
+}
+
+static TABLE: [Option<Option<Index>>; 3] = [None, Some(None), Some(Some(Index::new(LAST)))];
+
+fn main() {
+    println!("{} {}", size_of::<Option<Index>>(), size_of::<Option<Option<Place>>>());
+    for p in [Place::At(Index::new(LAST)), Place::At(Index::new(0)), Place::Start, Place::End] {
+        println!("{}", number(std::hint::black_box(p)));
+    }
+    println!("{:?}", TABLE.map(|x| x.map(|x| x.map(Index::get))));
+    println!("{}", size_of::<Option<pattern_type!(i8 is ..=-1 | 1..)>>());
+    println!("{}", size_of::<Option<Option<pattern_type!(i8 is ..=-1 | 1..)>>>());
+    println!("{}", size_of::<Option<pattern_type!(char is 'a'..)>>());
+    println!("{}", size_of::<Option<pattern_type!(u64 is 1..=9)>>());
+}
+-- prints
+4 4
+4294967040
+0
+1
+2
+[None, Some(None), Some(Some(4294967040))]
+1
+2
+4
+8
+== literals of pattern types
+#![feature(pattern_types, pattern_type_macro)]
+use std::mem::transmute;
+use std::pat::pattern_type;
+
+type Small = pattern_type!(u32 is 0..=255);
+
+fn number(x: Small) -> u32 {
+    unsafe { transmute(x) }
+}
+
+fn main() {
+    let x: Small = 12;
+    println!("{} {}", number(x), number(255));
+}
+-- prints
+12 255
+== literals outside of a pattern type
+#![feature(pattern_types, pattern_type_macro)]
+use std::pat::pattern_type;
+
+fn main() {
+    let x: pattern_type!(u32 is 0..=255) = 256;
+}
+-- error
+5:44 mismatched types
+== generic structs whose last field has a size
+use std::mem::offset_of;
+
+trait Parts {
+    type Small;
+    type Any: ?Sized;
+}
+impl Parts for u8 {
+    type Small = u32;
+    type Any = u32;
+}
+
+struct Sized1<T>(u8, T);
+struct Open<T: ?Sized>(u8, u16, T);
+struct Assoc<P: Parts>(u8, u16, P::Small);
+struct OpenAssoc<P: Parts>(u8, u16, P::Any);
+struct Nested<T: ?Sized>(u8, u16, Open<T>);
+struct Array<T, const N: usize>(u8, u16, [T; N]);
+
+fn main() {
+    println!("{:?}", [offset_of!(Sized1<u32>, 0), offset_of!(Sized1<u32>, 1)]);
+    println!("{:?}", [offset_of!(Open<u32>, 0), offset_of!(Open<u32>, 1), offset_of!(Open<u32>, 2)]);
+    println!("{:?}", [offset_of!(Assoc<u8>, 0), offset_of!(Assoc<u8>, 1), offset_of!(Assoc<u8>, 2)]);
+    println!("{:?}", [offset_of!(OpenAssoc<u8>, 0), offset_of!(OpenAssoc<u8>, 1), offset_of!(OpenAssoc<u8>, 2)]);
+    println!("{:?}", [offset_of!(Nested<u32>, 0), offset_of!(Nested<u32>, 1), offset_of!(Nested<u32>, 2)]);
+    println!("{:?}", [offset_of!(Array<u32, 2>, 0), offset_of!(Array<u32, 2>, 1), offset_of!(Array<u32, 2>, 2)]);
+}
+-- prints
+[4, 0]
+[2, 0, 4]
+[6, 4, 0]
+[2, 0, 4]
+[2, 0, 4]
+[10, 8, 0]
+== references to parts of packed structs
+#![allow(dead_code, unused)]
+use std::marker::PhantomData;
+#[repr(packed)]
+struct P { a: u8, b: u32, c: (u16, [u8; 3]) }
+#[repr(packed(2))]
+struct Q { a: u8, b: u16, c: u32 }
+#[repr(packed(8))]
+struct R { a: u64, b: u128 }
+#[repr(packed)]
+struct G<T>(u8, T);
+#[repr(packed)]
+struct M<T>(u8, *const T, PhantomData<T>);
+struct Inner(u32);
+#[repr(packed)]
+struct Outer<'a> { by_value: Inner, by_ref: &'a Inner }
+#[repr(packed)]
+union U { a: u8, b: u32 }
+
+fn parts(p: &P) {
+    let _ = &p.a;
+    let _ = &p.b;
+    let _ = &p.c;
+    let _ = &p.c.1;
+    let _ = &p.c.1[2];
+    let (_, d) = &p.c;
+    let P { c: (e, _), .. } = p;
+    let P { c: (_, f), .. } = p;
+}
+fn packings(q: &Q, r: &R) {
+    let _ = &q.b;
+    let _ = &q.c;
+    let _ = &r.a;
+    let _ = &r.b;
+}
+fn generic<T>(g: &G<T>, h: &G<[bool; 3]>, m: &M<T>) {
+    let _ = &g.1;
+    let _ = &h.1;
+    let _ = &m.1;
+    let _ = &m.2;
+}
+fn nested(o: &Outer<'_>) {
+    let _ = &o.by_value.0;
+    let _ = &o.by_ref;
+    let _ = &o.by_ref.0;
+}
+fn unions(u: &U) {
+    let _ = unsafe { &u.a };
+    let _ = unsafe { &u.b };
+    let _ = unsafe { u.b };
+}
+fn uses(mut p: P) -> *const u32 {
+    println!("{}", { p.b });
+    println!("{}", p.b);
+    p.b += 1;
+    p.b.to_string();
+    p.b.pow(2);
+    match p.b { ref x => {} }
+    match p.b { x @ 1 => {} _ => {} }
+    let by_value = || p.b;
+    let by_reference = || { let x = &p.b; };
+    &raw const p.b
+}
+fn main() {}
+-- errors
+21:13 reference to field of packed struct is unaligned
+22:13 reference to field of packed struct is unaligned
+25:18 reference to field of packed struct is unaligned
+26:17 reference to field of packed struct is unaligned
+31:13 reference to field of packed struct is unaligned
+33:13 reference to field of packed struct is unaligned
+36:13 reference to field of packed struct is unaligned
+38:13 reference to field of packed struct is unaligned
+42:13 reference to field of packed struct is unaligned
+43:13 reference to field of packed struct is unaligned
+48:22 reference to field of packed
+53:20 reference to field of packed struct is unaligned
+55:5 reference to field of packed struct is unaligned
+57:17 reference to field of packed struct is unaligned
+60:37 reference to field of packed struct is unaligned
+== layouts that attributes cannot have
+#![allow(dead_code)]
+use std::marker::PhantomData;
+#[repr(C, align(4))]
+struct Aligned(u8);
+#[repr(packed, align(4))]
+struct Both(u8);
+#[repr(C, packed)]
+struct Around(u8, Aligned);
+#[repr(packed)]
+struct Fine(u8, Aligned);
+#[repr(packed)]
+enum Packed { A }
+#[repr(u8)]
+struct Tag(u8);
+#[repr(u8)]
+enum Empty {}
+#[repr(transparent)]
+struct Two(u8, u8);
+#[repr(transparent)]
+struct One<T>(T, PhantomData<T>, [u8; 0], ());
+#[repr(transparent)]
+struct Zero(u8, [u16; 0]);
+#[repr(transparent)]
+enum Variants { A(u8), B }
+#[repr(transparent)]
+enum Single { A(u8) }
+#[repr(packed)]
+struct Moved(u8, dyn std::fmt::Debug);
+#[repr(packed)]
+struct Kept(u8, [u8]);
+fn main() {}
+-- errors
+6:1 type has conflicting packed and align representation hints
+8:1 packed type cannot transitively contain a `#[repr(align)]` type
+11:* *
+13:* *
+15:* *
+18:1 transparent struct needs at most one non-trivial field, but has 2
+22:1 transparent struct needs at most one non-trivial field, but has 2
+24:1 transparent enum needs exactly one variant, but has 2
+28:18 the size for values of type
+== hints that contradict each other or do not exist
+#![allow(dead_code)]
+#[repr(align(3))]
+struct A(u8);
+#[repr(align(1073741824))]
+struct B(u8);
+#[repr(packed(2), packed(4))] struct C(u8);
+#[repr(u8, u16)]
+enum D { A }
+#[repr(D)]
+struct E(u8);
+#[repr(Rust, C)]
+struct F(u8);
+#[repr(transparent, C)]
+struct G(u8);
+#[repr(u8, C, align(8))]
+enum H { A(u8) }
+#[repr(u8, C)]
+enum J { A }
+#[repr(align(4, 2))]
+struct K(u8);
+#[repr = "C"]
+struct M(u8);
+#[repr(align(4))]
+#[repr(align(2))]
+struct I(u8);
+fn main() {}
+-- errors
+2:* *
+4:* *
+6:* *
+7:* *
+9:* *
+11:* *
+13:* *
+17:* *
+19:* *
+21:* *
+== variables with an alignment above that of a page
+#[repr(align(65536))]
+struct Large(u8);
+#[repr(align(8192))]
+struct Smaller([u8; 3]);
+
+#[inline(never)]
+fn address<T>(value: &T) -> usize {
+    std::hint::black_box(value) as *const T as usize
+}
+
+#[inline(never)]
+fn nested(depth: u32, before: usize) -> u32 {
+    let large = Large(depth as u8);
+    let small = Smaller([1, 2, depth as u8]);
+    let (a, b) = (address(&large), address(&small));
+    assert!(a % 65536 == 0 && b % 8192 == 0 && a != before);
+    let sum = if depth == 0 { 0 } else { nested(depth - 1, a) };
+    sum + u32::from(large.0) + u32::from(small.0[2])
+}
+
+fn main() {
+    println!("{}", nested(3, 0));
+    println!("{} {}", size_of::<Large>(), align_of::<Large>());
+    let boxed = Box::new(Large(3));
+    println!("{} {}", address(&*boxed) % 65536, boxed.0);
+}
+-- prints
+12
+65536 65536
+0 3
+== `offset_of!` is for a field with a size
+use std::mem::offset_of;
+
+struct Slice {
+    a: u8,
+    tail: [i32],
+}
+struct Outer {
+    x: u8,
+    inner: Slice,
+}
+struct Tail<T: ?Sized> {
+    a: u16,
+    tail: T,
+}
+
+fn main() {
+    offset_of!(Slice, a);
+    offset_of!(Slice, tail);
+    offset_of!(Outer, inner);
+}
+fn generic<T, U: ?Sized>() {
+    offset_of!(Tail<T>, tail);
+    offset_of!(Tail<dyn Fn()>, a);
+    offset_of!(Tail<dyn Fn()>, tail);
+    offset_of!(Tail<U>, tail);
+}
+-- errors
+18:* the size for values of type `[i32]` cannot be known at compilation time
+19:* the size for values of type `[i32]` cannot be known at compilation time
+24:* the size for values of type `dyn Fn()
+25:* the size for values of type `U` cannot be known at compilation time
+== boxes and vectors with an allocator
+use std::alloc::{AllocError, Allocator, Global, Layout};
+use std::num::NonZero;
+use std::ptr::NonNull;
+
+macro_rules! allocators {
+    ($($(#[$a:meta])* $name:ident($($field:ty),*);)*) => {$(
+        $(#[$a])*
+        #[allow(dead_code)]
+        struct $name($($field),*);
+        unsafe impl Allocator for $name {
+            fn allocate(&self, _: Layout) -> Result<NonNull<[u8]>, AllocError> {
+                Err(AllocError)
+            }
+            unsafe fn deallocate(&self, _: NonNull<u8>, _: Layout) {}
+        }
+    )*};
+}
+
+allocators! {
+    Nothing();
+    Byte(u8);
+    Flag(bool);
+    Word(usize);
+    Reference(&'static u8);
+    Counted(NonZero<u16>, u8);
+    Wide(u128);
+    #[repr(align(64))]
+    Aligned();
+    #[repr(align(32))]
+    AlignedByte(u8);
+    Array([u32; 5]);
+    Never(std::convert::Infallible);
+}
+
+trait Object {}
+
+/// The size and the alignment of a type, and the sizes of enums with it.
+macro_rules! sizes {
+    ($($a:ty),*) => {$(
+        print!("{}:", stringify!($a));
+        sizes! { @of Box<u8, $a>, Box<[u16], $a>, Box<dyn Object, $a>, Vec<u32, $a> }
+        println!();
+    )*};
+    (@of $($t:ty),*) => {$(
+        print!(
+            " {} {} {} {} {},",
+            size_of::<$t>(),
+            align_of::<$t>(),
+            size_of::<Option<$t>>(),
+            size_of::<Option<Option<$t>>>(),
+            size_of::<Result<$t, u8>>(),
+        );
+    )*};
+}
+
+fn main() {
+    sizes!(Global, Nothing, Byte, Flag, Word, Reference, Counted, Wide, Aligned, AlignedByte);
+    sizes!(Array, Never, &Nothing, Box<Nothing>, &'static dyn Allocator);
+    println!("{}", std::any::type_name::<Box<u8>>());
+    println!("{}", std::any::type_name::<Box<u8, &Global>>());
+    println!("{}", std::any::type_name::<Vec<Vec<u8>, &Global>>());
+    println!("{}", std::any::type_name::<Option<Box<dyn Fn(Box<str>)>>>());
+}
+-- prints
+Global: 8 8 8 16 16, 16 8 16 24 16, 16 8 16 24 16, 24 8 24 24 24,
+Nothing: 8 8 8 16 16, 16 8 16 24 16, 16 8 16 24 16, 24 8 24 24 24,
+Byte: 16 8 16 24 16, 24 8 24 32 24, 24 8 24 32 24, 32 8 32 32 32,
+Flag: 16 8 16 16 16, 24 8 24 24 24, 24 8 24 24 24, 32 8 32 32 32,
+Word: 16 8 16 24 16, 24 8 24 32 24, 24 8 24 32 24, 32 8 32 32 32,
+Reference: 16 8 16 24 16, 24 8 24 32 24, 24 8 24 32 24, 32 8 32 32 32,
+Counted: 16 8 16 24 16, 24 8 24 32 24, 24 8 24 32 24, 32 8 32 32 32,
+Wide: 32 16 32 48 32, 32 16 32 48 32, 32 16 32 48 32, 48 16 48 48 48,
+Aligned: 64 64 64 128 64, 64 64 64 128 64, 64 64 64 128 64, 128 64 128 128 128,
+AlignedByte: 64 32 64 96 64, 64 32 64 96 64, 64 32 64 96 64, 96 32 96 96 96,
+Array: 32 8 32 40 32, 40 8 40 48 40, 40 8 40 48 40, 48 8 48 48 48,
+Never: 8 8 8 16 16, 16 8 16 24 16, 16 8 16 24 16, 24 8 24 24 24,
+&Nothing: 16 8 16 24 16, 24 8 24 32 24, 24 8 24 32 24, 32 8 32 32 32,
+Box<Nothing>: 16 8 16 24 16, 24 8 24 32 24, 24 8 24 32 24, 32 8 32 32 32,
+&'static dyn Allocator: 24 8 24 32 24, 32 8 32 40 32, 32 8 32 40 32, 40 8 40 40 40,
+alloc::boxed::Box<u8>
+alloc::boxed::Box<u8, &alloc::alloc::Global>
+alloc::vec::Vec<alloc::vec::Vec<u8>, &alloc::alloc::Global>
+core::option::Option<alloc::boxed::Box<dyn core::ops::function::Fn(alloc::boxed::Box<str>)>>
+-- wasm prints
+Global: 4 4 4 8 8, 8 4 8 12 8, 8 4 8 12 8, 12 4 12 12 12,
+Nothing: 4 4 4 8 8, 8 4 8 12 8, 8 4 8 12 8, 12 4 12 12 12,
+Byte: 8 4 8 12 8, 12 4 12 16 12, 12 4 12 16 12, 16 4 16 16 16,
+Flag: 8 4 8 8 8, 12 4 12 12 12, 12 4 12 12 12, 16 4 16 16 16,
+Word: 8 4 8 12 8, 12 4 12 16 12, 12 4 12 16 12, 16 4 16 16 16,
+Reference: 8 4 8 12 8, 12 4 12 16 12, 12 4 12 16 12, 16 4 16 16 16,
+Counted: 8 4 8 12 8, 12 4 12 16 12, 12 4 12 16 12, 16 4 16 16 16,
+Wide: 32 16 32 48 32, 32 16 32 48 32, 32 16 32 48 32, 48 16 48 48 48,
+Aligned: 64 64 64 128 64, 64 64 64 128 64, 64 64 64 128 64, 128 64 128 128 128,
+AlignedByte: 64 32 64 96 64, 64 32 64 96 64, 64 32 64 96 64, 96 32 96 96 96,
+Array: 24 4 24 28 24, 28 4 28 32 28, 28 4 28 32 28, 32 4 32 32 32,
+Never: 4 4 4 8 8, 8 4 8 12 8, 8 4 8 12 8, 12 4 12 12 12,
+&Nothing: 8 4 8 12 8, 12 4 12 16 12, 12 4 12 16 12, 16 4 16 16 16,
+Box<Nothing>: 8 4 8 12 8, 12 4 12 16 12, 12 4 12 16 12, 16 4 16 16 16,
+&'static dyn Allocator: 12 4 12 16 12, 16 4 16 20 16, 16 4 16 20 16, 20 4 20 20 20,
+alloc::boxed::Box<u8>
+alloc::boxed::Box<u8, &alloc::alloc::Global>
+alloc::vec::Vec<alloc::vec::Vec<u8>, &alloc::alloc::Global>
+core::option::Option<alloc::boxed::Box<dyn core::ops::function::Fn(alloc::boxed::Box<str>)>>
+== calls of functions in packed structs
+#[repr(C, packed)] struct P { a: u8, f: fn(u32) -> u32, g: [fn(u32) -> u32; 2], h: Option<fn(u32) -> u32>, u: unsafe extern "C" fn(u32) -> u32 }
+#[repr(C, packed(2))] struct Q<F> { a: u8, f: F }
+#[repr(C, packed)] struct Packed<F> { a: u8, f: F }
+fn inc(x: u32) -> u32 { x + 1 }
+fn dec(x: u32) -> u32 { x - 1 }
+unsafe extern "C" fn twice(x: u32) -> u32 { x * 2 }
+fn call<F: Fn(u32) -> u32 + Copy>(q: &Q<F>, x: u32) -> u32 { ({ q.f })(x) }
+fn main() {
+    let p = P { a: 1, f: inc, g: [inc, dec], h: Some(dec), u: twice };
+    println!("{} {} {}", (p.f)(4), (p.g[1])(4), (p.h.unwrap())(9));
+    println!("{}", unsafe { (p.u)(21) });
+    let r = &p; println!("{}", (r.f)((r.g[0])(1)) + p.a as u32);
+    let q = Q { a: 2, f: inc as fn(u32) -> u32 }; println!("{} {}", (q.f)(6), q.a);
+    let k = 5; println!("{}", call(&Q { a: 3, f: move |x| x + k }, 1));
+    let v = [Q { a: 1, f: dec as fn(u32) -> u32 }]; let i = v.len() - 1; println!("{}", (v[i].f)(1));
+    // A closure has the alignment of what it captures.
+    let (b, h) = (3u8, 9u16);
+    let mut s = Packed { a: 1, f: move |x: u32| x + b as u32 };
+    println!("{} {}", (s.f)(1), (&s.f)(2));
+    let c = &mut s.f; println!("{}", c(3));
+    println!("{}", (Packed { a: 1, f: |x: u32| x + 1 }.f)(1));
+    println!("{} {}", (Q { a: 1, f: move |x: u32| x + h as u32 }.f)(1), s.a);
+}
+-- prints
+5 3 8
+42
+4
+7 2
+6
+0
+4 5
+6
+2
+10 1
+== references to closures in packed structs
+#[repr(C, packed)] struct Q<F> { a: u8, f: F }
+#[repr(C, packed(2))] struct R<F> { a: u8, f: F }
+fn once<F: FnOnce(u64) -> u64>(q: Q<F>) -> u64 { (q.f)(1) }
+fn generic<F: Fn(u64) -> u64>(q: &Q<F>) -> u64 { (q.f)(1) }
+fn main() {
+    let (k, b) = (5u64, 3u8);
+    let mut q = Q { a: 1, f: move |x: u64| x + k };
+    println!("{}", (q.f)(1));
+    let mut n = 0; let mut c = Q { a: 1, f: move || { n += 1; n } };
+    println!("{}", (c.f)());
+    let small = Q { a: 1, f: move |x: u64| x + b as u64 };
+    println!("{}", (small.f)(1));
+    let none = Q { a: 1, f: |x: u64| x + 1 };
+    println!("{}", (none.f)(1));
+    let r = R { a: 1, f: move |x: u64| x + b as u64 };
+    println!("{}", (r.f)(1));
+    let r = R { a: 1, f: &q }; println!("{}", (r.f.f)(2));
+    let text = String::from("t"); let s = Q { a: 1, f: move || text };
+    println!("{}", (s.f)());
+    let held = q.f; println!("{}", held(2));
+    let by = &none.f; println!("{}", by(2));
+    let by = &c.f;
+    println!("{}", once(Q { a: 1, f: |x| x + 1 }));
+}
+-- errors
+4:50 reference to field of packed struct is unaligned
+8:20 reference to field of packed struct is unaligned
+10:20 reference to field of packed struct is unaligned
+17:47 reference to field of packed struct is unaligned
+22:14 reference to field of packed struct is unaligned
+== indices into slices in packed structs
+use std::ptr;
+#[repr(C, packed)] struct Tail { a: u8, t: [u16] }
+#[repr(C, packed)] struct Head { a: u8, t: [u16; 3] }
+#[repr(C)] struct Plain { a: u8, t: [u16] }
+fn tail(bytes: &'static [u8; 7]) -> &'static Tail { unsafe { &*(ptr::slice_from_raw_parts(bytes.as_ptr(), 3) as *const Tail) } }
+#[inline(never)] fn first(p: &Tail) -> u16 { p.t[0] }
+#[inline(never)] fn at(p: &Tail, i: usize) -> u16 { let x = p.t[i]; x }
+#[inline(never)] fn ends(p: &Tail) -> (u16, u16) { let Tail { t: [a, .., b], .. } = *p else { return (0, 0) }; (a, b) }
+#[inline(never)] fn set(p: &mut Tail, i: usize, x: u16) { p.t[i] = x; p.t[i] += 1; }
+#[inline(never)] fn raw(p: &Tail, i: usize) -> *const u16 { &raw const p.t[i] }
+#[inline(never)] fn head(p: &Head, i: usize) -> u16 { p.t[i] }
+#[inline(never)] fn plain(p: &Plain, i: usize) -> &u16 { &p.t[i] }
+fn main() {
+    let p = tail(b"1234567");
+    println!("{} {} {:?} {}", first(p), at(p, 2), ends(p), p.a);
+    let mut own = *b"abcdefg"; let q = unsafe { &mut *(ptr::slice_from_raw_parts_mut(own.as_mut_ptr(), 3) as *mut Tail) };
+    set(q, 1, 7); println!("{:?} {}", ends(q), unsafe { raw(q, 1).read_unaligned() }); println!("{own:?}");
+    println!("{}", head(&Head { a: 1, t: [1, 2, 3] }, 1));
+    let words = [1u16, 2, 3, 4]; let s = unsafe { &*(ptr::slice_from_raw_parts(words.as_ptr(), 3) as *const Plain) }; println!("{}", plain(s, 2));
+}
+-- prints
+13106 14134 (13106, 14134) 49
+(25442, 26470) 8
+[97, 98, 99, 8, 0, 102, 103]
+2
+4
+== numbers and bytes that are transmuted
+use std::cmp::Ordering;
+use std::mem::{MaybeUninit, transmute};
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct Pair {
+    a: u16,
+    b: u16,
+}
+#[repr(C, packed)]
+struct Packed(u8, [u8; 8]);
+#[repr(u8)]
+#[derive(Debug)]
+enum Level {
+    Low = 1,
+    High = 200,
+}
+
+fn main() {
+    unsafe {
+        let pair: Pair = transmute(0x0004_0003u32.to_le());
+        println!("{pair:?} {:#x}", u32::from_le(transmute::<Pair, u32>(pair)));
+        println!("{:?} {}", transmute::<f32, [u8; 4]>(1.5).map(|b| b as u32).iter().sum::<u32>(), transmute::<u32, f32>(0x40490fdb));
+        println!("{:?} {:?}", transmute::<i8, Ordering>(-1), transmute::<Ordering, i8>(Ordering::Greater));
+        println!("{:?} {:?} {}", transmute::<u8, Level>(200), Level::Low, transmute::<bool, u8>(true));
+        println!("{:?} {}", transmute::<u32, char>(0x41), transmute::<char, u32>('b'));
+        // The bytes of a number at an address that is not aligned for it.
+        let packed = Packed(7, 0x0102030405060708u64.to_ne_bytes());
+        println!("{:#x} {}", transmute::<[u8; 8], u64>(packed.1), packed.0);
+        println!("{}", transmute::<[i16; 4], f64>(transmute::<f64, [i16; 4]>(-0.25)));
+        let some: Option<&i32> = transmute::<usize, _>(0);
+        println!("{some:?} {:?}", transmute::<fn(i32) -> i32, Option<fn(i32) -> i32>>(i32::abs).map(|f| f(-4)));
+        println!("{}", transmute::<u64, MaybeUninit<u64>>(5).assume_init());
+        println!("{:?}", transmute::<u128, [u64; 2]>(3).map(|half| half.min(9)).iter().max());
+    }
+}
+-- prints
+Pair { a: 3, b: 4 } 0x40003
+255 3.1415927
+Less 1
+High Low 1
+'A' 98
+0x102030405060708 7
+-0.25
+None Some(4)
+5
+Some(3)
+== numbers become bytes in functions of their own
+macro_rules! numbers {
+    ($($t:ident $n:literal)*) => { $(
+        let n = $t::from_be_bytes(std::array::from_fn::<u8, $n, _>(|i| (i as u8 + 1).wrapping_mul(0x12)));
+        let (be, le, ne) = (n.to_be_bytes(), n.to_le_bytes(), n.to_ne_bytes());
+        assert_eq!($t::from_le_bytes(le), n);
+        assert!(be.iter().eq(le.iter().rev()) && ($t::from_ne_bytes(ne) == n));
+        println!("{} {be:x?}", stringify!($t));
+    )* };
+}
+
+#[derive(Debug, PartialEq)]
+struct Address {
+    parts: [u8; 4],
+}
+
+impl From<u32> for Address {
+    fn from(n: u32) -> Address {
+        Address { parts: n.to_be_bytes() }
+    }
+}
+
+fn second(n: u32) -> u8 {
+    Address::from(n).parts[1]
+}
+
+fn main() {
+    numbers!(u8 1 i8 1 u16 2 i16 2 u32 4 i32 4 u64 8 i64 8 u128 16 i128 16 f32 4 f64 8);
+    println!("{:?} {}", Address::from(0x11223344), second(0x11223344));
+    println!("{}", std::net::Ipv4Addr::from(0x7f000001));
+}
+-- prints
+u8 [12]
+i8 [12]
+u16 [12, 24]
+i16 [12, 24]
+u32 [12, 24, 36, 48]
+i32 [12, 24, 36, 48]
+u64 [12, 24, 36, 48, 5a, 6c, 7e, 90]
+i64 [12, 24, 36, 48, 5a, 6c, 7e, 90]
+u128 [12, 24, 36, 48, 5a, 6c, 7e, 90, a2, b4, c6, d8, ea, fc, e, 20]
+i128 [12, 24, 36, 48, 5a, 6c, 7e, 90, a2, b4, c6, d8, ea, fc, e, 20]
+f32 [12, 24, 36, 48]
+f64 [12, 24, 36, 48, 5a, 6c, 7e, 90]
+Address { parts: [17, 34, 51, 68] } 34
+127.0.0.1
+== an enum with a tuple or struct variant can combine two representations, also without fields
+#[repr(C, u8)]
+enum Named {
+    V {},
+}
+#[repr(C, u16)]
+enum Tuple {
+    A,
+    B(),
+}
+#[repr(C, u8)]
+enum Field {
+    A(u32),
+}
+
+fn main() {
+    let sizes = [size_of::<Named>(), size_of::<Tuple>(), size_of::<Field>()];
+    println!("{sizes:?} {}", align_of::<Tuple>());
+}
+-- prints
+[1, 2, 8] 2
+== an enum of unit variants has one representation
+#[repr(C, u8)]
+enum Both {
+    A,
+    B,
+}
+
+fn main() {}
+-- errors
+1:* *

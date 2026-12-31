@@ -26,8 +26,8 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	subq	$0x28, %rsp
-               	leaq	0x10(%rsp), %rax
+               	subq	$0x18, %rsp
+               	leaq	(%rsp), %rax
                	leaq	<rip>, %rcx
                	movq	(%rcx), %r10
                	movq	%r10, (%rax)
@@ -38,30 +38,26 @@ Disassembly of section .text:
                	jp	<addr>
                	je	<addr>
                	movl	$0x7, %eax
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
-               	movabsq	$0x400000003f800000, %rcx # imm = 0x400000003F800000
-               	movq	%rcx, 0x10(%rsp)
-               	movl	$0x40400000, 0x18(%rsp) # imm = 0x40400000
-               	movss	0x10(%rsp), %xmm0
+               	movabsq	$0x400000003f800000, %rax # imm = 0x400000003F800000
+               	movq	%rax, (%rsp)
+               	movl	$0x40400000, 0x8(%rsp)  # imm = 0x40400000
+               	movss	(%rsp), %xmm0
                	ucomiss	<rip>, %xmm0
                	jp	<addr>
                	jne	<addr>
-               	movss	0x14(%rsp), %xmm0
+               	movss	0x4(%rsp), %xmm0
                	ucomiss	<rip>, %xmm0
                	jp	<addr>
                	jne	<addr>
-               	movss	0x18(%rsp), %xmm0
+               	movss	0x8(%rsp), %xmm0
                	ucomiss	<rip>, %xmm0
                	jp	<addr>
                	je	<addr>
                	movl	$0x8, %eax
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
-               	leaq	0x18(%rsp), %rcx
-               	leaq	<rip>, %rdx
-               	movq	(%rdx), %r10
-               	movq	%r10, (%rcx)
                	movsd	<rip>, %xmm0
                	movsd	<rip>, %xmm2
                	movsd	<rip>, %xmm1
@@ -70,13 +66,8 @@ Disassembly of section .text:
                	jp	<addr>
                	je	<addr>
                	movl	$0xd, %eax
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
-               	leaq	<rip>, %rcx
-               	movq	(%rcx), %r10
-               	movq	%r10, (%rax)
-               	movl	0x8(%rcx), %r10d
-               	movl	%r10d, 0x8(%rax)
                	movss	<rip>, %xmm2
                	movss	<rip>, %xmm3
                	vmulss	<rip>, %xmm3, %xmm3
@@ -88,14 +79,19 @@ Disassembly of section .text:
                	jp	<addr>
                	je	<addr>
                	movl	$0xe, %eax
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
-               	leaq	0x8(%rsp), %rax
-               	leaq	<rip>, %rcx
-               	movups	(%rcx), %xmm14
-               	movups	%xmm14, (%rax)
-               	movq	0x10(%rcx), %r10
-               	movq	%r10, 0x10(%rax)
+               	movsd	<rip>, %xmm2
+               	vmulsd	<rip>, %xmm1, %xmm3
+               	vfmadd132sd	<rip>, %xmm3, %xmm2 # xmm2 = (xmm2 * mem) + xmm3
+               	vaddsd	<rip>, %xmm2, %xmm2
+               	addsd	%xmm0, %xmm2
+               	ucomisd	<rip>, %xmm2
+               	jp	<addr>
+               	je	<addr>
+               	movl	$0xf, %eax
+               	addq	$0x18, %rsp
+               	retq
                	movsd	<rip>, %xmm2
                	vmulsd	<rip>, %xmm1, %xmm1
                	vfmadd231sd	<rip>, %xmm2, %xmm1 # xmm1 = (xmm2 * mem) + xmm1
@@ -104,26 +100,9 @@ Disassembly of section .text:
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
                	je	<addr>
-               	movl	$0xf, %eax
-               	addq	$0x28, %rsp
-               	retq
-               	leaq	<rip>, %rcx
-               	movups	(%rcx), %xmm14
-               	movups	%xmm14, (%rax)
-               	movq	0x10(%rcx), %r10
-               	movq	%r10, 0x10(%rax)
-               	movsd	<rip>, %xmm0
-               	movsd	<rip>, %xmm1
-               	vmulsd	<rip>, %xmm1, %xmm1
-               	vfmadd132sd	<rip>, %xmm1, %xmm0 # xmm0 = (xmm0 * mem) + xmm1
-               	vaddsd	<rip>, %xmm0, %xmm0
-               	vaddsd	<rip>, %xmm0, %xmm0
-               	ucomisd	<rip>, %xmm0
-               	jp	<addr>
-               	je	<addr>
                	movl	$0x10, %eax
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	xorl	%eax, %eax
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq

@@ -8,12 +8,15 @@ pub(crate) mod block_plan;
 pub mod bodies;
 pub mod build;
 pub mod cfi;
+#[cfg(feature = "codegen_test")]
+mod check_marks;
 pub mod code_buf;
 #[cfg(feature = "std")]
 pub mod dump;
 pub(crate) mod early_exit;
 pub mod emit_common;
 pub mod float_bits;
+pub(crate) mod frame_table;
 pub(crate) mod licm;
 pub(crate) mod liveness;
 pub(crate) mod loop_saves;
@@ -28,6 +31,7 @@ pub(crate) mod pressure_order;
 pub(crate) mod reg_alloc;
 pub(crate) mod remat;
 pub(crate) mod repair;
+pub mod same_code;
 pub(crate) mod selection;
 pub(crate) mod settled;
 pub mod shadow;

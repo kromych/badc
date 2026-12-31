@@ -9,6 +9,7 @@
 //! -- then sees the whole line. A block entered other than over a
 //! terminator edge stays: the entry, an address-taken label, a table row.
 
+use alloc::collections::BTreeSet;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -27,8 +28,18 @@ pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
     }
     let preds = predecessors(func);
     let forwarded = forward_phis(func, &preds);
-    let merged = merge(func, &preds);
+    let merged = merge(func, &preds, |_| true);
     forwarded || merged
+}
+
+/// Merges `blocks` into the ones that jump to them, where nothing else does, and drops the
+/// blocks that nothing reaches any more. The other blocks stay as they are.
+pub(crate) fn merge_some(func: &mut FunctionSsa, blocks: &BTreeSet<BlockId>) {
+    let preds = predecessors(func);
+    // A merge ends with a prune of its own.
+    if !merge(func, &preds, |b| blocks.contains(&b)) {
+        super::prune_unreachable::run_one(func);
+    }
 }
 
 /// Point the readers of every one-input phi at its value. A block's phis
@@ -111,9 +122,9 @@ pub(crate) fn reads_alike(
     wide[phi as usize] == wide[v as usize]
 }
 
-/// Merge every block into the predecessor that only jumps to it, when no
-/// other edge enters it.
-fn merge(func: &mut FunctionSsa, preds: &Preds) -> bool {
+/// Merge every block that `is_wanted` into the predecessor that only jumps to
+/// it, when no other edge enters it.
+fn merge(func: &mut FunctionSsa, preds: &Preds, is_wanted: impl Fn(BlockId) -> bool) -> bool {
     let n = func.blocks.len();
     let mut pinned = vec![false; n];
     pinned[0] = true;
@@ -149,7 +160,8 @@ fn merge(func: &mut FunctionSsa, preds: &Preds) -> bool {
             .is_some_and(|i| matches!(func.insts[i as usize], Inst::Phi { .. }));
         // A block of another `__try` region keeps its own code range.
         let crosses = func.seh_scope_of(p) != func.seh_scope_of(s as BlockId);
-        if pinned[s] || p as usize == s || !jumps_here || leads_with_phi || crosses {
+        let stays = pinned[s] || leads_with_phi || crosses || !is_wanted(s as BlockId);
+        if stays || p as usize == s || !jumps_here {
             continue;
         }
         next[p as usize] = s as BlockId;
@@ -455,7 +467,8 @@ mod tests {
         f.label_data_relocs = vec![LabelDataReloc {
             data_offset: 0,
             block: 1,
-        }];
+        }]
+        .into();
         assert!(!run_one(&mut f), "label address in static data");
 
         // A row no dispatch names any more still lists the block.

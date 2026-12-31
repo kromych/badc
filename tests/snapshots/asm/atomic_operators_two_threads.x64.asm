@@ -107,8 +107,6 @@ Disassembly of section .text:
                	faddp	%st, %st(1)
                	fstpt	0x60(%rsp)
                	leaq	0x60(%rsp), %rax
-               	movups	(%rbx), %xmm14
-               	movups	%xmm14, (%rbp)
                	movups	(%rax), %xmm14
                	movups	%xmm14, (%rbp)
                	movq	%rbx, %r10
@@ -132,7 +130,7 @@ Disassembly of section .text:
                	movq	%r10, %rax
                	testq	%rax, %rax
                	je	<addr>
-               	leaq	<rip>, %rdi # <addr>
+               	leaq	<rip>, %rsi # <addr>
                	movq	<rip>, %rcx # <addr>
                	movq	<rip>, %rdx # <addr>
                	leaq	0xb8(%rsp), %rax
@@ -140,21 +138,21 @@ Disassembly of section .text:
                	movq	%rdx, 0xc0(%rsp)
                	leaq	0x70(%rsp), %rcx
                	movq	0xb8(%rsp), %rdx
-               	movq	0xc0(%rsp), %r8
-               	leaq	0x1(%rdx), %rsi
-               	cmpq	%rdx, %rsi
-               	setb	%dl
+               	movq	0xc0(%rsp), %rdi
+               	leaq	0x1(%rdx), %r8
+               	cmpq	$-0x1, %rdx
+               	sete	%dl
                	movzbq	%dl, %rdx
-               	incq	%r8
-               	addq	%r8, %rdx
+               	incq	%rdi
+               	addq	%rdi, %rdx
                	movups	(%rax), %xmm14
                	movups	%xmm14, (%rcx)
-               	movq	%rsi, 0x70(%rsp)
+               	movq	%r8, 0x70(%rsp)
                	movq	%rdx, 0x78(%rsp)
                	movq	%rax, %r10
                	movq	%r10, -0x40(%rsp)
                	movq	%rcx, %r10
-               	movq	%rdi, %r11
+               	movq	%rsi, %r11
                	movq	%rbx, -0x48(%rsp)
                	movq	%rax, -0x50(%rsp)
                	movq	%rcx, -0x58(%rsp)
@@ -204,7 +202,6 @@ Disassembly of section .text:
                	movzbq	0xca(%rsp), %rdx
                	cmpl	%eax, %ecx
                	jne	<addr>
-               	nopl	(%rax,%rax)
                	cmpl	%edx, %eax
                	je	<addr>
                	leaq	<rip>, %rax # <addr>

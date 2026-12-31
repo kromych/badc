@@ -48,15 +48,11 @@ Disassembly of section .text:
                	callq	<addr>
                	leaq	(%rsp), %rdi
                	movb	$0x0, 0xd(%rsp)
-               	testq	%rdi, %rdi
-               	je	<addr>
                	callq	<addr>
                	movq	%rax, %rdi
                	callq	<addr>
                	addq	$0x48, %rsp
                	retq
-               	movq	$-0x1, %rax
-               	jmp	<addr>
 
 <main>:
                	pushq	%rax

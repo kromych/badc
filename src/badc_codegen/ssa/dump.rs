@@ -64,7 +64,7 @@ impl SsaDump {
 
     /// Append the allocated function.
     pub(crate) fn function(&mut self, func: &FunctionSsa, alloc: &Allocation) {
-        write_ssa(self, func, Some(alloc));
+        write_ssa(self, func, Some(alloc), &alloc.places);
     }
 }
 
@@ -72,11 +72,23 @@ impl SsaDump {
 /// prints as `-`.
 pub fn dump_ssa(func: &FunctionSsa, alloc: Option<&Allocation>) -> String {
     let mut out = SsaDump::default();
-    write_ssa(&mut out, func, alloc);
+    write_ssa(&mut out, func, alloc, alloc.map_or(&[], |a| &a.places));
     out.text
 }
 
-fn write_ssa(out: &mut SsaDump, func: &FunctionSsa, alloc: Option<&Allocation>) {
+/// Prints the function with the places that a check of its allocation refuses, if
+/// `BADC_DUMP_FN` names it.
+#[cfg(feature = "codegen_test")]
+pub(super) fn dump_refused(func: &FunctionSsa, places: &[Place]) {
+    let names = std::env::var("BADC_DUMP_FN").unwrap_or_default();
+    if names.split(',').any(|n| n == func.name) {
+        let mut out = SsaDump::default();
+        write_ssa(&mut out, func, None, places);
+        eprintln!("; refused: {}\n{}", func.name, out.text);
+    }
+}
+
+fn write_ssa(out: &mut SsaDump, func: &FunctionSsa, alloc: Option<&Allocation>, places: &[Place]) {
     out.push_str(&format!(
         "fn ent_pc={} n_params={} variadic={} locals={}\n",
         func.ent_pc, func.n_params, func.is_variadic, func.locals,
@@ -91,9 +103,7 @@ fn write_ssa(out: &mut SsaDump, func: &FunctionSsa, alloc: Option<&Allocation>) 
         out.push_str(&format!("  block {b_idx}  start_pc={}\n", block.start_pc,));
         for v in block.inst_range.clone() {
             let inst = &func.insts[v as usize];
-            let place = alloc
-                .and_then(|a| a.places.get(v as usize).copied())
-                .unwrap_or(Place::None);
+            let place = places.get(v as usize).copied().unwrap_or(Place::None);
             let marks = func.marks(v);
             let mut line = format!("    v{v:<3} {:<48} -> {}", fmt_inst(inst), fmt_place(place));
             for (set, name) in [
@@ -309,6 +319,7 @@ fn fmt_inst(inst: &Inst) -> String {
             format!("BitCount {{ op={op:?}, value=v{value}, width={width} }}")
         }
         Copy { value, is_fp } => format!("Copy {{ value=v{value}, fp={is_fp} }}"),
+        NonZero(v) => format!("NonZero(v{v})"),
         FpCast { kind, value } => {
             format!("FpCast {{ kind={}, value=v{value} }}", fmt_fp_cast(*kind),)
         }
@@ -435,10 +446,14 @@ fn fmt_inst(inst: &Inst) -> String {
             "VecSplat {{ value=v{value}, kind={}, bytes={bytes} }}",
             fmt_store_kind(*kind)
         ),
-        VecConst { imm, kind, bytes } => format!(
-            "VecConst {{ imm={imm}, kind={}, bytes={bytes} }}",
-            fmt_store_kind(*kind)
-        ),
+        VecConst { bits, bytes } => match (bits.lane(), bits.halves()) {
+            (Some((lane, width)), _) => {
+                format!("VecConst {{ lane={lane:#x}, width={width}, bytes={bytes} }}")
+            }
+            (None, [low, high]) => {
+                format!("VecConst {{ low={low:#x}, high={high:#x}, bytes={bytes} }}")
+            }
+        },
         VecExtract {
             vec,
             off,
@@ -549,6 +564,9 @@ fn fmt_terminator(t: Terminator) -> String {
             format!("JumpTable {{ idx=v{idx}, table={table} }}")
         }
         Terminator::AsmGoto { table } => format!("AsmGoto {{ table={table} }}"),
+        Terminator::Invoke { normal, cleanup } => {
+            format!("Invoke {{ normal=b{normal}, cleanup=b{cleanup} }}")
+        }
         Terminator::Unreachable => "Unreachable".to_string(),
     }
 }

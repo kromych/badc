@@ -144,10 +144,9 @@ Disassembly of section .text:
                	movl	$0xa, %edi
                	movl	$0x14, %esi
                	callq	<addr>
-               	movl	$0x1, %ebx
-               	xorl	%ecx, %ecx
                	cmpq	$0xe77, %rax            # imm = 0xE77
-               	cmoveq	%rcx, %rbx
+               	setne	%bl
+               	movzbq	%bl, %rbx
                	movsd	<rip>, %xmm0
                	movsd	<rip>, %xmm1
                	callq	<addr>

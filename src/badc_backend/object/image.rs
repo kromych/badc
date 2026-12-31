@@ -338,7 +338,7 @@ fn unit_dwarf_at(
 ) -> dwarf::DwarfSections {
     use super::dwarf_reloc::{DwarfReloc, DwarfRelocTarget};
     let machine = match target {
-        Target::LinuxX64 | Target::WindowsX64 => super::Machine::X86_64,
+        Target::ElfX64(_) | Target::PeX64(_) => super::Machine::X86_64,
         _ => super::Machine::Aarch64,
     };
     let mut d =

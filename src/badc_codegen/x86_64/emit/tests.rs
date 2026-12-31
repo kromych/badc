@@ -18,10 +18,11 @@ mod asm_scratch_tests {
                 value: false,
                 volatile_object: false,
                 early_clobber: false,
-                fp_regs: 0,
+                regs: 0,
             }],
             clobber_regs,
             clobber_fp_regs: 0,
+            late_clobbers: (0, 0),
             clobber_memory: true,
             basic: false,
             volatile: true,
@@ -56,6 +57,7 @@ mod asm_scratch_tests {
                 | (1 << 8)
                 | (1 << 9),
             clobber_fp_regs: 0,
+            late_clobbers: (0, 0),
             clobber_memory: true,
             basic: false,
             volatile: true,
@@ -77,7 +79,7 @@ mod asm_scratch_tests {
             value: false,
             volatile_object: false,
             early_clobber: false,
-            fp_regs: 0,
+            regs: 0,
         }];
         let op = asm_save_masks_and_stage(&asm, &[Some(3)], fixed, (0, 0)).unwrap();
         assert_eq!(op.0, 0);
@@ -110,6 +112,92 @@ mod asm_scratch_tests {
         assert_eq!(bytes("", 1 << 5), 0);
     }
 
+    /// The address of a frame object that a vector instruction reads as part
+    /// of its memory operand is in a register, though the access that forms
+    /// the operand emits nothing and the other one indexes the frame.
+    #[test]
+    fn a_vector_memory_operand_reads_the_address_of_a_frame_object() {
+        use crate::badc_codegen::ir::{Block, IndexExt, LoadKind, StoreKind, VecLane};
+        let param = |idx| Inst::ParamRef {
+            idx,
+            kind: LoadKind::I64,
+        };
+        let insts = alloc::vec![
+            param(0),
+            param(1),
+            Inst::LocalAddr(-8),
+            Inst::LoadIndexed {
+                base: 2,
+                index: 1,
+                index_ext: IndexExt::None,
+                scale: 8,
+                disp: 0,
+                kind: LoadKind::I64,
+                abs_base: false,
+            },
+            Inst::VecSplat {
+                value: 3,
+                kind: StoreKind::I64,
+                bytes: 16,
+            },
+            Inst::Binop {
+                op: BinOp::Add,
+                lhs: 2,
+                rhs: 1,
+            },
+            Inst::Load {
+                addr: 5,
+                disp: 0,
+                kind: LoadKind::V128,
+                volatile: false,
+                align: 0,
+                pc_rel: false,
+            },
+            Inst::VecBinop {
+                op: BinOp::Xor,
+                lane: VecLane::I64,
+                bytes: 16,
+                lhs: 4,
+                rhs: 6,
+            },
+            Inst::Store {
+                addr: 0,
+                disp: 0,
+                value: 7,
+                kind: StoreKind::V128,
+                volatile: false,
+                align: 8,
+                pc_rel: false,
+            },
+        ];
+        let n = insts.len() as u32;
+        let func = FunctionSsa {
+            n_params: 2,
+            locals: 8,
+            multi_cell_slots: alloc::vec![(-8, 8)],
+            inst_src: alloc::vec![Default::default(); n as usize],
+            f32_values: alloc::vec![false; n as usize].into(),
+            blocks: alloc::vec![Block {
+                start_pc: 0,
+                term_src: Default::default(),
+                inst_range: 0..n,
+                terminator: Terminator::Return(None),
+            }]
+            .into(),
+            insts: insts.into(),
+            ..Default::default()
+        };
+        let alloc = crate::badc_codegen::ssa::reg_alloc::allocate(
+            &func,
+            crate::badc_codegen::target::Target::LinuxX64,
+            crate::badc_codegen::FixedRegs::NONE,
+        );
+        let memory = &alloc.selection.vector_memory[&7];
+        assert!(memory.address().eq([2, 1]));
+        assert_eq!((alloc.use_counts[5], alloc.use_counts[6]), (0, 0));
+        assert!(!super::super::function::frame_bases_only(&func, &alloc)[2]);
+    }
+
     /// A statement of `r` inputs and value outputs binds its operands to
     /// their values' registers and reserves its clobbers and the scratch its
     /// loads may take: r10 and r11, or its whole need where the coloring
@@ -132,7 +220,7 @@ mod asm_scratch_tests {
             value: is_output,
             volatile_object: false,
             early_clobber: false,
-            fp_regs: 0,
+            regs: 0,
         };
         let statement = |operands: alloc::vec::Vec<AsmOperand>, clobber_regs: u32| {
             let n = operands.len();
@@ -141,6 +229,7 @@ mod asm_scratch_tests {
                 operands,
                 clobber_regs,
                 clobber_fp_regs: 0,
+                late_clobbers: (0, 0),
                 clobber_memory: false,
                 basic: false,
                 volatile: true,
@@ -296,7 +385,7 @@ mod asm_scratch_tests {
             value: is_output,
             volatile_object: false,
             early_clobber: false,
-            fp_regs: 0,
+            regs: 0,
         };
         let asm = AsmBlock {
             template: b"nop".to_vec(),
@@ -308,6 +397,7 @@ mod asm_scratch_tests {
             ],
             clobber_regs: 0,
             clobber_fp_regs: 0,
+            late_clobbers: (0, 0),
             clobber_memory: false,
             basic: false,
             volatile: true,
@@ -1584,6 +1674,11 @@ mod imm_store_tests {
     /// allocation writes from the instruction, and that allocation with
     /// room for the slots a test pins.
     fn marked_store(src: &str) -> (FunctionSsa, u32, Allocation) {
+        marked_store_for(src, false)
+    }
+
+    /// [`marked_store`] with `-mstrict-align` or without it.
+    fn marked_store_for(src: &str, strict_align: bool) -> (FunctionSsa, u32, Allocation) {
         let target = Target::LinuxX64;
         let program = crate::Compiler::with_target(
             alloc::format!("{src} int main(void){{ return 0; }}"),
@@ -1591,9 +1686,14 @@ mod imm_store_tests {
         )
         .compile()
         .expect("compile");
-        let mut funcs =
-            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
-                .expect("ssa");
+        let options = crate::badc_codegen::ssa::bodies::BodyOptions {
+            target,
+            optimize: false,
+            jump_tables: true,
+            strict_align,
+        };
+        let mut funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs_with(&program, options)
+            .expect("ssa");
         crate::badc_codegen::passes::index_fold::run(&mut funcs);
         for func in funcs {
             let mut alloc = super::super::ssa::reg_alloc::allocate(
@@ -1648,9 +1748,10 @@ mod imm_store_tests {
     /// `mov qword` at that offset.
     #[test]
     fn packed_constant_store_splits_into_its_bytes() {
-        let (func, v, mut alloc) = marked_store(
+        let (func, v, mut alloc) = marked_store_for(
             "struct __attribute__((packed)) h { char t; long v; };\n\
              void put(struct h *p){ p->v = -3; }",
+            true,
         );
         let Inst::Store { addr, disp: 1, .. } = func.insts[v as usize] else {
             panic!("{:?}", func.insts[v as usize])
@@ -3430,6 +3531,64 @@ mod code_mode_tests {
             ("vpscatterqd %ymm17, -64(%rsp,%zmm9,2){%k7}", &[0x62, 0xa2, 0x7d, 0x4f, 0xa1, 0x4c, 0x4c, 0xf0]),
             ("vpgatherdd (%rax,%xmm2), %xmm3{%k1}", &[0x62, 0xf2, 0x7d, 0x09, 0x90, 0x1c, 0x10]),
             (".intel_syntax noprefix\nvaddpd zmm3, zmm2, zmm1, {rn-sae}", &[0x62, 0xf1, 0xed, 0x18, 0x58, 0xd9]),
+        ];
+        for &(src, bytes) in cases {
+            assert_eq!(assemble(&alloc::format!("{src}\n")), bytes, "{src}");
+        }
+    }
+
+    /// The Intel names of the far transfers and the string operations, with
+    /// the bytes GNU as gives them. `far ptr`, `fword ptr`, and `tbyte ptr`
+    /// make a branch far; `movsd` is the vector move only with a vector
+    /// register.
+    #[test]
+    fn intel_far_transfers_and_double_word_strings_assemble() {
+        #[rustfmt::skip]
+        let cases: &[(&str, &[u8])] = &[
+            ("retf", &[0xcb]),
+            ("retfq", &[0x48, 0xcb]),
+            ("retfd", &[0xcb]),
+            ("retfw", &[0x66, 0xcb]),
+            ("retf 8", &[0xca, 0x08, 0x00]),
+            ("retfq 8", &[0x48, 0xca, 0x08, 0x00]),
+            ("retn", &[0xc3]),
+            ("retn 8", &[0xc2, 0x08, 0x00]),
+            ("jmp fword ptr [rax]", &[0xff, 0x28]),
+            ("jmp far ptr [rax]", &[0xff, 0x28]),
+            ("jmp tbyte ptr [rax]", &[0x48, 0xff, 0x28]),
+            ("call fword ptr [r8 + 8]", &[0x41, 0xff, 0x58, 0x08]),
+            ("jmp qword ptr [rax]", &[0xff, 0x20]),
+            ("call qword ptr [rax]", &[0xff, 0x10]),
+            ("movsd", &[0xa5]),
+            ("rep movsd", &[0xf3, 0xa5]),
+            ("cmpsd", &[0xa7]),
+            ("repe cmpsd", &[0xf3, 0xa7]),
+            ("rep stosd", &[0xf3, 0xab]),
+            ("lodsd", &[0xad]),
+            ("repne scasd", &[0xf2, 0xaf]),
+            ("insd", &[0x6d]),
+            ("outsd", &[0x6f]),
+            ("movsd xmm0, qword ptr [rax]", &[0xf2, 0x0f, 0x10, 0x00]),
+            ("cmpsd xmm0, xmm1, 2", &[0xf2, 0x0f, 0xc2, 0xc1, 0x02]),
+            ("data16 lgdt [rax]", &[0x66, 0x0f, 0x01, 0x10]),
+        ];
+        for &(src, bytes) in cases {
+            let text = alloc::format!(".intel_syntax noprefix\n{src}\n");
+            assert_eq!(assemble(&text), bytes, "{src}");
+        }
+    }
+
+    /// `{vex}` asks for the VEX form of a name that means the EVEX one
+    /// without it, in both syntaxes. The bytes are clang's.
+    #[test]
+    fn a_pseudo_prefix_selects_the_vex_form() {
+        #[rustfmt::skip]
+        let cases: &[(&str, &[u8])] = &[
+            ("{vex} vpdpbusd %ymm2, %ymm1, %ymm0", &[0xc4, 0xe2, 0x75, 0x50, 0xc2]),
+            (".intel_syntax noprefix\n{vex} vpdpbusd ymm0, ymm1, ymm2", &[0xc4, 0xe2, 0x75, 0x50, 0xc2]),
+            (".intel_syntax noprefix\nvpdpbusd ymm0, ymm1, ymm2", &[0x62, 0xf2, 0x75, 0x28, 0x50, 0xc2]),
+            (".intel_syntax noprefix\n{vex} vpmadd52luq xmm3, xmm4, xmm5", &[0xc4, 0xe2, 0xd9, 0xb4, 0xdd]),
+            (".intel_syntax noprefix\n{vex} vcvtneps2bf16 xmm1, ymm2", &[0xc4, 0xe2, 0x7e, 0x72, 0xca]),
         ];
         for &(src, bytes) in cases {
             assert_eq!(assemble(&alloc::format!("{src}\n")), bytes, "{src}");

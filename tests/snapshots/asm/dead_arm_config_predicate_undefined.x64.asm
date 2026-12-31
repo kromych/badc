@@ -31,11 +31,10 @@ Disassembly of section .text:
                	andl	$0x1, %ecx
                	addl	$0xa, %ecx
                	andl	$0x8, %eax
-               	movl	$0x1, %edx
-               	xorl	%esi, %esi
                	testl	%eax, %eax
-               	cmoveq	%rsi, %rdx
-               	leal	(%rcx,%rdx), %eax
+               	setne	%al
+               	movzbq	%al, %rax
+               	addl	%ecx, %eax
                	retq
 
 <main>:

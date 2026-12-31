@@ -50,12 +50,13 @@ use crate::badc_codegen::elf_reloc_types::{
     aarch64_ldst_lo12_scale, aarch64_movw_field,
 };
 use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::library_fns::LibraryFn;
 use crate::badc_codegen::program::{CodeReloc, DataReloc, ExportedFunction, Program};
 use crate::badc_codegen::target::Target;
 use crate::badc_codegen::{
-    AddrPart, Build, CopyRelocReq, DataFixup, DynamicExport, DynamicExportSection, ElfImageOptions,
-    EmitStream, EmitTarget, EmittedFinalReloc, ExecForm, FuncFixup, GotFixup, ImportKind,
-    OutputKind, ResolvedDylib, ResolvedImport, ResolvedImports,
+    AddrPart, Build, CopyRelocReq, DataFixup, DylibLoad, DynamicExport, DynamicExportSection,
+    ElfImageOptions, EmitStream, EmitTarget, EmittedFinalReloc, ExecForm, FuncFixup, GotFixup,
+    ImportKind, OutputKind, ResolvedDylib, ResolvedImport, ResolvedImports,
 };
 
 use super::link::{
@@ -366,7 +367,7 @@ fn synth_program_and_build(
             },
         )
         .collect();
-    early_returns.sort_unstable_by_key(|e| e.begin);
+    early_returns.sort_unstable_by_key(|e| (e.begin, e.frame, e.exit));
     let copy_relocs = synth_copy_relocs(merged, target)?;
     let dynamic_exports = synth_dynamic_exports(
         merged,
@@ -447,6 +448,8 @@ fn synth_program_and_build(
         data_ro_len: merged.data_ro_len,
         data_relro_len: merged.data_relro_len,
         pic_link: false,
+        function_sections: false,
+        data_sections: false,
         exec_form: opts.exec_form,
         elf: opts.elf,
         code_model: Default::default(),
@@ -550,6 +553,7 @@ fn synth_program_and_build(
         } else {
             None
         },
+        rpath: merged.rpath.clone(),
         dllmain_pc: dll_entry(merged, output_kind, target),
         // Empty merged blobs mean no input unit carried DWARF; the
         // writers then skip the section emit entirely instead of
@@ -589,6 +593,7 @@ fn synth_program(
 ) -> Program {
     Program {
         target,
+        strict_align: false,
         data: Vec::new(),
         file_asm: Vec::new(),
         asm_weak_names: Vec::new(),
@@ -609,6 +614,7 @@ fn synth_program(
         data_pad_ranges: Vec::new(),
         data_align_marks: Vec::new(),
         entry_pc: 0,
+        frames: Default::default(),
         warnings: Vec::new(),
         diag_control: Default::default(),
         notes: Vec::new(),
@@ -649,10 +655,10 @@ fn synth_program(
         linker_directives: Vec::new(),
         auto_includes: Vec::new(),
         freestanding: false,
+        library_fns: LibraryFn::ALL.to_vec(),
         x86_features: crate::badc_codegen::X86Features::NONE,
         no_fp_regs: false,
         wasm_simd128: false,
-        strlen_folds: false,
         subsystem,
         bodies: Default::default(),
         symbols: Vec::new(),
@@ -782,10 +788,10 @@ fn x86_64_unwind(
     functions: &FunctionTable,
 ) -> Result<Vec<crate::badc_codegen::FnUnwind>, C5Error> {
     use crate::badc_codegen::{FnUnwind, UnwindSteps};
-    if !matches!(target, Target::WindowsX64 | Target::LinuxX64) {
+    if !matches!(target, Target::PeX64(_) | Target::ElfX64(_)) {
         return Ok(Vec::new());
     }
-    let functions = recorded_unwind(merged, functions, target == Target::WindowsX64)?;
+    let functions = recorded_unwind(merged, functions, matches!(target, Target::PeX64(_)))?;
     let mut out = Vec::with_capacity(functions.len());
     for (begin, end, steps) in functions {
         let (leaf, steps, saves, exits) = match steps {
@@ -807,6 +813,7 @@ fn x86_64_unwind(
             steps,
             saves,
             exits,
+            landings: Vec::new(),
         });
     }
     Ok(out)
@@ -842,6 +849,7 @@ fn aarch64_unwind(
             steps,
             exits,
             saves,
+            landings: Vec::new(),
         });
     }
     Ok(out)
@@ -857,7 +865,7 @@ fn aarch64_unwind(
 /// through a loader-filled slot, so there the definition would leave the
 /// binding naming a slot nothing fills, and is refused.
 fn synth_copy_relocs(merged: &MergedNative, target: Target) -> Result<Vec<CopyRelocReq>, C5Error> {
-    let elf_target = matches!(target, Target::LinuxX64 | Target::LinuxAarch64);
+    let elf_target = matches!(target, Target::ElfX64(_) | Target::ElfAarch64(_));
     let mut copy_relocs: Vec<CopyRelocReq> = Vec::new();
     for (local, host) in &merged.copy_relocs {
         let Some(sym) = merged.defined.get(local) else {
@@ -911,7 +919,7 @@ fn synth_dynamic_exports(
     let macos_exec = target == Target::MacOSAarch64 && is_exec;
     let flagged_exec = matches!(
         target,
-        Target::LinuxX64 | Target::LinuxAarch64 | Target::WindowsX64 | Target::WindowsAarch64
+        Target::ElfX64(_) | Target::ElfAarch64(_) | Target::PeX64(_) | Target::PeAarch64(_)
     ) && is_exec;
     let library = output_kind == OutputKind::SharedLibrary
         && target.binary_format() != crate::badc_codegen::target::BinaryFormat::Pe;
@@ -1154,10 +1162,10 @@ fn synth_merged_dwarf(
 
 fn check_target_machine(target: Target, machine: NativeMachine) -> Result<(), C5Error> {
     let expect = match target {
-        Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {
+        Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_) => {
             NativeMachine::Aarch64
         }
-        Target::LinuxX64 | Target::WindowsX64 => NativeMachine::X86_64,
+        Target::ElfX64(_) | Target::PeX64(_) => NativeMachine::X86_64,
         Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
             return Err(C5Error::hard(
                 crate::badc_codegen::diag::Code::UNSUPPORTED,
@@ -1225,7 +1233,11 @@ fn synth_imports(merged: &MergedNative, target: Target) -> Result<ResolvedImport
             .map(|(i, path)| ResolvedDylib {
                 name: dylib_name_from_path(path),
                 path: path.clone(),
-                main_executable: merged.main_executable == Some(i as u32),
+                load: match i as u32 {
+                    i if merged.main_executable == Some(i) => DylibLoad::MainExecutable,
+                    i if merged.weak_dylibs.contains(&i) => DylibLoad::Weak,
+                    _ => DylibLoad::Always,
+                },
             })
             .collect()
     };
@@ -1609,7 +1621,7 @@ impl TextAbsolute {
         let shared = output_kind == OutputKind::SharedLibrary;
         let placed_elf = exec_form.placed()
             && !shared
-            && matches!(target, Target::LinuxAarch64 | Target::LinuxX64);
+            && matches!(target, Target::ElfAarch64(_) | Target::ElfX64(_));
         if target.is_windows() {
             TextAbsolute::Representable
         } else if placed_elf {
@@ -2159,7 +2171,9 @@ mod tests {
             static_tls: false,
             tls_defined: Default::default(),
             dylibs: alloc::vec![],
+            rpath: alloc::vec![],
             main_executable: None,
+            weak_dylibs: Default::default(),
             debug_info: alloc::vec![],
             debug_abbrev: alloc::vec![],
             debug_line: alloc::vec![],

@@ -43,6 +43,7 @@ pub fn standard_section(seg: &str, sect: &str) -> Option<&'static str> {
         ("__DATA" | "__DATA_CONST", "__const") => Some(".data.rel.ro"),
         ("__DATA", "__data") => Some(".data"),
         ("__DATA", "__bss" | "__common") => Some(".bss"),
+        ("__DATA" | "__DATA_CONST", "__mod_init_func") => Some(".init_array"),
         _ => None,
     }
 }
@@ -91,6 +92,7 @@ pub(crate) const S_CSTRING_LITERALS: u32 = 0x2;
 pub(crate) const S_4BYTE_LITERALS: u32 = 0x3;
 pub(crate) const S_8BYTE_LITERALS: u32 = 0x4;
 const S_SYMBOL_STUBS: u32 = 0x8;
+const S_MOD_INIT_FUNC_POINTERS: u32 = 0x9;
 const S_COALESCED: u32 = 0xB;
 pub(crate) const S_16BYTE_LITERALS: u32 = 0xE;
 pub(crate) const SECTION_TYPE: u32 = 0xFF;
@@ -173,7 +175,11 @@ impl<'a> MachOSection<'a> {
 
     /// The ELF section badc's objects carry this section as.
     pub(crate) fn elf_name(&self) -> alloc::string::String {
-        match standard_section(self.seg, self.sect) {
+        let sect = match self.kind() {
+            S_MOD_INIT_FUNC_POINTERS => "__mod_init_func",
+            _ => self.sect,
+        };
+        match standard_section(self.seg, sect) {
             Some(name) => name.into(),
             None => alloc::format!("{},{}", self.seg, self.sect),
         }
@@ -233,11 +239,12 @@ impl<'a> MachOSection<'a> {
 
     /// Whether badc's images hold the type; the others are tables ld64 or dyld reads.
     pub(crate) fn kind_is_modeled(&self) -> bool {
-        matches!(self.kind(), S_REGULAR | S_ZEROFILL | S_COALESCED) || self.literal_size().is_some()
+        let kinds = [S_REGULAR, S_ZEROFILL, S_COALESCED, S_MOD_INIT_FUNC_POINTERS];
+        kinds.contains(&self.kind()) || self.literal_size().is_some()
     }
 
     /// The type's assembler name.
-    pub(crate) fn kind_name(&self) -> &'static str {
+    pub fn kind_name(&self) -> &'static str {
         SECTION_TYPES
             .get(self.kind() as usize)
             .copied()

@@ -36,13 +36,9 @@ Disassembly of section .text:
                	movq	<rip>, %rcx # <addr>
                	testb	$-0x1, %cl
                	jne	<addr>
-               	movl	$0x1, %edx
                	testq	%rcx, %rcx
-               	movq	%rdx, %rcx
-               	cmovneq	%rax, %rcx
-               	testq	%rcx, %rcx
-               	je	<addr>
-               	movq	%rcx, %rax
+               	jne	<addr>
+               	movl	$0x1, %eax
                	addq	$0x18, %rsp
                	retq
                	movq	<rip>, %rcx # <addr>
@@ -51,54 +47,37 @@ Disassembly of section .text:
                	cmpq	$0x2, %rcx
                	ja	<addr>
                	movl	$0x2, %eax
-               	testl	%eax, %eax
-               	je	<addr>
                	addq	$0x18, %rsp
                	retq
-               	movl	$0x5, %ecx
-               	movq	%rcx, 0x8(%rsp)
-               	leaq	0x8(%rsp), %rax
-               	movq	%rax, <rip> # <addr>
+               	movl	$0x5, %edx
+               	movq	%rdx, 0x8(%rsp)
+               	leaq	0x8(%rsp), %rcx
+               	movq	%rcx, <rip> # <addr>
                	cmpq	$0x64, 0x8(%rsp)
                	jge	<addr>
-               	movq	$0x100, (%rax)          # imm = 0x100
+               	movq	$0x100, (%rcx)          # imm = 0x100
                	cmpq	$0x64, 0x8(%rsp)
                	jge	<addr>
                	movl	$0x3, %eax
-               	testl	%eax, %eax
-               	je	<addr>
                	addq	$0x18, %rsp
                	retq
-               	movq	<rip>, %rax # <addr>
-               	testq	%rax, %rax
-               	jbe	<addr>
-               	addq	$-0x11, %rax
-               	cmpq	$-0x11, %rax
+               	movq	<rip>, %rcx # <addr>
+               	testq	%rcx, %rcx
+               	je	<addr>
+               	addq	$-0x11, %rcx
+               	cmpq	$-0x11, %rcx
                	jbe	<addr>
                	movl	$0x4, %eax
-               	testl	%eax, %eax
-               	je	<addr>
                	addq	$0x18, %rsp
                	retq
-               	movq	<rip>, %rax # <addr>
-               	testq	%rax, %rax
+               	movq	<rip>, %rcx # <addr>
+               	testq	%rcx, %rcx
                	je	<addr>
-               	shlq	$0x37, %rax
-               	testq	%rax, %rax
+               	shlq	$0x37, %rcx
+               	testq	%rcx, %rcx
                	jl	<addr>
-               	testl	%ecx, %ecx
-               	je	<addr>
-               	movq	%rcx, %rax
+               	movq	%rdx, %rax
                	addq	$0x18, %rsp
                	retq
-               	xorl	%eax, %eax
                	addq	$0x18, %rsp
                	retq
-               	xorl	%ecx, %ecx
-               	jmp	<addr>
-               	xorl	%eax, %eax
-               	jmp	<addr>
-               	xorl	%eax, %eax
-               	jmp	<addr>
-               	movq	%rax, %rcx
-               	jmp	<addr>

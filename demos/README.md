@@ -2,12 +2,12 @@
 
 These programs exercise badc's [C compiler](../doc/std-conformance.md) and
 its opt-in frontends for [Modula-2](modula2/), [Hare](hare/), [C3](c3/),
-[Zig](zig/), and [Fortran](fortran/). The demos cover five native targets
+[Zig](zig/), [Fortran](fortran/), and [Rust](rust/). The demos cover five native targets
 across macOS (aarch64), Linux (x86_64 and aarch64), and Windows (x86_64
 and aarch64). The C demos use the bundled `<sys/socket.h>`, `<sys/select.h>`,
 `<pthread.h>`, and `<windows.h>` headers for platform bindings.
 
-All six languages also compile to [WebAssembly](../doc/native-compilation.md#webassembly-and-wasi).
+All seven languages also compile to [WebAssembly](../doc/native-compilation.md#webassembly-and-wasi).
 The [Zig example](zig/README.md#compiling-zig-to-webassembly) builds a
 WASI command from a single source file in the repository.
 
@@ -436,3 +436,28 @@ checks their results against `zig/expected/<host>.txt`. With
 `test/behavior.zig` directly and checks the passing files against the
 same manifest. See [`zig/README.md`](./zig/README.md) for both suites
 and the builds of the Zig compiler itself.
+
+## ghostty/
+
+The terminal core of [Ghostty](https://github.com/ghostty-org/ghostty) 1.4.0,
+a terminal emulator in Zig. The Zig frontend builds and runs the generators of
+its Unicode tables, compiles its C library, and builds the core with its C
+interface; the smoke runs its 3752 unit tests in Debug mode and compares them
+by source file with `ghostty/expected/<host>.txt`. See
+[`ghostty/README.md`](./ghostty/README.md).
+
+## fortran/
+
+Five Fortran libraries through the Fortran frontend (`--features fortran`), each
+archived with `badc --ar`: Reference BLAS with its twelve test programs, a part
+of Reference LAPACK, MINPACK, FFTPACK, and QUADPACK with their tests, all with
+`-O --verify-ssa` and without another Fortran compiler or `libgfortran`. A C
+program calls into the first two. See [`fortran/README.md`](./fortran/README.md).
+
+## rust/
+
+A program over 24 popular crates (among them `tokio`, `serde_json`, `rayon`,
+`regex`, and `clap`) through the Rust frontend (`--features rust`) at `-O0` and
+`-O`, whose output has to be that of rustc's build, and the test suites of eleven
+crates at `-O`, checked against `rust/expected/<host>.txt`. See
+[`rust/README.md`](./rust/README.md).

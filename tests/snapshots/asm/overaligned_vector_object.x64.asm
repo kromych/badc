@@ -69,26 +69,8 @@ Disassembly of section .text:
                	testb	$0xf, %al
                	je	<addr>
                	movl	$0x1, %eax
-               	testq	%rax, %rax
-               	je	<addr>
                	leave
                	retq
-               	leaq	0x10(%rsp), %rax
-               	testb	$0xf, %al
-               	je	<addr>
-               	movl	$0x4, %eax
-               	leave
-               	retq
-               	leaq	(%rsp), %rax
-               	testb	$0x1f, %al
-               	je	<addr>
-               	movl	$0x5, %eax
-               	jmp	<addr>
-               	movl	$0xb, 0x10(%rsp)
-               	movl	$0xd, 0x1c(%rsp)
-               	movl	$0x11, 0x4(%rsp)
-               	xorl	%eax, %eax
-               	jmp	<addr>
                	leaq	<rip>, %rax # <addr>
                	testb	$0x3f, %al
                	je	<addr>
@@ -107,5 +89,19 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x3, %eax
                	jmp	<addr>
+               	leaq	0x10(%rsp), %rax
+               	testb	$0xf, %al
+               	je	<addr>
+               	movl	$0x4, %eax
+               	leave
+               	retq
+               	leaq	(%rsp), %rax
+               	testb	$0x1f, %al
+               	je	<addr>
+               	movl	$0x5, %eax
+               	jmp	<addr>
+               	movl	$0xb, 0x10(%rsp)
+               	movl	$0xd, 0x1c(%rsp)
+               	movl	$0x11, 0x4(%rsp)
                	xorl	%eax, %eax
                	jmp	<addr>

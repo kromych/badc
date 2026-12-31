@@ -46,14 +46,11 @@ Disassembly of section .text:
                	pushq	%rax
                	movl	$0x28, %edi
                	callq	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x28, %eax
+               	cmpl	$0x28, <rip> # <addr>
                	jne	<addr>
-               	movswq	<rip>, %rax # <addr>
-               	cmpl	$0x29, %eax
+               	cmpw	$0x29, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x2a, %eax
+               	cmpl	$0x2a, <rip> # <addr>
                	je	<addr>
                	movl	$0x4, %eax
                	popq	%r11

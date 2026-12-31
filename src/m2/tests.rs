@@ -1935,7 +1935,7 @@ fn gm2_asm_statement_errors_follow_cs_operand_rules() {
         (
             x64,
             r#"ASM("t" : : "x" (i))"#,
-            "an `x` operand is a 16-byte vector",
+            "an `x` operand is a vector of 16, 32, or 64 bytes",
         ),
         (
             x64,

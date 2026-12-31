@@ -26,7 +26,6 @@ Disassembly of section .text:
                	int3
 
 <check32>:
-               	subq	$0x18, %rsp
                	movq	%rdi, <rip> # <addr>
                	movq	<rip>, %rsi # <addr>
                	movq	%rdi, <rip> # <addr>
@@ -48,7 +47,6 @@ Disassembly of section .text:
                	cmpl	%eax, %r8d
                	je	<addr>
                	movl	$0x1, %eax
-               	addq	$0x18, %rsp
                	retq
                	movl	$0x20, %r11d
                	bsfl	%esi, %r8d
@@ -63,41 +61,31 @@ Disassembly of section .text:
                	cmpl	%eax, %r8d
                	je	<addr>
                	movl	$0x2, %eax
-               	addq	$0x18, %rsp
                	retq
-               	popcntl	%esi, %r10d
+               	popcntl	%esi, %r8d
                	xorl	%eax, %eax
-               	movl	$0x20, %edx
                	vpxor	%xmm0, %xmm0, %xmm0
-               	movl	$0x1, %r8d
-               	movq	%r10, (%rsp)
+               	movl	$0x1, %edx
                	vextracti128	$0x0, %ymm0, %xmm15
-               	vpinsrq	$0x1, %r8, %xmm15, %xmm15
+               	vpinsrq	$0x1, %rdx, %xmm15, %xmm15
                	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
-               	movl	$0x2, %r8d
+               	movl	$0x2, %edx
                	vextracti128	$0x1, %ymm0, %xmm15
-               	vpinsrq	$0x0, %r8, %xmm15, %xmm15
+               	vpinsrq	$0x0, %rdx, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x3, %r8d
+               	movl	$0x3, %edx
                	vextracti128	$0x1, %ymm0, %xmm15
-               	vpinsrq	$0x1, %r8, %xmm15, %xmm15
+               	vpinsrq	$0x1, %rdx, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x4, %r8d
-               	vmovq	%r8, %xmm2
+               	vmovq	%rcx, %xmm2
                	vpbroadcastq	%xmm2, %ymm2
-               	vmovq	%rcx, %xmm3
-               	vpbroadcastq	%xmm3, %ymm3
-               	movl	$0x1, %r8d
-               	vmovq	%r8, %xmm4
-               	vpbroadcastq	%xmm4, %ymm4
                	vpxor	%xmm1, %xmm1, %xmm1
-               	movq	(%rsp), %r10
-               	vpsrlvq	%ymm0, %ymm3, %ymm5
-               	vpand	%ymm4, %ymm5, %ymm5
-               	vpaddq	%ymm5, %ymm1, %ymm1
-               	vpaddq	%ymm2, %ymm0, %ymm0
+               	vpsrlvq	%ymm0, %ymm2, %ymm3
+               	vpand	<rip>, %ymm3, %ymm3 # <addr>
+               	vpaddq	%ymm3, %ymm1, %ymm1
+               	vpaddq	<rip>, %ymm0, %ymm0 # <addr>
                	addq	$0x4, %rax
-               	cmpq	%rdx, %rax
+               	cmpq	$0x20, %rax
                	jne	<addr>
                	vmovdqa	%xmm1, %xmm0
                	vextracti128	$0x1, %ymm1, %xmm1
@@ -106,10 +94,9 @@ Disassembly of section .text:
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
-               	cmpl	%eax, %r10d
+               	cmpl	%eax, %r8d
                	je	<addr>
                	movl	$0x3, %eax
-               	addq	$0x18, %rsp
                	retq
                	movl	%r9d, %r8d
                	shll	%r8d
@@ -132,7 +119,6 @@ Disassembly of section .text:
                	cmpl	%eax, %r10d
                	je	<addr>
                	movl	$0x4, %eax
-               	addq	$0x18, %rsp
                	retq
                	movl	$0x20, %r11d
                	bsfl	%r9d, %eax
@@ -155,40 +141,32 @@ Disassembly of section .text:
                	cmpl	%edx, %r8d
                	je	<addr>
                	movl	$0x5, %eax
-               	addq	$0x18, %rsp
                	retq
                	popcntl	%esi, %edx
                	andl	$0x1, %edx
                	xorl	%eax, %eax
-               	movl	$0x20, %r8d
                	vpxor	%xmm0, %xmm0, %xmm0
-               	movl	$0x1, %r9d
+               	movl	$0x1, %r8d
                	vextracti128	$0x0, %ymm0, %xmm15
-               	vpinsrq	$0x1, %r9, %xmm15, %xmm15
+               	vpinsrq	$0x1, %r8, %xmm15, %xmm15
                	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
-               	movl	$0x2, %r9d
+               	movl	$0x2, %r8d
                	vextracti128	$0x1, %ymm0, %xmm15
-               	vpinsrq	$0x0, %r9, %xmm15, %xmm15
+               	vpinsrq	$0x0, %r8, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x3, %r9d
+               	movl	$0x3, %r8d
                	vextracti128	$0x1, %ymm0, %xmm15
-               	vpinsrq	$0x1, %r9, %xmm15, %xmm15
+               	vpinsrq	$0x1, %r8, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x4, %r11d
-               	vmovq	%r11, %xmm2
+               	vmovq	%rcx, %xmm2
                	vpbroadcastq	%xmm2, %ymm2
-               	vmovq	%rcx, %xmm3
-               	vpbroadcastq	%xmm3, %ymm3
-               	movl	$0x1, %r11d
-               	vmovq	%r11, %xmm4
-               	vpbroadcastq	%xmm4, %ymm4
                	vpxor	%xmm1, %xmm1, %xmm1
-               	vpsrlvq	%ymm0, %ymm3, %ymm5
-               	vpand	%ymm4, %ymm5, %ymm5
-               	vpaddq	%ymm5, %ymm1, %ymm1
-               	vpaddq	%ymm2, %ymm0, %ymm0
+               	vpsrlvq	%ymm0, %ymm2, %ymm3
+               	vpand	<rip>, %ymm3, %ymm3 # <addr>
+               	vpaddq	%ymm3, %ymm1, %ymm1
+               	vpaddq	<rip>, %ymm0, %ymm0 # <addr>
                	addq	$0x4, %rax
-               	cmpq	%r8, %rax
+               	cmpq	$0x20, %rax
                	jne	<addr>
                	vmovdqa	%xmm1, %xmm0
                	vextracti128	$0x1, %ymm1, %xmm1
@@ -201,7 +179,6 @@ Disassembly of section .text:
                	cmpl	%eax, %edx
                	je	<addr>
                	movl	$0x6, %eax
-               	addq	$0x18, %rsp
                	retq
                	movq	%rdi, <rip> # <addr>
                	movq	<rip>, %rax # <addr>
@@ -221,7 +198,6 @@ Disassembly of section .text:
                	cmpl	%eax, %r8d
                	je	<addr>
                	movl	$0x7, %eax
-               	addq	$0x18, %rsp
                	retq
                	movq	%rdi, <rip> # <addr>
                	movq	<rip>, %rax # <addr>
@@ -238,42 +214,34 @@ Disassembly of section .text:
                	cmpl	%eax, %r8d
                	je	<addr>
                	movl	$0x8, %eax
-               	addq	$0x18, %rsp
                	retq
                	movq	%rdi, <rip> # <addr>
                	movq	<rip>, %rax # <addr>
-               	popcntl	%eax, %r8d
+               	popcntl	%eax, %edi
                	xorl	%eax, %eax
-               	movl	$0x20, %edx
                	vpxor	%xmm0, %xmm0, %xmm0
-               	movl	$0x1, %edi
+               	movl	$0x1, %edx
                	vextracti128	$0x0, %ymm0, %xmm15
-               	vpinsrq	$0x1, %rdi, %xmm15, %xmm15
+               	vpinsrq	$0x1, %rdx, %xmm15, %xmm15
                	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
-               	movl	$0x2, %edi
+               	movl	$0x2, %edx
                	vextracti128	$0x1, %ymm0, %xmm15
-               	vpinsrq	$0x0, %rdi, %xmm15, %xmm15
+               	vpinsrq	$0x0, %rdx, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x3, %edi
+               	movl	$0x3, %edx
                	vmovaps	%ymm0, %ymm1
                	vextracti128	$0x1, %ymm1, %xmm15
-               	vpinsrq	$0x1, %rdi, %xmm15, %xmm15
+               	vpinsrq	$0x1, %rdx, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm1, %ymm1
-               	movl	$0x4, %r11d
-               	vmovq	%r11, %xmm2
+               	vmovq	%rcx, %xmm2
                	vpbroadcastq	%xmm2, %ymm2
-               	vmovq	%rcx, %xmm3
-               	vpbroadcastq	%xmm3, %ymm3
-               	movl	$0x1, %r11d
-               	vmovq	%r11, %xmm4
-               	vpbroadcastq	%xmm4, %ymm4
                	vpxor	%xmm0, %xmm0, %xmm0
-               	vpsrlvq	%ymm1, %ymm3, %ymm5
-               	vpand	%ymm4, %ymm5, %ymm5
-               	vpaddq	%ymm5, %ymm0, %ymm0
-               	vpaddq	%ymm2, %ymm1, %ymm1
+               	vpsrlvq	%ymm1, %ymm2, %ymm3
+               	vpand	<rip>, %ymm3, %ymm3 # <addr>
+               	vpaddq	%ymm3, %ymm0, %ymm0
+               	vpaddq	<rip>, %ymm1, %ymm1 # <addr>
                	addq	$0x4, %rax
-               	cmpq	%rdx, %rax
+               	cmpq	$0x20, %rax
                	jne	<addr>
                	vmovdqa	%xmm0, %xmm1
                	vextracti128	$0x1, %ymm0, %xmm0
@@ -282,10 +250,9 @@ Disassembly of section .text:
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
-               	cmpl	%eax, %r8d
+               	cmpl	%eax, %edi
                	je	<addr>
                	movl	$0x9, %eax
-               	addq	$0x18, %rsp
                	retq
                	movl	$0x3f, %r11d
                	bsrl	%esi, %eax
@@ -305,44 +272,36 @@ Disassembly of section .text:
                	cmpl	%eax, %edi
                	je	<addr>
                	movl	$0xa, %eax
-               	addq	$0x18, %rsp
                	retq
                	movl	%esi, %eax
                	andl	$0xffff, %eax           # imm = 0xFFFF
-               	popcntl	%eax, %r8d
-               	movq	%rcx, %rdi
-               	andq	$0xffff, %rdi           # imm = 0xFFFF
+               	popcntl	%eax, %edi
+               	movq	%rcx, %rdx
+               	andq	$0xffff, %rdx           # imm = 0xFFFF
                	xorl	%eax, %eax
-               	movl	$0x20, %edx
                	vpxor	%xmm0, %xmm0, %xmm0
-               	movl	$0x1, %r9d
+               	movl	$0x1, %r8d
                	vextracti128	$0x0, %ymm0, %xmm15
-               	vpinsrq	$0x1, %r9, %xmm15, %xmm15
+               	vpinsrq	$0x1, %r8, %xmm15, %xmm15
                	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
-               	movl	$0x2, %r9d
+               	movl	$0x2, %r8d
                	vextracti128	$0x1, %ymm0, %xmm15
-               	vpinsrq	$0x0, %r9, %xmm15, %xmm15
+               	vpinsrq	$0x0, %r8, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x3, %r9d
+               	movl	$0x3, %r8d
                	vmovaps	%ymm0, %ymm1
                	vextracti128	$0x1, %ymm1, %xmm15
-               	vpinsrq	$0x1, %r9, %xmm15, %xmm15
+               	vpinsrq	$0x1, %r8, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm1, %ymm1
-               	movl	$0x4, %r11d
-               	vmovq	%r11, %xmm2
+               	vmovq	%rdx, %xmm2
                	vpbroadcastq	%xmm2, %ymm2
-               	vmovq	%rdi, %xmm3
-               	vpbroadcastq	%xmm3, %ymm3
-               	movl	$0x1, %r11d
-               	vmovq	%r11, %xmm4
-               	vpbroadcastq	%xmm4, %ymm4
                	vpxor	%xmm0, %xmm0, %xmm0
-               	vpsrlvq	%ymm1, %ymm3, %ymm5
-               	vpand	%ymm4, %ymm5, %ymm5
-               	vpaddq	%ymm5, %ymm0, %ymm0
-               	vpaddq	%ymm2, %ymm1, %ymm1
+               	vpsrlvq	%ymm1, %ymm2, %ymm3
+               	vpand	<rip>, %ymm3, %ymm3 # <addr>
+               	vpaddq	%ymm3, %ymm0, %ymm0
+               	vpaddq	<rip>, %ymm1, %ymm1 # <addr>
                	addq	$0x4, %rax
-               	cmpq	%rdx, %rax
+               	cmpq	$0x20, %rax
                	jne	<addr>
                	vmovdqa	%xmm0, %xmm1
                	vextracti128	$0x1, %ymm0, %xmm0
@@ -351,10 +310,9 @@ Disassembly of section .text:
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
-               	cmpl	%eax, %r8d
+               	cmpl	%eax, %edi
                	je	<addr>
                	movl	$0x19, %eax
-               	addq	$0x18, %rsp
                	retq
                	movl	%esi, %eax
                	andl	$0xffff, %eax           # imm = 0xFFFF
@@ -371,13 +329,11 @@ Disassembly of section .text:
                	testb	$0x1, %dl
                	jne	<addr>
                	incq	%rax
-               	nopl	(%rax,%rax)
                	cmpl	$0x20, %eax
                	jl	<addr>
                	cmpl	%eax, %r8d
                	je	<addr>
                	movl	$0x1a, %eax
-               	addq	$0x18, %rsp
                	retq
                	movl	$0x3f, %r11d
                	bsrl	%esi, %eax
@@ -409,38 +365,31 @@ Disassembly of section .text:
                	cmpl	$0x20, %eax
                	jl	<addr>
                	imulq	$0x3e8, %rax, %rax      # imm = 0x3E8
-               	addq	%rax, %rdi
+               	leaq	(%rdi,%rax), %rdx
                	xorl	%eax, %eax
-               	movl	$0x20, %edx
                	vpxor	%xmm0, %xmm0, %xmm0
-               	movl	$0x1, %r8d
+               	movl	$0x1, %edi
                	vextracti128	$0x0, %ymm0, %xmm15
-               	vpinsrq	$0x1, %r8, %xmm15, %xmm15
+               	vpinsrq	$0x1, %rdi, %xmm15, %xmm15
                	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
-               	movl	$0x2, %r8d
+               	movl	$0x2, %edi
                	vextracti128	$0x1, %ymm0, %xmm15
-               	vpinsrq	$0x0, %r8, %xmm15, %xmm15
+               	vpinsrq	$0x0, %rdi, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x3, %r8d
+               	movl	$0x3, %edi
                	vmovaps	%ymm0, %ymm1
                	vextracti128	$0x1, %ymm1, %xmm15
-               	vpinsrq	$0x1, %r8, %xmm15, %xmm15
+               	vpinsrq	$0x1, %rdi, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm1, %ymm1
-               	movl	$0x4, %r11d
-               	vmovq	%r11, %xmm2
+               	vmovq	%rcx, %xmm2
                	vpbroadcastq	%xmm2, %ymm2
-               	vmovq	%rcx, %xmm3
-               	vpbroadcastq	%xmm3, %ymm3
-               	movl	$0x1, %r11d
-               	vmovq	%r11, %xmm4
-               	vpbroadcastq	%xmm4, %ymm4
                	vpxor	%xmm0, %xmm0, %xmm0
-               	vpsrlvq	%ymm1, %ymm3, %ymm5
-               	vpand	%ymm4, %ymm5, %ymm5
-               	vpaddq	%ymm5, %ymm0, %ymm0
-               	vpaddq	%ymm2, %ymm1, %ymm1
+               	vpsrlvq	%ymm1, %ymm2, %ymm3
+               	vpand	<rip>, %ymm3, %ymm3 # <addr>
+               	vpaddq	%ymm3, %ymm0, %ymm0
+               	vpaddq	<rip>, %ymm1, %ymm1 # <addr>
                	addq	$0x4, %rax
-               	cmpq	%rdx, %rax
+               	cmpq	$0x20, %rax
                	jne	<addr>
                	vmovdqa	%xmm0, %xmm1
                	vextracti128	$0x1, %ymm0, %xmm0
@@ -450,14 +399,12 @@ Disassembly of section .text:
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
                	movslq	%eax, %rax
-               	addq	%rdi, %rax
+               	addq	%rdx, %rax
                	cmpq	%rax, %rsi
                	je	<addr>
                	movl	$0x1d, %eax
-               	addq	$0x18, %rsp
                	retq
                	xorl	%eax, %eax
-               	addq	$0x18, %rsp
                	retq
 
 <check64>:
@@ -496,37 +443,30 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0xc, %eax
                	retq
-               	popcntq	%rdx, %r9
+               	popcntq	%rdx, %rsi
                	xorl	%eax, %eax
-               	movl	$0x40, %ecx
                	vpxor	%xmm0, %xmm0, %xmm0
-               	movl	$0x1, %esi
+               	movl	$0x1, %ecx
                	vextracti128	$0x0, %ymm0, %xmm15
-               	vpinsrq	$0x1, %rsi, %xmm15, %xmm15
+               	vpinsrq	$0x1, %rcx, %xmm15, %xmm15
                	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
-               	movl	$0x2, %esi
+               	movl	$0x2, %ecx
                	vextracti128	$0x1, %ymm0, %xmm15
-               	vpinsrq	$0x0, %rsi, %xmm15, %xmm15
+               	vpinsrq	$0x0, %rcx, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x3, %esi
+               	movl	$0x3, %ecx
                	vextracti128	$0x1, %ymm0, %xmm15
-               	vpinsrq	$0x1, %rsi, %xmm15, %xmm15
+               	vpinsrq	$0x1, %rcx, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x4, %r11d
-               	vmovq	%r11, %xmm2
+               	vmovq	%rdi, %xmm2
                	vpbroadcastq	%xmm2, %ymm2
-               	vmovq	%rdi, %xmm3
-               	vpbroadcastq	%xmm3, %ymm3
-               	movl	$0x1, %r11d
-               	vmovq	%r11, %xmm4
-               	vpbroadcastq	%xmm4, %ymm4
                	vpxor	%xmm1, %xmm1, %xmm1
-               	vpsrlvq	%ymm0, %ymm3, %ymm5
-               	vpand	%ymm4, %ymm5, %ymm5
-               	vpaddq	%ymm5, %ymm1, %ymm1
-               	vpaddq	%ymm2, %ymm0, %ymm0
+               	vpsrlvq	%ymm0, %ymm2, %ymm3
+               	vpand	<rip>, %ymm3, %ymm3 # <addr>
+               	vpaddq	%ymm3, %ymm1, %ymm1
+               	vpaddq	<rip>, %ymm0, %ymm0 # <addr>
                	addq	$0x4, %rax
-               	cmpq	%rcx, %rax
+               	cmpq	$0x40, %rax
                	jne	<addr>
                	vmovdqa	%xmm1, %xmm0
                	vextracti128	$0x1, %ymm1, %xmm1
@@ -535,7 +475,7 @@ Disassembly of section .text:
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
-               	cmpl	%eax, %r9d
+               	cmpl	%eax, %esi
                	je	<addr>
                	movl	$0xd, %eax
                	retq
@@ -586,35 +526,28 @@ Disassembly of section .text:
                	popcntq	%rdx, %rcx
                	andl	$0x1, %ecx
                	xorl	%eax, %eax
-               	movl	$0x40, %esi
                	vpxor	%xmm0, %xmm0, %xmm0
-               	movl	$0x1, %r8d
+               	movl	$0x1, %esi
                	vextracti128	$0x0, %ymm0, %xmm15
-               	vpinsrq	$0x1, %r8, %xmm15, %xmm15
+               	vpinsrq	$0x1, %rsi, %xmm15, %xmm15
                	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
-               	movl	$0x2, %r8d
+               	movl	$0x2, %esi
                	vextracti128	$0x1, %ymm0, %xmm15
-               	vpinsrq	$0x0, %r8, %xmm15, %xmm15
+               	vpinsrq	$0x0, %rsi, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x3, %r8d
+               	movl	$0x3, %esi
                	vextracti128	$0x1, %ymm0, %xmm15
-               	vpinsrq	$0x1, %r8, %xmm15, %xmm15
+               	vpinsrq	$0x1, %rsi, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x4, %r11d
-               	vmovq	%r11, %xmm2
+               	vmovq	%rdi, %xmm2
                	vpbroadcastq	%xmm2, %ymm2
-               	vmovq	%rdi, %xmm3
-               	vpbroadcastq	%xmm3, %ymm3
-               	movl	$0x1, %r11d
-               	vmovq	%r11, %xmm4
-               	vpbroadcastq	%xmm4, %ymm4
                	vpxor	%xmm1, %xmm1, %xmm1
-               	vpsrlvq	%ymm0, %ymm3, %ymm5
-               	vpand	%ymm4, %ymm5, %ymm5
-               	vpaddq	%ymm5, %ymm1, %ymm1
-               	vpaddq	%ymm2, %ymm0, %ymm0
+               	vpsrlvq	%ymm0, %ymm2, %ymm3
+               	vpand	<rip>, %ymm3, %ymm3 # <addr>
+               	vpaddq	%ymm3, %ymm1, %ymm1
+               	vpaddq	<rip>, %ymm0, %ymm0 # <addr>
                	addq	$0x4, %rax
-               	cmpq	%rsi, %rax
+               	cmpq	$0x40, %rax
                	jne	<addr>
                	vmovdqa	%xmm1, %xmm0
                	vextracti128	$0x1, %ymm1, %xmm1
@@ -645,39 +578,32 @@ Disassembly of section .text:
                	movl	$0x11, %eax
                	retq
                	movl	%edx, %eax
-               	popcntq	%rax, %r8
-               	movl	%edi, %esi
+               	popcntq	%rax, %rsi
+               	movl	%edi, %ecx
                	xorl	%eax, %eax
-               	movl	$0x40, %ecx
                	vpxor	%xmm0, %xmm0, %xmm0
-               	movl	$0x1, %r9d
+               	movl	$0x1, %r8d
                	vextracti128	$0x0, %ymm0, %xmm15
-               	vpinsrq	$0x1, %r9, %xmm15, %xmm15
+               	vpinsrq	$0x1, %r8, %xmm15, %xmm15
                	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
-               	movl	$0x2, %r9d
+               	movl	$0x2, %r8d
                	vextracti128	$0x1, %ymm0, %xmm15
-               	vpinsrq	$0x0, %r9, %xmm15, %xmm15
+               	vpinsrq	$0x0, %r8, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x3, %r9d
+               	movl	$0x3, %r8d
                	vmovaps	%ymm0, %ymm1
                	vextracti128	$0x1, %ymm1, %xmm15
-               	vpinsrq	$0x1, %r9, %xmm15, %xmm15
+               	vpinsrq	$0x1, %r8, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm1, %ymm1
-               	movl	$0x4, %r11d
-               	vmovq	%r11, %xmm2
+               	vmovq	%rcx, %xmm2
                	vpbroadcastq	%xmm2, %ymm2
-               	vmovq	%rsi, %xmm3
-               	vpbroadcastq	%xmm3, %ymm3
-               	movl	$0x1, %r11d
-               	vmovq	%r11, %xmm4
-               	vpbroadcastq	%xmm4, %ymm4
                	vpxor	%xmm0, %xmm0, %xmm0
-               	vpsrlvq	%ymm1, %ymm3, %ymm5
-               	vpand	%ymm4, %ymm5, %ymm5
-               	vpaddq	%ymm5, %ymm0, %ymm0
-               	vpaddq	%ymm2, %ymm1, %ymm1
+               	vpsrlvq	%ymm1, %ymm2, %ymm3
+               	vpand	<rip>, %ymm3, %ymm3 # <addr>
+               	vpaddq	%ymm3, %ymm0, %ymm0
+               	vpaddq	<rip>, %ymm1, %ymm1 # <addr>
                	addq	$0x4, %rax
-               	cmpq	%rcx, %rax
+               	cmpq	$0x40, %rax
                	jne	<addr>
                	vmovdqa	%xmm0, %xmm1
                	vextracti128	$0x1, %ymm0, %xmm0
@@ -686,7 +612,7 @@ Disassembly of section .text:
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
-               	cmpl	%eax, %r8d
+               	cmpl	%eax, %esi
                	je	<addr>
                	movl	$0x1b, %eax
                	retq
@@ -720,7 +646,7 @@ Disassembly of section .text:
                	imulq	$0x3e8, %rcx, %rcx      # imm = 0x3E8
                	addq	%rcx, %rax
                	popcntq	%rdx, %rcx
-               	leaq	(%rax,%rcx), %rsi
+               	leaq	(%rax,%rcx), %rdx
                	xorl	%eax, %eax
                	movl	$0x3f, %ecx
                	subq	%rax, %rcx
@@ -730,7 +656,7 @@ Disassembly of section .text:
                	incq	%rax
                	cmpl	$0x40, %eax
                	jl	<addr>
-               	imulq	$0xf4240, %rax, %rdx    # imm = 0xF4240
+               	imulq	$0xf4240, %rax, %rsi    # imm = 0xF4240
                	xorl	%eax, %eax
                	shrxq	%rax, %rdi, %rcx
                	testb	$0x1, %cl
@@ -739,38 +665,31 @@ Disassembly of section .text:
                	cmpl	$0x40, %eax
                	jl	<addr>
                	imulq	$0x3e8, %rax, %rax      # imm = 0x3E8
-               	leaq	(%rdx,%rax), %r8
+               	addq	%rax, %rsi
                	xorl	%eax, %eax
-               	movl	$0x40, %ecx
                	vpxor	%xmm0, %xmm0, %xmm0
-               	movl	$0x1, %edx
+               	movl	$0x1, %ecx
                	vextracti128	$0x0, %ymm0, %xmm15
-               	vpinsrq	$0x1, %rdx, %xmm15, %xmm15
+               	vpinsrq	$0x1, %rcx, %xmm15, %xmm15
                	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
-               	movl	$0x2, %edx
+               	movl	$0x2, %ecx
                	vextracti128	$0x1, %ymm0, %xmm15
-               	vpinsrq	$0x0, %rdx, %xmm15, %xmm15
+               	vpinsrq	$0x0, %rcx, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x3, %edx
+               	movl	$0x3, %ecx
                	vmovaps	%ymm0, %ymm1
                	vextracti128	$0x1, %ymm1, %xmm15
-               	vpinsrq	$0x1, %rdx, %xmm15, %xmm15
+               	vpinsrq	$0x1, %rcx, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm1, %ymm1
-               	movl	$0x4, %r11d
-               	vmovq	%r11, %xmm2
+               	vmovq	%rdi, %xmm2
                	vpbroadcastq	%xmm2, %ymm2
-               	vmovq	%rdi, %xmm3
-               	vpbroadcastq	%xmm3, %ymm3
-               	movl	$0x1, %r11d
-               	vmovq	%r11, %xmm4
-               	vpbroadcastq	%xmm4, %ymm4
                	vpxor	%xmm0, %xmm0, %xmm0
-               	vpsrlvq	%ymm1, %ymm3, %ymm5
-               	vpand	%ymm4, %ymm5, %ymm5
-               	vpaddq	%ymm5, %ymm0, %ymm0
-               	vpaddq	%ymm2, %ymm1, %ymm1
+               	vpsrlvq	%ymm1, %ymm2, %ymm3
+               	vpand	<rip>, %ymm3, %ymm3 # <addr>
+               	vpaddq	%ymm3, %ymm0, %ymm0
+               	vpaddq	<rip>, %ymm1, %ymm1 # <addr>
                	addq	$0x4, %rax
-               	cmpq	%rcx, %rax
+               	cmpq	$0x40, %rax
                	jne	<addr>
                	vmovdqa	%xmm0, %xmm1
                	vextracti128	$0x1, %ymm0, %xmm0
@@ -780,8 +699,8 @@ Disassembly of section .text:
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
                	movslq	%eax, %rax
-               	addq	%r8, %rax
-               	cmpq	%rax, %rsi
+               	addq	%rsi, %rax
+               	cmpq	%rax, %rdx
                	je	<addr>
                	movl	$0x1e, %eax
                	retq
@@ -824,37 +743,30 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x13, %eax
                	retq
-               	popcntq	%rdx, %r9
+               	popcntq	%rdx, %rsi
                	xorl	%eax, %eax
-               	movl	$0x40, %ecx
                	vpxor	%xmm0, %xmm0, %xmm0
-               	movl	$0x1, %esi
+               	movl	$0x1, %ecx
                	vextracti128	$0x0, %ymm0, %xmm15
-               	vpinsrq	$0x1, %rsi, %xmm15, %xmm15
+               	vpinsrq	$0x1, %rcx, %xmm15, %xmm15
                	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
-               	movl	$0x2, %esi
+               	movl	$0x2, %ecx
                	vextracti128	$0x1, %ymm0, %xmm15
-               	vpinsrq	$0x0, %rsi, %xmm15, %xmm15
+               	vpinsrq	$0x0, %rcx, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x3, %esi
+               	movl	$0x3, %ecx
                	vextracti128	$0x1, %ymm0, %xmm15
-               	vpinsrq	$0x1, %rsi, %xmm15, %xmm15
+               	vpinsrq	$0x1, %rcx, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x4, %r11d
-               	vmovq	%r11, %xmm2
+               	vmovq	%rdi, %xmm2
                	vpbroadcastq	%xmm2, %ymm2
-               	vmovq	%rdi, %xmm3
-               	vpbroadcastq	%xmm3, %ymm3
-               	movl	$0x1, %r11d
-               	vmovq	%r11, %xmm4
-               	vpbroadcastq	%xmm4, %ymm4
                	vpxor	%xmm1, %xmm1, %xmm1
-               	vpsrlvq	%ymm0, %ymm3, %ymm5
-               	vpand	%ymm4, %ymm5, %ymm5
-               	vpaddq	%ymm5, %ymm1, %ymm1
-               	vpaddq	%ymm2, %ymm0, %ymm0
+               	vpsrlvq	%ymm0, %ymm2, %ymm3
+               	vpand	<rip>, %ymm3, %ymm3 # <addr>
+               	vpaddq	%ymm3, %ymm1, %ymm1
+               	vpaddq	<rip>, %ymm0, %ymm0 # <addr>
                	addq	$0x4, %rax
-               	cmpq	%rcx, %rax
+               	cmpq	$0x40, %rax
                	jne	<addr>
                	vmovdqa	%xmm1, %xmm0
                	vextracti128	$0x1, %ymm1, %xmm1
@@ -863,7 +775,7 @@ Disassembly of section .text:
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
-               	cmpl	%eax, %r9d
+               	cmpl	%eax, %esi
                	je	<addr>
                	movl	$0x14, %eax
                	retq
@@ -914,35 +826,28 @@ Disassembly of section .text:
                	popcntq	%rdx, %rcx
                	andl	$0x1, %ecx
                	xorl	%eax, %eax
-               	movl	$0x40, %edx
                	vpxor	%xmm0, %xmm0, %xmm0
-               	movl	$0x1, %esi
+               	movl	$0x1, %edx
                	vextracti128	$0x0, %ymm0, %xmm15
-               	vpinsrq	$0x1, %rsi, %xmm15, %xmm15
+               	vpinsrq	$0x1, %rdx, %xmm15, %xmm15
                	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
-               	movl	$0x2, %esi
+               	movl	$0x2, %edx
                	vextracti128	$0x1, %ymm0, %xmm15
-               	vpinsrq	$0x0, %rsi, %xmm15, %xmm15
+               	vpinsrq	$0x0, %rdx, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x3, %esi
+               	movl	$0x3, %edx
                	vextracti128	$0x1, %ymm0, %xmm15
-               	vpinsrq	$0x1, %rsi, %xmm15, %xmm15
+               	vpinsrq	$0x1, %rdx, %xmm15, %xmm15
                	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
-               	movl	$0x4, %r11d
-               	vmovq	%r11, %xmm2
+               	vmovq	%rdi, %xmm2
                	vpbroadcastq	%xmm2, %ymm2
-               	vmovq	%rdi, %xmm3
-               	vpbroadcastq	%xmm3, %ymm3
-               	movl	$0x1, %r11d
-               	vmovq	%r11, %xmm4
-               	vpbroadcastq	%xmm4, %ymm4
                	vpxor	%xmm1, %xmm1, %xmm1
-               	vpsrlvq	%ymm0, %ymm3, %ymm5
-               	vpand	%ymm4, %ymm5, %ymm5
-               	vpaddq	%ymm5, %ymm1, %ymm1
-               	vpaddq	%ymm2, %ymm0, %ymm0
+               	vpsrlvq	%ymm0, %ymm2, %ymm3
+               	vpand	<rip>, %ymm3, %ymm3 # <addr>
+               	vpaddq	%ymm3, %ymm1, %ymm1
+               	vpaddq	<rip>, %ymm0, %ymm0 # <addr>
                	addq	$0x4, %rax
-               	cmpq	%rdx, %rax
+               	cmpq	$0x40, %rax
                	jne	<addr>
                	vmovdqa	%xmm1, %xmm0
                	vextracti128	$0x1, %ymm1, %xmm1

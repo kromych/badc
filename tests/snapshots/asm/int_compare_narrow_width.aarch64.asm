@@ -5,11 +5,11 @@ Disassembly of section .text:
 
 <_start>:
                	mov	x29, #0x0               // =0
+               	add	x2, x0, #0x0
                	mov	x0, sp
                	mov	x1, <entry_off>
                	movk	x1, #0x0, lsl #16
                	b	<addr>
-               	brk	#0x1
                	brk	#0x1
                	brk	#0x1
 
@@ -29,18 +29,10 @@ Disassembly of section .text:
                	b.lt	<addr>
                	mov	x0, #0x2                // =2
                	ret
-               	cmp	w0, w1
-               	b.gt	<addr>
-               	mov	x0, #0x3                // =3
-               	ret
                	mov	x17, #-0x7fffffff       // =-2147483647
                	cmp	w1, w17
                	b.eq	<addr>
                	mov	x0, #0x4                // =4
-               	ret
-               	cmp	w1, w0
-               	b.ne	<addr>
-               	mov	x0, #0x5                // =5
                	ret
                	cmp	w0, #0xc
                	b.gt	<addr>
@@ -125,22 +117,18 @@ Disassembly of section .text:
                	b.eq	<addr>
                	mov	x0, #0x1f               // =31
                	ret
-               	mov	x3, #0x50               // =80
-               	adrp	x4, <page>
-               	add	x4, x4, <lo12>
+               	adrp	x3, <page>
+               	add	x3, x3, <lo12>
                	mov	x2, #0x0                // =0
-               	mov	x16, #0x100000000       // =4294967296
-               	dup	v0.2d, x16
-               	mov	x6, #0x2                // =2
-               	movk	x6, #0x3, lsl #32
-               	mov	v0.d[1], x6
+               	adrp	x16, <page>
+               	ldr	q0, [x16]
                	movi	v1.4s, #0x4
                	movi	v2.4s, #0x3
                	mul	v3.4s, v0.4s, v2.4s
-               	str	q3, [x4, x2]
+               	str	q3, [x3, x2]
                	add	v0.4s, v0.4s, v1.4s
                	add	x2, x2, #0x10
-               	cmp	x2, x3
+               	cmp	x2, #0x50
                	b.ne	<addr>
                	adrp	x2, <page>
                	add	x2, x2, <lo12>

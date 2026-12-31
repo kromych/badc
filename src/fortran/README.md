@@ -383,13 +383,14 @@ Not governed by the standard; gfortran 16 is the reference.
   and wasm32, and 8 on Linux. `C_LONG_DOUBLE` and `C_LONG_DOUBLE_COMPLEX` are
   -3 on Linux and WebAssembly, where `long double` has the precision and range
   of no `REAL` kind; gfortran's are 10 on x86-64 and 16 on aarch64.
-* An elementary function in a constant expression (10.1.12) folds with
-  badc's own libm port, and at run time calls the platform libm; neither is
-  correctly rounded. Of 360 references to `SIN`, `COS`, `TAN`, `EXP`, `LOG`,
-  `LOG10`, `ASIN`, `ACOS`, and `ATAN` of `REAL(8)` arguments, 27 fold to other
-  bits than run time gives on macOS arm64; gfortran 16 folds them correctly
-  rounded and differs from its run time in 18. Arithmetic, conversions,
-  `MOD`, `MODULO`, `MAX`, and `MIN` fold to the run-time bits.
+* An elementary function in a constant expression (10.1.12) folds with badc's
+  own libm port, and at run time calls the platform libm; neither is correctly
+  rounded. Under `-O` a call whose arguments the optimizer finds to be constant
+  is its correctly rounded value. Of 360 references to `SIN`, `COS`, `TAN`,
+  `EXP`, `LOG`, `LOG10`, `ASIN`, `ACOS`, and `ATAN` of `REAL(8)` arguments, 27
+  fold to other bits than run time gives on macOS arm64; gfortran 16 folds them
+  correctly rounded and differs from its run time in 18. Arithmetic,
+  conversions, `MOD`, `MODULO`, `MAX`, and `MIN` fold to the run-time bits.
 * List-directed and namelist input in the decimal mode COMMA separate values
   with a semicolon or blanks (13.10.2), and a comma is the decimal symbol: of
   `1 , 2` read into two reals the lone comma is a bad value, IOSTAT 5010, and

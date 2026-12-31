@@ -14,7 +14,9 @@ let status = Vm::new(program).with_pointer_tracking().run()?;
 with `CompileOptions`. From a `Program`:
 
 * `emit_native` and `emit_native_with_options` return the image as bytes;
-* `jit_run` and `jit_run_with_options` run it in-process on the host;
+* `jit_run` and `jit_run_with_options` run it in-process on the host. Its memory
+  is unmapped when `main` has returned, unless the program starts a thread, gives
+  the system a function to call later, or looks functions up by their names;
 * `jit_load` maps it into the process and runs its constructors without
   running `main`; the `JitModule` it returns gives the address of each
   function and object the program defines with external linkage
@@ -80,11 +82,11 @@ features; `examples/emit_image.rs` writes an executable for any target.
 | `debuginfo` | the DWARF and PDB writers `NativeOptions::debug_info` runs; requires `native-emit`; without it a lowering that asks for them fails |
 | `linker` | objects, archives, the native object readers and the linker, and the runtime they compile on demand; requires `native-emit` and `headers` |
 | `full` | every feature above; the `badc` binary requires it |
-| `codegen_test` | register-allocator limits for tests (`BADC_MAX_GPR`, `BADC_MAX_FPR`), and the SSA after the passes `BADC_DUMP_AFTER` names, for the functions `BADC_DUMP_FN` names |
+| `codegen_test` | register-allocator limits for tests (`BADC_MAX_GPR`, `BADC_MAX_FPR`), and the SSA after the passes `BADC_DUMP_AFTER` names, for the functions `BADC_DUMP_FN` names, and a check in the program of the marks that the pass `BADC_CHECK_MARKS` names leaves |
 
-The five [language frontends](languages.md) below are opt-in features outside
-`default` and `full`. Each lowers sources to `badc::Program` and builds under
-`no_std + alloc`. For example, `full` includes the WebAssembly backend and
+The six [language frontends](languages.md) below are opt-in features outside
+`default` and `full`. Each lowers sources to `badc::Program`. All but the one for
+Rust build under `no_std + alloc`. For example, `full` includes the WebAssembly backend and
 linker, and `full zig` also accepts Zig sources.
 
 | feature | adds |
@@ -94,6 +96,7 @@ linker, and `full zig` also accepts Zig sources.
 | `c3` | the [C3 frontend](../src/c3/README.md) (`badc::c3`) and the driver's `.c3` and `.c3i` inputs |
 | `zig` | the [Zig frontend](../src/zig/README.md) (`badc::zig`), including comptime evaluation, the bundled `std` subset, and the driver's `.zig` inputs and `--zig-test` runner |
 | `fortran` | the [Fortran frontend](../src/fortran/README.md) (`badc::fortran`) for free- and fixed-form sources and `.mod` module interfaces |
+| `rust` | the [Rust frontend](../src/rust/README.md) (`badc::rust`), including the bundled `core` and `std`, procedural macros, and the driver's `.rs` inputs; it needs `std` |
 
 ## `no_std`
 

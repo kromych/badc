@@ -1,5 +1,8 @@
 //! Built-in playground graphics module bindings for Modula-2, Hare, C3, Zig,
-//! and Fortran. C uses `tools/libplayground/include/playground.h` directly.
+//! Fortran, and Rust. C uses `tools/libplayground/include/playground.h`
+//! directly.
+
+pub const PLAYGROUND_RUST: &str = include_str!("../rust/playground.rs");
 
 pub const PLAYGROUND_MODULA2_DEF: &str = r#"DEFINITION MODULE FOR "C" Playground;
 

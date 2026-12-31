@@ -26,11 +26,6 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	subq	$0x18, %rsp
-               	leaq	(%rsp), %rcx
-               	leaq	<rip>, %rax
-               	movups	(%rax), %xmm14
-               	movups	%xmm14, (%rcx)
                	movsd	<rip>, %xmm0 # <addr>
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
@@ -38,29 +33,6 @@ Disassembly of section .text:
                	cmpq	$0x4, <rip> # <addr>
                	je	<addr>
                	movl	$0x1, %eax
-               	testq	%rax, %rax
-               	je	<addr>
-               	addq	$0x18, %rsp
-               	retq
-               	movsd	(%rsp), %xmm0
-               	ucomisd	<rip>, %xmm0
-               	jp	<addr>
-               	jne	<addr>
-               	leaq	<rip>, %rax
-               	movups	(%rax), %xmm14
-               	movups	%xmm14, (%rcx)
-               	movl	$0x1, %eax
-               	xorl	%ecx, %ecx
-               	movsd	<rip>, %xmm0
-               	ucomisd	<rip>, %xmm0
-               	movq	%rcx, %r10
-               	cmovpq	%rax, %r10
-               	cmoveq	%r10, %rax
-               	imull	$0x14, %eax, %eax
-               	addq	$0x18, %rsp
-               	retq
-               	movl	$0xb, %eax
-               	addq	$0x18, %rsp
                	retq
                	cmpl	$0x1, <rip> # <addr>
                	jne	<addr>
@@ -82,5 +54,18 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x3, %eax
                	jmp	<addr>
-               	xorl	%eax, %eax
-               	jmp	<addr>
+               	movsd	<rip>, %xmm0
+               	ucomisd	<rip>, %xmm0
+               	jp	<addr>
+               	jne	<addr>
+               	movsd	<rip>, %xmm0
+               	ucomisd	<rip>, %xmm0
+               	setne	%al
+               	movzbq	%al, %rax
+               	setp	%r10b
+               	movzbq	%r10b, %r10
+               	orq	%r10, %rax
+               	imull	$0x14, %eax, %eax
+               	retq
+               	movl	$0xb, %eax
+               	retq

@@ -432,6 +432,48 @@ fn wasm32_memory_size_and_grow_builtins() {
     check_wasm_src(&mut runner, src);
 }
 
+/// The functions of <string.h> that have an instruction, and those that a freestanding
+/// program gets from the compiler without a C library.
+#[cfg(feature = "linker")]
+#[test]
+fn wasm32_memory_functions_are_instructions_or_come_with_the_compiler() {
+    let mut runner = NodeWorker::spawn();
+    let src = r#"
+typedef __SIZE_TYPE__ size_t;
+void *memcpy(void *, const void *, size_t);
+void *memmove(void *, const void *, size_t);
+void *memset(void *, int, size_t);
+int memcmp(const void *, const void *, size_t);
+size_t strlen(const char *);
+volatile size_t zero;
+__attribute__((noinline)) void *copy_twice(char *a, char *b, const char *from, size_t n) {
+    return __builtin_memcpy(b, __builtin_memcpy(a, from, n), n);
+}
+int main(void) {
+    char a[40] = "abcdefghijklmnopqrstuvwxyz", b[40] = "", c[40] = "";
+    void *(*volatile copy)(void *, const void *, size_t) = memcpy;
+    if (copy_twice(b, c, a, 20 + zero) != c || memcmp(a, c, 20 + zero) || c[20]) return 1;
+    // The ranges overlap in both directions.
+    if ((char *)__builtin_memmove(a + 2, a, 10 + zero) != a + 2 || memcmp(a, "ababcdefghijm", 13)) return 2;
+    if ((char *)memmove(a, a + 2, 10 + zero) != a || memcmp(a, "abcdefghijijm", 13)) return 3;
+    if (__builtin_memset(b, 'x' + 256, 3 + zero) != b || memcmp(b, "xxxdefgh", 8 + zero)) return 4;
+    if (copy(b, "12345", 6) != b || strlen(b) != 5 || memset(b, 0, zero) != b) return 5;
+    if (memcmp("abcdefghij", "abcdefghik", 10 + zero) >= 0) return 6;
+    if (memcmp("\xff" "bcdefghi", "abcdefghi", 9 + zero) <= 0) return 7;
+    return 0;
+}
+"#;
+    check_wasm_src(&mut runner, src);
+    for optimize in [false, true] {
+        let wat = emit_wasm(src, optimize, true).listing;
+        let body = wat.split("(func $copy_twice").nth(1).expect("copy_twice");
+        let body = body.split("\n  )").next().unwrap();
+        assert_eq!(body.matches("memory.copy").count(), 2, "{optimize}: {body}");
+        assert!(!body.contains("call"), "{optimize}: {body}");
+        assert!(wat.contains("memory.fill"), "{optimize}: {wat}");
+    }
+}
+
 #[cfg(feature = "linker")]
 #[test]
 fn wasm32_int128_and_long_double_runtime() {
@@ -684,7 +726,7 @@ fn wasm32_function_address_plus_offset_survives_an_object_and_a_link() {
             exports: vec!["entry_run".to_string(), "__wasm_call_ctors".to_string()],
             ..Default::default()
         };
-        let module = crate::link_wasm_objects(vec![parsed], &options)
+        let module = super::link_wasm_objects(vec![parsed], &options)
             .unwrap_or_else(|e| panic!("optimize={optimize}: link: {e}"));
         let Some(runner) = runner.as_mut() else {
             continue;
@@ -1164,6 +1206,106 @@ fn wasm32_simd128_autovec_slp_gnu_vectors_and_gating() {
         r_no_o0 + 1,
         "-O -msimd128 must match scalar results and define __wasm_simd128__=1"
     );
+}
+
+/// An object whose address goes to an inlined function or into a pointer
+/// variable is a value in locals: the read of a 32-bit pointer takes the low
+/// word of the address, which is all of it.
+#[test]
+fn wasm32_objects_behind_an_address_are_in_locals() {
+    let src = r#"
+        struct V { long long x, y; };
+        struct W { int n; struct V v; };
+        static inline long long sum(const struct V *v) { return v->x + v->y; }
+        long long inlined(long long a, long long b) {
+            struct V v = { a, b };
+            return sum(&v);
+        }
+        long long member(long long a, long long b) {
+            struct W w = { 1, { a, b } };
+            return sum(&w.v) + w.n;
+        }
+        long long variable(long long a, long long b) {
+            struct V v = { a, b }, *p = &v;
+            return p->x * p->y;
+        }
+        int main(void) {
+            volatile long long five = 5;
+            return inlined(five, 6) != 11 || member(five, 6) != 12 || variable(five, 6) != 30;
+        }"#;
+    let listing = emit_wasm(src, true, true).listing;
+    for name in ["inlined", "member", "variable"] {
+        let body = listing
+            .split_once(&format!("(func ${name} "))
+            .expect(name)
+            .1;
+        let body = body.split_once("\n  )").expect("the end of a function").0;
+        for op in ["global.set", ".load", ".store", "memory."] {
+            assert!(!body.contains(op), "{name} has {op}:\n{body}");
+        }
+    }
+    check_wasm_src(&mut NodeWorker::spawn(), src);
+}
+
+/// Copies and fills of up to eight words are loads and stores, longer ones
+/// the instructions for them. A move may overlap.
+#[test]
+fn wasm32_short_copies_are_loads_and_stores() {
+    let src = r#"
+        struct P { int a, b, c, d; };
+        void assign(struct P *to, const struct P *from) { *to = *from; }
+        void copy7(char *to, const char *from) { __builtin_memcpy(to, from, 7); }
+        void copy64(char *to, const char *from) { __builtin_memcpy(to, from, 64); }
+        void move16(char *to, const char *from) { __builtin_memmove(to, from, 16); }
+        void clear24(char *to) { __builtin_memset(to, 0, 24); }
+        void copy65(char *to, const char *from) { __builtin_memcpy(to, from, 65); }
+        void clear65(char *to) { __builtin_memset(to, 0, 65); }
+
+        static char from[80], to[80];
+        static int check(int copied, char past) {
+            for (int i = 0; i < 80; i++) {
+                if (to[i] != (i < copied ? from[i] : past)) return 1;
+                to[i] = past;
+            }
+            return 0;
+        }
+        int main(void) {
+            for (int i = 0; i < 80; i++) from[i] = (char)(i + 1), to[i] = -1;
+            int failures = 0;
+            assign((struct P *)to, (const struct P *)from), failures += check(16, -1);
+            copy7(to, from), failures += check(7, -1);
+            copy64(to, from), failures += check(64, -1);
+            copy65(to, from), failures += check(65, -1);
+            move16(to, from), failures += check(16, -1);
+            move16(from + 3, from);
+            for (int i = 0; i < 16; i++) failures += from[i + 3] != i + 1;
+            clear24(to);
+            for (int i = 0; i < 80; i++) failures += to[i] != (i < 24 ? 0 : -1);
+            clear65(to);
+            for (int i = 0; i < 80; i++) failures += to[i] != (i < 65 ? 0 : -1);
+            return failures;
+        }"#;
+    let listing = emit_wasm(src, true, true).listing;
+    for (name, bulk) in [
+        ("assign", None),
+        ("copy7", None),
+        ("copy64", None),
+        ("move16", None),
+        ("clear24", None),
+        ("copy65", Some("memory.copy")),
+        ("clear65", Some("memory.fill")),
+    ] {
+        let body = listing
+            .split_once(&format!("(func ${name} "))
+            .expect(name)
+            .1;
+        let body = body.split_once("\n  )").expect("the end of a function").0;
+        let found = ["memory.copy", "memory.fill"]
+            .into_iter()
+            .find(|op| body.contains(op));
+        assert_eq!(found, bulk, "{name}:\n{body}");
+    }
+    check_wasm_src(&mut NodeWorker::spawn(), src);
 }
 
 /// The golden fib.c module folds to a constant at -O. Keep a separate

@@ -169,7 +169,7 @@ parentPort.on("message", async (msg) => {
           callExport(
             wasm,
             wasm.wasm_debug_start,
-            encodeDebugStart({ target: msg.target, flags: msg.flags, files: msg.files })
+            encodeDebugStart(msg)
           )
         );
         if (!ready.ok) {

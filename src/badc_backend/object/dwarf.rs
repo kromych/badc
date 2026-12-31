@@ -353,7 +353,10 @@ fn end_of_user_text(build: &Build) -> usize {
 fn collect_subprograms(build: &Build, target: Target, code_vmaddr: u64) -> Vec<Subprog> {
     let mut out: Vec<Subprog> = Vec::new();
     let mut ent_pcs: Vec<usize> = build.func_ent_pcs.clone();
-    ent_pcs.sort_unstable_by_key(|&pc| build.pc_to_native.get(pc).copied().unwrap_or(usize::MAX));
+    ent_pcs.sort_unstable_by_key(|&pc| {
+        let at = build.pc_to_native.get(pc).copied();
+        (at.unwrap_or(usize::MAX), pc)
+    });
     // Sentinel for end-of-last-function range. The PLT trampoline pool is
     // appended to `build.text` after the last user function; addresses
     // inside the pool must NOT fall inside any user `Subprog`'s [low_pc,
@@ -525,11 +528,9 @@ enum CfiArch {
 impl CfiArch {
     fn of(target: Target) -> Self {
         match target {
-            Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {
-                CfiArch::Aarch64
-            }
-            Target::LinuxX64
-            | Target::WindowsX64
+            Target::MacOSAarch64 | Target::ElfAarch64(_) | Target::PeAarch64(_) => CfiArch::Aarch64,
+            Target::ElfX64(_)
+            | Target::PeX64(_)
             | Target::Wasm32
             | Target::Wasm32Wasi
             | Target::Wasm64
@@ -1393,8 +1394,8 @@ mod tests {
     #[test]
     fn debug_frame_signs_the_frame_path_past_an_early_return() {
         use crate::badc_codegen::aarch64::encode;
-        let src = "long fib(int n) { if (n < 2) return n; return fib(n - 1) + fib(n - 2); }\n\
-                   int main(int argc, char **argv) { (void)argv; return (int)fib(argc); }\n";
+        let src = "long walk(int n) { if (n < 2) return n; return walk(n - 1) + walk(n / 2); }\n\
+                   int main(int argc, char **argv) { (void)argv; return (int)walk(argc); }\n";
         let program = crate::Compiler::new(crate::c5::tests::with_prelude(src))
             .compile()
             .expect("compile");
@@ -1412,11 +1413,11 @@ mod tests {
             crate::badc_codegen::lower_for(&program, Target::LinuxAarch64, options).expect("lower");
         let word = |at: usize| u32::from_le_bytes(build.text[at..at + 4].try_into().unwrap());
         let subs = collect_subprograms(&build, Target::LinuxAarch64, 0);
-        let fib = subs
+        let walk = subs
             .iter()
             .find(|s| s.early_return.is_some())
-            .expect("fib returns ahead of its frame");
-        let lo = fib.low_pc as usize;
+            .expect("walk returns ahead of its frame");
+        let lo = walk.low_pc as usize;
         let early = build.early_returns[0];
         assert_eq!(early.begin as usize, lo);
         let (frame, exit) = (early.frame as usize, early.exit as usize);
@@ -1430,15 +1431,20 @@ mod tests {
             encode::PACIASP.word,
             "the frame path signs first"
         );
-        assert_eq!(fib.ra_signed_at, Some(frame as u32));
+        assert_eq!(walk.ra_signed_at, Some(frame as u32));
         let ret = encode::enc_ret(encode::Reg(30)).word;
         assert_eq!(
-            word(fib.high_pc as usize - 4),
+            word(walk.high_pc as usize - 4),
             ret,
-            "the early return closes fib"
+            "the early return closes walk"
         );
         assert_eq!(word(lo + exit - 4), ret, "after the frame path's");
-        let out = build_debug_frame(Target::LinuxAarch64, core::slice::from_ref(fib), None, None);
+        let out = build_debug_frame(
+            Target::LinuxAarch64,
+            core::slice::from_ref(walk),
+            None,
+            None,
+        );
         let fde = 4 + u32::from_le_bytes(out[..4].try_into().unwrap()) as usize;
         let len = u32::from_le_bytes(out[fde..fde + 4].try_into().unwrap()) as usize;
         let mut body = out[fde + 24..fde + 4 + len].to_vec();
@@ -1452,7 +1458,7 @@ mod tests {
             "unsigned through the test"
         );
         let u = (build.a64_unwind.iter()).find(|u| u.begin as usize == lo);
-        let ops = a64_frame_ops(&build, u.expect("fib's frame"));
+        let ops = a64_frame_ops(&build, u.expect("walk's frame"));
         assert_eq!(body, cfi::fde_instructions(&ops, A64_CFI).unwrap());
         use cfi::{CfiOp, CfiReg};
         let saved: Vec<_> = (ops.iter())
@@ -1461,7 +1467,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(saved.len() > 2, "fib saves a register past x29 and x30");
+        assert!(saved.len() > 2, "walk saves a register past x29 and x30");
         let mut entry = alloc::vec![
             CfiOp::RestoreState,
             CfiOp::DefCfa {

@@ -51,6 +51,8 @@ pub struct CtfeConfig<'a> {
     /// of another unit or of the C library, or one this unit defines later.
     /// Their entries are placeholders until the link.
     pub undefined_callees: &'a alloc::collections::BTreeSet<u32>,
+    /// Each function's index by its entry pc, if the caller has it.
+    pub index: Option<&'a BTreeMap<usize, usize>>,
 }
 
 /// The static objects in an image of `image_end` bytes an evaluation must
@@ -226,6 +228,8 @@ struct FuncState {
     addrs: Vec<AddrConst>,
     bounded: Vec<(Range, KnownBits)>,
     value_widens: Vec<u8>,
+    /// By parameter, and behind them by row of `parts`, as are the widenings
+    /// and the reads.
     param_vals: Vec<LatVal>,
     param_widens: Vec<u8>,
     ret_val: LatVal,
@@ -237,6 +241,9 @@ struct FuncState {
     /// `(value, block)` for each terminator reading the value, sorted.
     term_users: Vec<(ValueId, BlockId)>,
     param_refs: Vec<Vec<ValueId>>,
+    /// The parts of aggregate parameters that the body reads, sorted: the
+    /// parameter, and the register of it.
+    parts: Vec<(u32, u8)>,
     ret_dependents: Vec<(usize, ValueId)>,
     /// One bit per value: the calls registered in their callee's
     /// `ret_dependents`.
@@ -274,6 +281,7 @@ impl FuncState {
         let mut inst_block = vec![0u32; n_insts];
         let mut term_users: Vec<(ValueId, BlockId)> = Vec::new();
         let mut param_refs: Vec<Vec<ValueId>> = vec![Vec::new(); func.n_params];
+        let mut part_reads: BTreeMap<(u32, u8), Vec<ValueId>> = BTreeMap::new();
         let mut raw_i64_params: u64 = 0;
 
         for (bi, b) in func.blocks.iter().enumerate() {
@@ -289,6 +297,9 @@ impl FuncState {
                         raw_i64_params |= 1u64 << idx;
                     }
                 }
+                if let Inst::ParamPart { idx, part, .. } = func.insts[vi] {
+                    part_reads.entry((idx, part)).or_default().push(v);
+                }
             }
             b.terminator.for_each_operand(|op| {
                 if (op as usize) < n_insts {
@@ -298,6 +309,8 @@ impl FuncState {
         }
         term_users.sort_unstable();
         term_users.dedup();
+        let parts: Vec<(u32, u8)> = part_reads.keys().copied().collect();
+        param_refs.extend(part_reads.into_values());
 
         let mut last = vec![NO_VALUE; n_insts];
         let mut user_start = vec![0u32; n_insts + 1];
@@ -331,8 +344,8 @@ impl FuncState {
             addrs: Vec::new(),
             bounded: Vec::new(),
             value_widens: vec![0; n_insts],
-            param_vals: vec![initial_param; func.n_params],
-            param_widens: vec![0; func.n_params],
+            param_vals: vec![initial_param; param_refs.len()],
+            param_widens: vec![0; param_refs.len()],
             ret_val: LatVal::Top,
             ret_widens: 0,
             inst_block,
@@ -340,6 +353,7 @@ impl FuncState {
             users,
             term_users,
             param_refs,
+            parts,
             ret_dependents: Vec::new(),
             returns_tracked: vec![0; n_insts.div_ceil(64)],
             ctfe_folded: BTreeSet::new(),
@@ -483,17 +497,15 @@ impl<'a> Solver<'a> {
             mutable_ranges.push((off, off + pw));
         }
 
-        let mut states = Vec::with_capacity(funcs.len());
-        let mut cfg_worklist = Vec::new();
-        for (fi, f) in funcs.iter().enumerate() {
+        let mut items: Vec<&FunctionSsa> = funcs.iter().collect();
+        let states = crate::badc_codegen::ssa::pool::map_mut(&mut items, |f| {
             let closed =
                 f.is_internal && !f.is_variadic && !f.is_naked && !escaping.contains(&f.ent_pc);
-            let binds_here = !opaque.contains(&f.ent_pc);
-            states.push(FuncState::new(f, closed, binds_here));
-            if !closed && !f.blocks.is_empty() {
-                cfg_worklist.push((fi as u32, 0));
-            }
-        }
+            FuncState::new(f, closed, !opaque.contains(&f.ent_pc))
+        });
+        let open = (funcs.iter().zip(&states).enumerate())
+            .filter(|(_, (f, st))| !st.closed_callers && !f.blocks.is_empty());
+        let cfg_worklist = open.map(|(fi, _)| (fi as u32, 0)).collect();
 
         Self {
             evaluate,
@@ -649,6 +661,10 @@ impl<'a> Solver<'a> {
             return None;
         }
         self.ctfe_calls_used += 1;
+        // Keep recursive calls as memoization boundaries. Charging every
+        // spliced copy makes the step limit depend on the register bank.
+        let own = self.recursive_bodies.get(&callee.ent_pc);
+        let bodies = own.map_or(self.funcs, core::slice::from_ref);
         let cfg = CtfeConfig {
             step_limit: CTFE_PER_CALL_STEPS,
             call_depth_limit: CTFE_DEPTH_LIMIT,
@@ -657,13 +673,8 @@ impl<'a> Solver<'a> {
             opaque: &self.opaque,
             static_end: self.static_end,
             undefined_callees: &alloc::collections::BTreeSet::new(),
+            index: own.is_none().then_some(&self.ent_pc_to_idx),
         };
-        // Keep recursive calls as memoization boundaries. Charging every
-        // spliced copy makes the step limit depend on the register bank.
-        let bodies = self
-            .recursive_bodies
-            .get(&callee.ent_pc)
-            .map_or(self.funcs, core::slice::from_ref);
         let res = (self.evaluate)(bodies, self.data, callee.ent_pc, args, self.target, &cfg).ok();
         self.ctfe_cache.insert(key, res);
         res
@@ -767,6 +778,20 @@ impl<'a> Solver<'a> {
                     self.states[fi].value(a)
                 };
                 self.update_param(callee_idx, pi, av);
+            }
+            for i in 0..self.states[callee_idx].parts.len() {
+                let (idx, part) = self.states[callee_idx].parts[i];
+                let (pi, part) = (idx as usize, usize::from(part));
+                let arg = args.get(pi).copied().filter(|&a| a != NO_VALUE);
+                let is_scalar = arg_aggs.get(pi).copied().flatten().is_none();
+                let passed = arg.and_then(|a| match &self.funcs[fi].insts[a as usize] {
+                    Inst::AggParts { parts, .. } => parts.get(part).copied(),
+                    // The one register of an aggregate goes as a scalar.
+                    _ => (is_scalar && part == 0).then_some(a),
+                });
+                let av = passed.map_or(LatVal::Bottom, |a| self.states[fi].value(a));
+                let row = self.funcs[callee_idx].n_params + i;
+                self.update_param(callee_idx, row, av);
             }
         }
 
@@ -891,10 +916,17 @@ impl<'a> Solver<'a> {
                     .unwrap_or(LatVal::Bottom);
                 extend_lat(p, *kind)
             }
+            Inst::ParamPart { idx, part, kind } => {
+                let st = &self.states[fi];
+                let row = st.parts.binary_search(&(*idx, *part));
+                let part = row.map_or(LatVal::Bottom, |i| st.param_vals[func.n_params + i]);
+                extend_lat(part, *kind)
+            }
             Inst::Copy {
                 value,
                 is_fp: false,
-            } => self.states[fi].value(*value),
+            }
+            | Inst::NonZero(value) => self.states[fi].value(*value),
             Inst::Neg(x) => match self.states[fi].value(*x) {
                 LatVal::Top => LatVal::Top,
                 LatVal::Int(k) => LatVal::Int(k.wrapping_neg()),
@@ -1160,6 +1192,10 @@ impl<'a> Solver<'a> {
                     self.mark_edge(fi, bid, t);
                 }
             }
+            Terminator::Invoke { normal, cleanup } => {
+                self.mark_edge(fi, bid, normal);
+                self.mark_edge(fi, bid, cleanup);
+            }
             Terminator::GotoIndirect { .. } => {
                 let targets = self.funcs[fi].computed_goto_targets.clone();
                 for t in targets {
@@ -1176,6 +1212,8 @@ pub(crate) struct IpsccpResult {
     pub param_ranges: BTreeMap<usize, Vec<Range>>,
     /// Entry PCs of functions `materialize_func` modified.
     pub touched: BTreeSet<usize>,
+    /// Those to which every call gives one constant that they read.
+    pub given_constants: BTreeSet<usize>,
 }
 
 fn materialize_func(func: &mut FunctionSsa, st: &FuncState) -> usize {
@@ -1205,6 +1243,7 @@ fn materialize_func(func: &mut FunctionSsa, st: &FuncState) -> usize {
                     }
                     true
                 }
+                Inst::ParamPart { .. } => true,
                 Inst::Call { .. } => {
                     if st.ctfe_folded.contains(&v) {
                         true
@@ -1335,15 +1374,22 @@ pub(crate) fn run(
     let mut work: Vec<(&mut FunctionSsa, &FuncState)> = funcs.iter_mut().zip(&states).collect();
     let done = crate::badc_codegen::ssa::pool::map_mut(&mut work, |(func, st)| {
         let ranges: Vec<Range> = if st.closed_callers {
-            (st.param_vals.iter())
+            (st.param_vals.iter().take(func.n_params))
                 .map(|v| v.as_range().unwrap_or(UNIVERSE))
                 .collect()
         } else {
             Vec::new()
         };
-        (func.ent_pc, ranges, materialize_func(func, st) > 0)
+        let is_given = (st.param_vals.iter().zip(&st.param_refs))
+            .any(|(v, reads)| matches!(v, LatVal::Int(_)) && !reads.is_empty());
+        let changed = materialize_func(func, st) > 0;
+        (func.ent_pc, ranges, changed, is_given)
     });
-    for (ent_pc, ranges, changed) in done {
+    let mut given_constants = BTreeSet::new();
+    for (ent_pc, ranges, changed, is_given) in done {
+        if is_given {
+            given_constants.insert(ent_pc);
+        }
         if ranges.iter().any(|r| !r.is_universe()) {
             param_ranges.insert(ent_pc, ranges);
         }
@@ -1355,6 +1401,7 @@ pub(crate) fn run(
     IpsccpResult {
         param_ranges,
         touched,
+        given_constants,
     }
 }
 

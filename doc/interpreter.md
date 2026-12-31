@@ -4,9 +4,10 @@ Both modes run a program without writing an image, and both exit with the
 program's status. `--jit` compiles for the host in memory and calls `main`.
 `--interp` compiles for the target and runs the SSA IR in badc's interpreter,
 which checks how the program uses pointers. Every argument after the input
-goes to the program, except that under `--jit` the object, archive, and shared
-library files right after it are inputs linked with it; `--` ends badc's
-arguments. `--jit` defines
+goes to the program, except that under `--jit` the object and archive files right
+after it are inputs linked with it; `--` ends badc's arguments. Of shared
+libraries both modes take the C library alone, but a `--jit` run with a Modula-2
+source also takes others. `--jit` defines
 `__BADC_JIT__` and `--interp` `__BADC_INTERP__`, both to 1.
 
 ```sh
@@ -27,9 +28,8 @@ runtime's object on both. A unified-log call (`<os/log.h>`) under the JIT
 is logged, but its format is in no image file, so `log show` prints
 `<compose failure>` for it.
 
-The JIT refuses four constructs, each with B4001 `unsupported`:
+The JIT refuses three constructs, each with B4001 `unsupported`:
 
-* an access to a `_Thread_local` object;
 * a structured exception handling region (`__try`) on Windows;
 * a `wmain`, `WinMain`, or `wWinMain` entry, which takes other arguments than
   `main`;
@@ -38,10 +38,11 @@ The JIT refuses four constructs, each with B4001 `unsupported`:
 ## `--interp`
 
 `--interp` compiles for `--target`, by default the host, with that target's
-type sizes, predefined macros, and headers. Any host can interpret a program
-for any target.
+type sizes, predefined macros, and headers. Any host can interpret a C program
+for any target, and one in another language for any but `wasm32` and
+`wasm32-wasi`.
 
-The interpreter keeps the program's data, a 256 KiB stack, and the heap in one
+The interpreter keeps the program's data, an 8 MiB stack, and the heap in one
 byte-addressed memory. Code is outside that memory. A function pointer
 contains a tag and the function's entry index, which respects the alignment
 requested by a C function attribute or Zig's `align(N)`. Loading or storing
@@ -84,6 +85,15 @@ limit or allocation fails, it returns `(size_t)-1` and leaves memory intact.
 The program stops at the first report. Native images and `--jit` make none of
 these checks.
 
+### Alignment check
+
+`-mstrict-align` has the interpreter report a load, a store, or a copy at an
+address that is less aligned than the access relies on, as `misaligned access`
+with its size. With this option a native image reaches an object that is less
+aligned than its type, such as a member of a packed structure, in parts that
+its place is aligned for, so a report means either an error of badc or a
+pointer that the program has converted to a type with a higher alignment.
+
 `--trace` prints each SSA instruction the interpreter executes to stderr, one
 line each: the function, the block, the value number, and the instruction
 (`main b0 v1 Imm(0)`). The program's own output stays on stdout.
@@ -91,11 +101,12 @@ line each: the function, the block, the value number, and the instruction
 ### Library
 
 The interpreter has its own C library. It provides `malloc`, `calloc`,
-`realloc`, `free`, `memcpy`, `memmove`, `memset`, `memcmp`, `printf`,
+`realloc`, `posix_memalign`, `free`, `memcpy`, `memmove`, `memset`, `memcmp`, `printf`,
 `fprintf`, `fputs`, `puts`, `fputc`, `putc`, `putchar`, `fwrite`, `fflush`,
 `fileno`, `stdin`, `stdout`, `stderr`, `tmpfile`, `open`, `read`, `write`,
-`pread`, `pwrite`, `lseek`, Linux's `copy_file_range`, `close`, msvcrt's
-`_fileno`, `_read`, `_write`, `_lseek`, and `_lseeki64`, `getenv`, `setenv`,
+`pread`, `pwrite`, `lseek`, `ftruncate`, Linux's `copy_file_range`, `close`,
+`mkstemp`, `mkostemp`, `stat`, `fstat`, `lstat`, msvcrt's
+`_fileno`, `_read`, `_write`, `_lseek`, `_lseeki64`, and `_chsize_s`, `getenv`, `setenv`,
 `_putenv_s`, `exit`, `_Exit`, `atexit`, and the `dlopen` family. A program
 may take the address of a function the interpreter provides, also of one it
 declares itself rather than through the header. Calls that
@@ -128,7 +139,8 @@ The `<string.h>` functions are there: `strlen`, `strnlen`, `strcmp`,
 `strncmp`, `strcoll`, `strxfrm`, `strcpy`, `strncpy`, `stpcpy`, `stpncpy`,
 `strcat`, `strncat`, `strchr`, `strrchr`, `strchrnul`, `memchr`, `memrchr`,
 `strstr`, `strcasestr`, `memmem`, `strspn`, `strcspn`, `strpbrk`, `strdup`,
-`strndup`, `strtok`, and `strtok_r`, with `strcasecmp`, `strncasecmp`,
+`strndup`, `strtok`, `strtok_r`, `strsep`, `strlcpy`, `strlcat`, `mempcpy`,
+`memccpy`, and `explicit_bzero`, with `strcasecmp`, `strncasecmp`,
 `bzero`, `bcopy`, `bcmp`, `index`, and `rindex` from `<strings.h>` and the
 msvcrt spellings `_strdup`, `_stricmp`, and `_strnicmp`. So are the
 `<ctype.h>` classification functions and `tolower` and `toupper`, in the
@@ -169,11 +181,12 @@ converts the number and leaves the rest read. The interpreter's only
 locale is "C": `setlocale` answers it for `""`, `"C"`, and `"POSIX"` and
 fails for any other name, and `localeconv` describes it.
 
-`fopen` opens a host file in any C99 mode, through which the output
-functions write and `fgetc`, `getc`, `getchar`, `ungetc`, `fgets`,
-`fread`, `fscanf`, `getline`, and `getdelim` read; `feof`, `ferror`,
-`clearerr`, `fseek`, `ftell`, `rewind`, and `fclose` work on it as on the
-standard streams. Output is unbuffered. A failed `fopen` sets `errno`
+`fopen` opens a host file in any C99 mode, and `fdopen` a descriptor, through
+which the output functions write and `fgetc`, `getc`, `getchar`, `ungetc`,
+`fgets`, `fread`, `fscanf`, `getline`, and `getdelim` read; `feof`, `ferror`,
+`clearerr`, `fseek`, `fseeko`, `ftell`, `ftello`, `rewind`, and `fclose` work on
+it as on the standard streams. Output is unbuffered, whatever `setvbuf` and
+`setbuf` ask for. A failed `fopen` sets `errno`
 from the host's error. A true `feof` or `ferror` is 1, or msvcrt's flag bit
 on Windows. A write error sets the stream's error indicator and `errno`,
 and the output function returns `EOF`, a short count, or a negative value;
@@ -209,8 +222,15 @@ congruential one, each from seed 1 until `srand`. `time` reads the host's
 calendar time, and `clock` the time since the run began in the target's
 `CLOCKS_PER_SEC`: 1000 on Windows, 1000000 elsewhere. `clock_gettime`
 gives the calendar time for a realtime clock and the time since the run
-began for a monotonic or CPU-time one, by the target's clock ids. `strerror` and `perror` give the
-library's messages.
+began for a monotonic or CPU-time one, by the target's clock ids. `strerror`,
+`strerror_r`, and `perror` give the library's messages.
+
+`setjmp` and `longjmp` work as C99 7.13 has them. A program has one thread and
+gets no signal: `pthread_create` fails with `EAGAIN`, and `signal` takes only
+`SIG_DFL` and `SIG_IGN`. `isatty` finds no terminal, and `sysconf` knows the page
+size and the number of processors, which is one. For Windows programs there are
+also the functions of kernel32.dll that open and write files, and that ask for
+the process, the thread, the time, and the environment.
 
 Any other library call stops the program when it is reached:
 
@@ -219,7 +239,7 @@ error: runtime: vm_ssa: library call `system` is not implemented under --interp
 ```
 
 Among the calls not implemented are `system`, `mktime`,
-`localtime`, `strftime`, `setjmp`, `signal`, and `pthread_create`.
+`localtime`, `strftime`, `raise`, and `sigaction`.
 
 ### Other limits
 

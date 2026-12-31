@@ -1184,23 +1184,16 @@ const CODE_REACH: u64 = if cfg!(target_arch = "x86_64") {
     1 << 32
 };
 
-/// Map `unit`'s data, and its code with the read-only blob at its tail.
+/// Map `unit`: its code, the read-only blob at the tail of it, and its data.
 fn place_unit(unit: &BoundUnit) -> Result<PlacedUnit, C5Error> {
     let build = &unit.build;
-    // The data page is RW (no exec permission); an attempt to execute
-    // through it faults with the expected SIGSEGV / EXCEPTION.
-    let data = if !build.data.is_empty() {
-        #[cfg(test)]
-        let hint = super::DATA_AT.with(|a| a.get());
-        #[cfg(not(test))]
-        let hint = 0;
-        Some(DataRegion::new(&build.data, build.data_align, hint)?)
-    } else {
-        None
-    };
-    let data_vmaddr = data.as_ref().map(|r| r.as_ptr() as u64).unwrap_or(0);
+    #[cfg(test)]
+    let hint = super::UNIT_AT.with(|a| a.get());
+    #[cfg(not(test))]
+    let hint = 0;
+    let spans = Spans::of(build);
     let reach = code_data_reach(build);
-    if build.data.len() as u64 >= reach {
+    if !build.data.is_empty() && spans.all as u64 > reach {
         return Err(C5Error::hard(
             Code::LIMIT,
             format!(
@@ -1210,12 +1203,8 @@ fn place_unit(unit: &BoundUnit) -> Result<PlacedUnit, C5Error> {
             ),
         ));
     }
-    let near = data.is_some().then_some(reach).map(|reach| Near {
-        data: data_vmaddr,
-        span: build.data.len() as u64,
-        reach,
-    });
-    let code = JitRegion::new(&build.text, &build.rodata.bytes, near)?;
+    let (code, data) = JitRegion::new(build, spans, hint)?;
+    let data_vmaddr = data.as_ref().map(|r| r.as_ptr() as u64).unwrap_or(0);
     let code_vmaddr = code.as_ptr() as u64;
     Ok(PlacedUnit {
         data,
@@ -2086,28 +2075,51 @@ fn map_failed() -> *mut c_void {
     usize::MAX as *mut c_void
 }
 
-/// Where the code must lie: every byte of it and of the `span`-byte
-/// data region at `data` within `reach` bytes of each other, the data
-/// holding a pc-relative word into the code (a B or BL a section of
-/// file-scope asm places there reaches 128 MiB).
+/// The parts of a unit's mapping, in bytes from its start: the code, from
+/// `ro` to `code` the read-only blob, and up to `all` the data.
 #[derive(Clone, Copy)]
-struct Near {
-    data: u64,
-    span: u64,
-    reach: u64,
+struct Spans {
+    ro: usize,
+    code: usize,
+    all: usize,
 }
 
-/// Addresses `JitRegion::map_near` tries on each side of the data.
-const MAX_PLACEMENTS: u64 = 2048;
+impl Spans {
+    fn of(build: &Build) -> Self {
+        let ro = rodata_offset(build);
+        let code = ro + round_up_to_page(build.rodata.bytes.len());
+        // The mapping starts at a page. A static object may ask for a wider
+        // boundary (a page-multiple per-CPU stack), up to which the data moves.
+        let data = match build.data.len() {
+            0 => 0,
+            n => round_up_to_page(n) + (data_align(build) - page_size()),
+        };
+        Spans {
+            ro,
+            code,
+            all: code + data,
+        }
+    }
+}
 
-/// RAII wrapper around an executable mmap region. Drop calls
-/// `munmap` so even early-return paths don't leak the mapping. The pages
-/// from `ro` on hold the unit's read-only data, which is never writable
-/// or executable once relocated.
+/// The boundary that `build`'s data starts at, a page or more.
+fn data_align(build: &Build) -> usize {
+    build.data_align.max(page_size()).next_power_of_two()
+}
+
+/// RAII wrapper around the mapping of a unit. Drop calls `munmap` so even
+/// early-return paths don't leak the mapping. The pages from `ro` on hold
+/// the unit's read-only data, which is never writable or executable once
+/// relocated. The unit's data follows in the same mapping: the code
+/// addresses it pc-relatively, and so reaches it wherever the system maps
+/// the unit.
 struct JitRegion {
     ptr: *mut u8,
+    /// The code and the read-only data.
     len: usize,
     ro: usize,
+    /// The whole mapping.
+    all: usize,
     /// macOS: the thread is in write mode for this region, from its
     /// mapping until `make_executable`. A region dropped in between,
     /// on a load that failed, puts the thread back in execute mode:
@@ -2153,19 +2165,19 @@ impl JitRegion {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn new(code: &[u8], rodata: &[u8], near: Option<Near>) -> Result<Self, C5Error> {
-        let ro = round_up_to_page(code.len().max(1));
-        let len = ro + round_up_to_page(rodata.len());
-        let Some(ptr) = Self::map_near(len, near) else {
+    fn new(build: &Build, spans: Spans, hint: u64) -> Result<(Self, Option<DataRegion>), C5Error> {
+        let Spans { ro, code: len, all } = spans;
+        let Some(ptr) = Self::map(hint, all) else {
             return Err(C5Error::internal(format!(
                 "JIT: mmap failed: {}",
                 std::io::Error::last_os_error()
             )));
         };
-        // macOS: the read-only pages leave the MAP_JIT mapping, which a
-        // thread in write mode can write whatever its protection.
+        // macOS: the pages of the data, read-only or not, leave the MAP_JIT
+        // mapping, which a thread in write mode can write whatever its
+        // protection, and which is executable for every other thread.
         #[cfg(target_os = "macos")]
-        if len > ro {
+        if all > ro {
             unsafe extern "C" {
                 fn mmap(
                     addr: *mut c_void,
@@ -2178,11 +2190,11 @@ impl JitRegion {
             }
             let at = unsafe { (ptr as *mut u8).add(ro) } as *mut c_void;
             let flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED;
-            let p = unsafe { mmap(at, len - ro, PROT_READ | PROT_WRITE, flags, -1, 0) };
+            let p = unsafe { mmap(at, all - ro, PROT_READ | PROT_WRITE, flags, -1, 0) };
             if p != at {
-                Self::unmap(ptr, len);
+                Self::unmap(ptr, all);
                 return Err(C5Error::internal(format!(
-                    "JIT: mmap of the read-only data failed: {}",
+                    "JIT: mmap of the data failed: {}",
                     std::io::Error::last_os_error()
                 )));
             }
@@ -2197,21 +2209,34 @@ impl JitRegion {
             jit_write_protect(false);
         }
 
-        // SAFETY: `ptr` points at `len` writable bytes; `code`
-        // fits since `len >= code.len()`. Both regions are
-        // disjoint by construction (fresh mmap).
-        unsafe {
-            std::ptr::copy_nonoverlapping(code.as_ptr(), ptr as *mut u8, code.len());
-            let tail = (ptr as *mut u8).add(ro);
-            std::ptr::copy_nonoverlapping(rodata.as_ptr(), tail, rodata.len());
-        }
-        Ok(JitRegion {
+        let region = JitRegion {
             ptr: ptr as *mut u8,
             len,
             ro,
+            all,
             #[cfg(target_os = "macos")]
             writing: core::cell::Cell::new(true),
-        })
+        };
+        let data = region.fill(build);
+        Ok((region, data))
+    }
+
+    /// Copy `build` into its fresh mapping; the data's part of it, if any.
+    fn fill(&self, build: &Build) -> Option<DataRegion> {
+        let (code, rodata, data) = (&build.text, &build.rodata.bytes, &build.data);
+        // SAFETY: the mapping is `Spans::of(build).all` writable bytes, whose
+        // parts hold the three in this order and do not overlap.
+        unsafe {
+            core::ptr::copy_nonoverlapping(code.as_ptr(), self.ptr, code.len());
+            core::ptr::copy_nonoverlapping(rodata.as_ptr(), self.ptr.add(self.ro), rodata.len());
+            if data.is_empty() {
+                return None;
+            }
+            let start = self.ptr.add(self.len);
+            let at = start.add(start.align_offset(data_align(build)));
+            core::ptr::copy_nonoverlapping(data.as_ptr(), at, data.len());
+            Some(DataRegion { ptr: at })
+        }
     }
 
     /// Windows allocates RW first, copies the code in, then
@@ -2236,56 +2261,23 @@ impl JitRegion {
     }
 
     #[cfg(target_os = "windows")]
-    fn new(code: &[u8], rodata: &[u8], near: Option<Near>) -> Result<Self, C5Error> {
-        let ro = round_up_to_page(code.len().max(1));
-        let len = ro + round_up_to_page(rodata.len());
-        let Some(ptr) = Self::map_near(len, near) else {
+    fn new(build: &Build, spans: Spans, hint: u64) -> Result<(Self, Option<DataRegion>), C5Error> {
+        let Spans { ro, code: len, all } = spans;
+        // An address that the system cannot honor falls back to its own.
+        let Some(ptr) = Self::map(hint, all).or_else(|| Self::map(0, all)) else {
             return Err(C5Error::internal(format!(
                 "JIT: VirtualAlloc failed: {}",
                 std::io::Error::last_os_error()
             )));
         };
-        unsafe {
-            std::ptr::copy_nonoverlapping(code.as_ptr(), ptr as *mut u8, code.len());
-            let tail = (ptr as *mut u8).add(ro);
-            std::ptr::copy_nonoverlapping(rodata.as_ptr(), tail, rodata.len());
-        }
-        Ok(JitRegion {
+        let region = JitRegion {
             ptr: ptr as *mut u8,
             len,
             ro,
-        })
-    }
-
-    /// A mapping of `len` bytes within `near`'s reach of the data
-    /// region when there is one: tried at addresses stepping away from
-    /// the region on either side, an allocation granule apart, then
-    /// wherever the system places it -- the relocation then reports
-    /// the distance if it does not reach.
-    fn map_near(len: usize, near: Option<Near>) -> Option<*mut c_void> {
-        let Some(n) = near else {
-            return Self::map(0, len);
+            all,
         };
-        let gran = granularity() as u64;
-        let len64 = len as u64;
-        let fits = |p: u64| {
-            let (lo, hi) = (p.min(n.data), (p + len64).max(n.data + n.span));
-            hi - lo <= n.reach
-        };
-        let after = (n.data + n.span).next_multiple_of(gran);
-        let before = n.data.saturating_sub(len64) / gran * gran;
-        for k in 0..(n.reach / gran).min(MAX_PLACEMENTS) {
-            for at in [after + k * gran, before.saturating_sub(k * gran)] {
-                let Some(p) = Self::map(at, len) else {
-                    continue;
-                };
-                if fits(p as u64) {
-                    return Some(p);
-                }
-                Self::unmap(p, len);
-            }
-        }
-        Self::map(0, len)
+        let data = region.fill(build);
+        Ok((region, data))
     }
 
     fn make_executable(&self) -> Result<(), C5Error> {
@@ -2393,7 +2385,7 @@ struct SystemInfo {
     _active_processor_mask: usize,
     _number_of_processors: u32,
     _processor_type: u32,
-    allocation_granularity: u32,
+    _allocation_granularity: u32,
     _processor_level: u16,
     _processor_revision: u16,
 }
@@ -2412,103 +2404,17 @@ unsafe fn jit_write_protect(executable: bool) {
     unsafe { pthread_jit_write_protect_np(if executable { 1 } else { 0 }) };
 }
 
-/// Read-write data region. Same mmap shape as `JitRegion` but
-/// stays RW for the lifetime of the run -- the JIT'd code reads
-/// strings + globals here through RIP-relative / ADRP+ADD
-/// loads patched by [`apply_jit_fixups`].
+/// The data of a unit, in the mapping that its [`JitRegion`] owns. It stays
+/// RW for the lifetime of the run -- the JIT'd code reads strings + globals
+/// here through RIP-relative / ADRP+ADD loads patched by
+/// [`apply_jit_fixups`] -- and is not executable: an attempt to execute
+/// through it faults with the expected SIGSEGV / EXCEPTION.
 struct DataRegion {
-    // Allocation base handed back to `munmap` / `VirtualFree`. `ptr`
-    // may be rounded up from it to meet a static object's alignment.
-    map_ptr: *mut u8,
-    // Usable data base, aligned to the program's data alignment.
+    /// Aligned to the program's data alignment.
     ptr: *mut u8,
-    // Read by `munmap` on POSIX; Windows `VirtualFree(MEM_RELEASE)`
-    // requires size = 0, so the field is dead on that target.
-    #[cfg_attr(target_os = "windows", allow(dead_code))]
-    len: usize,
 }
 
 impl DataRegion {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn new(data: &[u8], data_align: usize, hint: u64) -> Result<Self, C5Error> {
-        unsafe extern "C" {
-            fn mmap(
-                addr: *mut c_void,
-                len: usize,
-                prot: c_int,
-                flags: c_int,
-                fd: c_int,
-                offset: i64,
-            ) -> *mut c_void;
-        }
-        // mmap only guarantees page alignment. A static object may
-        // request a wider boundary (a page-multiple per-CPU stack),
-        // so over-allocate by the shortfall and round the usable base
-        // up to `align`; the data offsets then land on their boundary.
-        let page = page_size();
-        let align = data_align.max(page).max(1).next_power_of_two();
-        let len = round_up_to_page(data.len()) + (align - page);
-        let ptr = unsafe {
-            mmap(
-                hint as *mut c_void,
-                len,
-                PROT_READ | PROT_WRITE,
-                MAP_PRIVATE | MAP_ANONYMOUS,
-                -1,
-                0,
-            )
-        };
-        if ptr == map_failed() {
-            return Err(C5Error::internal(format!(
-                "JIT: data mmap failed: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-        let base = ((ptr as usize + align - 1) & !(align - 1)) as *mut u8;
-        unsafe {
-            std::ptr::copy_nonoverlapping(data.as_ptr(), base, data.len());
-        }
-        Ok(DataRegion {
-            map_ptr: ptr as *mut u8,
-            ptr: base,
-            len,
-        })
-    }
-
-    #[cfg(target_os = "windows")]
-    fn new(data: &[u8], _data_align: usize, hint: u64) -> Result<Self, C5Error> {
-        // VirtualAlloc returns memory aligned to the allocation
-        // granularity (64 KiB), which already meets the static-object
-        // alignment ceiling, so no extra rounding is needed here.
-        let len = round_up_to_page(data.len());
-        let alloc = |at: u64| unsafe {
-            VirtualAlloc(
-                at as *mut c_void,
-                len,
-                MEM_COMMIT | MEM_RESERVE,
-                PAGE_READWRITE,
-            )
-        };
-        // A hint the system cannot honor falls back to its own placement.
-        let ptr = Some(alloc(hint))
-            .filter(|p| !p.is_null())
-            .unwrap_or_else(|| alloc(0));
-        if ptr.is_null() {
-            return Err(C5Error::internal(format!(
-                "JIT: data VirtualAlloc failed: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-        unsafe {
-            std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
-        }
-        Ok(DataRegion {
-            map_ptr: ptr as *mut u8,
-            ptr: ptr as *mut u8,
-            len,
-        })
-    }
-
     fn as_ptr(&self) -> *const u8 {
         self.ptr
     }
@@ -2553,22 +2459,6 @@ impl DataRegion {
         // outstanding reference to the bytes is the one we
         // hand back.
         unsafe { core::slice::from_raw_parts_mut(self.ptr, len) }
-    }
-}
-
-impl Drop for DataRegion {
-    fn drop(&mut self) {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        unsafe {
-            unsafe extern "C" {
-                fn munmap(addr: *mut c_void, len: usize) -> c_int;
-            }
-            munmap(self.map_ptr as *mut c_void, self.len);
-        }
-        #[cfg(target_os = "windows")]
-        unsafe {
-            VirtualFree(self.map_ptr as *mut c_void, 0, MEM_RELEASE);
-        }
     }
 }
 
@@ -3257,18 +3147,9 @@ impl Drop for JitRegion {
         if self.writing.get() {
             unsafe { jit_write_protect(true) };
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        unsafe {
-            unsafe extern "C" {
-                fn munmap(addr: *mut c_void, len: usize) -> c_int;
-            }
-            munmap(self.ptr as *mut c_void, self.len);
-        }
         #[cfg(target_os = "windows")]
-        unsafe {
-            handlers::release(self.ptr as usize, self.ptr as usize + self.len);
-            VirtualFree(self.ptr as *mut c_void, 0, MEM_RELEASE);
-        }
+        handlers::release(self.ptr as usize, self.ptr as usize + self.len);
+        Self::unmap(self.ptr as *mut c_void, self.all);
     }
 }
 
@@ -3525,21 +3406,6 @@ fn round_up_to_page(n: usize) -> usize {
     crate::badc_codegen::layout::round_up(n, page_size())
 }
 
-/// The boundary a mapping starts on: the page, or Windows' 64 KiB
-/// allocation granularity.
-fn granularity() -> usize {
-    #[cfg(target_os = "windows")]
-    {
-        let mut info: SystemInfo = unsafe { core::mem::zeroed() };
-        unsafe { GetSystemInfo(&mut info as *mut SystemInfo) };
-        (info.allocation_granularity as usize).max(page_size())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        page_size()
-    }
-}
-
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn page_size() -> usize {
     unsafe extern "C" {
@@ -3648,9 +3514,9 @@ fn flush_icache(ptr: *const u8, len: usize) {
 
 #[cfg(test)]
 mod placement {
+    use super::code_data_reach;
     #[cfg(feature = "headers")]
-    use super::{CODE_REACH, load};
-    use super::{JitRegion, Near, code_data_reach, page_size};
+    use super::{CODE_REACH, JitRegion, load};
 
     /// The code addresses its data pc-relatively, so a data image with
     /// no word into the code still bounds the distance: the signed
@@ -3666,44 +3532,52 @@ mod placement {
         assert_eq!(code_data_reach(&build), want);
     }
 
-    /// The code a data image branches into is mapped within the
-    /// branch's 128 MiB of the data wherever the data lies: here an
-    /// address far from where the system places a mapping by itself.
-    #[test]
-    fn code_is_mapped_within_reach_of_the_data_branching_into_it() {
-        let near = Near {
-            data: 0x3000_0000_0000,
-            span: 0x1_0000,
-            reach: 1 << 27,
-        };
-        let len = page_size();
-        let p = JitRegion::map_near(len, Some(near)).expect("map") as u64;
-        JitRegion::unmap(p as *mut core::ffi::c_void, len);
-        let (lo, hi) = (
-            p.min(near.data),
-            (p + len as u64).max(near.data + near.span),
-        );
-        assert!(
-            hi - lo <= near.reach,
-            "code at {p:#x}, data at {:#x}",
-            near.data
-        );
-    }
-
     /// The code reaches the GOT pc-relatively, as it reaches the data:
     /// the GOT and the code lie within that reach of each other
     /// wherever the data is placed, here far from where the system maps
     /// by itself.
     #[cfg(feature = "headers")]
     #[test]
-    fn the_got_is_within_reach_of_the_code_wherever_the_data_lies() {
-        const SRC: &str = "#include <stdlib.h>\nint g = 35;\n\
-                int f(void) { return g + atoi(\"7\"); }\n";
+    fn the_got_is_within_reach_of_the_code_wherever_the_unit_lies() {
+        let far = 0x3000_0000_0000;
+        let data = check_unit_at(far);
+        assert!(data.abs_diff(far) < 1 << 20, "data at {data:#x}");
+    }
+
+    /// Nothing near the data has to be free for the code: here the system is
+    /// asked for a hole between two reserved ranges that fits the data alone.
+    #[cfg(feature = "headers")]
+    #[test]
+    fn a_unit_is_mapped_whole_where_no_room_is_near() {
+        const SIDE: usize = 1 << 28;
+        let low: u64 = 0x3100_0000_0000;
+        let hole = low + SIDE as u64..low + SIDE as u64 + (1 << 16);
+        let ranges = [low, hole.end].map(|at| {
+            let p = JitRegion::map(at, SIDE).expect("reserve");
+            assert_eq!(p as u64, at, "the range is free");
+            p
+        });
+        let data = check_unit_at(hole.start);
+        assert!(!hole.contains(&data), "the unit fits the hole");
+        for p in ranges {
+            JitRegion::unmap(p, SIDE);
+        }
+    }
+
+    /// A unit that the system is asked to map at `at` has its GOT within
+    /// reach of its code, and runs. Where its data lies.
+    #[cfg(feature = "headers")]
+    fn check_unit_at(at: u64) -> u64 {
+        // Code of more than the 64 KiB of a hole that the data fits in.
+        let mut src = String::from("#include <stdlib.h>\nint g = 35;\nvolatile int v;\n");
+        for i in 0..1500 {
+            src += &format!("int h{i}(int a) {{ return v * a + v * {i} + v / (a + 9); }}\n");
+        }
+        src += "int f(void) { return g + atoi(\"7\"); }\n";
         let front = crate::CompileOptions::default().with_no_entry_point(true);
-        let program = crate::Compiler::with_options(SRC.into(), crate::Target::host(), front);
+        let program = crate::Compiler::with_options(src, crate::Target::host(), front);
         let program = program.compile().expect("compiles");
-        let far: u64 = 0x3000_0000_0000;
-        crate::badc_backend::DATA_AT.with(|a| a.set(far));
+        crate::badc_backend::UNIT_AT.with(|a| a.set(at));
         let options = crate::NativeOptions::default();
         #[cfg(feature = "linker")]
         let supplied = crate::OnDemandSources::of(crate::Target::host(), &[]);
@@ -3712,14 +3586,9 @@ mod placement {
         #[cfg(not(feature = "linker"))]
         let sources = None;
         let loaded = load(&program, options, sources, &mut |_| {}, false);
-        crate::badc_backend::DATA_AT.with(|a| a.set(0));
+        crate::badc_backend::UNIT_AT.with(|a| a.set(0));
         let loaded = loaded.expect("loads");
         let (unit, at) = (&loaded.bound[0], &loaded.placed[0]);
-        assert!(
-            at.data_vmaddr.abs_diff(far) < 1 << 20,
-            "data at {:#x}",
-            at.data_vmaddr
-        );
         assert!(
             !unit.build.got_fixups.is_empty(),
             "`atoi` is called through the GOT"
@@ -3735,5 +3604,6 @@ mod placement {
         );
         let f: extern "C" fn() -> i32 = unsafe { core::mem::transmute(loaded.symbols["f"]) };
         assert_eq!(f(), 42);
+        at.data_vmaddr
     }
 }

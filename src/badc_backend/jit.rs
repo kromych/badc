@@ -58,8 +58,8 @@ thread_local! {
     pub(crate) static FAIL_ONCE_PLACED: core::cell::Cell<bool> =
         const { core::cell::Cell::new(false) };
     /// Set by a test: the address a load on this thread asks the system to
-    /// map a unit's data at.
-    pub(crate) static DATA_AT: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    /// map a unit at.
+    pub(crate) static UNIT_AT: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 /// Read by a test: the times a release has waited for a handler's call.

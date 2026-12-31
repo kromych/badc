@@ -23,12 +23,12 @@ pub type RunSources<'a> = Option<&'a core::convert::Infallible>;
 #[cfg(any(feature = "std", test))]
 pub use host::StdHost;
 pub use host::{FileStat, Host, HostCall, OpenHow, Overwrite, StatOf};
-#[cfg(all(test, feature = "std", feature = "headers"))]
-pub(crate) use jit::DATA_AT;
 #[cfg(all(test, feature = "std"))]
 pub(crate) use jit::FAIL_ONCE_PLACED;
 #[cfg(all(test, feature = "std", windows))]
 pub(crate) use jit::RELEASE_WAITS;
+#[cfg(all(test, feature = "std", feature = "headers"))]
+pub(crate) use jit::UNIT_AT;
 pub use jit::{JitModule, JitProcess, host_environment};
 pub use object::crt_defined::program_alias as crt_program_alias;
 #[cfg(all(test, feature = "debuginfo"))]

@@ -84,6 +84,9 @@ function drawOverview() {
 
 // ---- The controls ----
 
+// The languages of the results in the current view.
+let viewLanguages = new Set();
+
 /** Fills a list with [value, text] pairs. A chosen value that the data lacks stays visible. */
 function fill(id, options, value) {
   const known = options.some(([v]) => v === value);
@@ -97,8 +100,8 @@ function drawControls(all) {
   const { entries, ci } = sources;
   fill("set", Object.entries(SETS), selection.set);
   const present = (key) => new Set(all.map((row) => row[key]));
-  const languages = present("language");
-  fill("language", [["", "All"], ...Object.entries(LANGUAGES).filter(([key]) => languages.has(key))], selection.language);
+  viewLanguages = present("language");
+  fill("language", [["", "All"], ...Object.entries(LANGUAGES)], selection.language);
   const hosts = isCi
     ? [...new Set(entries.filter((e) => e.sha === ci.runs[0]?.entry.sha).map((e) => e.runner))].map((r) => [r, r])
     : [...new Map(all.map((row) => [row.host, row.hostName]))];
@@ -350,8 +353,10 @@ async function update() {
 
 for (const id of ["set", "language", "host", "kernel", "metric", "compiler", "against", "branch", "run", "other", "show"]) {
   $(id).addEventListener("change", (event) => {
-    const values = { [id]: event.target.value };
+    let values = { [id]: event.target.value };
     if (id === "branch") values.run = "";
+    // CI measures C only, and a run may lack a language: the latest kernels have them all.
+    if (id === "language" && values.language && !viewLanguages.has(values.language)) values = complete(values);
     change(values);
   });
 }

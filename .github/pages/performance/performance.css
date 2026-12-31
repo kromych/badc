@@ -52,6 +52,7 @@ body, body .markdown-body { background: var(--surface); color: var(--ink); }
 
 /* The medians per language. */
 #perf #overview { max-width: 38rem; margin: 1rem 0 1.5rem; }
+#perf #overview tbody :is(th, td) { padding-top: .15rem; padding-bottom: .15rem; }
 #perf #overview td button { display: grid; grid-template-columns: minmax(4rem, 1fr) 3.5rem; align-items: center; gap: .6rem; width: 100%; min-height: 1.75rem; }
 
 /* A ratio: from the middle to the right where badc is behind, to the left where it is ahead. */
@@ -66,7 +67,7 @@ body, body .markdown-body { background: var(--surface); color: var(--ink); }
 #perf .loose { position: absolute; cursor: help; }
 
 /* The controls. */
-#perf form { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); align-items: end; gap: .75rem; padding: .9rem; background: var(--raised); border: 1px solid var(--hairline); border-radius: 6px; }
+#perf form { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); align-items: end; gap: .75rem; padding: .9rem; background: var(--raised); border: 1px solid var(--hairline); border-radius: 6px; }
 #perf label { display: grid; gap: .2rem; margin: 0; color: var(--soft); font-size: .85rem; font-weight: 400; }
 #perf label.long { grid-column: span 2; }
 #perf :is(select, input) { width: 100%; min-width: 0; height: 2.25rem; margin: 0; padding: 0 .5rem; font: inherit; font-size: .95rem; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; }
@@ -111,11 +112,13 @@ body, body .markdown-body { background: var(--surface); color: var(--ink); }
   #perf .wide { display: none; }
   #perf .narrow { display: block; padding-left: 1.1em; color: var(--soft); font-size: .8rem; }
   #perf form { grid-template-columns: 1fr 1fr; }
-  #perf :is(th, td) { padding: .4rem .25rem; }
+  #perf :is(th, td) { padding: .4rem .2rem; }
   #perf #overview td button { grid-template-columns: minmax(2.5rem, 1fr) 3rem; gap: .35rem; }
-  #perf #table { font-size: .9rem; }
-  #perf #table > thead th { font-size: .8rem; white-space: normal; }
-  #perf .row th { min-width: 7.6rem; overflow-wrap: anywhere; }
+  #perf #table { font-size: .85rem; }
+  #perf #table > thead th { font-size: .75rem; white-space: normal; }
+  #perf .row th { min-width: 7.1rem; overflow-wrap: anywhere; }
+  #perf .toggle { position: relative; padding-left: 1em; }
+  #perf .toggle::before { position: absolute; left: 0; }
   #perf td.ratio .track { display: block; width: 100%; min-width: 3rem; margin: 0 0 .2rem; }
   #perf td.ratio > span:last-child { min-width: 0; }
   #perf .more > td { padding: .5rem; }

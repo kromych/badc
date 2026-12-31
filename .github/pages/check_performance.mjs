@@ -391,9 +391,11 @@ async function checkPage(browser, origin, count) {
 
 // ---- The site ----
 
-/** The page in the site's layout, with the Liquid tags of the layout filled in. */
+/** The page as Jekyll makes it: in the layout that its front matter names, with the Liquid tags of
+ *  the layout filled in. Jekyll has a default layout for Markdown pages only. */
 async function rendered() {
-  const [, , body] = (await readFile(join(HERE, "performance/index.html"), "utf8")).split(/^---$/m);
+  const [, front, body] = (await readFile(join(HERE, "performance/index.html"), "utf8")).split(/^---$/m);
+  if (!/^layout: default$/m.test(front)) return body;
   const layout = await readFile(join(HERE, "layout.html"), "utf8");
   return layout
     .replace("{% seo %}", "<title>Performance | badc</title>")

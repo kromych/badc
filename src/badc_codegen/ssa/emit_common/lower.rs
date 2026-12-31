@@ -34,8 +34,7 @@ pub(crate) struct LowerState {
     pub(crate) funclet_frames: alloc::collections::BTreeMap<usize, alloc::vec::Vec<i64>>,
     pub(crate) func_names: alloc::vec::Vec<alloc::string::String>,
     pub(crate) func_prologue_native: alloc::collections::BTreeMap<usize, usize>,
-    pub(crate) ssa_line_rows: alloc::vec::Vec<crate::badc_codegen::LineRow>,
-    pub(crate) asm_sections: crate::badc_codegen::asm::AsmSectionSink,
+    pub(crate) ssa_line_rows: LineRows,
     pub(crate) got_fixups: alloc::vec::Vec<GotFixup>,
     pub(crate) plt_call_fixups: alloc::vec::Vec<PltCallFixup>,
     pub(crate) data_fixups: alloc::vec::Vec<DataFixup>,
@@ -43,23 +42,44 @@ pub(crate) struct LowerState {
     pub(crate) pending_func_fixups: alloc::vec::Vec<(usize, usize)>,
     pub(crate) tls_index_fixups: alloc::vec::Vec<TlsIndexFixup>,
     pub(crate) elf_tpoff_fixups: alloc::vec::Vec<ElfTpoffFixup>,
+    /// The calls and the addresses of symbols that the unit does not define, in assembly, in the
+    /// entry of a function, and in its end.
     pub(crate) asm_extern_call_sites: alloc::vec::Vec<UserExternCallSite>,
     pub(crate) asm_sym_fixups: alloc::vec::Vec<AsmSymFixup>,
-    pub(crate) asm_text_labels: alloc::vec::Vec<AsmTextLabel>,
-    pub(crate) asm_section_text_refs: alloc::vec::Vec<AsmSectionTextRef>,
     pub(crate) text_align: usize,
     pub(crate) label_relocs: alloc::vec::Vec<LabelReloc>,
     pub(crate) text_data_ranges: alloc::vec::Vec<(usize, usize)>,
     pub(crate) local_shift_bytes: alloc::collections::BTreeMap<usize, u32>,
     pub(crate) frame_stack: alloc::collections::BTreeMap<usize, FrameStack>,
-    pub(crate) asm_warnings: alloc::vec::Vec<(ValueId, Code, alloc::string::String)>,
     pub(crate) param_frame_offsets:
         alloc::collections::BTreeMap<usize, alloc::vec::Vec<Option<i64>>>,
     pub(crate) region_frame_offsets:
         alloc::collections::BTreeMap<usize, alloc::collections::BTreeMap<i64, Option<i64>>>,
-    /// Entry PC to code offset, `usize::MAX` for a PC with no instruction.
+    /// The code offsets by their PCs that `pc_to_native` does not have yet.
+    pub(crate) placed: alloc::vec::Vec<(usize, usize)>,
+    /// Entry PC to code offset, `usize::MAX` for a PC with no instruction. Only the state of the
+    /// whole unit has it.
     pub(crate) pc_to_native: alloc::vec::Vec<usize>,
     pub(crate) rodata: RodataBuild,
+}
+
+/// What the assembly in the functions of a unit adds. Its labels, sections, and numbers are those
+/// of the whole unit.
+#[derive(Default)]
+pub(crate) struct AsmOutput {
+    sections: crate::badc_codegen::asm::AsmSectionSink,
+    text_labels: alloc::vec::Vec<AsmTextLabel>,
+    section_text_refs: alloc::vec::Vec<AsmSectionTextRef>,
+    warnings: alloc::vec::Vec<(ValueId, Code, alloc::string::String)>,
+}
+
+impl AsmOutput {
+    fn is_empty(&self) -> bool {
+        self.sections.sections.len() == 0
+            && self.text_labels.is_empty()
+            && self.section_text_refs.is_empty()
+            && self.warnings.is_empty()
+    }
 }
 
 impl LowerState {
@@ -76,8 +96,7 @@ impl LowerState {
             funclet_frames: alloc::collections::BTreeMap::new(),
             func_names: alloc::vec::Vec::new(),
             func_prologue_native: alloc::collections::BTreeMap::new(),
-            ssa_line_rows: alloc::vec::Vec::new(),
-            asm_sections: crate::badc_codegen::asm::AsmSectionSink::default(),
+            ssa_line_rows: LineRows::default(),
             got_fixups: alloc::vec::Vec::new(),
             plt_call_fixups: alloc::vec::Vec::new(),
             data_fixups: alloc::vec::Vec::new(),
@@ -87,18 +106,24 @@ impl LowerState {
             elf_tpoff_fixups: alloc::vec::Vec::new(),
             asm_extern_call_sites: alloc::vec::Vec::new(),
             asm_sym_fixups: alloc::vec::Vec::new(),
-            asm_text_labels: alloc::vec::Vec::new(),
-            asm_section_text_refs: alloc::vec::Vec::new(),
             text_align: 16,
             label_relocs: alloc::vec::Vec::new(),
             text_data_ranges: alloc::vec::Vec::new(),
             local_shift_bytes: alloc::collections::BTreeMap::new(),
             frame_stack: alloc::collections::BTreeMap::new(),
-            asm_warnings: alloc::vec::Vec::new(),
             param_frame_offsets: alloc::collections::BTreeMap::new(),
             region_frame_offsets: alloc::collections::BTreeMap::new(),
+            placed: alloc::vec::Vec::new(),
             pc_to_native: alloc::vec::Vec::new(),
             rodata: RodataBuild::default(),
+        }
+    }
+
+    fn settle(&mut self) {
+        for (pc, at) in self.placed.drain(..) {
+            if let Some(slot) = self.pc_to_native.get_mut(pc) {
+                *slot = at;
+            }
         }
     }
 
@@ -110,7 +135,7 @@ impl LowerState {
 
     /// The emit outputs one function's lowering writes to, as disjoint
     /// borrows of the shared state.
-    pub(crate) fn function_emit(&mut self) -> FunctionEmit<'_> {
+    pub(crate) fn function_emit<'s>(&'s mut self, asm: &'s mut AsmOutput) -> FunctionEmit<'s> {
         FunctionEmit {
             cx: EmitCtx {
                 code: &mut self.code,
@@ -121,9 +146,9 @@ impl LowerState {
                 tls_index_fixups: &mut self.tls_index_fixups,
                 elf_tpoff_fixups: &mut self.elf_tpoff_fixups,
                 ssa_line_rows: &mut self.ssa_line_rows,
-                pc_to_native: &mut self.pc_to_native,
+                placed: &mut self.placed,
                 prologue_native: &mut self.func_prologue_native,
-                asm_sections: &mut self.asm_sections,
+                asm_sections: &mut asm.sections,
                 asm_extern_call_sites: &mut self.asm_extern_call_sites,
                 asm_sym_fixups: &mut self.asm_sym_fixups,
                 text_align: &mut self.text_align,
@@ -131,7 +156,7 @@ impl LowerState {
                 text_data_ranges: &mut self.text_data_ranges,
                 local_shift_bytes: &mut self.local_shift_bytes,
                 frame_stack: &mut self.frame_stack,
-                asm_warnings: &mut self.asm_warnings,
+                asm_warnings: &mut asm.warnings,
                 param_frame_offsets: &mut self.param_frame_offsets,
                 region_frame_offsets: &mut self.region_frame_offsets,
                 mcount_sites: &mut self.mcount_sites,
@@ -141,8 +166,8 @@ impl LowerState {
                 funclet_frames: &mut self.funclet_frames,
             },
             rodata: &mut self.rodata,
-            asm_text_labels: &mut self.asm_text_labels,
-            asm_section_text_refs: &mut self.asm_section_text_refs,
+            asm_text_labels: &mut asm.text_labels,
+            asm_section_text_refs: &mut asm.section_text_refs,
             got_fixups: &mut self.got_fixups,
         }
     }
@@ -160,7 +185,8 @@ pub(crate) struct FunctionEmit<'a> {
 
 /// Read-only inputs one function's lowering resolves names against.
 pub(crate) struct FunctionInputs<'a> {
-    pub(crate) program: &'a Program,
+    /// The size and the alignment of the thread-local objects.
+    pub(crate) tls: (usize, usize),
     /// `imm_data_extern` value id to cross-TU symbol name.
     pub(crate) extern_data_names: &'a alloc::collections::BTreeMap<u32, alloc::string::String>,
     /// `tls_addr_extern` value id to cross-TU symbol name.
@@ -173,10 +199,12 @@ pub(crate) struct FunctionInputs<'a> {
 /// relocation kinds, and the callee tables one target derives and the
 /// other does not. [`lower_unit`] owns the phase order and the
 /// bookkeeping and reaches everything else through here.
-pub(crate) trait LowerTarget {
+pub(crate) trait LowerTarget: Sync {
     /// Branch placeholder the target's emit records for the post-walk
     /// fixup pass.
     type Fixup;
+    /// What functions have on this target alone.
+    type Output: Default + Send;
 
     /// Target tag in pass labels.
     const ARCH: &'static str;
@@ -202,11 +230,10 @@ pub(crate) trait LowerTarget {
 
     /// Dump the allocated unit before the walk.
     #[cfg(feature = "std")]
-    fn dump_unit(
+    fn dump_unit<'f>(
         &self,
         _program: &Program,
-        _funcs: &[crate::badc_codegen::ir::FunctionSsa],
-        _allocs: &[reg_alloc::Allocation],
+        _funcs: impl Iterator<Item = (&'f FunctionSsa, &'f Allocation)>,
         _out: &mut dump::SsaDump,
     ) {
     }
@@ -224,15 +251,16 @@ pub(crate) trait LowerTarget {
 
     /// Bring the code stream to where `lead` more bytes reach the next
     /// function's entry alignment.
-    fn align_entry(&mut self, st: &mut LowerState, fn_align: usize, lead: usize);
+    fn align_entry(own: &mut Self::Output, st: &mut LowerState, fn_align: usize, lead: usize);
 
     /// Emit `n` no-ops ahead of the function symbol.
-    fn entry_nops(&mut self, code: &mut CodeBuf, n: u32);
+    fn entry_nops(code: &mut CodeBuf, n: u32);
 
     /// Lower one function's body.
     #[allow(clippy::too_many_arguments)]
     fn emit_function(
-        &mut self,
+        &self,
+        own: &mut Self::Output,
         fe: FunctionEmit<'_>,
         inputs: &FunctionInputs<'_>,
         func: &crate::badc_codegen::ir::FunctionSsa,
@@ -243,8 +271,12 @@ pub(crate) trait LowerTarget {
         entry: FunctionEntry,
     ) -> Emit;
 
+    /// Take over what functions without assembly have that were emitted
+    /// apart from the rest of the unit.
+    fn join(own: &mut Self::Output, part: Self::Output, start: PartStart);
+
     /// Settle target-specific per-function output once the walk is done.
-    fn after_functions(&mut self, st: &mut LowerState, native: &NativeOptions);
+    fn after_functions(&self, st: &mut LowerState, native: &NativeOptions);
 
     /// The register and the distance from which the canonical frame address follows at the entry
     /// of a function, as DWARF numbers it.
@@ -252,12 +284,12 @@ pub(crate) trait LowerTarget {
 
     /// The functions with a frame, by their starts.
     fn described<'s>(
-        &'s self,
+        own: &'s Self::Output,
         st: &'s LowerState,
     ) -> alloc::collections::BTreeMap<usize, Described<'s>>;
 
-    /// The branch fixups the walk recorded, taken out of the target.
-    fn take_fixups(&mut self) -> alloc::vec::Vec<Self::Fixup>;
+    /// The branch fixups the walk recorded, taken out of the output.
+    fn take_fixups(own: &mut Self::Output) -> alloc::vec::Vec<Self::Fixup>;
 
     /// Code offset of the placeholder branch.
     fn fixup_native_offset(f: &Self::Fixup) -> usize;
@@ -314,7 +346,7 @@ pub(crate) trait LowerTarget {
     fn cfi_target(native: &NativeOptions) -> cfi::CfiTarget;
 
     /// Move the target's own output into the finished `Build`.
-    fn install(&mut self, build: &mut Build);
+    fn install(own: Self::Output, build: &mut Build);
 }
 
 /// The functions declared with the GNU C `error` or `warning` attribute.
@@ -469,7 +501,7 @@ fn reported(
 /// relocatable unit and an error otherwise; the rest are patched in place.
 #[allow(clippy::type_complexity)]
 fn resolve_call_fixups<B: LowerTarget>(
-    b: &mut B,
+    own: &mut B::Output,
     st: &mut LowerState,
     extern_pc_lookup: &alloc::collections::BTreeMap<usize, &str>,
     reloc_ctx: &RelocCalleeCtx,
@@ -487,7 +519,7 @@ fn resolve_call_fixups<B: LowerTarget>(
     // not define; they take the same by-name relocation.
     let mut user_extern_call_sites = core::mem::take(&mut st.asm_extern_call_sites);
     let resolved_fixups: alloc::vec::Vec<B::Fixup> = {
-        let fixups = b.take_fixups();
+        let fixups = B::take_fixups(own);
         let mut out = alloc::vec::Vec::with_capacity(fixups.len());
         for f in fixups {
             let instr_offset = B::fixup_native_offset(&f);
@@ -681,7 +713,7 @@ fn entry_offset<B: LowerTarget>(
 /// Writes the table of the frames of the functions from `first` on, which are in `section`,
 /// behind them.
 fn write_frame_table<B: LowerTarget>(
-    b: &B,
+    own: &B::Output,
     st: &mut LowerState,
     program: &Program,
     tables: &[(Option<alloc::string::String>, usize)],
@@ -699,17 +731,18 @@ fn write_frame_table<B: LowerTarget>(
         true => alloc::vec::Vec::new(),
         false => st.func_ent_pcs[first..].iter().map(named).collect(),
     };
-    let all_rows = core::mem::take(&mut st.ssa_line_rows);
-    let rows = if known.is_empty() { &[][..] } else { &all_rows };
+    let line_rows = core::mem::take(&mut st.ssa_line_rows);
+    let all_rows = &line_rows.rows[..];
+    let rows = if known.is_empty() { &[][..] } else { all_rows };
     let files = &program.source_files;
     let traced = Traced { names, rows, files };
-    place_frame_table(b, st, *table, &ends, &traced);
-    st.ssa_line_rows = all_rows;
+    place_frame_table::<B>(own, st, *table, &ends, &traced);
+    st.ssa_line_rows = line_rows;
 }
 
 /// Writes the table for the functions between `ends` as the code of the function `table`.
 fn place_frame_table<B: LowerTarget>(
-    b: &B,
+    own: &B::Output,
     st: &mut LowerState,
     table: usize,
     ends: &[(usize, usize)],
@@ -723,7 +756,7 @@ fn place_frame_table<B: LowerTarget>(
     if at != end {
         st.text_data_ranges.push((end, at - end));
     }
-    let bytes = frame_table(at, B::FRAME_AT_ENTRY, ends, &b.described(st), traced);
+    let bytes = frame_table(at, B::FRAME_AT_ENTRY, ends, &B::described(own, st), traced);
     st.code.extend_from_slice(&bytes);
     st.text_data_ranges.push((at, bytes.len()));
     st.pc_to_native[table] = at;
@@ -732,30 +765,23 @@ fn place_frame_table<B: LowerTarget>(
 /// Place a function's entry: align it, write the sanitizer prefix ahead of
 /// it, open its patchable no-op area, and record where it starts.
 fn place_entry<B: LowerTarget>(
-    b: &mut B,
+    own: &mut B::Output,
     st: &mut LowerState,
     func_ssa: &crate::badc_codegen::ir::FunctionSsa,
     entry: &FunctionEntry,
-    fn_align: usize,
-    code_aligns: &alloc::collections::BTreeMap<&str, usize>,
+    align: usize,
 ) {
     let ent_pc = func_ssa.ent_pc;
     // `-fmin-function-alignment=N`: the function's first byte starts at a
     // multiple of N, the gap filled with no-ops. Under
     // `-fpatchable-function-entry` that byte opens the no-op area, of
     // which `nops_before` precede the symbol.
-    let align = fn_align.max(
-        code_aligns
-            .get(func_ssa.name.as_str())
-            .copied()
-            .unwrap_or(1),
-    );
     st.text_align = st.text_align.max(align);
     // Under `-fsanitize=function` the 8 bytes ahead of the symbol hold
     // the signature and the type hash, unless no-ops take them.
     let prefix = func_ssa.type_hash.filter(|_| entry.nops_before == 0);
     let lead = prefix.map_or(0, |h| if h.bounds.is_some() { 16 } else { 8 });
-    b.align_entry(st, align, lead);
+    B::align_entry(own, st, align, lead);
     if let Some(hash) = prefix {
         st.text_data_ranges.push((st.code.len(), lead));
         if let Some(bounds) = hash.bounds {
@@ -769,8 +795,10 @@ fn place_entry<B: LowerTarget>(
             start: st.code.len(),
         });
     }
-    b.entry_nops(&mut st.code, entry.nops_before);
-    st.pc_to_native[ent_pc] = st.code.len();
+    B::entry_nops(&mut st.code, entry.nops_before);
+    st.code.begin_function();
+    st.ssa_line_rows.begin_function();
+    st.placed.push((ent_pc, st.code.len()));
     st.func_ent_pcs.push(ent_pc);
     st.func_names.push(func_ssa.name.clone());
 }
@@ -778,7 +806,7 @@ fn place_entry<B: LowerTarget>(
 /// The names of the symbols a function's extern data and thread-local
 /// values reference, by value id, which its fixups carry.
 fn extern_symbol_names(
-    program: &Program,
+    symbols: &[crate::badc_codegen::symbol::Symbol],
     func_ssa: &crate::badc_codegen::ir::FunctionSsa,
 ) -> (
     alloc::collections::BTreeMap<u32, alloc::string::String>,
@@ -790,14 +818,14 @@ fn extern_symbol_names(
     let extern_data_names: alloc::collections::BTreeMap<u32, alloc::string::String> = func_ssa
         .extern_imm_data_refs
         .iter()
-        .map(|(v, sym_idx)| (*v, program.symbols[*sym_idx as usize].link_name().into()))
+        .map(|(v, sym_idx)| (*v, symbols[*sym_idx as usize].link_name().into()))
         .collect();
     let extern_tls_names: alloc::collections::BTreeMap<u32, crate::badc_codegen::TlsSymbolRef> =
         func_ssa
             .extern_tls_refs
             .iter()
             .map(|(v, sym_idx)| {
-                let sym = &program.symbols[*sym_idx as usize];
+                let sym = &symbols[*sym_idx as usize];
                 let name = sym.link_name().into();
                 (
                     *v,
@@ -816,7 +844,7 @@ fn extern_symbol_names(
 /// attributes, and its asm statements' warnings.
 fn report_function_diagnostics(
     sink: &mut Sink,
-    st: &mut LowerState,
+    (st, asm): (&LowerState, &mut AsmOutput),
     program: &Program,
     imports: &ResolvedImports,
     native: &NativeOptions,
@@ -847,7 +875,7 @@ fn report_function_diagnostics(
         );
     }
     report_call_diagnostics(sink, program, imports, marked, func_ssa);
-    let mut asm_warnings = core::mem::take(&mut st.asm_warnings);
+    let mut asm_warnings = core::mem::take(&mut asm.warnings);
     asm_warnings.dedup();
     for (site, code, text) in asm_warnings {
         let at = inst_loc(program, func_ssa, site as usize);
@@ -905,9 +933,157 @@ fn prepare_for_allocation(
     Ok(())
 }
 
-/// Functions allocated before the first of them is emitted: the unit holds
-/// at most this many allocations at once.
-pub(crate) const ALLOCATION_RUN: usize = 128;
+/// The functions that are allocated and emitted at a time: at least so many,
+/// and more as long as they have fewer instructions than this together.
+pub(crate) const RUN_FUNCTIONS: usize = 128;
+const RUN_INSTS: usize = 1 << 18;
+
+fn next_run(rest: &mut impl Iterator<Item = FunctionSsa>) -> alloc::vec::Vec<FunctionSsa> {
+    let most = match crate::badc_codegen::ssa::thread_state::settings().short_runs {
+        true => 0,
+        false => RUN_INSTS,
+    };
+    let (mut run, mut insts) = (alloc::vec::Vec::new(), 0);
+    while run.len() < RUN_FUNCTIONS || insts < most {
+        let Some(f) = rest.next() else { break };
+        insts += f.insts.len();
+        run.push(f);
+    }
+    run
+}
+
+/// Whether each function is a part of its own, for a test or for all of the
+/// process with `BADC_SINGLE_PARTS`.
+fn single_parts() -> bool {
+    #[cfg(feature = "codegen_test")]
+    if std::env::var_os("BADC_SINGLE_PARTS").is_some() {
+        return true;
+    }
+    crate::badc_codegen::ssa::thread_state::settings().single_parts
+}
+
+/// What a thread has made of functions that follow one another.
+enum Part<O> {
+    Apart(alloc::boxed::Box<Apart<O>>),
+    /// A function to emit in its place.
+    InPlace(alloc::boxed::Box<Allocation>),
+}
+
+/// The code of functions of one section, emitted apart from the rest of the
+/// unit, as if it began at an aligned offset 0.
+struct Apart<O> {
+    count: usize,
+    st: LowerState,
+    own: O,
+    /// Why the last function has no code.
+    failed: Option<Unsupported>,
+}
+
+/// What emitting a function reads from the rest of its unit.
+struct UnitEmission<'a, B> {
+    backend: &'a B,
+    symbols: &'a [crate::badc_codegen::symbol::Symbol],
+    tls: (usize, usize),
+    name2entpc: alloc::collections::BTreeMap<alloc::string::String, usize>,
+    /// The functions with an alignment of their own.
+    code_aligns: alloc::collections::BTreeMap<&'a str, usize>,
+    fn_align: usize,
+    target: crate::badc_codegen::target::Target,
+    native: &'a NativeOptions,
+    imports: &'a ResolvedImports,
+    listing: bool,
+    /// The functions are looked at one after the other, for a dump.
+    in_place: bool,
+}
+
+impl<B: LowerTarget> UnitEmission<'_, B> {
+    fn align_of(&self, f: &FunctionSsa) -> usize {
+        let own = self.code_aligns.get(f.name.as_str());
+        self.fn_align.max(own.copied().unwrap_or(1))
+    }
+
+    /// Whether the code of `f` is the same behind any other function. The
+    /// labels, the sections, and the alignment of assembly belong to the
+    /// whole unit, and a funclet reads the frame of the function around it.
+    fn goes_apart(&self, f: &FunctionSsa) -> bool {
+        let reads_unit =
+            |i: &Inst| matches!(i, Inst::InlineAsm { .. } | Inst::ParentLocalAddr { .. });
+        !self.in_place
+            && f.type_hash.is_none()
+            && self.align_of(f) == self.fn_align
+            && !f.insts.iter().any(reads_unit)
+    }
+
+    fn emit(
+        &self,
+        own: &mut B::Output,
+        (st, asm): (&mut LowerState, &mut AsmOutput),
+        f: &FunctionSsa,
+        allocation: &Allocation,
+    ) -> Emit {
+        let entry = FunctionEntry::of(f, self.native);
+        place_entry::<B>(own, st, f, &entry, self.align_of(f));
+        let (extern_data_names, extern_tls_names) = extern_symbol_names(self.symbols, f);
+        let inputs = FunctionInputs {
+            tls: self.tls,
+            extern_data_names: &extern_data_names,
+            extern_tls_names: &extern_tls_names,
+            name2entpc: &self.name2entpc,
+        };
+        self.backend.emit_function(
+            own,
+            st.function_emit(asm),
+            &inputs,
+            f,
+            allocation,
+            self.target,
+            self.native,
+            self.imports,
+            entry,
+        )?;
+        st.func_ends.push(st.code.len());
+        Ok(())
+    }
+
+    /// Allocates functions that follow one another and emits those that can
+    /// go apart, up to the first that has no code.
+    fn parts(
+        &self,
+        funcs: &mut [FunctionSsa],
+        allocate: impl Fn(&mut FunctionSsa) -> Allocation,
+    ) -> alloc::vec::Vec<Part<B::Output>> {
+        let mut parts = alloc::vec::Vec::new();
+        let mut asm = AsmOutput::default();
+        let single = single_parts();
+        for i in 0..funcs.len() {
+            let allocation = allocate(&mut funcs[i]);
+            let f = &funcs[i];
+            if !self.goes_apart(f) {
+                parts.push(Part::InPlace(alloc::boxed::Box::new(allocation)));
+                continue;
+            }
+            let goes_on = i > 0 && funcs[i - 1].section == f.section && !single;
+            if !goes_on || !matches!(parts.last(), Some(Part::Apart(_))) {
+                parts.push(Part::Apart(alloc::boxed::Box::new(Apart {
+                    count: 0,
+                    st: LowerState::new(self.listing),
+                    own: B::Output::default(),
+                    failed: None,
+                })));
+            }
+            if let Some(Part::Apart(part)) = parts.last_mut() {
+                part.count += 1;
+                let to = (&mut part.st, &mut asm);
+                part.failed = self.emit(&mut part.own, to, f, &allocation).err();
+                if part.failed.is_some() {
+                    break;
+                }
+            }
+        }
+        assert!(asm.is_empty(), "a function without assembly has added some");
+        parts
+    }
+}
 
 /// What allocating a function reads from the rest of its unit. At -O the
 /// operand-free values are set again past the calls they would otherwise
@@ -954,31 +1130,26 @@ impl<'a> UnitAllocation<'a> {
         }
     }
 
-    /// Allocates `funcs`, a run of the unit's functions, with the checks
-    /// that follow the pass; the caller times the runs together.
-    fn allocate(&self, funcs: &mut alloc::vec::Vec<FunctionSsa>) -> alloc::vec::Vec<Allocation> {
+    /// Allocates `funcs`, a run of the unit's functions, with the checks that
+    /// follow the pass, and emits those that can go apart from the rest; the
+    /// caller times the runs together.
+    fn allocate<B: LowerTarget>(
+        &self,
+        funcs: &mut alloc::vec::Vec<FunctionSsa>,
+        emission: &UnitEmission<'_, B>,
+    ) -> alloc::vec::Vec<Part<B::Output>> {
         let verify = self.pipeline.verify;
         let label = "ssa::reg_alloc::allocate";
-        let allocs = self.pipeline.run_untimed(label, funcs, |funcs| {
-            pool::map_mut(funcs, |f| self.allocate_one(f, verify))
+        let parts = self.pipeline.run_untimed(label, funcs, |funcs| {
+            let allocate = |f: &mut FunctionSsa| self.allocate_one(f, verify);
+            pool::map_chunks(funcs, |funcs| emission.parts(funcs, allocate))
         });
-        #[cfg(feature = "codegen_test")]
-        if pressure::profiling() {
-            for (f, allocation) in funcs.iter().zip(&allocs) {
-                std::eprintln!(
-                    "pressure allocation {} {} {}",
-                    f.name,
-                    allocation.spill_count,
-                    split_ranges::spill_traffic(f, allocation)
-                );
-            }
-        }
         if verify {
             for f in funcs.iter_mut() {
                 f.use_counts = Default::default();
             }
         }
-        allocs
+        parts
     }
 
     /// Allocate `f` from its own body and what [`UnitAllocation`] holds.
@@ -1024,7 +1195,7 @@ impl<'a> UnitAllocation<'a> {
 #[allow(clippy::too_many_arguments)]
 pub fn lower_unit<B: LowerTarget>(
     evaluate: passes::ipsccp::CtfeEvaluator,
-    b: &mut B,
+    mut b: B,
     program: &Program,
     target: crate::badc_codegen::target::Target,
     native: NativeOptions,
@@ -1038,6 +1209,7 @@ pub fn lower_unit<B: LowerTarget>(
     // `crate::badc_codegen::asm::reset_asm_instance`.
     crate::badc_codegen::asm::reset_asm_instance();
     let mut st = LowerState::new(native.listing && mode == LowerMode::Full);
+    let mut asm = AsmOutput::default();
     if !cfg!(feature = "assembler") && !program.file_asm.is_empty() {
         return Err(C5Error::hard(
             Code::UNSUPPORTED,
@@ -1052,11 +1224,11 @@ pub fn lower_unit<B: LowerTarget>(
             crate::badc_codegen::encode_file_asm_section_code(blocks, target, native.elf_class)
                 .map(|_| ())
         },
-        &mut st.asm_sections,
+        &mut asm.sections,
     )
     .map_err(|m| C5Error::hard(Code::ASSEMBLER, alloc::format!("<file-scope asm>: {m}")))?;
     // The unit's validation reported the warnings this layout repeats.
-    st.asm_sections.warnings.clear();
+    asm.sections.warnings.clear();
 
     // Where the lowering reports. A codegen diagnostic has no position in
     // the translation unit, so the pragmas never apply to one and the
@@ -1137,8 +1309,12 @@ pub fn lower_unit<B: LowerTarget>(
     // run.
     let abs32 = native.abs32_addrs(target);
     let extern_abs = abs32 && native.code_model == crate::badc_codegen::target::CodeModel::Kernel;
-    for f in ssa_funcs.iter_mut() {
-        prepare_for_allocation(f, target, &native, (abs32, extern_abs))?;
+    let failed = pool::map_mut(&mut ssa_funcs, |f| {
+        let prepared = prepare_for_allocation(f, target, &native, (abs32, extern_abs));
+        prepared.err().map(alloc::boxed::Box::new)
+    });
+    if let Some(e) = failed.into_iter().flatten().next() {
+        return Err(*e);
     }
     #[cfg(feature = "codegen_test")]
     let compaction = std::env::var_os("BADC_COMPACT_DEAD").map(|s| s != "0");
@@ -1184,77 +1360,123 @@ pub fn lower_unit<B: LowerTarget>(
     let (mut alloc_us, mut emit_us) = (0u128, 0u128);
     let relocatable = native.output_kind == OutputKind::Relocatable;
     let mut emitted = alloc::vec::Vec::new();
-    // Functions are allocated and emitted a run at a time, and each is
-    // dropped with its allocation once emitted.
+    #[cfg(feature = "std")]
+    let is_dumped = dump::enabled(&native);
+    #[cfg(not(feature = "std"))]
+    let is_dumped = false;
+    #[cfg(feature = "codegen_test")]
+    let is_profiled = pressure::profiling();
+    #[cfg(not(feature = "codegen_test"))]
+    let is_profiled = false;
+    let emission = UnitEmission {
+        backend: &b,
+        symbols: &program.symbols,
+        tls: (program.tls_len(), program.tls_align),
+        name2entpc,
+        code_aligns,
+        fn_align,
+        target,
+        native: &native,
+        imports,
+        listing: st.code.listing(),
+        in_place: is_dumped || is_profiled,
+    };
+    let mut own = B::Output::default();
+    // Functions are allocated and emitted a run at a time, and dropped with
+    // their allocations.
     let mut pending = ssa_funcs.into_iter();
-    let mut run = alloc::vec::Vec::with_capacity(ALLOCATION_RUN);
     let (mut section, mut described) = (None, 0);
     loop {
-        run.extend(pending.by_ref().take(ALLOCATION_RUN));
+        let mut run = next_run(&mut pending);
         if run.is_empty() {
             break;
         }
         #[cfg(feature = "std")]
         let start = timed.then(std::time::Instant::now);
-        let allocs = unit_alloc.allocate(&mut run);
+        let parts = unit_alloc.allocate(&mut run, &emission);
         #[cfg(feature = "std")]
         if let Some(start) = start {
             alloc_us += start.elapsed().as_micros();
         }
         #[cfg(feature = "std")]
-        if dump::enabled(&native) {
-            b.dump_unit(program, &run, &allocs, &mut ssa_dump);
+        if is_dumped {
+            let allocs = parts.iter().filter_map(|part| match part {
+                Part::InPlace(allocation) => Some(&**allocation),
+                Part::Apart(_) => None,
+            });
+            b.dump_unit(program, run.iter().zip(allocs), &mut ssa_dump);
         }
         #[cfg(feature = "std")]
         let start = timed.then(std::time::Instant::now);
-        for (func_ssa, alloc_for) in run.drain(..).zip(allocs) {
+        let mut rest = run.as_slice();
+        for part in parts {
             // The functions of a section follow one another.
-            if func_ssa.section != section {
-                write_frame_table(b, &mut st, program, &frame_tables, (&section, described));
+            if rest[0].section != section {
+                write_frame_table::<B>(
+                    &own,
+                    &mut st,
+                    program,
+                    &frame_tables,
+                    (&section, described),
+                );
                 described = st.func_ent_pcs.len();
-                section.clone_from(&func_ssa.section);
+                section.clone_from(&rest[0].section);
             }
-            let entry = FunctionEntry::of(&func_ssa, &native);
-            place_entry(b, &mut st, &func_ssa, &entry, fn_align, &code_aligns);
-            let (extern_data_names, extern_tls_names) = extern_symbol_names(program, &func_ssa);
-            let inputs = FunctionInputs {
-                program,
-                extern_data_names: &extern_data_names,
-                extern_tls_names: &extern_tls_names,
-                name2entpc: &name2entpc,
+            let (count, failed) = match part {
+                Part::Apart(part) => {
+                    let Apart {
+                        count,
+                        st: part,
+                        own: part_own,
+                        failed,
+                    } = *part;
+                    B::align_entry(&mut own, &mut st, fn_align, 0);
+                    let start = st.join(part);
+                    B::join(&mut own, part_own, start);
+                    (count, failed)
+                }
+                Part::InPlace(allocation) => {
+                    #[cfg(feature = "codegen_test")]
+                    if is_profiled {
+                        let traffic = split_ranges::spill_traffic(&rest[0], &allocation);
+                        let (name, spills) = (&rest[0].name, allocation.spill_count);
+                        std::eprintln!("pressure allocation {name} {spills} {traffic}");
+                    }
+                    let to = (&mut st, &mut asm);
+                    let lowered = emission.emit(&mut own, to, &rest[0], &allocation);
+                    #[cfg(feature = "std")]
+                    if is_dumped {
+                        b.dump_function(&rest[0], &allocation, lowered.is_ok(), &mut ssa_dump);
+                    }
+                    (1, lowered.err())
+                }
             };
-            let lowered = b.emit_function(
-                st.function_emit(),
-                &inputs,
-                &func_ssa,
-                &alloc_for,
-                target,
-                &native,
-                imports,
-                entry,
-            );
-            #[cfg(feature = "std")]
-            if dump::enabled(&native) {
-                b.dump_function(&func_ssa, &alloc_for, lowered.is_ok(), &mut ssa_dump);
-            }
+            st.settle();
+            let done;
+            (done, rest) = rest.split_at(count);
             #[cfg(feature = "codegen_test")]
-            operands::report("emitted", core::slice::from_ref(&func_ssa));
-            if let Err(e) = lowered {
-                let at = e
-                    .site
-                    .and_then(|v| inst_loc(program, &func_ssa, v as usize));
-                return Err(unsupported_error(&e, B::ARCH, &func_ssa.name, at));
+            operands::report("emitted", done);
+            if let (Some(e), Some(f)) = (failed, done.last()) {
+                let at = e.site.and_then(|v| inst_loc(program, f, v as usize));
+                return Err(unsupported_error(&e, B::ARCH, &f.name, at));
             }
-            report_function_diagnostics(
-                &mut sink, &mut st, program, imports, &native, &marked, &func_ssa,
-            );
-            st.func_ends.push(st.code.len());
-            if relocatable {
-                emitted.push(EmittedFunction {
-                    name: func_ssa.name,
-                    section: func_ssa.section,
-                    ent_pc: func_ssa.ent_pc,
-                });
+            for f in done {
+                report_function_diagnostics(
+                    &mut sink,
+                    (&st, &mut asm),
+                    program,
+                    imports,
+                    &native,
+                    &marked,
+                    f,
+                );
+                if relocatable {
+                    emitted.push(EmittedFunction {
+                        name: f.name.clone(),
+                        section: f.section.clone(),
+                        ent_pc: f.ent_pc,
+                    });
+                }
             }
         }
         #[cfg(feature = "std")]
@@ -1264,12 +1486,12 @@ pub fn lower_unit<B: LowerTarget>(
     }
     #[cfg(feature = "std")]
     let start = timed.then(std::time::Instant::now);
-    write_frame_table(b, &mut st, program, &frame_tables, (&section, described));
+    write_frame_table::<B>(&own, &mut st, program, &frame_tables, (&section, described));
     // Those of sections whose functions are all gone are empty.
     for (_, table) in frame_tables {
         if st.pc_to_native[table] == usize::MAX {
             let (names, rows, files) = (alloc::vec::Vec::new(), &[][..], &[][..]);
-            place_frame_table(b, &mut st, table, &[], &Traced { names, rows, files });
+            place_frame_table::<B>(&own, &mut st, table, &[], &Traced { names, rows, files });
         }
     }
     b.after_functions(&mut st, &native);
@@ -1296,8 +1518,8 @@ pub fn lower_unit<B: LowerTarget>(
     // named-section boundary, or to a weak definition a sibling unit
     // may override -- likewise becomes a by-name call relocation.
     let reloc_ctx = reloc_callee_ctx(program, &emitted, &st.pc_to_native, native.output_kind);
-    let (user_extern_call_sites, far_branch_sites) = resolve_call_fixups(
-        b,
+    let (user_extern_call_sites, far_branch_sites) = resolve_call_fixups::<B>(
+        &mut own,
         &mut st,
         &extern_pc_lookup,
         &reloc_ctx,
@@ -1372,11 +1594,11 @@ pub fn lower_unit<B: LowerTarget>(
     let entry_offset = entry_offset::<B>(&st, program, &native)?;
 
     let asm_err = |m| C5Error::hard(Code::ASSEMBLER, alloc::format!("<file-scope asm>: {m}"));
-    st.asm_sections
+    asm.sections
         .emit_cfi_sections(B::cfi_target(&native))
         .map_err(asm_err)?;
-    let asm_unwind = cfi::seh_unwind(&st.asm_sections.cfi).map_err(asm_err)?;
-    let (asm_section_list, asm_sym_decls) = st.asm_sections.into_parts(target.binary_format());
+    let asm_unwind = cfi::seh_unwind(&asm.sections.cfi).map_err(asm_err)?;
+    let (asm_section_list, asm_sym_decls) = asm.sections.into_parts(target.binary_format());
     st.rodata.place_literals();
     // A row names its funclet by text offset.
     for r in &mut st.seh_rows {
@@ -1392,9 +1614,9 @@ pub fn lower_unit<B: LowerTarget>(
         asm_sections: asm_section_list,
         asm_sym_decls,
         text_data_ranges: st.text_data_ranges,
-        asm_section_text_refs: st.asm_section_text_refs,
+        asm_section_text_refs: asm.section_text_refs,
         asm_sym_fixups: st.asm_sym_fixups,
-        asm_text_labels: st.asm_text_labels,
+        asm_text_labels: asm.text_labels,
         text: st.code.into_bytes(),
         text_align: st.text_align,
         data: program.data.clone(),
@@ -1435,7 +1657,7 @@ pub fn lower_unit<B: LowerTarget>(
         user_extern_call_sites,
         far_branch_sites,
         user_extern_data_refs: st.user_extern_data_refs,
-        ssa_line_rows: st.ssa_line_rows,
+        ssa_line_rows: st.ssa_line_rows.into_rows(),
         // `imports` is set by `lower_for` after this returns; the
         // resolver runs once up there and the value is shared with
         // both the lowering and the writer. Default-empty here keeps
@@ -1469,6 +1691,6 @@ pub fn lower_unit<B: LowerTarget>(
         listing,
         ..Default::default()
     };
-    b.install(&mut build);
+    B::install(own, &mut build);
     Ok(build)
 }

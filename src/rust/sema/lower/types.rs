@@ -3,6 +3,7 @@
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::super::Sema;
@@ -46,7 +47,7 @@ impl Sema {
             && let TypeKind::Struct(s) = &mut kind
             && let [.., MonoArg::Const(first), MonoArg::Const(last)] = key.1[..]
         {
-            let repr = &mut Rc::make_mut(s).repr;
+            let repr = &mut Arc::make_mut(s).repr;
             (repr.first_value, repr.last_value) = (Some(first as u128), Some(last as u128));
         }
         let id = self.types.declare(kind);

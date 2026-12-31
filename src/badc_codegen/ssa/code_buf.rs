@@ -408,6 +408,17 @@ impl CodeBuf {
             .map(|&w| u32::from_le_bytes(w))
     }
 
+    /// A function begins, whose code does not depend on what precedes it.
+    pub(crate) fn begin_function(&mut self) {
+        let before = core::mem::take(self);
+        self.bytes = before.bytes;
+        self.inst_start = self.bytes.len();
+        #[cfg(feature = "listing")]
+        {
+            self.listing = before.listing;
+        }
+    }
+
     /// A block begins here, which a branch may enter.
     pub(crate) fn begin_block(&mut self) {
         self.stored_len = 0;
@@ -923,6 +934,19 @@ mod tests {
                 (dst == 1).then_some(10)
             );
         }
+    }
+
+    #[test]
+    fn a_function_begins_with_nothing_of_the_one_before_it() {
+        let mut code = CodeBuf::default();
+        code.begin_instruction();
+        code.extend_from_slice(&[0xc3, 0, 0, 0]);
+        code.note_branch();
+        code.begin_function();
+        assert_eq!(code.len(), 4);
+        assert_eq!(code.instruction_words(4).count(), 0);
+        stored_at(&mut code);
+        assert_eq!(code.holding(4, 0x40, SpillWidth::Int), Some(10));
     }
 
     #[test]

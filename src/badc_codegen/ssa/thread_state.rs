@@ -29,6 +29,10 @@ pub(crate) struct Settings {
     pub check_allocations: bool,
     /// The threads the pool's calls take, lent or not.
     pub threads: Option<usize>,
+    /// No more functions than necessary are allocated at a time.
+    pub short_runs: bool,
+    /// Each function is emitted apart from all others.
+    pub single_parts: bool,
     /// Running a chunk of a pool call: a nested call stays on the thread.
     pub in_pool: bool,
 }
@@ -41,6 +45,8 @@ impl Settings {
         spans: false,
         check_allocations: false,
         threads: None,
+        short_runs: false,
+        single_parts: false,
         in_pool: false,
     };
 }

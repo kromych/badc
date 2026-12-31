@@ -4,6 +4,7 @@ use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -121,7 +122,7 @@ impl GenericTypeTemplate {
             GenericTypeKind::Adt {
                 body: AdtBody::Enum(_),
                 ..
-            } => TypeKind::Enum(Rc::new(EnumType {
+            } => TypeKind::Enum(Arc::new(EnumType {
                 name,
                 repr,
                 has_fields: self.variants().iter().any(|v| !v.fields.is_empty()),

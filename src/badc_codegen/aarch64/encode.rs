@@ -3339,21 +3339,32 @@ pub(crate) struct Fixup {
     pub(crate) kind: BranchKind,
 }
 
-/// The AArch64 half of the lowering shell: the tables this target derives
-/// from the unit, the output only it produces, and the encodings behind
-/// [`super::ssa::emit_common::LowerTarget`].
-struct Aarch64Lower {
+impl super::ssa::emit_common::Moves for Fixup {
+    fn move_to(&mut self, start: super::ssa::emit_common::PartStart) {
+        self.native_offset += start.code;
+    }
+}
+
+/// What only this target produces.
+#[derive(Default)]
+struct Aarch64Output {
     fixups: Vec<Fixup>,
     macho_tlv_fixups: Vec<super::MachoTlvFixup>,
     macho_tlv_descriptors: Vec<super::MachoTlvDescriptor>,
+    /// The mapping state spans the section: a body ending in data leaves the
+    /// padding to the next function's first instruction.
+    text_map_state: Option<super::map_syms::MapClass>,
+}
+
+/// The AArch64 half of the lowering shell: the tables this target derives
+/// from the unit, and the encodings behind
+/// [`super::ssa::emit_common::LowerTarget`].
+struct Aarch64Lower {
     /// The unit's named data objects, which function-body inline asm
     /// resolves names against.
     data_syms: DataSyms,
     /// [`crate::badc_codegen::layout::data_start_aligns`] over the unit's data.
     data_aligns: Vec<(i64, i64)>,
-    /// The mapping state spans the section: a body ending in data leaves the
-    /// padding to the next function's first instruction.
-    text_map_state: Option<super::map_syms::MapClass>,
     /// Callee entry pc -> return type tag, for the tail-call contract.
     ret_tags: alloc::collections::BTreeMap<usize, i64>,
     /// Emit +/-4 GiB `adrp+add; blr/br x16` call sequences when the unit's
@@ -3393,12 +3404,8 @@ impl Aarch64Lower {
             data_syms.names.entry(s.val).or_insert(name);
         }
         Self {
-            fixups: Vec::new(),
-            macho_tlv_fixups: Vec::new(),
-            macho_tlv_descriptors: Vec::new(),
             data_syms,
             data_aligns: crate::badc_codegen::layout::data_start_aligns(program, i64::MAX),
-            text_map_state: None,
             ret_tags: alloc::collections::BTreeMap::new(),
             long_calls: false,
         }
@@ -3407,6 +3414,7 @@ impl Aarch64Lower {
 
 impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
     type Fixup = Fixup;
+    type Output = Aarch64Output;
 
     const ARCH: &'static str = "aarch64";
     const ERR_TAG: &'static str = "";
@@ -3465,18 +3473,22 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
     }
 
     #[cfg(feature = "std")]
-    fn dump_unit(
+    fn dump_unit<'f>(
         &self,
         program: &Program,
-        funcs: &[crate::badc_codegen::ir::FunctionSsa],
-        allocs: &[super::ssa::reg_alloc::Allocation],
+        funcs: impl Iterator<
+            Item = (
+                &'f crate::badc_codegen::ir::FunctionSsa,
+                &'f super::ssa::reg_alloc::Allocation,
+            ),
+        >,
         out: &mut super::ssa::dump::SsaDump,
     ) {
         let name_by_ent: alloc::collections::BTreeMap<usize, &str> =
             (program.bodies.heads(&program.symbols).into_iter())
                 .filter_map(|h| Some((h.ent_pc, h.source_name?)))
                 .collect();
-        for (f, a) in funcs.iter().zip(allocs.iter()) {
+        for (f, a) in funcs {
             if let Some(name) = name_by_ent.get(&f.ent_pc) {
                 out.push_str(&alloc::format!("; name={name}\n"));
             }
@@ -3485,7 +3497,7 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
     }
 
     fn align_entry(
-        &mut self,
+        own: &mut Aarch64Output,
         st: &mut super::ssa::emit_common::LowerState,
         fn_align: usize,
         lead: usize,
@@ -3495,19 +3507,20 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
         super::emit::a64_align_asm_stream(
             &mut st.code,
             &mut st.text_data_ranges,
-            &mut self.text_map_state,
+            &mut own.text_map_state,
         );
         super::pad_to_alignment(&mut st.code, fn_align, lead, &NOP.word.to_le_bytes());
     }
 
-    fn entry_nops(&mut self, code: &mut CodeBuf, n: u32) {
+    fn entry_nops(code: &mut CodeBuf, n: u32) {
         for _ in 0..n {
             emit(code, NOP);
         }
     }
 
     fn emit_function(
-        &mut self,
+        &self,
+        own: &mut Aarch64Output,
         fe: super::ssa::emit_common::FunctionEmit<'_>,
         inputs: &super::ssa::emit_common::FunctionInputs<'_>,
         func: &crate::badc_codegen::ir::FunctionSsa,
@@ -3523,19 +3536,19 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
             alloc_for,
             target,
             &mut cx,
-            &mut self.fixups,
+            &mut own.fixups,
             inputs.extern_data_names,
             inputs.extern_tls_names,
-            crate::badc_codegen::layout::tls_image_align(inputs.program.tls_align),
+            crate::badc_codegen::layout::tls_image_align(inputs.tls.1),
             imports,
-            &mut self.macho_tlv_fixups,
-            &mut self.macho_tlv_descriptors,
+            &mut own.macho_tlv_fixups,
+            &mut own.macho_tlv_descriptors,
             inputs.name2entpc,
             &self.data_syms,
             &self.data_aligns,
             fe.asm_text_labels,
             fe.asm_section_text_refs,
-            &mut self.text_map_state,
+            &mut own.text_map_state,
             native.no_fp_regs,
             native.strict_align,
             fe.rodata,
@@ -3551,8 +3564,43 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
         )
     }
 
+    /// A thread-local object has one descriptor, whichever functions use it.
+    fn join(
+        own: &mut Aarch64Output,
+        part: Aarch64Output,
+        start: super::ssa::emit_common::PartStart,
+    ) {
+        use super::ssa::emit_common::join;
+        let Aarch64Output {
+            fixups,
+            macho_tlv_fixups,
+            macho_tlv_descriptors,
+            text_map_state: _,
+        } = part;
+        join(&mut own.fixups, fixups, start);
+        let all = &mut own.macho_tlv_descriptors;
+        let mut place_of = |descriptor| {
+            let found = all.iter().position(|d| *d == descriptor);
+            found.unwrap_or_else(|| {
+                all.push(descriptor);
+                all.len() - 1
+            })
+        };
+        let places: Vec<usize> = macho_tlv_descriptors
+            .into_iter()
+            .map(&mut place_of)
+            .collect();
+        let used = macho_tlv_fixups
+            .into_iter()
+            .map(|fixup| super::MachoTlvFixup {
+                descriptor_index: places[fixup.descriptor_index],
+                ..fixup
+            });
+        join(&mut own.macho_tlv_fixups, used.collect(), start);
+    }
+
     fn after_functions(
-        &mut self,
+        &self,
         st: &mut super::ssa::emit_common::LowerState,
         _native: &NativeOptions,
     ) {
@@ -3565,7 +3613,7 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
     const FRAME_AT_ENTRY: (u64, i64) = (31, 0);
 
     fn described<'s>(
-        &'s self,
+        _own: &'s Aarch64Output,
         st: &'s super::ssa::emit_common::LowerState,
     ) -> alloc::collections::BTreeMap<usize, super::ssa::frame_table::Described<'s>> {
         let framed = st.a64_unwind.iter().filter(|u| !u.steps.is_empty());
@@ -3584,8 +3632,8 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
         framed.map(of).collect()
     }
 
-    fn take_fixups(&mut self) -> Vec<Fixup> {
-        core::mem::take(&mut self.fixups)
+    fn take_fixups(own: &mut Aarch64Output) -> Vec<Fixup> {
+        core::mem::take(&mut own.fixups)
     }
 
     fn fixup_native_offset(f: &Fixup) -> usize {
@@ -3659,9 +3707,9 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
         }
     }
 
-    fn install(&mut self, build: &mut Build) {
-        build.macho_tlv_fixups = core::mem::take(&mut self.macho_tlv_fixups);
-        build.macho_tlv_descriptors = core::mem::take(&mut self.macho_tlv_descriptors);
+    fn install(own: Aarch64Output, build: &mut Build) {
+        build.macho_tlv_fixups = own.macho_tlv_fixups;
+        build.macho_tlv_descriptors = own.macho_tlv_descriptors;
     }
 }
 
@@ -3678,10 +3726,9 @@ pub(crate) fn lower(
     prebuilt: Option<super::ssa::shadow::PrebuiltSsa>,
     mode: super::LowerMode,
 ) -> Result<Build, C5Error> {
-    let mut backend = Aarch64Lower::new(program);
     super::ssa::emit_common::lower_unit(
         evaluate,
-        &mut backend,
+        Aarch64Lower::new(program),
         program,
         target,
         native,

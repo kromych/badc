@@ -57,6 +57,7 @@ pub(crate) fn drop_unreachable_statics(
     // The prune removes bodies and changes none, so both solves share
     // the use counts.
     let counts = &mut Default::default();
+    count_all_uses(funcs);
     drop_unreachable_functions(funcs, graph, reachable_owners, counts);
     let sets = compute_live_sets_counted(
         funcs,
@@ -66,6 +67,13 @@ pub(crate) fn drop_unreachable_statics(
         counts,
     );
     (force || sets.data_live.iter().any(|&l| !l)).then_some(sets)
+}
+
+/// Counts the uses in each function, which keeps them, on the backend threads.
+fn count_all_uses(funcs: &mut [FunctionSsa]) {
+    super::pool::for_each_mut(funcs, |f| {
+        super::operands::compute_use_counts(f);
+    });
 }
 
 /// Drop every function that no root reaches. `counts` takes the use counts of
@@ -191,12 +199,11 @@ pub(crate) fn prune_ssa_funcs(
 ) -> Vec<FunctionSsa> {
     #[cfg(test)]
     super::thread_state::count(|w| w.ssa_builds += 1);
-    let all_data = data_dce_disabled();
-    let reachable = super::bodies::reachable_ssa(&funcs, graph, all_data);
     let mut covered = alloc::collections::BTreeSet::new();
-    funcs.retain(|f| reachable.contains(&f.ent_pc) && covered.insert(f.ent_pc));
+    funcs.retain(|f| covered.insert(f.ent_pc));
+    count_all_uses(&mut funcs);
+    let live = super::bodies::reachable_ssa(&funcs, graph, data_dce_disabled());
     funcs.sort_by_key(|f| f.ent_pc);
-    let live = compute_live_sets(&funcs, &Default::default(), graph, all_data, None).func_pcs;
     live_funcs(funcs, &live, graph, target)
 }
 

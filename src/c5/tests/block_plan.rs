@@ -636,6 +636,43 @@ fn repeated_test_keeps_its_source_line() {
     assert_eq!(line_at(guard), line_at(bottom), "{rows:?}");
 }
 
+/// A function has a line row of its own behind one with the same position,
+/// as one macro can define both.
+#[test]
+fn each_function_has_a_line_row() {
+    use crate::badc_codegen::{LowerMode, ResolvedImports, aarch64, x86_64};
+    use crate::{CompileOptions, Compiler, NativeOptions, Target};
+    let src = "#define BOTH int f(int x) { return x + 1; } int g(int x) { return x + 1; }\n\
+               BOTH\n\
+               int h(int x) { return x * 2; }\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let options = CompileOptions::default().with_no_entry_point(true);
+        let program = Compiler::with_options(src.to_string(), target, options);
+        let program = program.compile().expect("compile");
+        let imports = ResolvedImports::resolve(&program).expect("imports");
+        let evaluate = crate::badc_backend::vm::run_ctfe_call;
+        let opts = NativeOptions::new().with_debug_info(true);
+        let build = match target {
+            Target::LinuxX64 => {
+                let mode = LowerMode::Full;
+                x86_64::lower(evaluate, &program, target, opts, &imports, None, mode)
+            }
+            _ => {
+                let mode = LowerMode::Full;
+                aarch64::lower(evaluate, &program, target, opts, &imports, None, mode)
+            }
+        };
+        let build = build.expect("lower");
+        let begins = build.func_ent_pcs.iter().map(|&pc| build.pc_to_native[pc]);
+        let lines = begins.zip(&build.func_ends).map(|(begin, &end)| {
+            let mut own = build.ssa_line_rows.iter();
+            own.find(|r| (begin..end).contains(&r.at)).map(|r| r.line)
+        });
+        let lines: Vec<_> = lines.collect();
+        assert_eq!(lines, [Some(2), Some(2), Some(3)], "{target:?}");
+    }
+}
+
 /// A block the plan leaves out has no line row, as no code of it is
 /// written: the declaration after a `continue` that writes nothing maps to
 /// no address, on either target and at either level.

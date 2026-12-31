@@ -49,10 +49,10 @@ pub(crate) fn compile_function_to_bytes(
         (func.ret_type_tag.map(|tag| (func.ent_pc, tag)))
             .into_iter()
             .collect();
-    let mut pc_to_native: Vec<usize> = alloc::vec![0usize; func.end_pc + 1];
+    let mut placed: Vec<(usize, usize)> = Vec::new();
     let mut prologue_native: alloc::collections::BTreeMap<usize, usize> =
         alloc::collections::BTreeMap::new();
-    let mut ssa_line_rows: Vec<crate::badc_codegen::LineRow> = Vec::new();
+    let mut ssa_line_rows = super::emit_common::LineRows::default();
 
     match target {
         Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
@@ -99,7 +99,7 @@ pub(crate) fn compile_function_to_bytes(
                     tls_index_fixups: &mut tls_index_fixups,
                     elf_tpoff_fixups: &mut elf_tpoff_fixups,
                     ssa_line_rows: &mut ssa_line_rows,
-                    pc_to_native: &mut pc_to_native,
+                    placed: &mut placed,
                     prologue_native: &mut prologue_native,
                     asm_sections: &mut asm_sections,
                     asm_extern_call_sites: &mut asm_extern_call_sites,
@@ -217,7 +217,7 @@ pub(crate) fn compile_function_to_bytes(
                     tls_index_fixups: &mut tls_index_fixups,
                     elf_tpoff_fixups: &mut elf_tpoff_fixups,
                     ssa_line_rows: &mut ssa_line_rows,
-                    pc_to_native: &mut pc_to_native,
+                    placed: &mut placed,
                     prologue_native: &mut prologue_native,
                     asm_sections: &mut asm_sections,
                     asm_extern_call_sites: &mut asm_extern_call_sites,

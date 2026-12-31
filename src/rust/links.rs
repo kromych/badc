@@ -3,8 +3,8 @@
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
-use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::CfgContext;
@@ -53,7 +53,7 @@ pub struct NativeLinks {
     given: BTreeMap<usize, Vec<GivenLink>>,
     /// The names in the attributes of each of these crates.
     named: BTreeMap<usize, BTreeSet<String>>,
-    found: Vec<Rc<NativeLink>>,
+    found: Vec<Arc<NativeLink>>,
 }
 
 impl NativeLinks {
@@ -64,7 +64,7 @@ impl NativeLinks {
     }
 
     /// The library that an attribute in a crate names by `link`.
-    pub fn of_attribute(&mut self, krate: usize, mut link: NativeLink) -> Rc<NativeLink> {
+    pub fn of_attribute(&mut self, krate: usize, mut link: NativeLink) -> Arc<NativeLink> {
         if let Some(given) = self.given.get(&krate) {
             let names = self.named.entry(krate).or_default();
             names.insert(link.name.clone());
@@ -73,16 +73,16 @@ impl NativeLinks {
         self.add(link)
     }
 
-    fn add(&mut self, link: NativeLink) -> Rc<NativeLink> {
+    fn add(&mut self, link: NativeLink) -> Arc<NativeLink> {
         if let Some(found) = self.found.iter().find(|found| ***found == link) {
-            return Rc::clone(found);
+            return Arc::clone(found);
         }
-        let link = Rc::new(link);
-        self.found.push(Rc::clone(&link));
+        let link = Arc::new(link);
+        self.found.push(Arc::clone(&link));
         link
     }
 
-    pub fn into_all(mut self) -> Vec<Rc<NativeLink>> {
+    pub fn into_all(mut self) -> Vec<Arc<NativeLink>> {
         for (krate, given) in core::mem::take(&mut self.given) {
             let names = self.named.remove(&krate).unwrap_or_default();
             for link in given.iter().filter_map(|link| link.unnamed(&names)) {
@@ -106,9 +106,9 @@ pub enum Link {
 pub struct Import {
     pub symbol: String,
     /// The library that its block names first.
-    pub library: Option<Rc<NativeLink>>,
+    pub library: Option<Arc<NativeLink>>,
     /// See [`Link::WasmModule`]. Without one, the link looks for the symbol.
-    pub wasm_module: Option<Rc<str>>,
+    pub wasm_module: Option<Arc<str>>,
     /// The number by which a DLL exports it, if that is not its name.
     pub ordinal: Option<u16>,
 }

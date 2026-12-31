@@ -5,8 +5,8 @@ use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
-use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
@@ -15,7 +15,7 @@ use core::hash::{Hash, Hasher};
 use super::ast::{BinOpKind, UnaryOp};
 use super::links::{Import, NativeLink};
 use super::names;
-use super::span::{SourceMap, Span};
+use super::span::{Span, Texts};
 use super::types::{Places, TY_UNIT, TypeId, TypeKind, TypeTable};
 use crate::badc_codegen::ir::{AtomicRmwOp, MemOrder};
 use crate::badc_codegen::simd;
@@ -81,7 +81,7 @@ pub struct HirProgram {
     pub lacks_main: Option<String>,
     pub panic_handler: Option<FnId>,
     pub file_asm: Vec<HirNakedAsm>,
-    pub sources: Rc<SourceMap>,
+    pub sources: Texts,
     /// Functions whose integer arithmetic panics on overflow.
     pub overflow_checked: BTreeSet<FnId>,
     /// The functions that report the failures that the program tests for.
@@ -97,7 +97,7 @@ pub struct HirProgram {
     pub location_ty: Option<TypeId>,
     /// The functions whose last parameter is the `Location` of their caller.
     pub tracked: BTreeSet<FnId>,
-    pub native_links: Vec<Rc<NativeLink>>,
+    pub native_links: Vec<Arc<NativeLink>>,
 }
 
 /// A failure of an operator for which the program tests at run time.
@@ -464,7 +464,7 @@ impl FnHead {
 pub struct HirFn {
     pub id: FnId,
     /// Shared with the signature of the function.
-    pub head: Rc<FnHead>,
+    pub head: Arc<FnHead>,
     pub params: Vec<(LocalId, TypeId)>,
     pub ret: TypeId,
     pub locals: Vec<HirLocal>,
@@ -518,7 +518,7 @@ impl HirFn {
         self.head.symbol(self.id)
     }
 
-    pub fn without_body(id: FnId, head: Rc<FnHead>, ret: TypeId, span: Span) -> Self {
+    pub fn without_body(id: FnId, head: Arc<FnHead>, ret: TypeId, span: Span) -> Self {
         Self {
             id,
             head,
@@ -544,7 +544,7 @@ impl HirFn {
 
     /// Moves the function out and leaves it without a body.
     pub fn take(&mut self) -> Self {
-        let left = Self::without_body(self.id, Rc::clone(&self.head), self.ret, self.span);
+        let left = Self::without_body(self.id, Arc::clone(&self.head), self.ret, self.span);
         core::mem::replace(self, left)
     }
 
@@ -614,7 +614,7 @@ impl HirData {
         self.unset == other.unset
             && addresses.all(|((_, a), (_, b))| match (a, b) {
                 (HirAddress::Object { object: a, .. }, HirAddress::Object { object: b, .. }) => {
-                    Rc::ptr_eq(a, b) || a.data.has_gaps_of(&b.data)
+                    Arc::ptr_eq(a, b) || a.data.has_gaps_of(&b.data)
                 }
                 _ => true,
             })
@@ -644,7 +644,7 @@ pub enum HirAddress {
     },
     /// In a value without a name.
     Object {
-        object: Rc<HirObject>,
+        object: Arc<HirObject>,
         addend: i64,
     },
     Fn(FnId),
@@ -670,15 +670,41 @@ impl PartialEq for HirObject {
 }
 impl Eq for HirObject {}
 impl Hash for HirObject {
+    /// Takes a part of the contents, so that the time does not grow with them.
     fn hash<H: Hasher>(&self, state: &mut H) {
-        (self.align, &self.data).hash(state);
+        let addresses = &self.data.addresses;
+        (self.sample(), addresses.len()).hash(state);
+        for (at, address) in addresses.iter().take(8) {
+            at.hash(state);
+            match address {
+                HirAddress::Object { object, addend } => (object.sample(), addend).hash(state),
+                other => other.hash(state),
+            }
+        }
     }
 }
 
 impl HirObject {
+    /// The alignment, the size, and the first and the last bytes.
+    fn sample(&self) -> impl Hash {
+        const PART: usize = 64;
+        let bytes = &self.data.bytes[..];
+        let last = &bytes[bytes.len().saturating_sub(PART)..];
+        let first = &bytes[..bytes.len().min(PART)];
+        (self.align, bytes.len(), first, last)
+    }
+
+    /// Whether it can have the place of a string literal.
+    pub fn is_literal(&self) -> bool {
+        let HirData {
+            bytes, addresses, ..
+        } = &self.data;
+        !self.is_mutable && self.align == 1 && addresses.is_empty() && !bytes.is_empty()
+    }
+
     /// A value of the type `ty` that nothing changes.
-    pub fn fixed(types: &TypeTable, ty: TypeId, data: HirData) -> Rc<Self> {
-        Rc::new(Self {
+    pub fn fixed(types: &TypeTable, ty: TypeId, data: HirData) -> Arc<Self> {
+        Arc::new(Self {
             data,
             align: types.align_of(ty).max(1) as usize,
             is_mutable: false,
@@ -686,7 +712,13 @@ impl HirObject {
     }
 
     /// The value of `core::panic::Location`, which is the type `ty`, for a place in a file.
-    pub fn location(types: &TypeTable, ty: TypeId, file: &str, line: u32, column: u32) -> Rc<Self> {
+    pub fn location(
+        types: &TypeTable,
+        ty: TypeId,
+        file: &str,
+        line: u32,
+        column: u32,
+    ) -> Arc<Self> {
         let mut data = HirData::zero(types.size_of(ty) as usize);
         let word = types.word().size();
         if let TypeKind::Struct(s) = types.get(ty) {
@@ -723,7 +755,7 @@ impl HirAddress {
             is_mutable: false,
         };
         Self::Object {
-            object: Rc::new(object),
+            object: Arc::new(object),
             addend: 0,
         }
     }
@@ -742,11 +774,11 @@ pub enum HirGlobalInit {
     /// Not evaluated yet, or dropped because nothing refers to the static.
     Missing,
     Zero,
-    Value(Rc<HirObject>),
+    Value(Arc<HirObject>),
 }
 
 impl HirGlobalInit {
-    pub fn of(object: Rc<HirObject>) -> Self {
+    pub fn of(object: Arc<HirObject>) -> Self {
         match object.data.is_zero() {
             true => Self::Zero,
             false => Self::Value(object),
@@ -1667,7 +1699,7 @@ pub enum HirExprKind {
     FnRef(FnId),
     ExternFnRef(ExternFnId),
     /// A value that is known. Its bytes are as many as the type has.
-    Value(Rc<HirObject>),
+    Value(Arc<HirObject>),
     /// The `Location` of the caller in a function that is `tracked`, else of the expression.
     CallerLocation,
     /// The variable arguments of a C-variadic function, as a `VaList`.

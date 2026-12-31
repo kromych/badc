@@ -208,7 +208,7 @@ struct RustCompileResult {
     program: badc::Program,
     /// See [`HirProgram::lacks_main`].
     lacks_main: Option<String>,
-    native_links: Vec<std::rc::Rc<NativeLink>>,
+    native_links: Vec<std::sync::Arc<NativeLink>>,
     /// The DLLs that only the program describes.
     raw_dylibs: Vec<badc::SharedLibrary>,
 }
@@ -239,8 +239,8 @@ fn compile_rust_sources_with_links(
     let stats = rust_stats_enabled();
     let (mut hir, opts) = analyze_rust_sources(cli, rust_sources, stdin);
     let t_prune = stats.then(std::time::Instant::now);
-    let (kept_fns, total_fns) =
-        badc::rust::irgen::prune_unreachable_bodies(&mut hir, opts.freestanding);
+    let reach = badc::rust::irgen::prune_unreachable(&mut hir, opts.freestanding);
+    let (kept_fns, total_fns) = (reach.functions(), hir.fns.len());
     badc::rust::process::trim_heap();
     let prune_ms = t_prune.map(|t| t.elapsed().as_secs_f64() * 1000.0);
     let prune_rss = stats.then(badc::rust::process::memory_mib);
@@ -252,7 +252,8 @@ fn compile_rust_sources_with_links(
     };
     let t_lower = stats.then(std::time::Instant::now);
     let lower = (&opts).into();
-    let program = badc::rust::irgen::lower_to_program_consuming(&mut hir, opts.target, lower);
+    let program =
+        badc::rust::irgen::lower_to_program_consuming(&mut hir, opts.target, lower, reach);
     drop(hir);
     badc::rust::process::trim_heap();
     if let (Some(pm), Some(tl)) = (prune_ms, t_lower) {

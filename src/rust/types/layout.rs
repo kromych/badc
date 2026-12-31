@@ -5,8 +5,8 @@
 //! layout of a type does not depend on those of the types to which it only points.
 
 use alloc::collections::BTreeSet;
-use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Reverse;
@@ -217,15 +217,15 @@ impl TypeTable {
     pub fn complete(&mut self, id: TypeId, parts: Parts) {
         match (&mut self.kinds[id.0 as usize], parts) {
             (TypeKind::Struct(s), Parts::Fields(fields)) => {
-                Rc::make_mut(s).fields = fields.into();
+                Arc::make_mut(s).fields = fields.into();
             }
             (TypeKind::Struct(s), Parts::OpenEnded(fields)) => {
-                let s = Rc::make_mut(s);
+                let s = Arc::make_mut(s);
                 (s.fields, s.has_open_end) = (fields.into(), true);
             }
             (TypeKind::Union(u), Parts::Fields(fields)) => u.fields = fields.into(),
             (TypeKind::Enum(e), Parts::Variants(variants)) => {
-                Rc::make_mut(e).variants = variants.into();
+                Arc::make_mut(e).variants = variants.into();
             }
             _ => unreachable!("the type was declared as another kind"),
         }
@@ -264,7 +264,7 @@ impl TypeTable {
             self.layout(id).progress,
             Progress::Declared | Progress::Open
         ) {
-            self.asked_early.set(Some(id));
+            self.asked_early.note(id);
         }
         self.get(id)
     }
@@ -396,9 +396,9 @@ impl TypeTable {
         }
         match &mut self.kinds[id.0 as usize] {
             TypeKind::Tuple(t) => t.elems.clear(),
-            TypeKind::Struct(s) => Rc::make_mut(s).fields.clear(),
+            TypeKind::Struct(s) => Arc::make_mut(s).fields.clear(),
             TypeKind::Union(u) => u.fields.clear(),
-            TypeKind::Enum(e) => Rc::make_mut(e).variants.clear(),
+            TypeKind::Enum(e) => Arc::make_mut(e).variants.clear(),
             _ => {}
         }
     }
@@ -439,7 +439,7 @@ impl TypeTable {
             TypeKind::Str | TypeKind::Slice(_) => Metadata::Length,
             TypeKind::DynTrait(_) => Metadata::Vtable,
             TypeKind::Struct(_) => self.layout(id).metadata.unwrap_or_else(|| {
-                self.asked_early.set(Some(id));
+                self.asked_early.note(id);
                 Metadata::None
             }),
             _ => Metadata::None,
@@ -615,7 +615,7 @@ impl TypeTable {
                     niche = None;
                 }
                 if let TypeKind::Struct(s) = &mut self.kinds[i] {
-                    let s = Rc::make_mut(s);
+                    let s = Arc::make_mut(s);
                     (s.size, s.align) = (p.size, p.align);
                     p.apply(&mut s.fields);
                 }
@@ -635,7 +635,7 @@ impl TypeTable {
                 let p = self.place_enum(e);
                 niche = p.niche;
                 if let TypeKind::Enum(e) = &mut self.kinds[i] {
-                    let e = Rc::make_mut(e);
+                    let e = Arc::make_mut(e);
                     (e.tag, e.size, e.align) = (p.tag.into(), p.size, p.align);
                     for (v, p) in e.variants.iter_mut().zip(p.variants) {
                         p.apply(&mut v.fields);

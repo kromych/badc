@@ -393,7 +393,9 @@ class Check:
                 self.source, program.edition, *self.topic.badc, *level, *output)
             if result.returncode != (want[0] if is_interpreted else 0):
                 return Difference(f"{name}: badc: {first_message(result)}", program)
-            if "abort" in name and "catch_unwind" in program.text:
+            # A panic ends the program here, with its output so far.
+            has_panic = want[0] == 101 or "catch_unwind" in program.text
+            if "abort" in name and has_panic:
                 self.program.unlink(missing_ok=True)
                 break
             status, got = want[0], result.stdout.split("\n")

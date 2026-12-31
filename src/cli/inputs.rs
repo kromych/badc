@@ -422,7 +422,7 @@ fn merge_shared(inputs: &mut Inputs, lib: badc::SharedLibrary) {
 pub(crate) fn ingest_rust_native_links(
     inputs: &mut Inputs,
     cli: &Cli,
-    native_links: &[std::rc::Rc<NativeLink>],
+    native_links: &[std::sync::Arc<NativeLink>],
     raw_dylibs: Vec<badc::SharedLibrary>,
 ) {
     let mut lib_paths: Vec<String> = cli.link.library_paths.clone();
@@ -485,7 +485,8 @@ pub(crate) fn ingest_rust_native_links(
     };
     // The static libraries of a crate are parts of it (Reference, the modifier `bundle`), so
     // each finds what it needs in any other one.
-    let is_static = |link: &&std::rc::Rc<NativeLink>| matches!(link.kind, LinkKind::Static { .. });
+    let is_static =
+        |link: &&std::sync::Arc<NativeLink>| matches!(link.kind, LinkKind::Static { .. });
     let (archives, others): (Vec<_>, Vec<_>) = native_links.iter().partition(is_static);
     inputs.ordered.push(LinkInput::Group(true));
     archives.into_iter().for_each(|link| add(inputs, link));

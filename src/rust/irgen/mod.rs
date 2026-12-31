@@ -4,6 +4,7 @@ pub mod abi;
 mod builtins;
 mod call;
 mod cmp;
+mod context;
 pub mod dwarf;
 pub mod expr;
 pub mod int128;
@@ -14,8 +15,8 @@ mod unwind;
 
 use alloc::collections::BTreeMap;
 use alloc::format;
-use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
@@ -38,7 +39,7 @@ use crate::badc_codegen::{CExport, CODE_BASE};
 use crate::rust::ast::{BinOpKind, UnaryOp};
 use crate::rust::call_kind::Abi;
 use crate::rust::hir::*;
-use crate::rust::span::{LineCol, Origin, Place, SourceMap, Span};
+use crate::rust::span::{LineCol, Origin, Span, Texts};
 use crate::rust::types::*;
 
 use self::abi::{RustReturnAbi, rust_param_agg_desc, rust_return_abi};
@@ -74,16 +75,12 @@ impl Default for LowerOptions {
     }
 }
 
-pub fn prune_unreachable_bodies(hir: &mut HirProgram, freestanding: bool) -> (usize, usize) {
+/// Drops what the program cannot reach, and gives what it can.
+pub fn prune_unreachable(hir: &mut HirProgram, freestanding: bool) -> Reachability {
     let reach = compute_reachability(hir, freestanding);
-    let mut kept = 0usize;
-    let total = hir.fns.len();
-    for f in &mut hir.fns {
-        if reach.fns[f.id.0 as usize] {
-            kept += 1;
-        } else {
-            f.take_code();
-        }
+    let is_left = |f: &&mut HirFn| !reach.fns[f.id.0 as usize];
+    for f in hir.fns.iter_mut().filter(is_left) {
+        f.take_code();
     }
     for g in &mut hir.globals {
         if !reach.globals[g.id.0 as usize]
@@ -92,7 +89,7 @@ pub fn prune_unreachable_bodies(hir: &mut HirProgram, freestanding: bool) -> (us
             *init = HirGlobalInit::Missing;
         }
     }
-    (kept, total)
+    reach
 }
 
 pub fn lower_to_program(hir: &HirProgram, target: Target, opts: LowerOptions) -> Program {
@@ -104,22 +101,28 @@ pub fn lower_to_program(hir: &HirProgram, target: Target, opts: LowerOptions) ->
     ctx.layout_vtables();
     ctx.layout_globals();
     ctx.emit_frame_tables();
-    ctx.lower_all_fns();
+    let fns = in_text(hir, &ctx.reachable_fns).into_iter();
+    ctx.lower_fns(fns.map(|i| &hir.fns[i]).collect());
     ctx.emit_entry_wrapper();
     ctx.merge_functions();
     ctx.finish()
 }
 
-/// The place of `f` in the text: the functions of the compiled crate come first, where a reader of
-/// the listing looks for them, then those of its dependencies, and at last the library's and those
-/// that the compiler makes.
-fn distance(sources: &SourceMap, f: &HirFn) -> u8 {
-    match sources.origin(f.span) {
-        _ if f.span == Span::DUMMY => 2,
-        Origin::Own => 0,
-        Origin::Extern => 1,
-        Origin::Library => 2,
+/// The numbers of the functions with code, in the order of the text: those of the compiled crate
+/// come first, where a reader of the listing looks for them, then those of its dependencies, and at
+/// last the library's and those that the compiler makes.
+fn in_text(hir: &HirProgram, reached: &[bool]) -> Vec<usize> {
+    let mut parts = [Vec::new(), Vec::new(), Vec::new()];
+    for (i, f) in hir.fns.iter().enumerate().filter(|&(i, _)| reached[i]) {
+        let part = match hir.sources.origin(f.span) {
+            _ if f.span == Span::DUMMY => 2,
+            Origin::Own => 0,
+            Origin::Extern => 1,
+            Origin::Library => 2,
+        };
+        parts[part].push(i);
     }
+    parts.concat()
 }
 
 fn set_head(ssa: &mut FunctionSsa, head: &FnHead) {
@@ -129,23 +132,15 @@ fn set_head(ssa: &mut FunctionSsa, head: &FnHead) {
     ssa.section = head.link_section.clone();
 }
 
+/// Takes the code of the functions. `reach` is from [`prune_unreachable`].
 pub fn lower_to_program_consuming(
     hir: &mut HirProgram,
     target: Target,
     opts: LowerOptions,
+    reach: Reachability,
 ) -> Program {
-    let reach = compute_reachability(hir, opts.freestanding);
-    for g in &mut hir.globals {
-        if !reach.globals[g.id.0 as usize]
-            && let Some(init) = g.init_mut()
-        {
-            *init = HirGlobalInit::Missing;
-        }
-    }
-    let mut fns: Vec<HirFn> = (hir.fns.iter_mut().map(HirFn::take_code))
-        .filter(|f| reach.fns[f.id.0 as usize])
-        .collect();
-    fns.sort_by_key(|f| distance(&hir.sources, f));
+    let order = in_text(hir, &reach.fns).into_iter();
+    let fns: Vec<HirFn> = order.map(|i| hir.fns[i].take_code()).collect();
     let mut ctx = ModuleIrGen::new_with_reachability(hir, target, opts, reach);
     if ctx.debug_info {
         ctx.dwarf.populate_struct_fields(&hir.types);
@@ -154,7 +149,7 @@ pub fn lower_to_program_consuming(
     ctx.layout_vtables();
     ctx.layout_globals();
     ctx.emit_frame_tables();
-    fns.into_iter().for_each(|f| ctx.lower_fn(&f));
+    ctx.lower_fns(fns);
     ctx.emit_entry_wrapper();
     ctx.merge_functions();
     ctx.finish()
@@ -210,9 +205,57 @@ pub(crate) struct AbiSig {
 /// The signatures by the ABI and the types of the parameters and the result, each classified once.
 #[derive(Default)]
 struct Signatures {
-    known: crate::hash::HashMap<(Abi, Vec<TypeId>), Rc<AbiSig>>,
+    known: crate::hash::HashMap<(Abi, Vec<TypeId>), Arc<AbiSig>>,
     /// The key of the last lookup, whose memory the next one uses.
     key: (Abi, Vec<TypeId>),
+}
+
+impl Signatures {
+    fn of(
+        &mut self,
+        types: &TypeTable,
+        target: Target,
+        (abi, params, ret): (Abi, impl Iterator<Item = TypeId>, TypeId),
+    ) -> Arc<AbiSig> {
+        let Self { known, key } = self;
+        key.0 = abi;
+        key.1.clear();
+        key.1.extend(params);
+        let count = key.1.len();
+        key.1.push(ret);
+        if let Some(signature) = known.get(&*key) {
+            return Arc::clone(signature);
+        }
+        let signature = compute_abi_sig(types, target, abi, &key.1[..count], ret);
+        let signature = Arc::new(signature);
+        known.insert(key.clone(), Arc::clone(&signature));
+        signature
+    }
+}
+
+/// The types of C with the parameters and the result that a function of WebAssembly has for the
+/// signature.
+fn wasm_types(abi: &AbiSig) -> (Vec<i64>, i64) {
+    let scalar = |field: &FlatField| match (field.kind, field.size) {
+        (ScalarKind::F32, _) => vec![Ty::Float as i64],
+        (ScalarKind::F64, _) => vec![Ty::Double as i64],
+        (_, 16) => vec![Ty::LongLong as i64; 2],
+        (_, 8) => vec![Ty::LongLong as i64],
+        _ => vec![Ty::Int as i64],
+    };
+    let params = abi.params.iter().zip(&abi.param_agg_descs);
+    let params = params.flat_map(|(param, desc)| match (desc, param.load) {
+        (Some(desc), _) => desc.fields.iter().flat_map(scalar).collect(),
+        (None, LoadKind::F32) => vec![Ty::Float as i64],
+        (None, LoadKind::F64) => vec![Ty::Double as i64],
+        (None, LoadKind::I64) => vec![Ty::LongLong as i64],
+        (None, _) => vec![Ty::Int as i64],
+    });
+    let ret = match (&abi.ret_abi, abi.ret_c5_tag) {
+        (RustReturnAbi::Regs(desc), _) => scalar(&desc.fields[0])[0],
+        (_, tag) => tag.unwrap_or_else(void_ty),
+    };
+    (params.collect(), ret)
 }
 
 /// A symbol that a shared library exports, and the name and the path of the library.
@@ -282,15 +325,12 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) vtable_offsets: Vec<i64>,
     pub(crate) string_cache: BTreeMap<Vec<u8>, i64>,
     /// The offsets of objects, and their symbols if they have any. Equal constants are one.
-    objects: crate::hash::HashMap<Rc<HirObject>, (i64, Option<u32>)>,
-    /// The offsets of objects by the address, and the objects, which keeps it theirs.
-    object_places: crate::hash::HashMap<*const HirObject, (i64, Rc<HirObject>)>,
-    /// The constants of type `Location` by the position that they describe.
-    pub(crate) locations: BTreeMap<u32, i64>,
+    objects: crate::hash::HashMap<Arc<HirObject>, (i64, Option<u32>)>,
     /// The index of the root file of the program among the sources.
     root_file: u32,
     pub(crate) symbols: Vec<Symbol>,
-    pub(crate) fn_ent_pcs: BTreeMap<FnId, usize>,
+    /// The entries of the functions by their numbers.
+    fn_ent_pcs: Vec<Option<usize>>,
     signatures: Signatures,
     pub(crate) extern_fn_bindings: BTreeMap<ExternFnId, i64>,
     pub(crate) extern_fn_pcs: BTreeMap<ExternFnId, usize>,
@@ -318,7 +358,7 @@ pub(crate) struct ModuleIrGen<'a> {
 }
 
 /// The number of the root file of the program among all files.
-fn root_file(sources: &SourceMap) -> u32 {
+fn root_file(sources: &Texts) -> u32 {
     let all = sources.all();
     let own = all.iter().find(|s| s.origin == Origin::Own);
     let root = own.and_then(|s| sources.file(s.start));
@@ -371,11 +411,9 @@ impl<'a> ModuleIrGen<'a> {
             vtable_offsets: vec![0; hir.vtables.len()],
             string_cache: BTreeMap::new(),
             objects: crate::hash::HashMap::default(),
-            object_places: crate::hash::HashMap::default(),
-            locations: BTreeMap::new(),
             root_file: root_file(&hir.sources),
             symbols: Vec::new(),
-            fn_ent_pcs: BTreeMap::new(),
+            fn_ent_pcs: vec![None; hir.fns.len()],
             signatures: Signatures::default(),
             extern_fn_bindings: BTreeMap::new(),
             extern_fn_pcs: BTreeMap::new(),
@@ -433,23 +471,20 @@ impl<'a> ModuleIrGen<'a> {
         start
     }
 
-    pub(crate) fn intern_bytes(&mut self, bytes: &[u8], nul_terminate: bool) -> i64 {
-        let mut key = bytes.to_vec();
-        if nul_terminate {
-            key.push(0);
-        }
-        if let Some(&off) = self.string_cache.get(&key) {
+    fn intern_bytes(&mut self, bytes: &[u8]) -> i64 {
+        if let Some(&off) = self.string_cache.get(bytes) {
             return off;
         }
-        let off = self.alloc_data(&key, 1, true);
-        self.string_cache.insert(key, off);
+        let off = self.alloc_data(bytes, 1, true);
+        self.string_cache.insert(bytes.to_vec(), off);
         off
     }
 
     /// The function `name` of the C library.
-    pub(crate) fn c_function(&mut self, name: &str, sig: CSig<'_>) -> CCallee {
+    fn c_function(&mut self, name: &str, sig: CSig<'_>) -> CCallee {
         if self.target.is_wasm() {
-            let (params, ret) = self.wasm_signature(sig);
+            let abi = self.signature(Abi::C, sig.params.iter().copied(), sig.ret);
+            let (params, ret) = wasm_types(&abi);
             let pc = self.wasm_import(name, None, (&params, ret, sig.is_variadic));
             return CCallee::prototyped(pc, &params, ret, sig.is_variadic, self.target);
         }
@@ -460,32 +495,6 @@ impl<'a> ModuleIrGen<'a> {
         let pc = self.ensure_extern_c_fn_pc(name, ret.unwrap_or_else(void_ty), sig.is_variadic);
         let fixed = sig.is_variadic.then_some(sig.params.len());
         CCallee::external(pc, fixed, ret, self.target)
-    }
-
-    /// The types of C with the parameters and the result that a function of WebAssembly has for
-    /// the signature.
-    fn wasm_signature(&mut self, sig: CSig<'_>) -> (Vec<i64>, i64) {
-        let abi = self.signature(Abi::C, sig.params.iter().copied(), sig.ret);
-        let scalar = |field: &FlatField| match (field.kind, field.size) {
-            (ScalarKind::F32, _) => vec![Ty::Float as i64],
-            (ScalarKind::F64, _) => vec![Ty::Double as i64],
-            (_, 16) => vec![Ty::LongLong as i64; 2],
-            (_, 8) => vec![Ty::LongLong as i64],
-            _ => vec![Ty::Int as i64],
-        };
-        let params = abi.params.iter().zip(&abi.param_agg_descs);
-        let params = params.flat_map(|(param, desc)| match (desc, param.load) {
-            (Some(desc), _) => desc.fields.iter().flat_map(scalar).collect(),
-            (None, LoadKind::F32) => vec![Ty::Float as i64],
-            (None, LoadKind::F64) => vec![Ty::Double as i64],
-            (None, LoadKind::I64) => vec![Ty::LongLong as i64],
-            (None, _) => vec![Ty::Int as i64],
-        });
-        let ret = match (&abi.ret_abi, abi.ret_c5_tag) {
-            (RustReturnAbi::Regs(desc), _) => scalar(&desc.fields[0])[0],
-            (_, tag) => tag.unwrap_or_else(void_ty),
-        };
-        (params.collect(), ret)
     }
 
     /// The entry of a function that the link or, if it has the module `module`, the host gives a
@@ -617,46 +626,21 @@ impl<'a> ModuleIrGen<'a> {
         Some((file, at))
     }
 
-    /// The constant `Location` for the start of `span`.
-    pub(crate) fn location(&mut self, span: Span) -> i64 {
-        if let Some(&off) = self.locations.get(&span.start()) {
-            return off;
-        }
-        let hir = self.hir;
-        let Some(ty) = hir.location_ty else {
-            return 0;
-        };
-        let c = match hir.sources.location(span) {
-            Some(Place { file, at }) => HirObject::location(&hir.types, ty, &file, at.line, at.col),
-            None => HirObject::location(&hir.types, ty, "", 0, 0),
-        };
-        let off = self.place_of_object(&c);
-        self.locations.insert(span.start(), off);
-        off
-    }
-
     /// The offset of an object in the data.
-    pub(crate) fn place_of_object(&mut self, object: &Rc<HirObject>) -> i64 {
-        let key = Rc::as_ptr(object);
-        if let Some(&(off, _)) = self.object_places.get(&key) {
+    fn place_of_object(&mut self, object: &Arc<HirObject>) -> i64 {
+        if let Some(&(off, _)) = self.objects.get(object) {
             return off;
         }
-        let found = self.objects.get(object).map(|&(off, _)| off);
-        let off = found.unwrap_or_else(|| {
-            let HirData {
-                bytes, addresses, ..
-            } = &object.data;
-            let is_const = !object.is_mutable && addresses.is_empty();
-            // It can have the place of a string literal.
-            let off = match is_const && object.align == 1 && !bytes.is_empty() {
-                true => self.intern_bytes(bytes, false),
-                false => self.alloc_data(bytes, object.align, is_const),
-            };
-            self.objects.insert(Rc::clone(object), (off, None));
-            self.write_addresses(Image::Data, off, addresses);
-            off
-        });
-        self.object_places.insert(key, (off, Rc::clone(object)));
+        let HirData {
+            bytes, addresses, ..
+        } = &object.data;
+        let is_const = !object.is_mutable && addresses.is_empty();
+        let off = match object.is_literal() {
+            true => self.intern_bytes(bytes),
+            false => self.alloc_data(bytes, object.align, is_const),
+        };
+        self.objects.insert(Arc::clone(object), (off, None));
+        self.write_addresses(Image::Data, off, addresses);
         off
     }
 
@@ -689,7 +673,7 @@ impl<'a> ModuleIrGen<'a> {
                     self.point_to_data(image, at, object, *addend, None);
                 }
                 HirAddress::Fn(id) => {
-                    if let Some(&pc) = self.fn_ent_pcs.get(id) {
+                    if let Some(pc) = self.fn_ent_pcs[id.0 as usize] {
                         self.point_to_code(image, at, pc);
                     }
                 }
@@ -708,7 +692,7 @@ impl<'a> ModuleIrGen<'a> {
 
     /// The entry of a function that code refers to.
     pub(crate) fn entry_of(&self, id: FnId) -> usize {
-        let entry = self.fn_ent_pcs.get(&id).copied();
+        let entry = self.fn_ent_pcs[id.0 as usize];
         entry.unwrap_or_else(|| {
             let name = self.hir.fns[id.0 as usize].symbol();
             panic!("`{name}` is called, but was not found to be reachable")
@@ -815,25 +799,9 @@ impl<'a> ModuleIrGen<'a> {
         abi: Abi,
         params: impl Iterator<Item = TypeId>,
         ret: TypeId,
-    ) -> Rc<AbiSig> {
-        let Signatures { known, key } = &mut self.signatures;
-        key.0 = abi;
-        key.1.clear();
-        key.1.extend(params);
-        let count = key.1.len();
-        key.1.push(ret);
-        if let Some(signature) = known.get(&*key) {
-            return Rc::clone(signature);
-        }
-        let params = &key.1[..count];
-        let signature = compute_abi_sig(&self.hir.types, self.target, abi, params, ret);
-        let signature = Rc::new(signature);
-        known.insert(key.clone(), Rc::clone(&signature));
-        signature
-    }
-
-    pub(crate) fn signature_of(&mut self, f: &HirFn) -> Rc<AbiSig> {
-        self.signature(f.head.call.abi, f.params.iter().map(|&(_, ty)| ty), f.ret)
+    ) -> Arc<AbiSig> {
+        let types = &self.hir.types;
+        self.signatures.of(types, self.target, (abi, params, ret))
     }
 
     fn predeclare_fns(&mut self) {
@@ -842,9 +810,10 @@ impl<'a> ModuleIrGen<'a> {
         let count = self.reachable_fns.iter().filter(|&&is| is).count();
         self.symbols.reserve(count + self.hir.extern_fns.len());
         self.ssa_funcs.reserve_exact(count + 1);
-        for f in self.in_text() {
+        for f in in_text(self.hir, &self.reachable_fns) {
+            let f = &self.hir.fns[f];
             let pc = self.alloc_ent_pc();
-            self.fn_ent_pcs.insert(f.id, pc);
+            self.fn_ent_pcs[f.id.0 as usize] = Some(pc);
 
             let mut sym = Symbol::named(f.symbol());
             sym.class = SymbolClass::Fun as i64;
@@ -892,7 +861,8 @@ impl<'a> ModuleIrGen<'a> {
                 continue;
             }
             if self.target.is_wasm() {
-                let (params, ret) = self.wasm_signature(sig);
+                let abi = self.signature(Abi::C, sig.params.iter().copied(), sig.ret);
+                let (params, ret) = wasm_types(&abi);
                 let sig = (&params[..], ret, sig.is_variadic);
                 let pc = self.wasm_import(&ef.import.symbol, module, sig);
                 self.extern_fn_pcs.insert(ef.id, pc);
@@ -928,7 +898,7 @@ impl<'a> ModuleIrGen<'a> {
     }
 
     fn layout_globals(&mut self) {
-        let mut to_write: Vec<(Image, i64, Rc<HirObject>)> = Vec::new();
+        let mut to_write: Vec<(Image, i64, Arc<HirObject>)> = Vec::new();
         // Lay out globals without a custom `#[link_section]` first, then group
         // custom-section globals by section name in deterministic order so each
         // custom section occupies a single contiguous range in `data`.
@@ -982,7 +952,7 @@ impl<'a> ModuleIrGen<'a> {
             let object = match init {
                 HirGlobalInit::Missing => panic!("the static `{}` has no value", g.name),
                 HirGlobalInit::Zero => HirObject::fixed(&self.hir.types, g.ty, HirData::zero(sz)),
-                HirGlobalInit::Value(object) => Rc::clone(object),
+                HirGlobalInit::Value(object) => Arc::clone(object),
             };
             let HirData {
                 bytes, addresses, ..
@@ -1014,7 +984,7 @@ impl<'a> ModuleIrGen<'a> {
                 let off = self.alloc_data(bytes, al, is_const);
                 self.global_offsets[i] = Some(off);
                 if !addresses.is_empty() {
-                    to_write.push((Image::Data, off, Rc::clone(&object)));
+                    to_write.push((Image::Data, off, Arc::clone(&object)));
                 }
                 if g.is_made {
                     let symbol = self.symbols.len() as u32;
@@ -1068,39 +1038,12 @@ impl<'a> ModuleIrGen<'a> {
         }
     }
 
-    fn lower_fn(&mut self, f: &HirFn) {
-        let frames = self.hir.frames.as_ref();
-        let mut ssa = match frames {
-            Some(frames) if frames.table == f.id => self.frame_table_fn(f),
-            _ => expr::lower_fn(self, f),
-        };
-        set_head(&mut ssa, &f.head);
-        ssa.on_frames = match self.hir.unwind {
-            Some(u) if u.enter == f.id => OnFrames::Leaves,
-            _ if frames.is_some_and(|frames| frames.save == f.id) => OnFrames::Finds,
-            _ => OnFrames::Nothing,
-        };
-        self.ssa_funcs.push(ssa);
-    }
-
-    fn lower_all_fns(&mut self) {
-        self.in_text().into_iter().for_each(|f| self.lower_fn(f));
-    }
-
-    /// The functions with code, in the order of the text.
-    fn in_text(&self) -> Vec<&'a HirFn> {
-        let is_reached = |f: &&HirFn| self.reachable_fns[f.id.0 as usize];
-        let mut fns: Vec<&HirFn> = self.hir.fns.iter().filter(is_reached).collect();
-        fns.sort_by_key(|f| distance(&self.hir.sources, f));
-        fns
-    }
-
     fn emit_entry_wrapper(&mut self) {
         let Some(entry_fid) = self.hir.entry_fn else {
             return;
         };
         let entry_f = &self.hir.fns[entry_fid.0 as usize];
-        let target_pc = self.fn_ent_pcs[&entry_fid];
+        let target_pc = self.entry_of(entry_fid);
 
         // If user already exported `main` via `#[no_mangle]`, point directly at it.
         if entry_f.head.link_name == LinkName::Exported("main".into()) {
@@ -1503,7 +1446,8 @@ pub(crate) fn c5_type_tag(types: &TypeTable, ty: TypeId) -> Option<i64> {
     }
 }
 
-struct Reachability {
+/// What a program can reach.
+pub struct Reachability {
     fns: Vec<bool>,
     externs: Vec<bool>,
     globals: Vec<bool>,
@@ -1512,6 +1456,13 @@ struct Reachability {
     asm_sym_globals: alloc::collections::BTreeSet<GlobalId>,
     /// The functions that a panic can leave.
     panicking: Vec<bool>,
+}
+
+impl Reachability {
+    /// The number of functions with code.
+    pub fn functions(&self) -> usize {
+        self.fns.iter().filter(|&&is_reached| is_reached).count()
+    }
 }
 
 struct ReachState<'a> {

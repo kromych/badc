@@ -13,8 +13,10 @@ use crate::badc_codegen::diag::{Code, Diagnostic, Sink};
 use crate::badc_codegen::fixups::LiteralUse;
 use crate::badc_codegen::ir::CallOperands;
 
+mod join;
 mod lower;
 
+pub(crate) use join::{Moves, PartStart, join};
 pub(crate) use lower::*;
 
 /// Mutable emit output the two backends thread identically through their
@@ -62,6 +64,46 @@ impl EmitCtx<'_> {
     }
 }
 
+/// The source positions of the code, in the order of the offsets.
+#[derive(Debug, Default)]
+pub(crate) struct LineRows {
+    rows: alloc::vec::Vec<crate::badc_codegen::LineRow>,
+    /// The number of rows of the functions before the one at hand.
+    before: usize,
+}
+
+impl LineRows {
+    pub(crate) fn begin_function(&mut self) {
+        self.before = self.rows.len();
+    }
+
+    /// Adds `row` unless it repeats the position of the last row of the
+    /// function.
+    fn record(&mut self, row: crate::badc_codegen::LineRow) {
+        let position = |r: &crate::badc_codegen::LineRow| (r.line, r.col, r.file);
+        let last = self.rows[self.before..].last();
+        if last.map(position) != Some(position(&row)) {
+            self.rows.push(row);
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub(crate) fn truncate(&mut self, len: usize) {
+        self.rows.truncate(len);
+    }
+
+    fn join(&mut self, part: Self, start: PartStart) {
+        join(&mut self.rows, part.rows, start);
+    }
+
+    pub(crate) fn into_rows(self) -> alloc::vec::Vec<crate::badc_codegen::LineRow> {
+        self.rows
+    }
+}
+
 pub(crate) struct EmitCtx<'a> {
     pub(crate) code: &'a mut super::code_buf::CodeBuf,
     pub(crate) plt_call_fixups: &'a mut alloc::vec::Vec<super::PltCallFixup>,
@@ -70,8 +112,9 @@ pub(crate) struct EmitCtx<'a> {
     pub(crate) pending_func_fixups: &'a mut alloc::vec::Vec<(usize, usize)>,
     pub(crate) tls_index_fixups: &'a mut alloc::vec::Vec<super::TlsIndexFixup>,
     pub(crate) elf_tpoff_fixups: &'a mut alloc::vec::Vec<super::ElfTpoffFixup>,
-    pub(crate) ssa_line_rows: &'a mut alloc::vec::Vec<crate::badc_codegen::LineRow>,
-    pub(crate) pc_to_native: &'a mut [usize],
+    pub(crate) ssa_line_rows: &'a mut LineRows,
+    /// The code offsets of the function's blocks, by their PCs.
+    pub(crate) placed: &'a mut alloc::vec::Vec<(usize, usize)>,
     pub(crate) prologue_native: &'a mut alloc::collections::BTreeMap<usize, usize>,
     /// Named sections accumulated from inline-asm `.pushsection` data
     /// directives; the object writers append them to the emitted object.
@@ -2116,18 +2159,14 @@ pub(crate) fn record_inst_src(
     func: &super::super::ir::FunctionSsa,
     v: super::super::ir::ValueId,
     code_len: usize,
-    ssa_line_rows: &mut alloc::vec::Vec<crate::badc_codegen::LineRow>,
+    ssa_line_rows: &mut LineRows,
 ) {
     let src = func.inst_src.get(v as usize).copied().unwrap_or_default();
     record_src(src, code_len, ssa_line_rows);
 }
 
 /// The row of `src` at `code_len`, as [`record_inst_src`] places one.
-fn record_src(
-    src: super::super::ir::InstSrc,
-    code_len: usize,
-    ssa_line_rows: &mut alloc::vec::Vec<crate::badc_codegen::LineRow>,
-) {
+fn record_src(src: super::super::ir::InstSrc, code_len: usize, ssa_line_rows: &mut LineRows) {
     if src.line == 0 {
         return;
     }
@@ -2137,13 +2176,7 @@ fn record_src(
         col: src.col,
         file: src.file,
     };
-    if ssa_line_rows
-        .last()
-        .is_some_and(|r| (r.line, r.col, r.file) == (row.line, row.col, row.file))
-    {
-        return;
-    }
-    ssa_line_rows.push(row);
+    ssa_line_rows.record(row);
 }
 
 /// The row of `block`'s terminator at `code_len`: a `return`, a back edge
@@ -2152,7 +2185,7 @@ fn record_src(
 pub(crate) fn record_term_src(
     block: &super::super::ir::Block,
     code_len: usize,
-    ssa_line_rows: &mut alloc::vec::Vec<crate::badc_codegen::LineRow>,
+    ssa_line_rows: &mut LineRows,
 ) {
     record_src(block.term_src, code_len, ssa_line_rows);
 }
@@ -2163,7 +2196,7 @@ pub(crate) fn record_test_src(
     func: &super::super::ir::FunctionSsa,
     block: super::super::ir::BlockId,
     code_len: usize,
-    ssa_line_rows: &mut alloc::vec::Vec<crate::badc_codegen::LineRow>,
+    ssa_line_rows: &mut LineRows,
 ) {
     use super::super::ir::Terminator;
     let b = &func.blocks[block as usize];
@@ -2182,7 +2215,7 @@ pub(crate) fn record_block_src(
     func: &super::super::ir::FunctionSsa,
     block: super::super::ir::BlockId,
     code_len: usize,
-    ssa_line_rows: &mut alloc::vec::Vec<crate::badc_codegen::LineRow>,
+    ssa_line_rows: &mut LineRows,
 ) {
     let sourced = |&v: &u32| func.inst_src.get(v as usize).is_some_and(|s| s.line != 0);
     match func.blocks[block as usize].inst_range.clone().find(sourced) {
@@ -2788,22 +2821,22 @@ fn read_none(v: super::super::ir::ValueId, use_counts: &[u32]) -> bool {
 pub(crate) fn record_block_start_pc(
     block_idx: usize,
     block_start_pc: usize,
-    pc_to_native: &mut [usize],
+    placed: &mut alloc::vec::Vec<(usize, usize)>,
     code_len: usize,
 ) {
     // Skip `block_start_pc == 0` to avoid clobbering the
-    // function-entry slot (`pc_to_native[ent_pc]`)
-    // written before this routine runs. The lift's inner
+    // function-entry slot, written before this routine
+    // runs. The lift's inner
     // blocks always carry a non-zero ent_pc (the entry
     // block holds 0 but `block_idx > 0` filters it). The
     // walker leaves `start_pc` at 0 for every block because
     // its IR doesn't have ent_pcs at all -- without the
-    // 0-guard, walker output would overwrite
-    // `pc_to_native[0]` once per inner block and the
+    // 0-guard, walker output would overwrite the slot of
+    // PC 0 once per inner block and the
     // post-emit entry-offset resolution would land in the
     // middle (or end) of `main` instead of its prologue.
-    if block_idx > 0 && block_start_pc != 0 && block_start_pc < pc_to_native.len() {
-        pc_to_native[block_start_pc] = code_len;
+    if block_idx > 0 && block_start_pc != 0 {
+        placed.push((block_start_pc, code_len));
     }
 }
 

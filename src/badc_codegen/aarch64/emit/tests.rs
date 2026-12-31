@@ -1575,8 +1575,8 @@ fn emit_return_42() {
         alloc::collections::BTreeMap::new();
     let mut tlv_fx = Vec::new();
     let mut tlv_desc = Vec::new();
-    let mut pc_to_native = alloc::vec![usize::MAX; func.end_pc + 1];
-    let mut ssa_line_rows: Vec<crate::badc_codegen::LineRow> = Vec::new();
+    let mut placed = Vec::new();
+    let mut ssa_line_rows = super::super::ssa::emit_common::LineRows::default();
     let mut prologue_native: alloc::collections::BTreeMap<usize, usize> =
         alloc::collections::BTreeMap::new();
     let mut elf_tpoff = Vec::new();
@@ -1596,7 +1596,7 @@ fn emit_return_42() {
             tls_index_fixups: &mut tls_idx,
             elf_tpoff_fixups: &mut elf_tpoff,
             ssa_line_rows: &mut ssa_line_rows,
-            pc_to_native: &mut pc_to_native,
+            placed: &mut placed,
             prologue_native: &mut prologue_native,
             asm_sections: &mut asm_sections,
             asm_extern_call_sites: &mut asm_extern_call_sites,
@@ -2910,8 +2910,8 @@ fn emit_return_one_plus_two() {
         alloc::collections::BTreeMap::new();
     let mut tlv_fx = Vec::new();
     let mut tlv_desc = Vec::new();
-    let mut pc_to_native = alloc::vec![usize::MAX; func.end_pc + 1];
-    let mut ssa_line_rows: Vec<crate::badc_codegen::LineRow> = Vec::new();
+    let mut placed = Vec::new();
+    let mut ssa_line_rows = super::super::ssa::emit_common::LineRows::default();
     let mut prologue_native: alloc::collections::BTreeMap<usize, usize> =
         alloc::collections::BTreeMap::new();
     let mut elf_tpoff = Vec::new();
@@ -2931,7 +2931,7 @@ fn emit_return_one_plus_two() {
             tls_index_fixups: &mut tls_idx,
             elf_tpoff_fixups: &mut elf_tpoff,
             ssa_line_rows: &mut ssa_line_rows,
-            pc_to_native: &mut pc_to_native,
+            placed: &mut placed,
             prologue_native: &mut prologue_native,
             asm_sections: &mut asm_sections,
             asm_extern_call_sites: &mut asm_extern_call_sites,
@@ -3014,8 +3014,8 @@ fn emit_if_else_returns() {
         alloc::collections::BTreeMap::new();
     let mut tlv_fx = Vec::new();
     let mut tlv_desc = Vec::new();
-    let mut pc_to_native = alloc::vec![usize::MAX; func.end_pc + 1];
-    let mut ssa_line_rows: Vec<crate::badc_codegen::LineRow> = Vec::new();
+    let mut placed = Vec::new();
+    let mut ssa_line_rows = super::super::ssa::emit_common::LineRows::default();
     let mut prologue_native: alloc::collections::BTreeMap<usize, usize> =
         alloc::collections::BTreeMap::new();
     let mut elf_tpoff = Vec::new();
@@ -3035,7 +3035,7 @@ fn emit_if_else_returns() {
             tls_index_fixups: &mut tls_idx,
             elf_tpoff_fixups: &mut elf_tpoff,
             ssa_line_rows: &mut ssa_line_rows,
-            pc_to_native: &mut pc_to_native,
+            placed: &mut placed,
             prologue_native: &mut prologue_native,
             asm_sections: &mut asm_sections,
             asm_extern_call_sites: &mut asm_extern_call_sites,

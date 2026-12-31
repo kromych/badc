@@ -83,7 +83,7 @@ impl Default for SemaConfig {
 
 #[derive(Debug, Clone)]
 pub(crate) struct FnSig {
-    pub head: Rc<FnHead>,
+    pub head: Arc<FnHead>,
     pub params: Vec<TypeId>,
     pub ret: TypeId,
 }
@@ -91,7 +91,7 @@ pub(crate) struct FnSig {
 impl FnSig {
     pub fn new(head: FnHead, params: Vec<TypeId>, ret: TypeId) -> Self {
         Self {
-            head: Rc::new(head),
+            head: Arc::new(head),
             params,
             ret,
         }
@@ -103,7 +103,7 @@ impl FnSig {
     }
 
     pub fn inline(mut self, inline: Inline) -> Self {
-        Rc::make_mut(&mut self.head).inline = inline;
+        Arc::make_mut(&mut self.head).inline = inline;
         self
     }
 }
@@ -590,7 +590,7 @@ impl Sema {
             lacks_main,
             panic_handler: self.panic_handler,
             file_asm: self.file_asm,
-            sources: self.sources,
+            sources: self.sources.texts(),
             overflow_checked,
             checks: self.checks,
             args: self.args,
@@ -803,7 +803,7 @@ impl Sema {
             params: params.into_iter().map(typed).collect(),
             locals,
             body,
-            ..HirFn::without_body(id, Rc::clone(&sig.head), sig.ret, span)
+            ..HirFn::without_body(id, Arc::clone(&sig.head), sig.ret, span)
         }
     }
 

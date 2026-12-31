@@ -19,6 +19,7 @@ on:
       - .github/actions/rust/**
       - .github/workflows/playground-dev.yml
       - .github/actions/aynid/**
+      - .github/pages/**
 
 permissions:
   contents: read
@@ -51,6 +52,15 @@ jobs:
         env:
           CHROME: /usr/bin/google-chrome
         run: node playground/check_ui.mjs
+      # `pages` checks it in the built site, but only after a merge. The
+      # stylesheet of the theme is the live site's.
+      - name: check the performance page
+        timeout-minutes: 5
+        env:
+          CHROME: /usr/bin/google-chrome
+        run: |
+          curl -fsS --retry 3 -o "$RUNNER_TEMP/style.css" https://badc.dev/assets/css/style.css
+          node .github/pages/check_performance.mjs --style "$RUNNER_TEMP/style.css"
       # The VS Code extension, also as its package, which holds the page's
       # modules that it imports.
       - name: check the VS Code extension

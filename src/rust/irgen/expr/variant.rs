@@ -7,7 +7,7 @@ use crate::badc_codegen::ir::{BinOp, LoadKind, ValueId};
 use crate::rust::ast::BinOpKind;
 use crate::rust::hir::{Check, HirEnumInit, HirExpr};
 use crate::rust::types::{EnumType, FixedInt, Tag, TagNiche, TypeId, TypeKind, int_type};
-use alloc::rc::Rc;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 /// The outcome of a test of a value.
@@ -31,7 +31,7 @@ enum Bits {
 }
 
 impl FnIrGen<'_, '_> {
-    pub(in crate::rust::irgen) fn enum_type(&self, ty: TypeId) -> Rc<EnumType> {
+    pub(in crate::rust::irgen) fn enum_type(&self, ty: TypeId) -> Arc<EnumType> {
         match self.types().get(ty) {
             TypeKind::Enum(e) => e.clone(),
             _ => panic!("`{}` is not an enum", self.types().type_name(ty)),

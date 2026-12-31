@@ -93,6 +93,7 @@ struct EmitSnapshot {
     macho_tlv_descriptors: usize,
     elf_tpoff_fixups: usize,
     ssa_line_rows: usize,
+    placed: usize,
     text_data_ranges: usize,
     text_align: usize,
     asm_text_labels: usize,
@@ -327,6 +328,7 @@ pub(crate) fn emit_function(
         macho_tlv_descriptors: macho_tlv_descriptors.len(),
         elf_tpoff_fixups: cx.elf_tpoff_fixups.len(),
         ssa_line_rows: cx.ssa_line_rows.len(),
+        placed: cx.placed.len(),
         text_data_ranges: cx.text_data_ranges.len(),
         text_align: *cx.text_align,
         asm_text_labels: asm_text_labels.len(),
@@ -618,6 +620,7 @@ impl FunctionEmitter<'_, '_> {
         self.macho_tlv_fixups.truncate(s.macho_tlv_fixups);
         self.macho_tlv_descriptors.truncate(s.macho_tlv_descriptors);
         self.cx.ssa_line_rows.truncate(s.ssa_line_rows);
+        self.cx.placed.truncate(s.placed);
         self.cx.text_data_ranges.truncate(s.text_data_ranges);
         *self.cx.text_align = s.text_align;
         self.asm_text_labels.truncate(s.asm_text_labels);
@@ -1053,7 +1056,7 @@ impl FunctionEmitter<'_, '_> {
             super::ssa::emit_common::record_block_start_pc(
                 block_idx,
                 block.start_pc,
-                self.cx.pc_to_native,
+                self.cx.placed,
                 self.cx.code.len(),
             );
             if bti {

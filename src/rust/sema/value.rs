@@ -18,7 +18,7 @@ pub(crate) enum ConstVal {
     Float(f64),
     Str(String),
     /// Any other value.
-    Object(Rc<HirObject>),
+    Object(Arc<HirObject>),
 }
 
 /// The integer of the kind `kind` in the little-endian `bytes`.
@@ -94,11 +94,11 @@ impl ConstVal {
     }
 
     /// The value, which has the type `ty`, as an object.
-    pub fn object(&self, types: &TypeTable, ty: TypeId) -> Rc<HirObject> {
+    pub fn object(&self, types: &TypeTable, ty: TypeId) -> Arc<HirObject> {
         let size = types.size_of(ty) as usize;
         let mut addresses = Vec::new();
         let number = match self {
-            ConstVal::Object(object) => return Rc::clone(object),
+            ConstVal::Object(object) => return Arc::clone(object),
             ConstVal::Str(text) => {
                 addresses.push((0, HirAddress::bytes(text.as_bytes().to_vec())));
                 (text.len() as i128) << types.word().unsigned().bits()
@@ -128,7 +128,7 @@ impl Sema {
             ConstVal::Float(v) => HirExprKind::FloatLit(*v),
             ConstVal::Str(text) => HirExprKind::StrLit(text.clone()),
             ConstVal::Object(object) if object.data.bytes.is_empty() => HirExprKind::Unit,
-            ConstVal::Object(object) => HirExprKind::Value(Rc::clone(object)),
+            ConstVal::Object(object) => HirExprKind::Value(Arc::clone(object)),
         };
         HirExpr { kind, ty, span }
     }
@@ -161,7 +161,7 @@ impl Sema {
             let found = match address {
                 HirAddress::Global { id, addend: 0 } => self.fixed_value(*id),
                 HirAddress::Object { object, .. } if !object.data.addresses.is_empty() => {
-                    Some(Rc::clone(object))
+                    Some(Arc::clone(object))
                 }
                 _ => None,
             };
@@ -170,7 +170,7 @@ impl Sema {
                 HirAddress::Object { addend, .. } => *addend,
                 _ => 0,
             };
-            let object = Rc::new(HirObject {
+            let object = Arc::new(HirObject {
                 data: self.with_statics(found.data.clone(), depth + 1),
                 ..*found
             });
@@ -180,7 +180,7 @@ impl Sema {
     }
 
     /// The value of a static, if nothing can change it.
-    fn fixed_value(&mut self, id: GlobalId) -> Option<Rc<HirObject>> {
+    fn fixed_value(&mut self, id: GlobalId) -> Option<Arc<HirObject>> {
         self.initialize(id).ok()?;
         let global = &self.globals[id.0 as usize];
         let ty = global.ty;
@@ -193,7 +193,7 @@ impl Sema {
                 let data = HirData::zero(self.types.size_of(ty) as usize);
                 Some(HirObject::fixed(&self.types, ty, data))
             }
-            HirGlobalInit::Value(object) => Some(Rc::clone(object)),
+            HirGlobalInit::Value(object) => Some(Arc::clone(object)),
         }
     }
 

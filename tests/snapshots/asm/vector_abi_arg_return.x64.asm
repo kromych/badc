@@ -116,10 +116,10 @@ Disassembly of section .text:
                	andq	$-0x20, %rsp
                	movl	$0x1, %edi
                	callq	<addr>
-               	movups	%xmm0, -0x10(%rbp)
+               	vmovups	%xmm0, -0x10(%rbp)
                	movl	$0x64, %edi
                	callq	<addr>
-               	movups	-0x10(%rbp), %xmm15
+               	vmovups	-0x10(%rbp), %xmm15
                	vpsubb	%xmm15, %xmm0, %xmm0
                	vpextrb	$0x0, %xmm0, %eax
                	cmpl	$0x63, %eax
@@ -205,19 +205,19 @@ Disassembly of section .text:
                	vmovdqu	<rip>, %xmm0
                	vaddps	<rip>, %xmm0, %xmm0
                	vmovaps	%xmm0, %xmm1
-               	ucomiss	<rip>, %xmm1
+               	vucomiss	<rip>, %xmm1
                	jp	<addr>
                	jne	<addr>
                	vpermilps	$0x1, %xmm0, %xmm1 # xmm1 = xmm0[1,0,0,0]
-               	ucomiss	<rip>, %xmm1
+               	vucomiss	<rip>, %xmm1
                	jp	<addr>
                	jne	<addr>
                	vpermilps	$0x2, %xmm0, %xmm1 # xmm1 = xmm0[2,0,0,0]
-               	ucomiss	<rip>, %xmm1
+               	vucomiss	<rip>, %xmm1
                	jp	<addr>
                	jne	<addr>
                	vpermilps	$0x3, %xmm0, %xmm0 # xmm0 = xmm0[3,0,0,0]
-               	ucomiss	<rip>, %xmm0
+               	vucomiss	<rip>, %xmm0
                	jp	<addr>
                	je	<addr>
                	movl	$0x3, %eax
@@ -340,18 +340,18 @@ Disassembly of section .text:
                	jne	<addr>
                	movl	$0x32, %edi
                	callq	<addr>
-               	movups	%xmm0, -0x10(%rbp)
+               	vmovups	%xmm0, -0x10(%rbp)
                	movl	$0xa, %edi
                	callq	<addr>
-               	movups	-0x10(%rbp), %xmm14
+               	vmovups	-0x10(%rbp), %xmm14
                	vpextrb	$0x0, %xmm14, %eax
                	vpextrb	$0x0, %xmm0, %ecx
                	subl	%ecx, %eax
                	movslq	%eax, %rax
-               	xorps	%xmm0, %xmm0
-               	cvtsi2sd	%rax, %xmm0
+               	vxorps	%xmm0, %xmm0, %xmm0
+               	vcvtsi2sd	%rax, %xmm0, %xmm0
                	vaddsd	<rip>, %xmm0, %xmm0
-               	ucomisd	<rip>, %xmm0
+               	vucomisd	<rip>, %xmm0
                	jp	<addr>
                	je	<addr>
                	movl	$0x6, %eax
@@ -363,10 +363,10 @@ Disassembly of section .text:
                	vmovdqu	<rip>, %xmm0
                	vpaddb	<rip>, %xmm0, %xmm1
                	leaq	(%rcx,%rax), %rsi
-               	movups	%xmm1, (%rsi)
+               	vmovups	%xmm1, (%rsi)
                	vpaddb	<rip>, %xmm0, %xmm1
                	leaq	(%rdx,%rax), %rsi
-               	movups	%xmm1, (%rsi)
+               	vmovups	%xmm1, (%rsi)
                	vpaddb	<rip>, %xmm0, %xmm0
                	addq	$0x10, %rax
                	cmpq	$0x20, %rax

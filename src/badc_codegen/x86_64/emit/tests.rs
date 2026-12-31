@@ -1301,6 +1301,7 @@ mod two_address_tests {
         let mut frame = compute_frame(&func, &alloc, target.abi(), target);
         frame.wide_regs = true;
         let mut code = CodeBuf::default();
+        code.vex = true;
         emit_mcpy(
             &mut code,
             v,
@@ -1342,6 +1343,7 @@ mod two_address_tests {
         let mut frame = compute_frame(&func, &alloc, target.abi(), target);
         frame.wide_regs = true;
         let mut code = CodeBuf::default();
+        code.vex = true;
         emit_mzero(&mut code, dst, 48, 8, Some(14), false, &alloc, frame).expect("emit_mzero");
         let want = [
             0xc4, 0x41, 0x08, 0x57, 0xf6, // vxorps %xmm14, %xmm14, %xmm14

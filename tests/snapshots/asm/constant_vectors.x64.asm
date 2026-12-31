@@ -4926,16 +4926,16 @@ Disassembly of section .text:
                	addq	$0x38, %rsp
                	retq
                	vmovdqu	<rip>, %xmm1
-               	movups	%xmm1, 0x20(%rsp)
+               	vmovups	%xmm1, 0x20(%rsp)
                	vmovaps	%xmm1, %xmm0
                	movl	$0x5, %edi
                	callq	<addr>
-               	movups	0x20(%rsp), %xmm1
-               	movups	%xmm0, (%rsp)
+               	vmovups	0x20(%rsp), %xmm1
+               	vmovups	%xmm0, (%rsp)
                	vmovaps	%xmm1, %xmm0
                	movl	$0x5, %edi
                	callq	<addr>
-               	movups	%xmm0, 0x10(%rsp)
+               	vmovups	%xmm0, 0x10(%rsp)
                	movzbq	(%rsp), %rax
                	vpextrb	$0x0, %xmm0, %ecx
                	cmpl	%ecx, %eax

@@ -42,13 +42,7 @@ pub(super) fn emit_x86_simd(
     };
     // The x86 assembler's own tables encode every form; a name it does
     // not special-case resolves in the generated catalog.
-    let insn = |code: &mut CodeBuf, mnem: &'static str, ops: &[Concrete]| -> Emit {
-        let m = super::asm::mnemonic_by_name(mnem).unwrap_or(super::asm::Mnemonic::Table(mnem));
-        if let Err(e) = encode_named(code, mnem, false, m, ops) {
-            return fail(alloc::format!("x86 simd: {e}"));
-        }
-        Ok(())
-    };
+    let insn = encode_sse;
     // Vector transfers between an address in `addr` and xmm `n`: 128 bits,
     // or the low 64 of an MMX form, the upper half zeroed on a load.
     let load128 = |code: &mut CodeBuf, n: u8, addr: Reg| -> Emit {
@@ -358,15 +352,10 @@ pub(super) fn sse_binary(
         size: AsmRegSize::Quad,
     };
     let run = |code: &mut CodeBuf, x: u8, w: u8| -> Emit {
-        let m = super::asm::mnemonic_by_name(mnem).unwrap_or(super::asm::Mnemonic::Table(mnem));
-        let ops: &[Concrete] = match imm {
-            Some(i) => &[Concrete::Imm(i64::from(i)), xmm(x), xmm(w)],
-            None => &[xmm(x), xmm(w)],
-        };
-        if let Err(e) = encode_named(code, mnem, false, m, ops) {
-            return fail(alloc::format!("x86 simd: {e}"));
+        match imm {
+            Some(i) => encode_sse(code, mnem, &[Concrete::Imm(i64::from(i)), xmm(x), xmm(w)]),
+            None => encode_sse(code, mnem, &[xmm(x), xmm(w)]),
         }
-        Ok(())
     };
     let source = |code: &mut CodeBuf, p: Place| -> Emit<u8> {
         match load(code, p, Reg(src_x)) {
@@ -694,13 +683,7 @@ pub(super) fn emit_x86_simd_val(
         size: AsmRegSize::Quad,
     };
     let gpr = |r: Reg, size: AsmRegSize| Concrete::Reg { reg: r.0, size };
-    let insn = |code: &mut CodeBuf, mnem: &'static str, ops: &[Concrete]| -> Emit {
-        let m = super::asm::mnemonic_by_name(mnem).unwrap_or(super::asm::Mnemonic::Table(mnem));
-        if let Err(e) = encode_named(code, mnem, false, m, ops) {
-            return fail(alloc::format!("x86 simd: {e}"));
-        }
-        Ok(())
-    };
+    let insn = encode_sse;
     let place = |i: usize| {
         alloc
             .places
@@ -1612,11 +1595,10 @@ pub(super) fn emit_mzero(
     let unit = super::super::access_chunk(align, strict_align, 8);
     let total = size as u64;
     let xmm = xmm.filter(|_| unit == 8 && total >= 16).map(Reg);
-    // A body holding 256-bit values fills 32-byte units, VEX-encoded, as
-    // its copies move them.
-    let vex = frame.wide_regs;
+    // A body holding 256-bit values fills 32-byte units, as its copies move
+    // them.
     let widest = match xmm {
-        Some(_) if vex && total >= 32 => 32,
+        Some(_) if frame.wide_regs && total >= 32 => 32,
         Some(_) => 16,
         None => unit,
     };
@@ -1629,14 +1611,11 @@ pub(super) fn emit_mzero(
     };
     let store = |code: &mut CodeBuf, w: u32, base: Reg, off: i32| match xmm {
         Some(x) if w == 32 => super::encode::emit_vmovups_mem_ymm(code, base, off, x),
-        Some(x) if w == 16 && vex => super::encode::emit_vmovups_mem_xmm(code, base, off, x),
         Some(x) if w == 16 => emit_movups_mem_xmm(code, base, off, x),
         _ => emit_mi(code, Mnem::Mov, w as u8, base, off, 0),
     };
-    match xmm {
-        Some(x) if vex => super::encode::emit_vxorps_zero(code, x),
-        Some(x) => emit_xorps(code, x, x),
-        None => {}
+    if let Some(x) = xmm {
+        emit_xorps(code, x, x);
     }
     let stores = total / u64::from(widest) + u64::from((total % u64::from(widest)).count_ones());
     if stores <= crate::badc_codegen::ir::MAX_MEM_FILL_ACCESSES as u64 {
@@ -1736,11 +1715,9 @@ pub(super) fn emit_mcpy(
     let unit = super::super::access_chunk(align, strict_align, 8);
     let xmm = xmm.filter(|_| unit == 8 && bytes >= 16).map(Reg);
     // A body holding 256-bit values runs with AVX: its copies move 32-byte
-    // units and take the VEX encodings, as a legacy SSE access between
-    // 256-bit ones carries their upper halves.
-    let vex = frame.wide_regs;
+    // units.
     let widest = match xmm {
-        Some(_) if vex && bytes >= 32 => 32,
+        Some(_) if frame.wide_regs && bytes >= 32 => 32,
         Some(_) => 16,
         None => unit,
     };
@@ -1760,10 +1737,6 @@ pub(super) fn emit_mcpy(
         (32, Some(x), _) => {
             super::encode::emit_vmovups_ymm_mem(code, x, s, off);
             super::encode::emit_vmovups_mem_ymm(code, d, off, x);
-        }
-        (16, Some(x), _) if vex => {
-            super::encode::emit_vmovups_xmm_mem(code, x, s, off);
-            super::encode::emit_vmovups_mem_xmm(code, d, off, x);
         }
         (16, Some(x), _) => {
             emit_movups_xmm_mem(code, x, s, off);
@@ -1870,9 +1843,7 @@ pub(super) fn emit_mcpy(
 /// spill slot's rsp offset is the unshifted one.
 fn write_atomic_result(code: &mut CodeBuf, dst: Place, src: Reg, frame: Frame) {
     super::ssa::emit_common::write_atomic_result(
-        &super::ssa::emit_common::X64Backend {
-            wide_regs: frame.wide_regs,
-        },
+        &super::ssa::emit_common::X64Backend,
         code,
         dst,
         src.0,
@@ -2467,6 +2438,27 @@ pub(super) fn encode_named(
         t::asm_text(&name, m, None, ops, None)
     });
     Ok(())
+}
+
+/// Encode the SSE instruction `mnem` with AT&T-order `ops`, in its VEX form
+/// where [`CodeBuf::vex`] asks for one. That form of an instruction which
+/// reads its destination names it as the first source as well.
+fn encode_sse(code: &mut CodeBuf, mnem: &'static str, ops: &[super::asm::Concrete]) -> Emit {
+    if code.vex
+        && let Some(m) = super::asm::vex_mnemonic(mnem)
+    {
+        let mut both = ops.to_vec();
+        both.extend(ops.last());
+        for ops in [ops, &both] {
+            let mut probe = code.probe();
+            if encode_named(&mut probe, mnem, true, m, ops).is_ok() {
+                code.append(probe);
+                return Ok(());
+            }
+        }
+    }
+    let m = super::asm::mnemonic_by_name(mnem).unwrap_or(super::asm::Mnemonic::Table(mnem));
+    encode_named(code, mnem, false, m, ops).or_else(|e| fail(alloc::format!("x86 simd: {e}")))
 }
 
 /// A shift of wide register `a` into `d` by an immediate, or by the count
@@ -3452,9 +3444,6 @@ fn emit_vec_insert_gpr(
         };
         match got {
             Some(r) if r.0 == rd => {}
-            Some(r) if (w == VecWidth::V128 || bytes == 8) && frame.wide_regs => {
-                encode_wide(code, "vmovdqa", &[wide_reg(16, r.0), wide_reg(16, rd)])?;
-            }
             Some(r) if w == VecWidth::V128 || bytes == 8 => emit_movapd_xmm_xmm(code, Reg(rd), r),
             Some(r) => emit_wide_mov(code, w, Reg(rd), r),
             None => return fail("VecInsert: vector has no place"),

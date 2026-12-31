@@ -753,14 +753,7 @@ pub(super) fn emit_load_indexed(
             return fail("LoadIndexed: dst not fp reg / spill");
         };
         let single = kind == LoadKind::F32;
-        super::encode::emit_fp_mov_sib(
-            code,
-            single,
-            false,
-            dd,
-            (rbase, rindex, scale, disp),
-            frame.wide_regs,
-        );
+        super::encode::emit_fp_mov_sib(code, single, false, dd, (rbase, rindex, scale, disp));
         if single && !keep_f32 {
             emit_cvtss2sd(code, dd, dd);
         }
@@ -903,14 +896,7 @@ pub(super) fn emit_store_indexed(
         } else {
             dn
         };
-        super::encode::emit_fp_mov_sib(
-            code,
-            single,
-            true,
-            src,
-            (rbase, rindex, scale, disp),
-            frame.wide_regs,
-        );
+        super::encode::emit_fp_mov_sib(code, single, true, src, (rbase, rindex, scale, disp));
         mirror_fp_dst(code, dst, dn, frame);
         return Ok(());
     }
@@ -1413,13 +1399,8 @@ pub(super) fn emit_pc_rel(
             };
             let single = *kind == LoadKind::F32;
             push_seg(code);
-            let field = super::encode::emit_fp_mov_rip(
-                code,
-                if single { 0xF3 } else { 0xF2 },
-                false,
-                dd,
-                frame.wide_regs,
-            );
+            let field =
+                super::encode::emit_fp_mov_rip(code, if single { 0xF3 } else { 0xF2 }, false, dd);
             record(code, field);
             if single && !func.is_f32(v) {
                 emit_cvtss2sd(code, dd, dd);
@@ -1455,13 +1436,8 @@ pub(super) fn emit_pc_rel(
                 dn
             };
             push_seg(code);
-            let field = super::encode::emit_fp_mov_rip(
-                code,
-                if single { 0xF3 } else { 0xF2 },
-                true,
-                src,
-                frame.wide_regs,
-            );
+            let field =
+                super::encode::emit_fp_mov_rip(code, if single { 0xF3 } else { 0xF2 }, true, src);
             record(code, field);
             mirror_fp_dst(code, dst, dn, frame);
         }

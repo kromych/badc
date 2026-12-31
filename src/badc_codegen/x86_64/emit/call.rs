@@ -325,9 +325,7 @@ impl Marshal<'_> {
             .find(|&r| r != super::ssa::reg_alloc::NO_FP_SCRATCH && targets & (1 << r) == 0);
         match fp_free {
             Some(r) => {
-                let b = super::ssa::emit_common::X64Backend {
-                    wide_regs: self.frame.wide_regs,
-                };
+                let b = super::ssa::emit_common::X64Backend;
                 super::ssa::emit_common::schedule_fp_place_moves(
                     &b,
                     code,

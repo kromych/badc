@@ -263,6 +263,13 @@ pub fn encode(
     Ok(())
 }
 
+/// Whether `m` is a legacy SSE instruction on an xmm register that has a VEX
+/// form.
+fn legacy_with_vex(m: SMnem, ops: &[Concrete]) -> bool {
+    let xmm = |o: &Concrete| in_bank(o, XMM_BASE, 16).is_some();
+    !m.forms()[0].vex && ops.iter().any(xmm) && vex_mnemonic(&format!("v{}", m.name())).is_some()
+}
+
 /// [`encode`] for the native emitter, whose operands are a form the catalog
 /// has: a failure is a codegen invariant violation and panics.
 pub(crate) fn encode_into(
@@ -270,6 +277,11 @@ pub(crate) fn encode_into(
     m: SMnem,
     ops: &[Concrete],
 ) {
+    debug_assert!(
+        !code.vex || !legacy_with_vex(m, ops),
+        "`{}` in a function that holds 256-bit values",
+        m.name()
+    );
     // A conversion can stage through a general register, and a vector
     // memory operand has a GPR address even though the result is SIMD.
     if let Some(used) = &mut code.emitted_gprs {

@@ -20,9 +20,7 @@ fn emit_phi_predecessor_moves(
     begin_site(code, plan);
     let (hold, stage) = move_scratch(code, staged);
     let moved = super::ssa::emit_common::emit_phi_predecessor_moves(
-        &super::ssa::emit_common::X64Backend {
-            wide_regs: frame.wide_regs,
-        },
+        &super::ssa::emit_common::X64Backend,
         code,
         self_block,
         func,
@@ -71,9 +69,7 @@ fn schedule_place_moves(
     stage: Reg,
 ) -> super::ssa::emit_common::Emit {
     super::ssa::emit_common::schedule_place_moves(
-        &super::ssa::emit_common::X64Backend {
-            wide_regs: frame.wide_regs,
-        },
+        &super::ssa::emit_common::X64Backend,
         code,
         moves,
         frame,
@@ -87,11 +83,7 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::X64Backen
     const ARCH: &'static str = "x86_64";
     type Frame = Frame;
     fn fp_reg_mov(&self, code: &mut CodeBuf, dst: u8, src: u8) {
-        if self.wide_regs {
-            super::encode::emit_vmovaps_xmm_xmm(code, Reg(dst), Reg(src));
-        } else {
-            emit_movapd_xmm_xmm(code, Reg(dst), Reg(src));
-        }
+        emit_movapd_xmm_xmm(code, Reg(dst), Reg(src));
     }
     fn fp_spill_store(&self, code: &mut CodeBuf, frame: Frame, slot: u32, src: u8) {
         let (sb, off) = spill_slot_addr(frame, slot);
@@ -121,11 +113,7 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::X64Backen
         emit_vmovq_xmm_r(code, Reg(dst), Reg(scratch));
     }
     fn v128_reg_mov(&self, code: &mut CodeBuf, dst: u8, src: u8) {
-        if self.wide_regs {
-            super::encode::emit_vmovaps_xmm_xmm(code, Reg(dst), Reg(src));
-        } else {
-            emit_movapd_xmm_xmm(code, Reg(dst), Reg(src));
-        }
+        emit_movapd_xmm_xmm(code, Reg(dst), Reg(src));
     }
     fn v128_spill_store(&self, code: &mut CodeBuf, frame: Frame, slot: u32, src: u8) {
         let (sb, off) = v128_spill_addr(frame, slot);
@@ -182,11 +170,7 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::X64Backen
     /// +0.0 by a zeroing xor; the rest through `stage`.
     fn fp_reg_load_const(&self, code: &mut CodeBuf, dst: u8, stage: u8, bits: i64, is_f64: bool) {
         if bits == 0 {
-            if self.wide_regs {
-                super::encode::emit_vxorps_zero(code, Reg(dst));
-            } else {
-                emit_xorps(code, Reg(dst), Reg(dst));
-            }
+            emit_xorps(code, Reg(dst), Reg(dst));
         } else {
             self.int_reg_load_imm(code, stage, bits);
             self.fp_reg_from_int_reg(code, dst, stage, is_f64);
@@ -196,11 +180,7 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::X64Backen
         // `movq xmm, r` copies all 64 bits; for an f32 the constant occupies
         // the low 32 (the immediate load zero-extends), which a scalar-single
         // op reads, so one form serves both widths.
-        if self.wide_regs {
-            super::encode::emit_vmovq_xmm_r(code, Reg(dst), Reg(src));
-        } else {
-            emit_movq_xmm_r(code, Reg(dst), Reg(src));
-        }
+        emit_movq_xmm_r(code, Reg(dst), Reg(src));
     }
 }
 
@@ -429,6 +409,7 @@ pub(crate) fn emit_function(
         };
         let entry_mark = out.mark();
         let steps = flag_steps(func, alloc, abi.strict_align, &plan);
+        out.cx.code.vex = frame.wide_regs;
         out.cx.code.windows = match padding {
             super::super::BranchPadding::Off => BranchWindows::default(),
             all_jumps => {
@@ -1346,21 +1327,11 @@ impl FnEmit<'_, '_> {
         {
             let code = &mut *self.out.cx.code;
             if *bits == 0 {
-                if self.fcx.frame.wide_regs {
-                    super::encode::emit_vxorps_zero(code, Reg(d));
-                } else {
-                    super::encode::emit_xorps(code, Reg(d), Reg(d));
-                }
+                super::encode::emit_xorps(code, Reg(d), Reg(d));
             } else {
                 let single = func.is_f32(v);
                 let prefix = if single { 0xF3 } else { 0xF2 };
-                let field = super::encode::emit_fp_mov_rip(
-                    code,
-                    prefix,
-                    false,
-                    Reg(d),
-                    self.fcx.frame.wide_regs,
-                );
+                let field = super::encode::emit_fp_mov_rip(code, prefix, false, Reg(d));
                 self.out.literals.push(LiteralUse {
                     site: field,
                     bits: u128::from(*bits as u64),
@@ -2898,9 +2869,7 @@ fn emit_parts_return(
     (hold, stage): (Reg, Reg),
 ) -> Emit {
     let regs: (&[u8], &[u8]) = (&[Reg::RAX.0, Reg::RDX.0], &[Reg::XMM0.0, Reg::XMM0.0 + 1]);
-    let b = super::ssa::emit_common::X64Backend {
-        wide_regs: frame.wide_regs,
-    };
+    let b = super::ssa::emit_common::X64Backend;
     let scratch = (
         (hold.0, stage.0),
         (frame.fp_scratch[1], frame.fp_scratch[0]),
@@ -3175,7 +3144,7 @@ pub(super) fn pad_group(code: &mut CodeBuf, lead: usize, len: usize, ends: Ends)
 /// `emit` runs on a probe first, which measures the group. Returns the
 /// group's end, where the displacement counts from.
 pub(super) fn jump_group(code: &mut CodeBuf, mut emit: impl FnMut(&mut CodeBuf)) -> usize {
-    let mut probe = CodeBuf::default();
+    let mut probe = code.measure();
     emit(&mut probe);
     pad_group(code, 0, probe.len(), Ends::Jump);
     emit(code);
@@ -3207,15 +3176,10 @@ pub(super) fn pad_epilogue(
     len: usize,
     ends: Ends,
 ) {
-    pad_group(code, teardown_len(func, frame, alloc, abi), len, ends);
+    let mut teardown = code.measure();
+    emit_frame_teardown(&mut teardown, func, frame, alloc, abi, &mut Vec::new());
+    pad_group(code, teardown.len(), len, ends);
     code.windows.quiet = true;
-}
-
-/// The bytes of `emit_frame_teardown`, which precede an epilogue's transfer.
-fn teardown_len(func: &FunctionSsa, frame: Frame, alloc: &Allocation, abi: super::Abi) -> usize {
-    let mut probe = CodeBuf::default();
-    emit_frame_teardown(&mut probe, func, frame, alloc, abi, &mut Vec::new());
-    probe.len()
 }
 
 /// The bytes of the return [`emit_hardened_ret`] emits, as a transfer.

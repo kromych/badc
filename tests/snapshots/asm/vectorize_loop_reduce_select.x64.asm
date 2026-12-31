@@ -126,10 +126,10 @@ Disassembly of section .text:
                	vpermilpd	$0x1, %xmm4, %xmm5 # xmm5 = xmm4[1,0]
                	vpermilpd	$0x1, %xmm2, %xmm6 # xmm6 = xmm2[1,0]
                	vzeroupper
-               	addsd	%xmm2, %xmm0
-               	addsd	%xmm6, %xmm0
-               	addsd	%xmm4, %xmm0
-               	addsd	%xmm5, %xmm0
+               	vaddsd	%xmm2, %xmm0, %xmm0
+               	vaddsd	%xmm6, %xmm0, %xmm0
+               	vaddsd	%xmm4, %xmm0, %xmm0
+               	vaddsd	%xmm5, %xmm0, %xmm0
                	vpaddd	<rip>, %xmm1, %xmm1
                	addq	$0x20, %rcx
                	cmpq	%r8, %rcx
@@ -148,10 +148,10 @@ Disassembly of section .text:
                	addl	%esi, %ecx
                	incl	%ecx
                	movslq	%ecx, %rcx
-               	xorps	%xmm2, %xmm2
-               	cvtsi2sd	%rcx, %xmm2
-               	divsd	%xmm2, %xmm1
-               	addsd	%xmm1, %xmm0
+               	vxorps	%xmm2, %xmm2, %xmm2
+               	vcvtsi2sd	%rcx, %xmm2, %xmm2
+               	vdivsd	%xmm2, %xmm1, %xmm1
+               	vaddsd	%xmm1, %xmm0, %xmm0
                	incq	%rax
                	cmpl	%edx, %eax
                	jl	<addr>
@@ -383,15 +383,15 @@ Disassembly of section .text:
 
 <horner_deg4_f64>:
                	xorl	%eax, %eax
-               	movsd	0x18(%rsi), %xmm0
+               	vmovsd	0x18(%rsi), %xmm0
                	vbroadcastsd	%xmm0, %ymm3
-               	movsd	0x20(%rsi), %xmm0
+               	vmovsd	0x20(%rsi), %xmm0
                	vbroadcastsd	%xmm0, %ymm4
-               	movsd	0x10(%rsi), %xmm0
+               	vmovsd	0x10(%rsi), %xmm0
                	vbroadcastsd	%xmm0, %ymm5
-               	movsd	0x8(%rsi), %xmm0
+               	vmovsd	0x8(%rsi), %xmm0
                	vbroadcastsd	%xmm0, %ymm6
-               	movsd	(%rsi), %xmm0
+               	vmovsd	(%rsi), %xmm0
                	vbroadcastsd	%xmm0, %ymm7
                	vxorps	%xmm0, %xmm0, %xmm0
                	leaq	(%rdi,%rax), %rcx
@@ -407,10 +407,10 @@ Disassembly of section .text:
                	vextracti128	$0x1, %ymm2, %xmm1
                	vpermilpd	$0x1, %xmm1, %xmm8 # xmm8 = xmm1[1,0]
                	vpermilpd	$0x1, %xmm2, %xmm9 # xmm9 = xmm2[1,0]
-               	addsd	%xmm2, %xmm0
-               	addsd	%xmm9, %xmm0
-               	addsd	%xmm1, %xmm0
-               	addsd	%xmm8, %xmm0
+               	vaddsd	%xmm2, %xmm0, %xmm0
+               	vaddsd	%xmm9, %xmm0, %xmm0
+               	vaddsd	%xmm1, %xmm0, %xmm0
+               	vaddsd	%xmm8, %xmm0, %xmm0
                	addq	$0x20, %rax
                	cmpq	$0x100, %rax            # imm = 0x100
                	jne	<addr>
@@ -506,8 +506,8 @@ Disassembly of section .text:
                	leaq	(%rcx,%rcx,4), %rcx
                	movq	%rax, %rsi
                	subq	%rcx, %rsi
-               	xorps	%xmm2, %xmm2
-               	cvtsi2sd	%rsi, %xmm2
+               	vxorps	%xmm2, %xmm2, %xmm2
+               	vcvtsi2sd	%rsi, %xmm2, %xmm2
                	vfmadd213sd	%xmm1, %xmm0, %xmm2 # xmm2 = (xmm0 * xmm2) + xmm1
                	vmovsd	%xmm2, 0x9c8(%rsp,%rax,8)
                	incq	%rax
@@ -529,23 +529,23 @@ Disassembly of section .text:
                	sarq	%rax
                	addq	%rbx, %rax
                	incq	%rax
-               	xorps	%xmm2, %xmm2
-               	cvtsi2sd	%rax, %xmm2
-               	divsd	%xmm2, %xmm0
-               	addsd	%xmm0, %xmm1
+               	vxorps	%xmm2, %xmm2, %xmm2
+               	vcvtsi2sd	%rax, %xmm2, %xmm2
+               	vdivsd	%xmm2, %xmm0, %xmm0
+               	vaddsd	%xmm0, %xmm1, %xmm1
                	movl	0xaf8(%rsp), %eax
                	incl	%eax
                	movl	%eax, 0xaf8(%rsp)
                	movl	0xaf8(%rsp), %eax
                	cmpl	$0x25, %eax
                	jl	<addr>
-               	movsd	%xmm1, 0x28(%rsp)
+               	vmovsd	%xmm1, 0x28(%rsp)
                	movq	%rbx, %rsi
-               	leaq	%cs:0x9c8(%rsp), %rdi
+               	leaq	0x9c8(%rsp), %rdi
                	movl	$0x25, %edx
                	callq	<addr>
-               	movsd	0x28(%rsp), %xmm1
-               	ucomisd	%xmm1, %xmm0
+               	vmovsd	0x28(%rsp), %xmm1
+               	vucomisd	%xmm1, %xmm0
                	jp	<addr>
                	jne	<addr>
                	incq	%rbx
@@ -747,28 +747,28 @@ Disassembly of section .text:
                	jmp	<addr>
                	movslq	%cs:0xb18(%rsp), %rcx
                	vmovq	0x6a8(%rsp,%rcx,8), %xmm0
-               	movsd	0x58(%rsp), %xmm2
-               	movsd	0x50(%rsp), %xmm3
+               	vmovsd	0x58(%rsp), %xmm2
+               	vmovsd	0x50(%rsp), %xmm3
                	vfmadd213sd	%xmm3, %xmm0, %xmm2 # xmm2 = (xmm0 * xmm2) + xmm3
-               	movsd	0x48(%rsp), %xmm3
+               	vmovsd	0x48(%rsp), %xmm3
                	vfmadd213sd	%xmm3, %xmm0, %xmm2 # xmm2 = (xmm0 * xmm2) + xmm3
-               	movsd	0x40(%rsp), %xmm3
+               	vmovsd	0x40(%rsp), %xmm3
                	vfmadd213sd	%xmm3, %xmm0, %xmm2 # xmm2 = (xmm0 * xmm2) + xmm3
-               	movsd	0x38(%rsp), %xmm3
+               	vmovsd	0x38(%rsp), %xmm3
                	vfmadd213sd	%xmm3, %xmm2, %xmm0 # xmm0 = (xmm2 * xmm0) + xmm3
-               	addsd	%xmm0, %xmm1
+               	vaddsd	%xmm0, %xmm1, %xmm1
                	movl	0xb18(%rsp), %eax
                	incl	%eax
                	movl	%eax, 0xb18(%rsp)
                	movl	0xb18(%rsp), %eax
                	cmpl	$0x20, %eax
                	jl	<addr>
-               	movsd	%xmm1, 0x28(%rsp)
+               	vmovsd	%xmm1, 0x28(%rsp)
                	leaq	0x6a8(%rsp), %rdi
                	leaq	0x38(%rsp), %rsi
                	callq	<addr>
-               	movsd	0x28(%rsp), %xmm1
-               	ucomisd	%xmm1, %xmm0
+               	vmovsd	0x28(%rsp), %xmm1
+               	vucomisd	%xmm1, %xmm0
                	jp	<addr>
                	je	<addr>
                	movl	$0x3c, %eax

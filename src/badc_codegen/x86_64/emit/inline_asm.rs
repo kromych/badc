@@ -1215,9 +1215,7 @@ impl AsmScratch {
             }
         }
         let frame = stmt.frame;
-        let b = super::ssa::emit_common::X64Backend {
-            wide_regs: frame.wide_regs,
-        };
+        let b = super::ssa::emit_common::X64Backend;
         super::ssa::emit_common::schedule_fp_place_moves(
             &b,
             out.cx.code,

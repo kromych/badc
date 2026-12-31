@@ -81,7 +81,7 @@ Disassembly of section .text:
                	vpextrd	$0x2, %xmm0, %eax
                	vpinsrd	$0x2, %eax, %xmm2, %xmm2
                	vpextrd	$0x3, %xmm0, %eax
-               	movapd	%xmm2, %xmm0
+               	vmovaps	%xmm2, %xmm0
                	vpinsrd	$0x3, %eax, %xmm0, %xmm0
                	vmovd	%xmm1, %eax
                	vmovd	%eax, %xmm2
@@ -90,7 +90,7 @@ Disassembly of section .text:
                	vpextrd	$0x2, %xmm1, %eax
                	vpinsrd	$0x2, %eax, %xmm2, %xmm2
                	vpextrd	$0x3, %xmm1, %eax
-               	movapd	%xmm2, %xmm1
+               	vmovaps	%xmm2, %xmm1
                	vpinsrd	$0x3, %eax, %xmm1, %xmm1
                	vinserti128	$0x1, %xmm1, %ymm0, %ymm0
                	retq
@@ -167,30 +167,30 @@ Disassembly of section .text:
                	leal	(%rax,%rcx), %ebx
                	vmovdqu	<rip>, %xmm2
                	vmovdqu	<rip>, %xmm3
-               	movups	%xmm2, 0x30(%rsp)
-               	movups	%xmm3, 0x20(%rsp)
+               	vmovups	%xmm2, 0x30(%rsp)
+               	vmovups	%xmm3, 0x20(%rsp)
                	vmovaps	%xmm2, %xmm0
                	callq	<addr>
-               	movups	0x30(%rsp), %xmm2
-               	movups	0x20(%rsp), %xmm3
-               	movapd	%xmm0, %xmm4
-               	movups	%xmm2, 0x30(%rsp)
-               	movups	%xmm3, 0x20(%rsp)
-               	movups	%xmm4, 0x10(%rsp)
+               	vmovups	0x30(%rsp), %xmm2
+               	vmovups	0x20(%rsp), %xmm3
+               	vmovaps	%xmm0, %xmm4
+               	vmovups	%xmm2, 0x30(%rsp)
+               	vmovups	%xmm3, 0x20(%rsp)
+               	vmovups	%xmm4, 0x10(%rsp)
                	vmovaps	%xmm2, %xmm0
                	vmovaps	%xmm3, %xmm1
                	callq	<addr>
-               	movups	0x30(%rsp), %xmm2
-               	movups	0x20(%rsp), %xmm3
-               	movups	0x10(%rsp), %xmm4
+               	vmovups	0x30(%rsp), %xmm2
+               	vmovups	0x20(%rsp), %xmm3
+               	vmovups	0x10(%rsp), %xmm4
                	vmovaps	%ymm0, %ymm1
-               	movups	%xmm4, 0x10(%rsp)
+               	vmovups	%xmm4, 0x10(%rsp)
                	vmovups	%ymm1, 0x20(%rsp)
                	vmovaps	%xmm2, %xmm0
                	vmovaps	%xmm3, %xmm1
                	vzeroupper
                	callq	<addr>
-               	movups	0x10(%rsp), %xmm4
+               	vmovups	0x10(%rsp), %xmm4
                	vmovups	0x20(%rsp), %ymm1
                	imull	$0x1f, %ebx, %eax
                	vmovd	%xmm4, %ecx

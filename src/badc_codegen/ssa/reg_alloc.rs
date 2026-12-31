@@ -779,27 +779,28 @@ fn scratch_rounds(
         let Some(sites) = alloc.scratch_sites.as_ref() else {
             return alloc;
         };
-        if round == SCRATCH_ROUNDS {
-            if x86_scratch_starved(func, target, &alloc, sites, false).is_empty() {
-                return alloc;
-            }
-            tables = alloc.into();
-            break;
-        }
-        let broad = round > PRECISE_SCRATCH_ROUNDS;
-        let mut starved = x86_scratch_starved(func, target, &alloc, sites, broad);
-        starved.extend(x86_scratch_borrowed_in_loops(
-            func, target, &alloc, sites, broad, depths,
-        ));
-        pair_off.resize(func.insts.len(), false);
         let mut fresh = false;
-        for v in starved {
-            fresh |= !core::mem::replace(&mut pair_off[v as usize], true);
+        if round < SCRATCH_ROUNDS {
+            let broad = round > PRECISE_SCRATCH_ROUNDS;
+            let mut starved = x86_scratch_starved(func, target, &alloc, sites, broad);
+            starved.extend(x86_scratch_borrowed_in_loops(
+                func, target, &alloc, sites, broad, depths,
+            ));
+            pair_off.resize(func.insts.len(), false);
+            for v in starved {
+                fresh |= !core::mem::replace(&mut pair_off[v as usize], true);
+            }
         }
-        if !fresh {
+        // Marks move the values that take a color. One that only an unread
+        // phi reads has the register of its class without a color, so a
+        // site can stay starved with no value left to mark.
+        if !fresh && x86_scratch_starved(func, target, &alloc, sites, false).is_empty() {
             return alloc;
         }
         tables = alloc.into();
+        if !fresh {
+            break;
+        }
     }
     // A site the rounds left starved has no register to borrow, as its own
     // values hold the rest: with every value off the pair, each site takes

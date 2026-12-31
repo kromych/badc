@@ -53,17 +53,17 @@ Disassembly of section .text:
                	cmpq	$0x100, %rax            # imm = 0x100
                	jne	<addr>
                	vzeroupper
-               	movss	0x20(%rsp), %xmm0
-               	ucomiss	<rip>, %xmm0
+               	vmovss	0x20(%rsp), %xmm0
+               	vucomiss	<rip>, %xmm0
                	jp	<addr>
                	je	<addr>
                	movl	$0x2, %eax
                	addq	$0x108, %rsp            # imm = 0x108
                	retq
                	vmovss	<rip>, %xmm0
-               	movss	%xmm0, (%rsp)
-               	movss	(%rsp), %xmm1
-               	ucomiss	%xmm0, %xmm1
+               	vmovss	%xmm0, (%rsp)
+               	vmovss	(%rsp), %xmm1
+               	vucomiss	%xmm0, %xmm1
                	jp	<addr>
                	je	<addr>
                	movl	$0x3, %eax

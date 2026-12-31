@@ -8676,6 +8676,82 @@ fn main() {{
 """)
 
 
+COLLECTED = """use std::hint::black_box;
+fn main() {
+    let mut s = 88172645463325252u64;
+    let mut next = move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s
+    };
+    for n in 0..40u64 {
+"""
+
+
+@topic("collected")
+def collected(rnd: random.Random) -> Program:
+    """functions that sort records and collect the results of a closure, which keeps a state and
+    fails in several ways, each with a payload of its own, and go through the records again: what
+    they return, with many values live at once"""
+    def function(k: int) -> str:
+        fields, width = rnd.randrange(2, 6), rnd.randrange(3, 7)
+        kinds = [rnd.choices(["u64", "u32", "(u64, u64)"], [3, 1, 1], k=rnd.randrange(5)) for _ in range(rnd.randrange(2, 6))]
+
+        def value(kind: str) -> str:
+            if kind == "u32":
+                return "a as u32"
+            if kind == "u64":
+                return rnd.choice(["a", "b", "end", "x.0", "x.1", "a ^ b", "k"])
+            return rnd.choice(["(a, b)", "(end, k)", "last.unwrap_or((k, a))"])
+
+        def error(i: int) -> str:
+            return f"E{k}::V{i}" + f"({', '.join(map(value, kinds[i]))})" * bool(kinds[i])
+
+        def test() -> str:
+            return rnd.choice(["end < a", "a & 7 == 3", "b == 0", "last.is_some_and(|p| p.1 > a)", "end > seen && *w == 5"])
+
+        fails = "".join(f"        if {test()} {{\n            return Err({error(i)});\n        }}\n" for i in range(1, len(kinds)))
+        return f"""#[derive(Debug, Clone)]
+enum E{k} {{ {', '.join(f"V{i}" + f"({', '.join(kind)})" * bool(kind) for i, kind in enumerate(kinds))} }}
+#[derive(Debug, Clone)]
+struct Item{k} {{ {', '.join(f'f{i}: u64' for i in range(fields))} }}
+#[inline({rnd.choice(['never', 'always'])})]
+fn step{k}(s: u64, a: u64, b: u64, c: u64, d: u64) -> Result<u64, u64> {{
+    if (s ^ a) & 1023 == 7 {{ Err(s ^ d) }} else {{ Ok(s.rotate_left(5) ^ a.wrapping_mul(b | 1) ^ c) }}
+}}
+#[inline(never)]
+fn f{k}(mut raw: Vec<([u64; {width}], u64)>, k: u64) -> Result<(u64, Vec<Item{k}>), E{k}> {{
+    raw.sort_by_key(|(x, _)| x[{rnd.choice([0, 0, 1])}]);
+    let raw: Vec<_> = raw.into_iter().map(|(x, w)| (({', '.join(f'x[{i}]' for i in range(width))}), w)).collect();
+    let mut last: Option<(u64, u64)> = None;
+    let mut seen = {rnd.choice(['k', '0'])};
+    let items: Vec<Item{k}> = raw.iter().map(|(x, w)| {{
+        let (a, b) = (x.0, x.1);
+        let end = a.wrapping_add(b);
+        a.checked_add(b).ok_or({error(0)})?;
+{fails}        last = Some((a, end));
+        seen = seen.max(end) ^ *w;
+        Ok(Item{k} {{ {', '.join(f"f{i}: {rnd.choice(['a', 'b', 'end', 'x.2', 'end - a', '*w'])}" for i in range(fields))} }})
+    }}).collect::<Result<_, _>>()?;
+    let mut sum = items.last().map_or(k, |i| i.f0 + i.f1);
+    for ((x, w), i) in raw.iter().zip(&items) {{
+        sum = step{k}(sum, i.f0, i.f1, *w, x.2).map_err(|a| {{
+            let (b, end, last) = (i.f0, i.f1 ^ x.1, Some((a, k)));
+            {error(rnd.randrange(len(kinds)))}
+        }})?;
+    }}
+    Ok((sum ^ seen, items))
+}}
+""", width
+
+    functions = [function(k) for k in range(rnd.randrange(3, 7))]
+    runs = "".join(
+        f"        let raw = (0..n % 9).map(|i| ([i * 4096 + (next() >> 58){', next() >> 52' * (width - 1)}], next() >> 60)).collect();\n"
+        f'        println!("{k} {{:?}}", f{k}(black_box(raw), n));\n' for k, (_, width) in enumerate(functions))
+    return Whole("".join(text for text, _ in functions) + COLLECTED + runs + "    }\n}\n")
+
+
 ROUNDS = """use std::cell::Cell;
 use std::hint::black_box;
 use std::panic::{AssertUnwindSafe, catch_unwind};

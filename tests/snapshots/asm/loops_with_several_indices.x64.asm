@@ -93,9 +93,9 @@ Disassembly of section .text:
                	vzeroupper
                	andl	$0x7, %edx
                	jmp	<addr>
-               	movsd	(%r8), %xmm0
+               	vmovsd	(%r8), %xmm0
                	vaddsd	(%rcx), %xmm0, %xmm0
-               	movsd	%xmm0, (%r8)
+               	vmovsd	%xmm0, (%r8)
                	incq	%rax
                	movq	%rax, %rcx
                	shlq	$0x3, %rcx
@@ -461,8 +461,8 @@ Disassembly of section .text:
                	leaq	0x800(%rsp), %rdx
                	leaq	(%rax,%rax,2), %rsi
                	incq	%rsi
-               	xorps	%xmm0, %xmm0
-               	cvtsi2sd	%rsi, %xmm0
+               	vxorps	%xmm0, %xmm0, %xmm0
+               	vcvtsi2sd	%rsi, %xmm0, %xmm0
                	vmovsd	%xmm0, 0x800(%rsp,%rax,8)
                	vmovsd	%xmm0, 0x2d0(%rsp,%rax,8)
                	incq	%rax
@@ -477,13 +477,13 @@ Disassembly of section .text:
                	imulq	$0x64, %rdx, %rdx
                	subq	%rdx, %rcx
                	addq	$0x2, %rcx
-               	xorps	%xmm0, %xmm0
-               	cvtsi2sd	%rcx, %xmm0
+               	vxorps	%xmm0, %xmm0, %xmm0
+               	vcvtsi2sd	%rcx, %xmm0, %xmm0
                	vmovsd	%xmm0, 0x38(%rsp,%rax,8)
                	incq	%rax
                	cmpl	$0x53, %eax
                	jl	<addr>
-               	movl	%cs:0xd30(%rsp), %edx
+               	movl	0xd30(%rsp), %edx
                	movq	%r15, %rdi
                	movq	%r13, %rsi
                	callq	<addr>
@@ -604,10 +604,10 @@ Disassembly of section .text:
                	movq	$0x0, 0xd40(%rsp)
                	movl	$0x0, 0xd38(%rsp)
                	jmp	<addr>
-               	movsd	0xd40(%rsp), %xmm0
+               	vmovsd	0xd40(%rsp), %xmm0
                	movslq	0xd38(%rsp), %rcx
                	vaddsd	0x38(%rsp,%rcx,8), %xmm0, %xmm0
-               	movsd	%xmm0, 0xd40(%rsp)
+               	vmovsd	%xmm0, 0xd40(%rsp)
                	movl	0xd38(%rsp), %eax
                	incl	%eax
                	movl	%eax, 0xd38(%rsp)
@@ -618,8 +618,8 @@ Disassembly of section .text:
                	movslq	0xd30(%rsp), %rsi
                	leaq	0x38(%rsp), %rdi
                	callq	<addr>
-               	movsd	0xd40(%rsp), %xmm1
-               	ucomisd	%xmm1, %xmm0
+               	vmovsd	0xd40(%rsp), %xmm1
+               	vucomisd	%xmm1, %xmm0
                	jp	<addr>
                	je	<addr>
                	addl	$0x1, <rip> # <addr>
@@ -632,8 +632,8 @@ Disassembly of section .text:
                	leaq	0xa98(%rsp), %rdx
                	leaq	(%rax,%rax,2), %rsi
                	incq	%rsi
-               	xorps	%xmm0, %xmm0
-               	cvtsi2ss	%rsi, %xmm0
+               	vxorps	%xmm0, %xmm0, %xmm0
+               	vcvtsi2ss	%rsi, %xmm0, %xmm0
                	vmovss	%xmm0, 0xa98(%rsp,%rax,4)
                	vmovss	%xmm0, 0x568(%rsp,%rax,4)
                	incq	%rax
@@ -648,8 +648,8 @@ Disassembly of section .text:
                	imulq	$0x64, %rdx, %rdx
                	subq	%rdx, %rcx
                	addq	$0x2, %rcx
-               	xorps	%xmm0, %xmm0
-               	cvtsi2ss	%rcx, %xmm0
+               	vxorps	%xmm0, %xmm0, %xmm0
+               	vcvtsi2ss	%rcx, %xmm0, %xmm0
                	vmovss	%xmm0, 0x180(%rsp,%rax,4)
                	incq	%rax
                	cmpl	$0x53, %eax

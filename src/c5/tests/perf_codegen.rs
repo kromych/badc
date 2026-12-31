@@ -8623,37 +8623,56 @@ fn a_borrowed_scratch_is_not_reloaded_to_be_stored_back() {
     }
 }
 
-/// x86-64: the scalar code after a vectorized loop runs with the upper
-/// halves clean. With them dirty, Zen 2 and Intel cores merge them into each
-/// legacy SSE instruction: a run of `movsd` / `addsd` / `mulsd` took 150 ms
-/// against 23 on a Ryzen 7 3700X. In layout order no legacy SSE instruction
-/// follows a 256-bit one without a `vzeroupper` between them.
+/// x86-64: a function that holds 256-bit values has no legacy SSE
+/// instruction. One merges the upper half of its destination while 256-bit
+/// code has it in use: a single `addsd` at the end of a vectorized loop's
+/// body took the loop from 160 ms to 1,100 on a Ryzen 7 3700X. The loops
+/// here end in a sum taken in order, keep a zero vector across a nest, and
+/// convert, compare, round, copy, and call in between.
 #[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
-fn the_code_after_a_vector_loop_runs_with_the_upper_halves_clean() {
-    const SRC: &str = "double f(double *a, int n, double x) {\n\
-        for (int i = 0; i < n; i++) a[i] *= x;\n\
-        double s = 0.0;\n\
-        for (int i = 0; i < n; i++) s += a[i] / (double)(i + 1);\n\
-        return s;\n}\n";
+fn a_function_with_256_bit_values_has_no_legacy_sse_instruction() {
+    const SRC: &str = "double sqrt(double), floor(double), ext(double);\n\
+        double g; float h; struct pair { double a, b; };\n\
+        double f(double *a, float *b, int *c, int n, double x, struct pair *p) {\n\
+        double s = 0.0; float t = 0.0f; long k = 0;\n\
+        for (int i = 0; i < n; i++)\n\
+          s += 1.0 + a[i] * (0.5 + a[i] * (0.25 + a[i] * (x + a[i] * 0.125)));\n\
+        for (int i = 0; i < n; i++) {\n\
+          double y = (double)c[i]; float z = (float)c[i];\n\
+          if (y < s) s -= y / x; else s = sqrt(s) + floor(y);\n\
+          if (z >= t) t = -z * 0.5f + (float)s;\n\
+          k += (long)s + (int)t; b[i] = t; p[i] = p[i + n];\n\
+        }\n\
+        g = ext(s) * s; h = t;\n\
+        return s + g + (double)t + (double)k;\n}\n\
+        void m(int n, const double *x, const double *y, double *z) {\n\
+        for (int j = 0; j < 64; j++) {\n\
+          for (int i = 0; i < 64; i++) z[i + j * 64] = 0.0;\n\
+          for (int k = 0; k < n; k++)\n\
+            for (int i = 0; i < 64; i++) z[i + j * 64] += y[k + j * n] * x[i + k * 64];\n\
+          z[j] /= (double)(j * n);\n\
+        }\n}\n";
     for target in [Target::LinuxX64, Target::WindowsX64] {
-        let insns = x64_insns(&function_bytes(&object_at(SRC, target, true), "f"));
-        assert!(insns.iter().any(|i| i.l256), "{target:?}: no 256-bit loop");
-        let mut dirty = None;
-        for i in &insns {
-            if i.vex && i.op == 0x0F77 {
-                dirty = None;
-            } else if i.l256 {
-                dirty = Some(i.at);
-            } else if let Some(at) = dirty
-                && !i.vex
-                && matches!(i.op, 0x0F10..=0x0F17 | 0x0F28..=0x0F2F | 0x0F51..=0x0F7F)
-            {
-                panic!(
-                    "{target:?}: legacy SSE at {:#x} after the 256-bit {at:#x}",
-                    i.at
-                );
-            }
+        let object = object_at(SRC, target, true);
+        for name in ["f", "m"] {
+            let insns = x64_insns(&function_bytes(&object, name));
+            assert!(
+                insns.iter().any(|i| i.l256),
+                "{target:?} {name}: no 256-bit code"
+            );
+            let legacy: Vec<_> = (insns.iter())
+                .filter(|i| !i.vex)
+                .filter(|i| {
+                    matches!(i.op, 0x0F10..=0x0F17 | 0x0F28..=0x0F2F | 0x0F50..=0x0F76
+                        | 0x0F7C..=0x0F7F | 0x0FC2 | 0x0FC4..=0x0FC6 | 0x0FD0..=0x0FFE | 0x3A08..=0x3A17)
+                })
+                .map(|i| (i.at, i.op))
+                .collect();
+            assert!(
+                legacy.is_empty(),
+                "{target:?} {name}: legacy SSE at {legacy:x?}"
+            );
         }
     }
 }

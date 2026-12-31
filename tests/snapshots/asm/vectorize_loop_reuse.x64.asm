@@ -162,7 +162,7 @@ Disassembly of section .text:
                	leal	(%r14,%rax), %r10d
                	movslq	%r10d, %r10
                	vmulsd	(%rsi,%r10,8), %xmm0, %xmm2
-               	addsd	%xmm2, %xmm1
+               	vaddsd	%xmm2, %xmm1, %xmm1
                	vmovsd	%xmm1, (%rdi,%rax,8)
                	decl	%ecx
                	incq	%rax

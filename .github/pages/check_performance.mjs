@@ -328,6 +328,13 @@ async function checkPage(browser, origin, count) {
   assert.equal(await browser.eval(`${more}.querySelectorAll("b").length`), 0, "text of a record stays text");
   await browser.shot("ci-light");
 
+  // Every view offers every language. One that CI does not measure opens the kernels.
+  const languages = `[...document.getElementById("language").options].map((o) => o.text)`;
+  assert.deepEqual(await browser.eval(languages), ["All", ...Object.values(data.LANGUAGES)]);
+  assert.ok(await browser.eval(choose("language", "rust")));
+  await browser.until(`location.hash === "#language=rust"`, "the kernels in a language that CI lacks");
+  assert.ok((await browser.eval(cells)).every((row) => row[1] === "Rust"));
+
   // Two runs, by the lists and by an address of the page before this one.
   await open("#set=ci");
   await browser.eval(choose("against", data.ANOTHER_RUN));

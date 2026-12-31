@@ -53,7 +53,7 @@ Disassembly of section .text:
                	cmpq	%rsi, %rcx
                	je	<addr>
                	vmulsd	(%rcx), %xmm0, %xmm1
-               	movsd	%xmm1, (%rcx)
+               	vmovsd	%xmm1, (%rcx)
                	incq	%rax
                	movq	%rax, %rcx
                	shlq	$0x3, %rcx
@@ -93,7 +93,7 @@ Disassembly of section .text:
                	cmpq	%rsi, %rcx
                	jae	<addr>
                	vmulsd	(%rcx), %xmm0, %xmm1
-               	movsd	%xmm1, (%rcx)
+               	vmovsd	%xmm1, (%rcx)
                	incq	%rax
                	movq	%rax, %rcx
                	shlq	$0x3, %rcx
@@ -133,7 +133,7 @@ Disassembly of section .text:
                	cmpq	%rsi, %rcx
                	ja	<addr>
                	vaddss	(%rcx), %xmm0, %xmm1
-               	movss	%xmm1, (%rcx)
+               	vmovss	%xmm1, (%rcx)
                	incq	%rax
                	movq	%rax, %rcx
                	shlq	$0x2, %rcx
@@ -189,7 +189,7 @@ Disassembly of section .text:
                	cmpq	%rsi, %rcx
                	jae	<addr>
                	vmulsd	(%rcx), %xmm0, %xmm1
-               	movsd	%xmm1, (%rcx)
+               	vmovsd	%xmm1, (%rcx)
                	incq	%rax
                	movq	%rax, %rcx
                	shlq	$0x3, %rcx
@@ -258,9 +258,9 @@ Disassembly of section .text:
                	addq	%rdi, %rcx
                	cmpq	%rsi, %rcx
                	jae	<addr>
-               	movsd	(%rcx), %xmm1
-               	mulsd	%xmm0, %xmm1
-               	movsd	%xmm1, (%rcx)
+               	vmovsd	(%rcx), %xmm1
+               	vmulsd	%xmm0, %xmm1, %xmm1
+               	vmovsd	%xmm1, (%rcx)
                	incq	%rax
                	movq	%rax, %rcx
                	shlq	$0x3, %rcx
@@ -477,9 +477,9 @@ Disassembly of section .text:
                	addq	%rdi, %rax
                	cmpq	%rsi, %rax
                	jae	<addr>
-               	movsd	(%rax), %xmm0
+               	vmovsd	(%rax), %xmm0
                	vaddsd	<rip>, %xmm0, %xmm0
-               	movsd	%xmm0, (%rax)
+               	vmovsd	%xmm0, (%rax)
                	incq	%rcx
                	movq	%rcx, %rax
                	shlq	$0x3, %rax

@@ -5405,14 +5405,14 @@ Disassembly of section .text:
                	vextracti128	$0x1, %ymm0, %xmm0
                	vpermilps	$0x3, %xmm0, %xmm0 # xmm0 = xmm0[3,0,0,0]
                	vxorpd	<rip>, %xmm0, %xmm0
-               	movss	%xmm1, 0x80(%rdi)
-               	movss	%xmm2, 0x84(%rdi)
-               	movss	%xmm3, 0x88(%rdi)
-               	movss	%xmm4, 0x8c(%rdi)
-               	movss	%xmm5, 0x90(%rdi)
-               	movss	%xmm6, 0x94(%rdi)
-               	movss	%xmm7, 0x98(%rdi)
-               	movss	%xmm0, 0x9c(%rdi)
+               	vmovss	%xmm1, 0x80(%rdi)
+               	vmovss	%xmm2, 0x84(%rdi)
+               	vmovss	%xmm3, 0x88(%rdi)
+               	vmovss	%xmm4, 0x8c(%rdi)
+               	vmovss	%xmm5, 0x90(%rdi)
+               	vmovss	%xmm6, 0x94(%rdi)
+               	vmovss	%xmm7, 0x98(%rdi)
+               	vmovss	%xmm0, 0x9c(%rdi)
                	vzeroupper
                	retq
 
@@ -5782,54 +5782,54 @@ Disassembly of section .text:
                	vmovups	%ymm1, 0xe0(%rdi)
                	leaq	0x100(%rdi), %rax
                	leaq	0x40(%rsp), %rcx
-               	movss	(%rsp), %xmm0
+               	vmovss	(%rsp), %xmm0
                	vxorpd	<rip>, %xmm0, %xmm0
-               	movss	%xmm0, 0x40(%rsp)
-               	movss	0x4(%rsp), %xmm0
+               	vmovss	%xmm0, 0x40(%rsp)
+               	vmovss	0x4(%rsp), %xmm0
                	vxorpd	<rip>, %xmm0, %xmm0
-               	movss	%xmm0, 0x44(%rsp)
-               	movss	0x8(%rsp), %xmm0
+               	vmovss	%xmm0, 0x44(%rsp)
+               	vmovss	0x8(%rsp), %xmm0
                	vxorpd	<rip>, %xmm0, %xmm0
-               	movss	%xmm0, 0x48(%rsp)
-               	movss	0xc(%rsp), %xmm0
+               	vmovss	%xmm0, 0x48(%rsp)
+               	vmovss	0xc(%rsp), %xmm0
                	vxorpd	<rip>, %xmm0, %xmm0
-               	movss	%xmm0, 0x4c(%rsp)
-               	movss	0x10(%rsp), %xmm0
+               	vmovss	%xmm0, 0x4c(%rsp)
+               	vmovss	0x10(%rsp), %xmm0
                	vxorpd	<rip>, %xmm0, %xmm0
-               	movss	%xmm0, 0x50(%rsp)
-               	movss	0x14(%rsp), %xmm0
+               	vmovss	%xmm0, 0x50(%rsp)
+               	vmovss	0x14(%rsp), %xmm0
                	vxorpd	<rip>, %xmm0, %xmm0
-               	movss	%xmm0, 0x54(%rsp)
-               	movss	0x18(%rsp), %xmm0
+               	vmovss	%xmm0, 0x54(%rsp)
+               	vmovss	0x18(%rsp), %xmm0
                	vxorpd	<rip>, %xmm0, %xmm0
-               	movss	%xmm0, 0x58(%rsp)
-               	movss	0x1c(%rsp), %xmm0
+               	vmovss	%xmm0, 0x58(%rsp)
+               	vmovss	0x1c(%rsp), %xmm0
                	vxorpd	<rip>, %xmm0, %xmm0
-               	movss	%xmm0, 0x5c(%rsp)
-               	movss	0x20(%rsp), %xmm0
+               	vmovss	%xmm0, 0x5c(%rsp)
+               	vmovss	0x20(%rsp), %xmm0
                	vxorpd	<rip>, %xmm0, %xmm0
-               	movss	%xmm0, 0x60(%rsp)
-               	movss	0x24(%rsp), %xmm0
+               	vmovss	%xmm0, 0x60(%rsp)
+               	vmovss	0x24(%rsp), %xmm0
                	vxorpd	<rip>, %xmm0, %xmm0
-               	movss	%xmm0, 0x64(%rsp)
-               	movss	0x28(%rsp), %xmm0
+               	vmovss	%xmm0, 0x64(%rsp)
+               	vmovss	0x28(%rsp), %xmm0
                	vxorpd	<rip>, %xmm0, %xmm0
-               	movss	%xmm0, 0x68(%rsp)
-               	movss	0x2c(%rsp), %xmm0
+               	vmovss	%xmm0, 0x68(%rsp)
+               	vmovss	0x2c(%rsp), %xmm0
                	vxorpd	<rip>, %xmm0, %xmm0
-               	movss	%xmm0, 0x6c(%rsp)
-               	movss	0x30(%rsp), %xmm0
+               	vmovss	%xmm0, 0x6c(%rsp)
+               	vmovss	0x30(%rsp), %xmm0
                	vxorpd	<rip>, %xmm0, %xmm0
-               	movss	%xmm0, 0x70(%rsp)
-               	movss	0x34(%rsp), %xmm0
+               	vmovss	%xmm0, 0x70(%rsp)
+               	vmovss	0x34(%rsp), %xmm0
                	vxorpd	<rip>, %xmm0, %xmm0
-               	movss	%xmm0, 0x74(%rsp)
-               	movss	0x38(%rsp), %xmm0
+               	vmovss	%xmm0, 0x74(%rsp)
+               	vmovss	0x38(%rsp), %xmm0
                	vxorpd	<rip>, %xmm0, %xmm0
-               	movss	%xmm0, 0x78(%rsp)
-               	movss	0x3c(%rsp), %xmm0
+               	vmovss	%xmm0, 0x78(%rsp)
+               	vmovss	0x3c(%rsp), %xmm0
                	vxorpd	<rip>, %xmm0, %xmm0
-               	movss	%xmm0, 0x7c(%rsp)
+               	vmovss	%xmm0, 0x7c(%rsp)
                	vmovups	(%rcx), %ymm14
                	vmovups	%ymm14, (%rax)
                	vmovups	0x20(%rcx), %ymm14
@@ -6440,10 +6440,10 @@ Disassembly of section .text:
                	vextracti128	$0x1, %ymm0, %xmm0
                	vpermilpd	$0x1, %xmm0, %xmm0 # xmm0 = xmm0[1,0]
                	vxorpd	<rip>, %xmm0, %xmm0
-               	movsd	%xmm1, 0x80(%rdi)
-               	movsd	%xmm2, 0x88(%rdi)
-               	movsd	%xmm3, 0x90(%rdi)
-               	movsd	%xmm0, 0x98(%rdi)
+               	vmovsd	%xmm1, 0x80(%rdi)
+               	vmovsd	%xmm2, 0x88(%rdi)
+               	vmovsd	%xmm3, 0x90(%rdi)
+               	vmovsd	%xmm0, 0x98(%rdi)
                	vzeroupper
                	retq
 
@@ -6679,30 +6679,30 @@ Disassembly of section .text:
                	vdivpd	%ymm1, %ymm2, %ymm1
                	vmovups	%ymm0, 0xc0(%rdi)
                	vmovups	%ymm1, 0xe0(%rdi)
-               	movsd	(%rsp), %xmm0
+               	vmovsd	(%rsp), %xmm0
                	vxorpd	<rip>, %xmm0, %xmm0
-               	movsd	0x8(%rsp), %xmm1
+               	vmovsd	0x8(%rsp), %xmm1
                	vxorpd	<rip>, %xmm1, %xmm1
-               	movsd	0x10(%rsp), %xmm2
+               	vmovsd	0x10(%rsp), %xmm2
                	vxorpd	<rip>, %xmm2, %xmm2
-               	movsd	0x18(%rsp), %xmm3
+               	vmovsd	0x18(%rsp), %xmm3
                	vxorpd	<rip>, %xmm3, %xmm3
-               	movsd	0x20(%rsp), %xmm4
+               	vmovsd	0x20(%rsp), %xmm4
                	vxorpd	<rip>, %xmm4, %xmm4
-               	movsd	0x28(%rsp), %xmm5
+               	vmovsd	0x28(%rsp), %xmm5
                	vxorpd	<rip>, %xmm5, %xmm5
-               	movsd	0x30(%rsp), %xmm6
+               	vmovsd	0x30(%rsp), %xmm6
                	vxorpd	<rip>, %xmm6, %xmm6
-               	movsd	0x38(%rsp), %xmm7
+               	vmovsd	0x38(%rsp), %xmm7
                	vxorpd	<rip>, %xmm7, %xmm7
-               	movsd	%xmm0, 0x100(%rdi)
-               	movsd	%xmm1, 0x108(%rdi)
-               	movsd	%xmm2, 0x110(%rdi)
-               	movsd	%xmm3, 0x118(%rdi)
-               	movsd	%xmm4, 0x120(%rdi)
-               	movsd	%xmm5, 0x128(%rdi)
-               	movsd	%xmm6, 0x130(%rdi)
-               	movsd	%xmm7, 0x138(%rdi)
+               	vmovsd	%xmm0, 0x100(%rdi)
+               	vmovsd	%xmm1, 0x108(%rdi)
+               	vmovsd	%xmm2, 0x110(%rdi)
+               	vmovsd	%xmm3, 0x118(%rdi)
+               	vmovsd	%xmm4, 0x120(%rdi)
+               	vmovsd	%xmm5, 0x128(%rdi)
+               	vmovsd	%xmm6, 0x130(%rdi)
+               	vmovsd	%xmm7, 0x138(%rdi)
                	vzeroupper
                	leave
                	retq

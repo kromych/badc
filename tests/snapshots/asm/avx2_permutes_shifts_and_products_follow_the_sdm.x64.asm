@@ -158,8 +158,8 @@ Disassembly of section .text:
                	vmovups	-0x40(%rbp), %ymm0
                	leaq	-0x20(%rbp), %rax
                	vmovups	-0x20(%rbp), %ymm1
-               	movups	-0x60(%rbp), %xmm2
-               	movups	-0x50(%rbp), %xmm3
+               	vmovups	-0x60(%rbp), %xmm2
+               	vmovups	-0x50(%rbp), %xmm3
                	leaq	-0x58(%rbp), %rcx
                	movl	(%rax), %r10d
                	movl	%r10d, (%rcx)
@@ -1178,7 +1178,7 @@ Disassembly of section .text:
                	movl	$0x2, %eax
                	vpinsrq	$0x1, %rax, %xmm0, %xmm0
                	vmovq	<rip>, %xmm1 # <addr>
-               	movsd	-0x48(%rbp), %xmm2
+               	vmovsd	-0x48(%rbp), %xmm2
                	vunpcklpd	%xmm2, %xmm1, %xmm1 # xmm1 = xmm1[0],xmm2[0]
                	vinserti128	$0x1, %xmm1, %ymm0, %ymm0
                	vmovups	%ymm0, (%rsp)

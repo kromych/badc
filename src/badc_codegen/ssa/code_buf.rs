@@ -138,6 +138,11 @@ pub struct CodeBuf {
     /// x86-64: 256-bit code may have run since the last `vzeroupper`, so a
     /// call or return clears the upper halves first.
     pub(crate) upper_dirty: bool,
+    /// x86-64: the function being emitted holds 256- or 512-bit values, so
+    /// its SSE instructions take their VEX forms. A legacy one merges the
+    /// bits above 128 of its destination, which stalls some cores on every
+    /// such instruction while 256-bit code has those bits in use.
+    pub(crate) vex: bool,
     /// x86-64 scratch allocated while encoding, in addition to the
     /// registers the SSA allocation names. Only tracked under used-gpr.
     pub(crate) emitted_gprs: Option<u32>,
@@ -170,6 +175,7 @@ impl Default for CodeBuf {
             pending: [None; 2],
             windows: BranchWindows::default(),
             upper_dirty: false,
+            vex: false,
             emitted_gprs: None,
             #[cfg(feature = "listing")]
             listing: None,
@@ -276,7 +282,16 @@ impl CodeBuf {
     pub(crate) fn probe(&self) -> Self {
         let mut probe = Self::listed(self.listing());
         probe.emitted_gprs = self.emitted_gprs.map(|_| 0);
+        probe.vex = self.vex;
         probe
+    }
+
+    /// An empty buffer that gives code the length it has in this one.
+    pub(crate) fn measure(&self) -> Self {
+        Self {
+            vex: self.vex,
+            ..Self::default()
+        }
     }
 
     /// Append `other`'s bytes and their text.

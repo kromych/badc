@@ -4,7 +4,8 @@ name: Release
 # binaries for one target; macOS binaries are signed and notarized on their
 # runner, Windows binaries are signed on one x64 runner, and the package job
 # archives them, attests their build provenance, and attaches them to the
-# GitHub Release. Use `workflow_dispatch` to dry-run without cutting a tag.
+# GitHub Release once the tests of the frontends have passed, too. Use
+# `workflow_dispatch` to dry-run without cutting a tag.
 #
 # Signing runs only where its credentials are configured; without them the
 # binaries ship unsigned, with provenance attestations.
@@ -76,16 +77,12 @@ jobs:
       - name: cargo test
         run: python scripts/cargo_test.py --locked --features full --verbose
 
-      # The Modula-2, Hare, C3, Zig, Fortran and Rust frontends `badx` adds,
-      # tested as the gate's frontends step tests them.
-      - name: cargo test (frontends)
-        run: |
-          python scripts/frontend_checks.py debug-unit --target-dir target/x
-          python scripts/frontend_checks.py debug-cli --target-dir target/x
+      - name: badc with the frontends
+        run: python scripts/frontend_checks.py build --target-dir target/x
 
       # The runtime and the on-demand C library compiled ahead for every
-      # target and level by the test build of each dist build's features,
-      # so each binary embeds the units its pool holds.
+      # target and level by a build with each dist build's features, so
+      # each binary embeds the units its pool holds.
       - name: Runtime sets
         shell: bash
         run: |
@@ -93,7 +90,7 @@ jobs:
           ext=""
           if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
           "target/debug/badc$ext" --emit-runtime-sets "$RUNNER_TEMP/runtime-sets"
-          "target/x/debug/badc$ext" --emit-runtime-sets "$RUNNER_TEMP/runtime-sets-x"
+          "target/x/release/badc$ext" --emit-runtime-sets "$RUNNER_TEMP/runtime-sets-x"
 
       # Select frontends at build time. Stage each executable before Cargo
       # reuses the target directory. Verify the runtime in every driver.
@@ -161,6 +158,34 @@ jobs:
           path: out/
           if-no-files-found: error
 
+  # The Modula-2, Hare, C3, Zig, Fortran and Rust frontends, tested as CI
+  # tests them: with an optimized badc, as programs in Rust take a debug
+  # build many times as long, and Rust apart from the others.
+  frontends:
+    name: ${{ matrix.group == 'rust' && 'Rust frontend' || 'frontends' }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [others, rust]
+        os:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+          - macos-latest
+          - windows-latest
+          - windows-11-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: frontend unit tests
+        run: python scripts/frontend_checks.py unit --group ${{ matrix.group }}
+      - name: frontend CLI tests
+        run: python scripts/frontend_checks.py cli --group ${{ matrix.group }}
+
   # Authenticode for both Windows targets on one x64 runner: Azure Artifact
   # Signing's action does not run on Windows arm64 runners, and a signature
   # does not depend on the architecture of the image it signs.
@@ -219,7 +244,7 @@ jobs:
   # SHA256SUMS over the archives, and a SLSA build-provenance attestation
   # for every archive and binary.
   package:
-    needs: [build, sign-windows]
+    needs: [build, frontends, sign-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write

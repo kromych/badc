@@ -1517,11 +1517,11 @@ Disassembly of section .text:
                	movzbq	0x167(%rsp), %rax
                	vpinsrb	$0xf, %eax, %xmm4, %xmm4
                	leaq	0x60(%rsp), %r9
-               	movups	%xmm0, 0x60(%rsp)
-               	movups	%xmm1, 0x70(%rsp)
-               	movups	%xmm2, 0x80(%rsp)
-               	movups	%xmm3, 0x90(%rsp)
-               	movups	%xmm4, 0xa0(%rsp)
+               	vmovups	%xmm0, 0x60(%rsp)
+               	vmovups	%xmm1, 0x70(%rsp)
+               	vmovups	%xmm2, 0x80(%rsp)
+               	vmovups	%xmm3, 0x90(%rsp)
+               	vmovups	%xmm4, 0xa0(%rsp)
                	movzbq	0x258(%rsp), %rax
                	vpinsrb	$0x0, %eax, %xmm0, %xmm0
                	movzbq	0x259(%rsp), %rax
@@ -1647,7 +1647,7 @@ Disassembly of section .text:
                	movq	%r9, %rdi
                	leaq	0x258(%rsp), %rsi
                	callq	<addr>
-               	movq	%cs:0x108(%rsp), %r9
+               	movq	0x108(%rsp), %r9
                	xorl	%r8d, %r8d
                	xorl	%eax, %eax
                	movq	%r8, %rcx

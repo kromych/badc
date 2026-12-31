@@ -677,6 +677,96 @@ fn the_allocation_check_reports_a_value_in_the_pair_at_a_starved_site() {
     assert!(text.contains("fewer than two scratch registers"), "{text}");
 }
 
+/// An unread phi joins its incomes in one class, whose register an
+/// undefined income shares without a color of its own. Where such incomes
+/// fill the register file, an edge that moves a spilled value still finds
+/// its two scratch registers.
+#[cfg(any(feature = "codegen_test", debug_assertions))]
+#[test]
+fn an_edge_finds_scratch_beside_the_undefined_incomes_of_unread_phis() {
+    use crate::badc_codegen::ir::Block;
+    const N: u32 = 15;
+    let load = |addr, disp| Inst::Load {
+        addr,
+        disp,
+        kind: LoadKind::I64,
+        volatile: false,
+        align: 0,
+        pc_rel: false,
+    };
+    let block = |inst_range: core::ops::Range<u32>, terminator| Block {
+        start_pc: 0,
+        term_src: Default::default(),
+        inst_range,
+        terminator,
+    };
+    let param = |idx| Inst::ParamRef {
+        idx,
+        kind: LoadKind::I64,
+    };
+    let mut insts = vec![param(0), param(1)];
+    // One arm reads a value for each register, all live at once, below two
+    // that live across them.
+    let across = insts.len() as ValueId;
+    insts.extend([load(0, 800), load(0, 808)]);
+    let held = insts.len() as ValueId;
+    insts.extend((0..N).map(|k| load(0, 8 * k as i32)));
+    let mut sum = held;
+    for k in (0..4).flat_map(|_| 0..N) {
+        insts.push(Inst::Binop {
+            op: BinOp::Xor,
+            lhs: sum,
+            rhs: held + k,
+        });
+        sum = insts.len() as ValueId - 1;
+    }
+    let first_end = insts.len() as u32;
+    // The other arm leaves them undefined.
+    let undefined = insts.len() as ValueId;
+    insts.extend((0..N).map(|_| Inst::Undef));
+    insts.push(load(1, 0));
+    let (second_end, other) = (insts.len() as u32, insts.len() as ValueId - 1);
+    let phi = |one, other| Inst::Phi {
+        incoming: vec![(1, one), (2, other)],
+        kind: LoadKind::I64,
+    };
+    insts.extend((0..N).map(|k| phi(held + k, undefined + k)));
+    let read = insts.len() as ValueId;
+    insts.extend([sum, across, across + 1].map(|v| phi(v, other)));
+    for v in [read + 1, read + 2] {
+        let lhs = if v == read + 1 { read } else { v + 1 };
+        insts.push(Inst::Binop {
+            op: BinOp::Add,
+            lhs,
+            rhs: v,
+        });
+    }
+    let (end, result) = (insts.len() as u32, insts.len() as ValueId - 1);
+    let mut func = func_with(
+        insts,
+        vec![
+            block(
+                0..2,
+                Terminator::Bnz {
+                    cond: 1,
+                    target: 1,
+                    fall_through: 2,
+                },
+            ),
+            block(2..first_end, Terminator::Jmp(3)),
+            block(first_end..second_end, Terminator::Jmp(3)),
+            block(second_end..end, Terminator::Return(Some(result))),
+        ],
+    );
+    func.n_params = 2;
+    let target = Target::LinuxX64;
+    let whole = || super::allocate(&func, target, FixedRegs::NONE);
+    let alloc = with_pool_size_override(usize::MAX, usize::MAX, whole);
+    check_scratch_sites(&func, target, &alloc);
+    let (staged, _) = crate::badc_codegen::x86_64::emit::edge_moves_of(&func, &alloc, 2);
+    assert!(staged, "the edge moves no spilled value");
+}
+
 /// A definition the emit skips writes no register: homed in the
 /// incoming register of a parameter read placed after it, it clobbers
 /// nothing, where the same definition with a reader does. A dead

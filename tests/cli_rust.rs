@@ -413,6 +413,39 @@ pub extern "C" fn seven() -> i32 { 7 }
     }
 }
 
+/// The names of the functions in the listing of `src`.
+fn listed_functions(src: &std::path::Path, options: &[&str]) -> Vec<String> {
+    let args = ["-S", "-o", "-"];
+    let out = badc().args(options).args(args).arg(src).output().unwrap();
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{options:?}: {errors}");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let labels = text.lines().filter_map(|l| l.strip_suffix(':'));
+    let labels = labels.filter(|l| !l.starts_with(['.', ' ', '\t']));
+    labels.map(String::from).collect()
+}
+
+/// The object of a library has its functions and what they need. How a panic goes on is not a
+/// part of that if there is none.
+#[test]
+fn the_object_of_a_library_has_what_its_functions_need() {
+    const SQUARE: &str = "#[unsafe(no_mangle)] pub fn square(num: i32) -> i32 { num * num }";
+    let dir = TempDir::new("badc-rust-public");
+    for (file, text, name) in [("square.rs", SQUARE, "square")] {
+        let src = dir.join(file);
+        std::fs::write(&src, text).unwrap();
+        for target in ["linux-x64", "linux-aarch64", "windows-x64", "macos-aarch64"] {
+            let target = format!("--target={target}");
+            for panics in ["--rust-panic=unwind", "--rust-panic=abort"] {
+                let found = listed_functions(&src, &["-O", &target, panics]);
+                assert_eq!(found, [name], "{target} {panics}");
+            }
+        }
+        let found = listed_functions(&src, &["-O0"]);
+        assert!(found.iter().any(|f| f == name), "{found:?}");
+    }
+}
+
 /// The unwinder in an object is its own: two objects with one are linked into a program.
 #[test]
 fn objects_that_catch_panics_are_linked_into_one_program() {

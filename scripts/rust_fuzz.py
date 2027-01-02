@@ -3462,6 +3462,94 @@ def auto_traits(rnd: random.Random) -> Program:
     return Whole(auto_traits_text(rnd))
 
 
+SENT = """\
+#![allow(warnings)]
+use std::future::Future;
+use std::pin::Pin;
+pub struct D(pub u32); impl Drop for D { fn drop(&mut self) {} }
+pub async fn leaf(x: u32) -> u32 { x }
+pub fn id<F: Future>(f: F) -> F { f }
+pub fn send<F: Future + Send>(f: F) -> F { f }
+pub fn local<'a, F: Future + 'a>(f: F) -> Pin<Box<dyn Future<Output = F::Output> + 'a>> { Box::pin(f) }
+pub fn boxed<'a, F: Future + Send + 'a>(f: F) -> Pin<Box<dyn Future<Output = F::Output> + Send + 'a>> { Box::pin(f) }
+"""
+
+SENT_MAIN = """\
+#![allow(warnings)]
+use std::{future::Future, pin::pin, task::{Context, Poll, Waker}};
+struct W<T>(T); trait N { fn sent(&self) -> u8 { 0 } } impl<T> N for W<T> {}
+impl<T: Send> W<T> { fn sent(&self) -> u8 { 1 } }
+fn run<F: Future<Output = u32>>(f: F) -> u32 {
+    match pin!(f).poll(&mut Context::from_waker(Waker::noop())) { Poll::Ready(v) => v, _ => 0 } }
+"""
+
+
+class Sent:
+    """Writes async code, and tells of each text whether its future is Send."""
+
+    def __init__(self, rnd: random.Random):
+        self.rnd = rnd
+        self.functions: list[tuple[str, bool]] = []
+
+    def wrapped(self, depth: int) -> tuple[str, bool]:
+        """A future that a function with a bound gives back."""
+        body, is_sent = self.body(depth)
+        name = self.rnd.choice(["id", "id", "local", *["send", "boxed"] * is_sent])
+        return f"{name}(async move {{ {body} }})", is_sent and name != "local"
+
+    def future(self, depth: int) -> tuple[str, bool]:
+        if depth < 3 and self.rnd.random() < 0.6:
+            return self.wrapped(depth + 1)
+        name, is_sent = self.rnd.choice([("leaf", True), *self.functions])
+        return f"{name}(x % 7)", is_sent
+
+    def body(self, depth: int = 0) -> tuple[str, bool]:
+        rnd, lines, all_sent = self.rnd, ["let mut s = x;"], True
+        for i in range(rnd.randrange(1, 4)):
+            future, is_sent = self.future(depth)
+            way = rnd.randrange(6)
+            if way == 0:
+                lines.append(f"for x in 0..2u32 {{ match {future}.await {{ 0 => {{}} v => s ^= v }} }}")
+            elif way == 1:
+                lines.append(f"let f = |x: u32| {future}; s ^= f(s).await ^ f({i}).await;")
+            elif way == 2:
+                kept, is_kept_sent = rnd.choice([
+                    ("D(x)", True), ("std::cell::Cell::new(x)", True), ("&std::cell::Cell::new(x)", False),
+                    ("std::rc::Rc::new(x)", False), ("std::sync::Arc::new(D(x))", True)])
+                is_sent = is_sent and is_kept_sent
+                lines.append(f"let k{i} = {kept}; s ^= {future}.await; drop(k{i});")
+            else:
+                lines.append(f"s = s.rotate_left(3) ^ {future}.await;")
+            all_sent = all_sent and is_sent
+        return " ".join([*lines, "s"]), all_sent
+
+    def function(self, name: str) -> str:
+        if self.rnd.random() < 0.5:
+            body, is_sent = self.body()
+            text = f"pub async fn {name}(x: u32) -> u32 {{ {body} }}"
+        else:
+            body, is_sent = self.wrapped(0)
+            bound = " + Send" if is_sent and self.rnd.random() < 0.3 else ""
+            text = f"pub fn {name}(x: u32) -> impl Future<Output = u32>{bound} {{ {body} }}"
+        self.functions.append((name, is_sent))
+        return text
+
+
+@topic("sent_futures")
+def sent_futures(rnd: random.Random) -> Program:
+    """futures of other crates, with bounds and with values that they hold while they wait: which
+    of them are Send, and their results"""
+    sent = Sent(rnd)
+    first = [sent.function(f"f{i}") for i in range(rnd.randrange(1, 5))]
+    second = [sent.function(f"g{i}") for i in range(rnd.randrange(3))]
+    calls = [f'println!("{name} {{}} {{}}", W({name}(3)).sent(), run({name}(5)));'
+             for name, _ in rnd.sample(sent.functions, len(sent.functions))]
+    return Crates("\n".join([
+        "//# c0.rs extern edition=2024", SENT + "\n".join(first),
+        "//# c1.rs extern edition=2024", "#![allow(warnings)]\nuse std::future::Future;\npub use c0::*;",
+        *second, "//# main.rs", SENT_MAIN + "use c1::*;\nfn main() {", *calls, "}", ""]))
+
+
 PARTS = """\
 #![allow(warnings)]
 use std::cell::Cell;

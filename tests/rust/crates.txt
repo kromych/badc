@@ -1396,3 +1396,35 @@ pub fn cut_off() -> u8 { 511 }
 fn main() { println!("{} {}", u8::from(letters::Letter::B), letters::cut_off()); }
 -- prints
 1 255
+== whether a future of another crate is Send, where its function asks for a bound of the future, edition 2024
+-- crate tools
+use std::future::Future;
+use std::pin::Pin;
+pub fn id<F: Future>(f: F) -> F { f }
+pub async fn leaf(v: u32) -> u32 { v }
+pub fn one(v: u32) -> impl Future<Output = u32> { id(async move { leaf(v).await }) }
+pub async fn left(n: u32) -> u32 {
+    let mut s = 1;
+    for n in 0..n { match id(async move { right(n).await }).await { 0 => {} v => s += v } }
+    s
+}
+pub fn right(n: u32) -> Pin<Box<dyn Future<Output = u32> + Send>> { Box::pin(id(async move { left(n).await })) }
+-- program
+use std::{future::Future, pin::pin, task::{Context, Poll, Waker}};
+fn run<F: Future<Output = u32> + Send>(f: F) -> u32 {
+    match pin!(f).poll(&mut Context::from_waker(Waker::noop())) { Poll::Ready(v) => v, _ => 0 }
+}
+fn main() { println!("{} {} {}", run(tools::one(7)), run(tools::left(3)), run(tools::right(4))); }
+-- prints
+7 8 16
+== a future of another crate that holds a value that is not Send, edition 2024
+-- crate tools
+use std::future::Future;
+pub fn id<F: Future>(f: F) -> F { f }
+pub async fn leaf(v: u32) -> u32 { v }
+pub fn one(v: u32) -> impl Future<Output = u32> { id(async move { let c = std::rc::Rc::new(v); leaf(v).await + *c }) }
+-- program
+fn send<F: Send>(f: F) -> F { f }
+fn main() { send(tools::one(7)); }
+-- error
+2:18 future cannot be sent between threads safely: it holds `Rc<u32>`

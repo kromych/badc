@@ -208,12 +208,17 @@ impl Sema {
         }
         let owner = def.owner?;
         let types = self.body_types(owner).ok()?;
+        if self.defs.searched.contains(&owner) {
+            return None;
+        }
+        self.defs.searched.push(owner);
         let found = self.with_body(owner, |s, decl| {
             let krate = Rc::clone(s.crate_of(decl.scope.mod_id));
             let mut cx = Cx::new(s, &decl.preds);
             cx.krate = Some(krate);
             super::borrows::check(&mut cx, &types, decl).map(|_| ())
         });
+        self.defs.searched.pop();
         found.ok()?;
         self.defs.closures.get(&id)?.held.clone()
     }

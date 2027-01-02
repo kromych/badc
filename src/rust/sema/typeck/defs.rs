@@ -416,6 +416,8 @@ pub(crate) struct DefTable {
     pub(super) in_binders: HashMap<Exact<Ty>, super::forms::InBinders>,
     /// The closures and coroutines, by their ids.
     pub(crate) closures: HashMap<u32, Rc<ClosureDef>>,
+    /// The bodies that are checked to find what their coroutines hold.
+    pub(super) searched: Vec<DefId>,
     /// What the closures and coroutines are in the source, by their ids.
     pub(crate) unnamed: Vec<Unnamed>,
     /// The types that the `impl Trait` types of signatures stand for.

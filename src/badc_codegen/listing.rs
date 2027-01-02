@@ -584,8 +584,14 @@ mod rows {
     /// `.byte` marked `# no text`. An instruction takes the source position
     /// of the last line row at or before it in its function, and one ahead
     /// of every row, the prologue, takes the function's first row, as the
-    /// DWARF line program places them; directives and padding take none.
-    pub fn render(listing: &Listing, program: &Program, build: &Build) -> Rendered {
+    /// DWARF line program places them; directives and padding take none. With
+    /// `shows_lines` a comment names the line ahead of its instructions.
+    pub fn render(
+        listing: &Listing,
+        program: &Program,
+        build: &Build,
+        shows_lines: bool,
+    ) -> Rendered {
         use crate::badc_codegen::symbol::SymbolClass;
         let bytes = listing.text.as_deref().unwrap_or(&build.text);
         let entries: BTreeMap<usize, &str> = (build.func_ent_pcs.iter().zip(&build.func_names))
@@ -700,6 +706,7 @@ mod rows {
             sources.push(at);
         };
         let mut section = "";
+        let mut shown = None;
         let mut rows = listing.rows.iter().peekable();
         let mut at = 0;
         let end = build.pc_to_native.last().copied().unwrap_or(bytes.len());
@@ -713,6 +720,7 @@ mod rows {
             if let Some(name) = names.entries.get(&at) {
                 line(&mut out, format_args!(""), None);
                 line(&mut out, format_args!("{name}:"), None);
+                shown = None;
             } else if let Some(label) = names.labels.get(&at) {
                 line(&mut out, format_args!("{label}:"), None);
             }
@@ -764,6 +772,13 @@ mod rows {
                     None => (at + 1, format!(".byte\t{:#x}\t# no text", bytes[at])),
                 },
             };
+            let code = !text.starts_with('.') && !text.starts_with("nop");
+            let src = code.then(|| source_at(at)).flatten();
+            if let Some((file, number)) = src.filter(|_| shows_lines && src != shown) {
+                let name = program.source_file_name(file as usize);
+                line(&mut out, format_args!("\t# {name}:{number}"), None);
+                shown = src;
+            }
             // A directive that marks the instruction precedes it.
             if let Some(r) = names.relocs.get(&at).filter(|r| r.spec.starts_with('.')) {
                 let target = names.reloc(&r.symbol, r.addend);
@@ -782,8 +797,6 @@ mod rows {
             while row.len() < 41 {
                 row.push(' ');
             }
-            let code = !text.starts_with('.') && !text.starts_with("nop");
-            let src = code.then(|| source_at(at)).flatten();
             line(
                 &mut out,
                 format_args!("{row} {}", operands_tabbed(text)),

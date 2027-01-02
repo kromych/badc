@@ -519,6 +519,8 @@ pub fn emit_native_reporting(
         }
     }
     let freed_by_exit = options.freed_by_exit;
+    #[cfg(feature = "listing")]
+    let shows_lines = options.debug_info;
     let (exec_form, mach_o) = (options.exec_form, options.mach_o);
     let (compacted, bss_size, mut build) = compact_and_lower(program, target, options)?;
     build.exec_form = exec_form;
@@ -595,7 +597,7 @@ pub fn emit_native_reporting(
                 target,
                 Some(&mut l),
             )?;
-            let rendered = crate::badc_codegen::listing::render(&l, program, &build);
+            let rendered = crate::badc_codegen::listing::render(&l, program, &build, shows_lines);
             ((image, None), rendered.text, rendered.sources)
         }
         _ => (

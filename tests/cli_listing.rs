@@ -917,6 +917,23 @@ fn address_arguments_name_their_symbols() {
     }
 }
 
+/// With `-g`, a comment names the source line where the code of another line
+/// starts, once for each run of rows and again in the next function.
+#[test]
+fn debug_info_names_the_source_lines() {
+    let dir = TempDir::new("badc-listing-lines");
+    let src = "int g(int);\nint a(int x) {\n  int y = g(x);\n  return y + 1;\n}\nint c(int x) { return x * 3; }\n";
+    for target in ["linux-x64", "linux-aarch64", "windows-x64"] {
+        let l = listing_for(target, &dir, "lines", src, &["-g", "-O"]);
+        let marks: Vec<_> = l.lines().filter(|l| l.contains("lines.c:")).collect();
+        let lines: Vec<_> = marks.iter().filter_map(|m| m.rsplit(':').next()).collect();
+        assert_eq!(lines, ["3", "4", "6"], "{target}\n{l}");
+        let plain = listing_for(target, &dir, "lines", src, &["-O"]);
+        let code: Vec<_> = l.lines().filter(|l| !l.contains("lines.c:")).collect();
+        assert_eq!(code, plain.lines().collect::<Vec<_>>(), "{target}");
+    }
+}
+
 /// `-S -o -` writes the listing to standard output, one per function with
 /// its symbol as the label.
 #[test]

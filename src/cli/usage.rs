@@ -143,6 +143,8 @@ Multi-TU knobs:
                            Each function's instructions with
                            their offsets, bytes and text, block
                            labels and the symbols operands name.
+                           With -g, `# <file>:<line>` ahead of the
+                           instructions of each source line.
   --ar -o <lib>.a <inputs> Compile the sources and archive them with
                            the objects, with a symbol index.
   --ar <key> <lib>.a [file...]

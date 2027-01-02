@@ -55,7 +55,8 @@ project can also be used as a Rust library.
 >   for `--target`.
 > * On native targets, `-S` lists the instructions of the object `-c` would
 >   write, with their offsets, bytes, and text, the block labels, and the
->   symbols the operands name. On WebAssembly targets it writes the module
+>   symbols the operands name. With `-g`, a comment names the source line of
+>   the instructions that follow it. On WebAssembly targets it writes the module
 >   in WebAssembly text format (WAT).
 
 ## Contents

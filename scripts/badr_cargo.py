@@ -484,10 +484,11 @@ def selections(graph: dict, action: str, packages: dict[str, dict], roots: list[
 
 def find_root(graph: dict, args: argparse.Namespace, packages: dict[str, dict]) -> int:
     """The unit to build: the only root that is asked for. A build without a choice is that of
-    the only program."""
-    found = []
-    for index in graph["roots"]:
-        unit = graph["units"][index]
+    the only program. A record of tests also has the programs that its integration tests run."""
+    found, units = [], graph["units"]
+    named = [i for i, u in enumerate(units) if args.bin and u["target"]["name"] == args.bin and u["mode"] == "build"]
+    for index in dict.fromkeys([*graph["roots"], *named]):
+        unit = units[index]
         kinds, name = set(unit["target"]["kind"]), unit["target"]["name"]
         wanted = [
             args.bin and "bin" in kinds and name == args.bin,
@@ -596,6 +597,7 @@ def self_test() -> None:
     both = {"units": units, "roots": [1, 0]}
     assert find_root(both, argparse.Namespace(**choice), of_app) == 0
     assert find_root(both, argparse.Namespace(**choice | {"lib": True}), of_app) == 1
+    assert find_root({"units": units, "roots": [1]}, argparse.Namespace(**choice | {"bin": "app"}), of_app) == 0
     try:
         find_root(both, argparse.Namespace(**choice | {"action": "check"}), of_app)
         raise AssertionError("no choice was asked for")

@@ -420,6 +420,30 @@ toolchain 1.100.1 of rustup, and an LLVM from version 21 with its shared library
 Homebrew's `llvm@21`. With eight jobs on an Apple M1 Ultra, a whole run took 50 minutes,
 5 GiB of memory, and 17 GB of disk space. `--jobs` and `--gib` limit it further.
 
+### Large Rust applications
+
+```sh
+python3 scripts/rust_applications.py --badc target/release/badc --work <dir> --container <image>
+```
+
+`scripts/rust_applications.py` builds cloud-hypervisor, Firecracker, OpenVMM with its build tool
+xflowey, and the editor Zed with badc, each at a pinned commit: the program at `-O0` and at `-O`,
+and all test programs of the workspace at both levels. What the programs print for options such
+as `--help` has to be what rustc's builds print. The script runs the tests and compares each with
+the same test in rustc's build, since some need a network, a display, or privileges. A program
+that an integration test runs is one that badc has built. Only the step that fetches sources and
+the one that restores packages have a network. In the latter, the xflowey that badc has built
+gets the packages that OpenVMM's build needs, and the files have to be those that rustc's xflowey
+restores. Last, the script boots Linux with the three hypervisors under KVM, and a shell in the
+guest computes a checksum. The step `windows` has OpenVMM boot Windows Server 2022, and runs only
+when it is named, with a folder that has the image of 32 GB.
+
+Results are kept in the folder for each compiler. So a run that was stopped goes on, and another
+compiler repeats only what depends on it. The script needs Linux x86-64, rustc 1.101, and the
+libraries that the applications link: on the machine, or in a docker image, which
+`--dockerfile` describes. `--help` lists the steps, the limits for memory and time, and the files
+that the script does not fetch. Run it before a release.
+
 ### Zig programs
 
 ```sh

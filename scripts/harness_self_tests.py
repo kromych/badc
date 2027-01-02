@@ -52,6 +52,7 @@ CHECKS = [
     ["scripts/csmith_fuzz.py", "--self-test"],
     ["scripts/shape_fuzz.py", "--self-test"],
     ["scripts/rust_fuzz.py", "--self-test"],
+    ["scripts/rust_applications.py", "--self-test"],
     ["scripts/rust_library.py", "--self-test"],
     ["scripts/rust_std_tests.py", "--self-test"],
     ["scripts/zig_fuzz.py", "--self-test"],

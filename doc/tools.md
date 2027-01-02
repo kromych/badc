@@ -48,6 +48,7 @@ The scripts used most:
 | `badr_cargo.py` | builds and tests the packages of a Cargo project with the Rust frontend |
 | `rust_fixpoint.py` | builds badc with its own Rust frontend until the result reproduces itself, and runs badc's tests with it |
 | `rustc_bootstrap.py` | compiles rustc with badc, bootstraps rustc from the result and from the official rustc, and compares the stages and the results of rustc's UI tests |
+| `rust_applications.py` | builds Zed, Firecracker, cloud-hypervisor, and OpenVMM with their tests, compares the results with those of rustc's builds, and boots guests with the hypervisors |
 | `rust_library.py` | compares the bundled Rust library with rustc's |
 | `run_demos.py` | runs demo smoke tests concurrently |
 | `compile_throughput.py` | checks compile-time ratios against ceilings and reports peak compiler memory per source byte on generated inputs |

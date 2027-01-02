@@ -283,14 +283,25 @@ class Plan:
         return args
 
     def libraries(self, key: str, index: int) -> list[str]:
-        """The native libraries that the build script of the package names. Cargo gives them to
-        the library crate of the package if it has one."""
+        """The native libraries that the build script of the package names, and where they are:
+        other packages can have some of the same names. Cargo gives the libraries to the library
+        crate of the package if it has one, and the folders to all of its crates."""
         unit = self.units[index]
+        folders = [path for option, path in self.folders(unit) if option == "-L"]
+        search = [word for path in folders for word in ("--extern-search", f"{key}:{path}")]
         kinds = {kind for target in self.package(index).get("targets", []) for kind in target["kind"]}
         if kinds & LIB_KINDS and not set(unit["target"]["kind"]) & LIB_KINDS:
-            return []
+            return search
         given = dict.fromkeys(self.scripts.of(unit).get("linked_libs", []))
-        return [word for library in given for word in ("--extern-link", f"{key}:{library}")]
+        return [*(word for library in given for word in ("--extern-link", f"{key}:{library}")), *search]
+
+    def folders(self, unit: dict) -> list[tuple[str, str]]:
+        """The folders that the build script of the package names, each with the option for it."""
+        found = []
+        for path in self.scripts.of(unit).get("linked_paths", []):
+            kind, separator, rest = path.partition("=")
+            found.append(("-F" if separator and kind == "framework" else "-L", rest if separator else path))
+        return list(dict.fromkeys(found))
 
     def names(self, key: str, index: int) -> list[str]:
         dependencies = self.dependencies(index)
@@ -307,11 +318,7 @@ class Plan:
         root = self.units[self.root]
         units = [self.units[i] for i in [*self.crates, self.root]]
         for unit in {unit["pkg_id"]: unit for unit in units}.values():
-            run = self.scripts.of(unit)
-            for path in run.get("linked_paths", []):
-                kind, separator, rest = path.partition("=")
-                option = "-F" if separator and kind == "framework" else "-L"
-                paths.append(option + (rest if separator else path))
+            paths += [option + path for option, path in self.folders(unit)]
         is_bin = "bin" in root["target"]["kind"]
         for argument in Scripts.link_args(self.scripts.of(root), is_bin, root["target"]["name"]):
             extra += [argument] if argument.startswith("-Wl,") else ["-Xlinker", argument]
@@ -576,7 +583,7 @@ def self_test() -> None:
     message = {
         "reason": "build-script-executed", "package_id": "app 1.0.0", "cfgs": ["fast"], "env": [["K", "a\nb"]],
         "linked_libs": ["static=z", "framework=Metal", "static=z"],
-        "linked_paths": ["native=/lib", "/other"], "out_dir": "",
+        "linked_paths": ["native=/lib", "framework=/F", "/other", "all=/lib"], "out_dir": "",
     }
     plan = Plan({"units": units, "roots": [0]}, packages, Scripts([message]), 0)
     assert plan.source(1) == str(Path("/a-b-1.0.0.rs"))
@@ -609,10 +616,10 @@ def self_test() -> None:
     given = 'fast\npanic="abort"\ntarget_abi="x"\ntarget_feature="avx2"\ntarget_os="linux"\nunix\nway="soft"\n'
     assert added_cfgs(given, plain) == ["fast", 'target_feature="avx2"', 'way="soft"']
     assert plan.env(0)["K"] == "a\nb" and "OUT_DIR" not in plan.env(0)
-    assert plan.link_options() == ["-L/lib", "-L/other"]
+    assert plan.link_options() == ["-L/lib", "-F/F", "-L/other"]
     assert text.count("--extern-link") == 2 and "--extern-link :static=z --extern-link :framework=Metal" in text
     packages["app 1.0.0"]["targets"] = [{"kind": ["bin"]}, {"kind": ["lib"]}]
-    assert plan.libraries("", 0) == []
+    assert plan.libraries("k", 0) == ["--extern-search", "k:/lib", "--extern-search", "k:/other"]
     assert plan.profile_options() == ["-O", "--rust-no-debug-assertions", "--rust-panic=abort"]
     with_macros = [unit("app", "bin", [(1, "m")]), unit("m", "proc-macro", [(2, "syn")]), unit("syn", "lib", [])]
     no_packages = dict.fromkeys(u["pkg_id"] for u in with_macros)

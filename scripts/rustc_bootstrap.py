@@ -91,6 +91,17 @@ def differences(one: dict[str, str], other: dict[str, str]) -> list[str]:
     return sorted(name for name in one.keys() | other.keys() if one.get(name) != other.get(name))
 
 
+def only(files: dict[str, str], root: Path, *patterns: str) -> Callable[[str, list[str]], set[str]]:
+    """For `copytree` of `root`: ignores the files that are not in `files` or that fit a pattern."""
+    fitting = shutil.ignore_patterns(*patterns)
+
+    def ignored(folder: str, names: list[str]) -> set[str]:
+        others = [path for path in map(Path(folder).joinpath, names) if path.is_symlink() or not path.is_dir()]
+        return fitting(folder, names) | {p.name for p in others if p.relative_to(root).as_posix() not in files}
+
+    return ignored
+
+
 def test_results(log: str) -> dict[str, str]:
     """What the log of `tests/ui` says of each test, by its name with the revision."""
     return {name.removeprefix("tests/ui/"): result for name, result in TEST.findall(log)}
@@ -303,10 +314,12 @@ class Run:
         return same
 
     def ui_tests(self, chain: str) -> bool:
+        # The build of stage 3 has added rustc's own crates to the libraries of stage 2.
+        files = json.loads((self.work / "control-stage2.json").read_text(encoding="utf-8"))["files"]
         built, ignored, rustc = self.build_of("control") / self.host / "stage2", [], None
         if chain == "badc":
             ignored, rustc = ["librustc_driver*"], self.work / "rustc-badc"
-        self.install(f"ui-{chain}", built, shutil.ignore_patterns(*ignored), rustc)
+        self.install(f"ui-{chain}", built, only(files, built, *ignored), rustc)
         # Apple's linker does not take a library that `llvm-objcopy` 21 has stripped.
         tool, control = f"lib/rustlib/{self.host}/bin/rust-objcopy", self.stage0("control")
         script = self.stage0(f"ui-{chain}") / tool
@@ -343,7 +356,7 @@ class Run:
         again = failed(*both)
         passed = True
         for chain in ("control", "badc") if again else ():
-            arguments = ["test", "--stage", "2", "--no-fail-fast", *again]
+            arguments = ["test", "--stage", "2", "--no-fail-fast", "--force-rerun", *again]
             results = test_results(self.bootstrap(chain, f"{chain}-failed", *arguments, may_fail=True))
             say(f"{chain}, stage 2: {counts(results)}")
             passed = passed and set(results.values()) == {"ok"}
@@ -433,6 +446,14 @@ def self_test() -> None:
         other = digest_in_stage(library), digest_in_stage(program)
         assert one[0] == other[0] and one[1] != other[1] and other[1] == digest(program)
         assert not run.build_of("one").exists() and (run.stage0("one") / "of").read_text() == "other"
+        built = Path(folder, "stage2")
+        (built / "lib").mkdir(parents=True)
+        for name in ("lib/a.rlib", "lib/driver.so"):
+            (built / name).write_text("")
+        files = tree_digests(built)
+        (built / "lib/later.rmeta").write_text("")
+        run.install("ui", built, only(files, built, "driver*"))
+        assert list(tree_digests(run.stage0("ui"))) == ["lib/a.rlib"]
     os.environ |= {"CARGO_TARGET_DIR": "x", "CARGO_HOME": "h", "RUSTFLAGS": "-g"}
     assert clean_environment().keys() & {"CARGO_TARGET_DIR", "CARGO_HOME", "RUSTFLAGS"} == {"CARGO_HOME"}
 

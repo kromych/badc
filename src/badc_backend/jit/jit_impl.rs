@@ -17,85 +17,270 @@ use alloc::string::String;
 // dlopen-NULL error); Windows reaches for `format!` instead.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use alloc::vec::Vec;
-use std::cell::RefCell;
 use std::ffi::CString;
 use std::os::raw::{c_char, c_int, c_void};
+use std::sync::Mutex;
 
-thread_local! {
-    /// atexit handlers registered by JIT'd code during the
-    /// currently-executing `jit_run`, in registration order. C11
-    /// 7.22.4.2p1 requires LIFO drain order; the post-`main_fn`
-    /// drain walks the Vec in reverse.
-    ///
-    /// Each entry carries the raw handler pointer plus an argument
-    /// word. C89-style `atexit(handler)` stores the handler as a
-    /// `(void)` function and ignores the arg; `__cxa_atexit(handler,
-    /// arg, dso)` stores the handler as a `(void*)` function and
-    /// the arg word it was given. Both shapes are ABI-compatible
-    /// with `extern "C" fn(*mut c_void)` on every supported target:
-    /// the extra register on a no-arg handler call is harmless.
-    ///
-    /// Scoped to the executing thread so concurrent `jit_run`
-    /// invocations on the cargo test harness's parallel scheduler
-    /// do not see each other's handler PCs. `jit_run` saves any
-    /// pre-existing entries (a nested call) on entry, drains the
-    /// current call's entries after `main_fn` returns, then
-    /// restores the prior state. arg is stored as `usize` so the
-    /// `RefCell<Vec<...>>` need not enforce `Sync` on the raw
-    /// pointer; the lifetime is owned by the JIT data region the
-    /// caller passed in (typically NULL or a `&__dso_handle`).
-    static JIT_ATEXIT_CHAIN: RefCell<Vec<(extern "C" fn(*mut c_void), usize)>> =
-        const { RefCell::new(Vec::new()) };
-    /// The `at_quick_exit` handlers, which `quick_exit` runs instead.
-    static JIT_QUICK_EXIT_CHAIN: RefCell<Vec<extern "C" fn()>> =
-        const { RefCell::new(Vec::new()) };
+/// A function for the end of a program, with its argument. `atexit` gives
+/// one without a parameter, which ignores the argument in every supported
+/// calling convention.
+#[derive(Clone, Copy)]
+struct Handler {
+    /// The program that registered it, as its [`Handlers`]' address.
+    program: usize,
+    f: extern "C" fn(*mut c_void),
+    arg: usize,
 }
 
-/// Replacement for libc's `atexit` when JIT'd code resolves
-/// the symbol through `dlsym`. C89 signature: handler takes
-/// no args. We coerce it to the `(void*)` shape and store a
-/// NULL arg so the drain path can run both shapes uniformly.
-extern "C" fn jit_atexit_thunk(handler: extern "C" fn()) -> c_int {
-    let handler_with_arg: extern "C" fn(*mut c_void) =
-        unsafe { core::mem::transmute(handler as *const ()) };
-    push_atexit_entry(handler_with_arg, core::ptr::null_mut())
+/// The functions that `exit` and `quick_exit` run, latest registration
+/// first, whichever thread registered them (C17 7.22.4.2, 7.22.4.4).
+struct ExitChain {
+    exit: Mutex<Vec<Handler>>,
+    quick_exit: Mutex<Vec<Handler>>,
 }
 
-/// Replacement for libc's `__cxa_atexit` when JIT'd code
-/// resolves the symbol through `dlsym`. glibc's `atexit()` is
-/// a header-side inline that forwards to `__cxa_atexit(fn,
-/// NULL, &__dso_handle)`, so on Linux the JIT-side `atexit`
-/// call lands here instead of on `jit_atexit_thunk`. The
-/// `dso_handle` arg is ignored: the JIT runtime owns the
-/// lifetime of the handler region.
-extern "C" fn jit_cxa_atexit_thunk(
-    handler: extern "C" fn(*mut c_void),
-    arg: *mut c_void,
-    _dso_handle: *mut c_void,
-) -> c_int {
-    push_atexit_entry(handler, arg)
+/// The chain of the modules, which are parts of one process: an `exit`
+/// that one of them calls runs the handlers of all.
+static MODULES: ExitChain = ExitChain::new();
+
+impl ExitChain {
+    const fn new() -> Self {
+        ExitChain {
+            exit: Mutex::new(Vec::new()),
+            quick_exit: Mutex::new(Vec::new()),
+        }
+    }
 }
 
-fn push_atexit_entry(handler: extern "C" fn(*mut c_void), arg: *mut c_void) -> c_int {
-    // Stash arg as usize so the RefCell holds plain data; the
-    // pointer survives the round-trip because the JIT runtime
-    // owns the arg's lifetime (callers pass NULL or a
-    // `&__dso_handle` from the JIT data region).
-    JIT_ATEXIT_CHAIN.with(|chain| chain.borrow_mut().push((handler, arg as usize)));
+fn locked(chain: &Mutex<Vec<Handler>>) -> std::sync::MutexGuard<'_, Vec<Handler>> {
+    chain.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Call the handlers of `chain`, or those of one program, latest first. One
+/// that is registered meanwhile runs next (C17 7.22.4.4p3). The chain is not
+/// locked during a call, which may itself end the program.
+fn run_handlers(chain: &Mutex<Vec<Handler>>, program: Option<usize>) {
+    loop {
+        let next = {
+            let mut chain = locked(chain);
+            let at = chain
+                .iter()
+                .rposition(|h| program.is_none_or(|p| h.program == p));
+            at.map(|at| chain.remove(at))
+        };
+        let Some(Handler { f, arg, .. }) = next else {
+            return;
+        };
+        f(arg as *mut c_void);
+    }
+}
+
+/// Where a program registers its handlers: the chain of its run, or the
+/// one the modules share.
+struct Handlers {
+    run: Option<ExitChain>,
+}
+
+impl Handlers {
+    fn chain(&self) -> &ExitChain {
+        self.run.as_ref().unwrap_or(&MODULES)
+    }
+
+    fn id(&self) -> usize {
+        self as *const Self as usize
+    }
+
+    fn register(&self, chain: &Mutex<Vec<Handler>>, f: extern "C" fn(*mut c_void), arg: usize) {
+        let program = self.id();
+        locked(chain).push(Handler { program, f, arg });
+    }
+
+    /// Register the program's `__attribute__((destructor))` functions, which
+    /// so run in reverse of their `.init_array` layout -- a C library's
+    /// `.fini_array` walk -- and after any handler a constructor installs.
+    fn register_dtors(&self, fini_addrs: &[usize]) {
+        for &addr in fini_addrs {
+            let dtor: extern "C" fn(*mut c_void) =
+                unsafe { core::mem::transmute(addr as *const ()) };
+            self.register(&self.chain().exit, dtor, 0);
+        }
+    }
+
+    /// End a module: run its own handlers and forget the ones `quick_exit`
+    /// would call, as its code goes away.
+    fn end_module(&self) {
+        let chain = self.chain();
+        run_handlers(&chain.exit, Some(self.id()));
+        locked(&chain.quick_exit).retain(|h| h.program != self.id());
+    }
+}
+
+/// What a program's exit calls and handler registrations bind to: the C
+/// library, for one that owns the process, or the functions of [`SERVED`].
+pub(super) struct ExitCalls {
+    served: Option<Served>,
+}
+
+/// Each function of [`SERVED`] behind a stub of the program's own, which
+/// passes its handlers as the fourth argument.
+struct Served {
+    handlers: alloc::boxed::Box<Handlers>,
+    stubs: JitRegion,
+}
+
+/// The size of a stub of [`Served`].
+const STUB_LEN: usize = 32;
+
+/// The functions with a stub, in the order of the stubs, and the names that
+/// bind to each. `ExitProcess` runs no `atexit` handler.
+const SERVED: [(&[&str], *const ()); 6] = [
+    (&["atexit"], jit_atexit as *const ()),
+    (&["__cxa_atexit"], jit_cxa_atexit as *const ()),
+    (
+        &["at_quick_exit", "__cxa_at_quick_exit"],
+        jit_at_quick_exit as *const (),
+    ),
+    (&["exit"], jit_exit as *const ()),
+    (&["quick_exit"], jit_quick_exit as *const ()),
+    (
+        &["_exit", "_Exit", "ExitProcess"],
+        jit_immediate_exit as *const (),
+    ),
+];
+
+impl ExitCalls {
+    /// For a program that owns the process.
+    const LIBRARY: Self = ExitCalls { served: None };
+
+    /// For a program that runs on its own inside this process.
+    fn of_run() -> Result<Self, C5Error> {
+        Self::served(Some(ExitChain::new()))
+    }
+
+    /// For a module, which goes away when its owner drops it.
+    pub(super) fn of_module() -> Result<Self, C5Error> {
+        Self::served(None)
+    }
+
+    fn served(run: Option<ExitChain>) -> Result<Self, C5Error> {
+        let handlers = alloc::boxed::Box::new(Handlers { run });
+        let mut build = Build::default();
+        for (_, f) in SERVED {
+            build.text.extend(stub(f as u64, handlers.id() as u64));
+        }
+        let (stubs, _) = JitRegion::new(&build, Spans::of(&build), 0)?;
+        stubs.make_executable()?;
+        flush_icache(stubs.as_ptr(), stubs.len());
+        let served = Some(Served { handlers, stubs });
+        Ok(ExitCalls { served })
+    }
+
+    /// The address that a program's reference to `name` takes, or 0 for a
+    /// name that binds to the C library's symbol. The library's own
+    /// functions would keep handlers in code that is unmapped before the
+    /// process ends, and its `exit` would end the process.
+    fn address(&self, name: &str) -> u64 {
+        // A bundled Windows header's `__c5_quick_exit` is the one served.
+        let name = crate::badc_backend::object::crt_defined::crt_function(name).unwrap_or(name);
+        let Some(Served { stubs, .. }) = &self.served else {
+            #[cfg(target_os = "windows")]
+            if name == "GetCommandLineW" {
+                return jit_command_line as *const () as usize as u64;
+            }
+            return process_registration_addr(name);
+        };
+        #[cfg(target_os = "windows")]
+        if let Some(addr) = handlers::thunk(name) {
+            return addr;
+        }
+        let at = SERVED.iter().position(|(names, _)| names.contains(&name));
+        at.map_or(0, |at| stubs.as_ptr() as u64 + (at * STUB_LEN) as u64)
+    }
+
+    fn handlers(&self) -> Option<&Handlers> {
+        self.served.as_ref().map(|s| &*s.handlers)
+    }
+}
+
+/// Code that jumps to `f` with `fourth` as the fourth argument.
+fn stub(f: u64, fourth: u64) -> [u8; STUB_LEN] {
+    let mut code = [0xCC; STUB_LEN];
+    if cfg!(target_arch = "aarch64") {
+        // ldr x3, 1f; ldr x16, 2f; br x16; brk #1; 1: .quad; 2: .quad
+        for (at, insn) in [0x5800_0083u32, 0x5800_00B0, 0xD61F_0200, 0xD420_0020]
+            .into_iter()
+            .enumerate()
+        {
+            code[at * 4..at * 4 + 4].copy_from_slice(&insn.to_le_bytes());
+        }
+        code[16..24].copy_from_slice(&fourth.to_le_bytes());
+        code[24..].copy_from_slice(&f.to_le_bytes());
+        return code;
+    }
+    // movabs $fourth, %rcx (%r9 on Windows); movabs $f, %rax; jmp *%rax
+    let rex = if cfg!(target_os = "windows") {
+        0x49
+    } else {
+        0x48
+    };
+    code[..2].copy_from_slice(&[rex, 0xB9]);
+    code[2..10].copy_from_slice(&fourth.to_le_bytes());
+    code[10..12].copy_from_slice(&[0x48, 0xB8]);
+    code[12..20].copy_from_slice(&f.to_le_bytes());
+    code[20..22].copy_from_slice(&[0xFF, 0xE0]);
+    code
+}
+
+/// `atexit` (C17 7.22.4.2).
+extern "C" fn jit_atexit(f: extern "C" fn(*mut c_void), _: usize, _: usize, h: &Handlers) -> c_int {
+    h.register(&h.chain().exit, f, 0);
     0
 }
 
-/// Register the guest's `__attribute__((destructor))` functions on the
-/// atexit chain, which drains LIFO when the program ends, so they fire
-/// in reverse of their `.init_array` layout -- a C library's
-/// `.fini_array` walk -- and after any handler a constructor installs.
-fn register_dtors(fini_addrs: &[usize]) {
-    for &addr in fini_addrs {
-        // A no-arg destructor is ABI-compatible with the `(void*)`
-        // atexit handler shape; the extra argument register is unread.
-        let dtor: extern "C" fn(*mut c_void) = unsafe { core::mem::transmute(addr as *const ()) };
-        push_atexit_entry(dtor, core::ptr::null_mut());
-    }
+/// `__cxa_atexit`, which glibc's `atexit` calls with a null argument and its
+/// image's handle; the program's end is that of its image.
+extern "C" fn jit_cxa_atexit(
+    f: extern "C" fn(*mut c_void),
+    arg: usize,
+    _dso_handle: usize,
+    h: &Handlers,
+) -> c_int {
+    h.register(&h.chain().exit, f, arg);
+    0
+}
+
+/// `at_quick_exit` and glibc's `__cxa_at_quick_exit`, whose second operand
+/// names the registering object.
+extern "C" fn jit_at_quick_exit(
+    f: extern "C" fn(*mut c_void),
+    _: usize,
+    _: usize,
+    h: &Handlers,
+) -> c_int {
+    h.register(&h.chain().quick_exit, f, 0);
+    0
+}
+
+/// `exit`: the handlers run first (C17 7.22.4.4). The program then ends as
+/// a return from its `main` does: the process is the test runner's or the
+/// driver's, and outlives the program. The C library's streams are the
+/// process's, and the process's own `exit` flushes them; walking them
+/// here would contend with every other program the process runs.
+extern "C" fn jit_exit(status: c_int, _: usize, _: usize, h: &Handlers) -> ! {
+    run_handlers(&h.chain().exit, None);
+    end_program(status, true)
+}
+
+/// `quick_exit`: the `at_quick_exit` handlers run, last registered first,
+/// and then no `atexit` handler (C17 7.22.4.7).
+extern "C" fn jit_quick_exit(status: c_int, _: usize, _: usize, h: &Handlers) -> ! {
+    run_handlers(&h.chain().quick_exit, None);
+    end_program(status, false)
+}
+
+/// `_exit` and `_Exit`, which run no handler (C17 7.22.4.5, POSIX `_exit`).
+extern "C" fn jit_immediate_exit(status: c_int, _: usize, _: usize, _: &Handlers) -> ! {
+    end_program(status, false)
 }
 
 thread_local! {
@@ -109,42 +294,6 @@ thread_local! {
 
 unsafe extern "C" {
     fn _exit(status: c_int) -> !;
-}
-
-/// Replacement for libc's `exit`. C99 7.20.4.3: the atexit handlers
-/// run first. `atexit` was intercepted into the JIT-side chain, which the
-/// host's `exit` knows nothing about. The program then ends as a return
-/// from its `main` does: the process is the test runner's or the
-/// driver's, and outlives the program. The C library's streams are the
-/// process's, and the process's own `exit` flushes them; walking them
-/// here would contend with every other program the process runs.
-extern "C" fn jit_exit_thunk(status: c_int) -> ! {
-    drain_jit_atexit_chain();
-    end_program(status, true)
-}
-
-/// Replacement for `_exit` and `_Exit`, which run no atexit handler
-/// (C99 7.20.4.4, POSIX `_exit`).
-extern "C" fn jit_immediate_exit_thunk(status: c_int) -> ! {
-    JIT_ATEXIT_CHAIN.with(|chain| chain.borrow_mut().clear());
-    JIT_QUICK_EXIT_CHAIN.with(|chain| chain.borrow_mut().clear());
-    end_program(status, false)
-}
-
-/// Replacement for `quick_exit`: the `at_quick_exit` handlers run, last
-/// registered first, and then no atexit handler (C11 7.22.4.7).
-extern "C" fn jit_quick_exit_thunk(status: c_int) -> ! {
-    while let Some(handler) = JIT_QUICK_EXIT_CHAIN.with(|chain| chain.borrow_mut().pop()) {
-        handler();
-    }
-    jit_immediate_exit_thunk(status)
-}
-
-/// Replacement for `at_quick_exit` and glibc's `__cxa_at_quick_exit`,
-/// whose second operand names the registering object.
-extern "C" fn jit_at_quick_exit_thunk(handler: extern "C" fn(), _dso: *mut c_void) -> c_int {
-    JIT_QUICK_EXIT_CHAIN.with(|chain| chain.borrow_mut().push(handler));
-    0
 }
 
 /// End the guest program with `status`. On the worker thread the call
@@ -169,31 +318,25 @@ fn end_program(status: c_int, ran_handlers: bool) -> ! {
 /// An exit call in any of them, or in a handler, ends it early; returns
 /// the program's status.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn run_program(
-    init_addrs: &[usize],
-    fini_addrs: &[usize],
-    entry: usize,
-    argc: c_int,
-    argv: *const *const c_char,
-) -> c_int {
-    register_dtors(fini_addrs);
+fn run_program(loaded: &Loaded, argc: c_int, argv: *const *const c_char) -> c_int {
+    loaded.register_dtors();
     let envp = super::host_environment();
     let mut saved = 0usize;
     let saved = &raw mut saved;
     JIT_EXIT_CONTEXT.with(|c| c.set(saved as usize));
     let exited = || JIT_EXITED.with(|e| e.replace(false));
     let status = 'run: {
-        for &ctor in init_addrs {
+        for &ctor in &loaded.init {
             let status = unsafe { enter_main(saved, ctor, argc, argv, envp) };
             if exited() {
                 break 'run status;
             }
         }
-        let status = unsafe { enter_main(saved, entry, argc, argv, envp) };
+        let status = unsafe { enter_main(saved, loaded.entry, argc, argv, envp) };
         if exited() {
             break 'run status;
         }
-        let exit = jit_exit_thunk as *const () as usize;
+        let exit = loaded.calls.address("exit") as usize;
         let null = core::ptr::null();
         unsafe { enter_main(saved, exit, status, null, null) }
     };
@@ -204,22 +347,18 @@ fn run_program(
 /// The same on Windows, where the guest's thread ends with its status:
 /// every path leaves through `ExitThread`, so this never returns.
 #[cfg(target_os = "windows")]
-fn run_program(
-    init_addrs: &[usize],
-    fini_addrs: &[usize],
-    entry: usize,
-    argc: c_int,
-    argv: *const *const c_char,
-) -> ! {
-    register_dtors(fini_addrs);
+fn run_program(loaded: &Loaded, argc: c_int, argv: *const *const c_char) -> ! {
+    loaded.register_dtors();
     JIT_EXIT_CONTEXT.with(|c| c.set(1));
-    for &addr in init_addrs {
+    for &addr in &loaded.init {
         let ctor: extern "C" fn() = unsafe { core::mem::transmute(addr as *const ()) };
         ctor();
     }
     let main_fn: extern "C" fn(c_int, *const *const c_char, *const *const c_char) -> c_int =
-        unsafe { core::mem::transmute(entry as *const ()) };
-    jit_exit_thunk(main_fn(argc, argv, super::host_environment()))
+        unsafe { core::mem::transmute(loaded.entry as *const ()) };
+    let exit: extern "C" fn(c_int) -> ! =
+        unsafe { core::mem::transmute(loaded.calls.address("exit") as usize as *const ()) };
+    exit(main_fn(argc, argv, super::host_environment()))
 }
 
 #[cfg(target_os = "windows")]
@@ -379,48 +518,6 @@ unsafe extern "C" fn leave_main(_saved: *const usize, status: c_int) -> ! {
     std::process::exit(status)
 }
 
-/// Return the JIT-side thunk address for a libc symbol whose
-/// host implementation must not be handed to JIT'd code,
-/// otherwise 0. The host's libc atexit registers handler PCs
-/// into the host's own `__cxa_finalize` list, but those PCs
-/// sit in the JIT mmap region that `JitRegion::drop` unmaps
-/// before the host process exits -- so handing the host's
-/// atexit address to JIT'd code yields a dangling pointer at
-/// process teardown, and the host's exit functions would end
-/// the host process. Intercepting the binding at JIT
-/// bind_imports time means every JIT'd `atexit` /
-/// `__cxa_atexit` / exit call lands on our thunks instead. A program
-/// that owns the process ([`JitProcess::exec`](super::JitProcess::exec))
-/// binds the C library's own, [`process_registration_addr`] for those
-/// it keeps in a static archive.
-fn atexit_thunk_addr(name: &str, owned: bool) -> u64 {
-    // A bundled Windows header's `__c5_quick_exit` is the one served.
-    let name = crate::badc_backend::object::crt_defined::crt_function(name).unwrap_or(name);
-    if owned {
-        #[cfg(target_os = "windows")]
-        if name == "GetCommandLineW" {
-            return jit_command_line as *const () as usize as u64;
-        }
-        return process_registration_addr(name);
-    }
-    #[cfg(target_os = "windows")]
-    if let Some(addr) = handlers::thunk(name) {
-        return addr;
-    }
-    match name {
-        "atexit" => jit_atexit_thunk as *const () as usize as u64,
-        "__cxa_atexit" => jit_cxa_atexit_thunk as *const () as usize as u64,
-        "exit" => jit_exit_thunk as *const () as usize as u64,
-        // `ExitProcess` runs none of the program's atexit handlers.
-        "_exit" | "_Exit" | "ExitProcess" => jit_immediate_exit_thunk as *const () as usize as u64,
-        "quick_exit" => jit_quick_exit_thunk as *const () as usize as u64,
-        "at_quick_exit" | "__cxa_at_quick_exit" => {
-            jit_at_quick_exit_thunk as *const () as usize as u64
-        }
-        _ => 0,
-    }
-}
-
 /// The command line of a program that owns the process.
 #[cfg(target_os = "windows")]
 static COMMAND_LINE: std::sync::OnceLock<Vec<u16>> = std::sync::OnceLock::new();
@@ -479,37 +576,6 @@ fn image_handle_addr(name: &str) -> u64 {
     0
 }
 
-/// Run every atexit handler registered during the current program,
-/// last registered first. A handler registered while the chain drains
-/// runs next (C11 7.22.4.4). No borrow is held across a handler call,
-/// which may itself end the program.
-fn drain_jit_atexit_chain() {
-    while let Some((handler, arg)) = JIT_ATEXIT_CHAIN.with(|chain| chain.borrow_mut().pop()) {
-        handler(arg as *mut c_void);
-    }
-}
-
-type PriorExitChains = (
-    Vec<(extern "C" fn(*mut c_void), usize)>,
-    Vec<extern "C" fn()>,
-);
-
-/// Save the current thread's atexit chain (any entries left over
-/// from a nested `jit_run` invocation on the same thread) so the
-/// outer call's drain does not consume them. Restore by passing
-/// the returned Vec to [`restore_jit_atexit_chain`].
-fn take_prior_jit_atexit_chain() -> PriorExitChains {
-    (
-        JIT_ATEXIT_CHAIN.with(|chain| chain.borrow_mut().drain(..).collect()),
-        JIT_QUICK_EXIT_CHAIN.with(|chain| chain.borrow_mut().drain(..).collect()),
-    )
-}
-
-fn restore_jit_atexit_chain((atexit, quick): PriorExitChains) {
-    JIT_ATEXIT_CHAIN.with(|chain| *chain.borrow_mut() = atexit);
-    JIT_QUICK_EXIT_CHAIN.with(|chain| *chain.borrow_mut() = quick);
-}
-
 pub fn jit_run(
     program: &Program,
     args: &[String],
@@ -518,14 +584,38 @@ pub fn jit_run(
     report: &mut dyn FnMut(&Diagnostic),
 ) -> Result<i32, C5Error> {
     entry_takes_argv(program)?;
-    // Reset the per-thread atexit chain so this invocation's
-    // drain only processes its own entries. Any pre-existing
-    // entries (from a nested `jit_run` further up the stack on
-    // this thread) are saved here and restored after the drain.
-    let prior_atexit = take_prior_jit_atexit_chain();
-    let result = jit_run_inner(program, args, options, sources, report);
-    restore_jit_atexit_chain(prior_atexit);
-    result
+    let loaded = load(program, options, sources, report, ExitCalls::of_run()?)?;
+    // Build a System V argv: a NULL-terminated array of `char *`
+    // pointers. The CStrings live for the duration of the call;
+    // the function pointer table only needs to outlive the
+    // single `main_fn(...)` invocation.
+    let argv_cstrings: Vec<CString> = args
+        .iter()
+        .map(|s| CString::new(s.as_str()).unwrap_or_default())
+        .collect();
+    let mut argv_ptrs: Vec<*const c_char> = argv_cstrings.iter().map(|cs| cs.as_ptr()).collect();
+    argv_ptrs.push(std::ptr::null());
+    // SAFETY: the JIT'd main was lowered with extern "C" / System V
+    // ABI conventions and reachable via a normal `call`-equivalent
+    // (transmuting + invoking is the same as the call instruction
+    // a parent function would make). main reads argc/argv from
+    // the System V argument registers and returns its exit code
+    // in rax / x0.
+    //
+    // Dispatch through a fresh `pthread_create` worker on POSIX
+    // hosts. The cargo test harness's parallel scheduler runs
+    // each lib test on a thread it owns; calling the JIT'd code
+    // directly on that thread exposes it to whatever signal mask,
+    // stack guard size, alternate-stack setup, and TLS the
+    // harness has installed for itself. A pthread worker has the
+    // kernel-defaulted register state, signal mask, and TLS, so
+    // the JIT'd code observes the environment a freshly-launched
+    // native binary would. Windows keeps the in-thread call: it
+    // has no concurrent native-fixture parity harness pressuring
+    // the same thread.
+    let status = run_main_threaded(&loaded, args.len() as c_int, argv_ptrs.as_ptr());
+    loaded.end();
+    status
 }
 
 /// The run calls its entry as `main(argc, argv)`; the Windows C
@@ -552,7 +642,7 @@ pub(super) fn load_process(
     report: &mut dyn FnMut(&Diagnostic),
 ) -> Result<Process, C5Error> {
     entry_takes_argv(program)?;
-    let loaded = load(program, options, sources, report, true)?;
+    let loaded = load(program, options, sources, report, ExitCalls::LIBRARY)?;
     let got = &loaded.bound[0].got;
     let on_exit = if cfg!(target_os = "linux") {
         "__cxa_atexit"
@@ -855,7 +945,7 @@ impl JitUnit {
 
 /// The program's units, then the members a native link would pull for them:
 /// the pool is offered once a name stays undefined that the C library lacks
-/// and the JIT does not serve ([`atexit_thunk_addr`]). With them, the C
+/// and the JIT does not serve ([`ExitCalls::address`]). With them, the C
 /// library's symbol for each name it exports as another.
 #[cfg(feature = "linker")]
 fn join_on_demand(
@@ -863,10 +953,10 @@ fn join_on_demand(
     sources: &dyn crate::badc_backend::linker::on_demand::RuntimeSources,
     target: Target,
     options: &NativeOptions,
-    owned: bool,
+    calls: &ExitCalls,
 ) -> Result<(Vec<JitUnit>, Spellings, Supplied), C5Error> {
     let mut undefined: BTreeSet<String> = units.iter().flat_map(JitUnit::undefined).collect();
-    undefined.retain(|n| atexit_thunk_addr(n, owned) == 0);
+    undefined.retain(|n| calls.address(n) == 0);
     let mut defined: BTreeSet<String> = BTreeSet::new();
     for unit in &units {
         let (strong, weak) = unit.program.link_definitions();
@@ -902,7 +992,7 @@ fn join_on_demand(
                 let mut unit = prepare_unit(&m.program, target, &embedded_opts, &mut |_| {})?;
                 unit.is_user = false;
                 let refs = (unit.undefined().into_iter())
-                    .filter(|n| atexit_thunk_addr(n, owned) == 0)
+                    .filter(|n| calls.address(n) == 0)
                     .collect();
                 units.push(unit);
                 Ok(refs)
@@ -1005,7 +1095,7 @@ fn bind_unit(
     table: &LinkTable,
     (spellings, supplied): (&Spellings, &Supplied),
     machine: crate::badc_codegen::target::Machine,
-    owned: bool,
+    calls: &ExitCalls,
 ) -> Result<BoundUnit, C5Error> {
     let JitUnit {
         program,
@@ -1049,7 +1139,7 @@ fn bind_unit(
     // One slot per import, then one per data reference to another unit.
     let n_imports = build.imports.imports.len();
     let mut got = Got::new(n_imports + remote_refs.len());
-    got.bind_imports(&build.imports, owned)?;
+    got.bind_imports(&build.imports, calls)?;
     // A call to a function the unit declares and neither defines nor
     // binds takes another unit's definition, else the loaded C library's
     // export of that name, as a dynamic linker's lookup would. A weak
@@ -1058,7 +1148,7 @@ fn bind_unit(
     for site in core::mem::take(&mut build.user_extern_call_sites) {
         let name = site.symbol_name.as_str();
         let to = remote(name);
-        let addr = match (to, atexit_thunk_addr(name, owned)) {
+        let addr = match (to, calls.address(name)) {
             (Some(_), _) => 0,
             (None, 0) => got.resolve_symbol(spelled(spellings, name)),
             (None, a) => a,
@@ -1112,7 +1202,7 @@ fn bind_unit(
             host
         };
         // A slot naming a function the JIT serves holds it, as a call binds it.
-        let addr = match atexit_thunk_addr(c_name, owned) {
+        let addr = match calls.address(c_name) {
             0 => got.resolve_symbol(host),
             served => served,
         };
@@ -1230,6 +1320,7 @@ pub(super) struct Loaded {
     pub(super) init: Vec<usize>,
     pub(super) fini: Vec<usize>,
     entry: usize,
+    calls: ExitCalls,
 }
 
 impl Loaded {
@@ -1239,20 +1330,28 @@ impl Loaded {
         unsafe { core::slice::from_raw_parts(self.placed[0].code.as_ptr(), len) }
     }
 
+    fn register_dtors(&self) {
+        if let Some(handlers) = self.calls.handlers() {
+            handlers.register_dtors(&self.fini);
+        }
+    }
+
     /// Register the destructors and run the constructors on this
     /// thread, as a loader does for a shared object it maps.
     pub(super) fn start(&self) {
-        register_dtors(&self.fini);
+        self.register_dtors();
         for &ctor in &self.init {
             let ctor: extern "C" fn() = unsafe { core::mem::transmute(ctor as *const ()) };
             ctor();
         }
     }
 
-    /// Run the `atexit` handlers registered on this thread and the
-    /// destructors, last registered first.
+    /// Run the `atexit` handlers the module registered and its destructors,
+    /// last registered first.
     pub(super) fn stop(&self) {
-        drain_jit_atexit_chain();
+        if let Some(handlers) = self.calls.handlers() {
+            handlers.end_module();
+        }
     }
 
     /// Unmap a program that has ended. One that can go on in a thread or in a
@@ -1270,55 +1369,8 @@ impl Loaded {
             handlers::release(code.ptr as usize, code.ptr as usize + code.len);
             core::mem::forget((code, data));
         }
+        core::mem::forget(self.calls);
     }
-}
-
-fn jit_run_inner(
-    program: &Program,
-    args: &[String],
-    options: NativeOptions,
-    sources: Sources<'_>,
-    report: &mut dyn FnMut(&Diagnostic),
-) -> Result<i32, C5Error> {
-    let loaded = load(program, options, sources, report, false)?;
-    // Build a System V argv: a NULL-terminated array of `char *`
-    // pointers. The CStrings live for the duration of the call;
-    // the function pointer table only needs to outlive the
-    // single `main_fn(...)` invocation.
-    let argv_cstrings: Vec<CString> = args
-        .iter()
-        .map(|s| CString::new(s.as_str()).unwrap_or_default())
-        .collect();
-    let mut argv_ptrs: Vec<*const c_char> = argv_cstrings.iter().map(|cs| cs.as_ptr()).collect();
-    argv_ptrs.push(std::ptr::null());
-    // SAFETY: the JIT'd main was lowered with extern "C" / System V
-    // ABI conventions and reachable via a normal `call`-equivalent
-    // (transmuting + invoking is the same as the call instruction
-    // a parent function would make). main reads argc/argv from
-    // the System V argument registers and returns its exit code
-    // in rax / x0.
-    //
-    // Dispatch through a fresh `pthread_create` worker on POSIX
-    // hosts. The cargo test harness's parallel scheduler runs
-    // each lib test on a thread it owns; calling the JIT'd code
-    // directly on that thread exposes it to whatever signal mask,
-    // stack guard size, alternate-stack setup, and TLS the
-    // harness has installed for itself. A pthread worker has the
-    // kernel-defaulted register state, signal mask, and TLS, so
-    // the JIT'd code observes the environment a freshly-launched
-    // native binary would. Windows keeps the in-thread call: it
-    // has no concurrent native-fixture parity harness pressuring
-    // the same thread.
-    let status = run_main_threaded(
-        loaded.entry as *const u8,
-        args.len() as c_int,
-        argv_ptrs.as_ptr(),
-        argv_cstrings,
-        loaded.init.clone(),
-        loaded.fini.clone(),
-    );
-    loaded.end();
-    status
 }
 
 /// Lower `program` for the host, join the units it needs, and map and
@@ -1328,7 +1380,7 @@ pub(super) fn load(
     options: NativeOptions,
     sources: Sources<'_>,
     report: &mut dyn FnMut(&Diagnostic),
-    owned: bool,
+    calls: ExitCalls,
 ) -> Result<Loaded, C5Error> {
     let target = host_target()?;
     let machine = if target.is_aarch64() {
@@ -1346,7 +1398,7 @@ pub(super) fn load(
                 .iter())
             .map(|p| prepare_unit(p, target, &options, report))
             .collect::<Result<_, _>>()?;
-            join_on_demand(units, sources, target, &options, owned)?
+            join_on_demand(units, sources, target, &options, &calls)?
         }
         _ => {
             let user = prepare_unit(program, target, &options, report)?;
@@ -1355,7 +1407,7 @@ pub(super) fn load(
     };
     let links = link_table(&units);
     let bound = (units.into_iter().enumerate())
-        .map(|(i, u)| bind_unit(i, u, &links, (&spellings, &supplied), machine, owned))
+        .map(|(i, u)| bind_unit(i, u, &links, (&spellings, &supplied), machine, &calls))
         .collect::<Result<Vec<_>, _>>()?;
     let mut placed = bound
         .iter()
@@ -1450,6 +1502,7 @@ pub(super) fn load(
         init: order.init,
         fini: order.fini,
         entry,
+        calls,
     })
 }
 
@@ -1648,12 +1701,9 @@ const JIT_MAIN_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn run_main_threaded(
-    entry_ptr: *const u8,
+    loaded: &Loaded,
     argc: c_int,
     argv: *const *const c_char,
-    _argv_owned: Vec<CString>,
-    init_addrs: Vec<usize>,
-    fini_addrs: Vec<usize>,
 ) -> Result<i32, C5Error> {
     // pthread_t is an opaque pointer on Linux and macOS (8 bytes
     // on every supported host arch). pthread_attr_t is 64 bytes
@@ -1677,20 +1727,16 @@ fn run_main_threaded(
 
     // The spawning thread owns the payload until the worker has
     // joined; the worker reads it and leaves the status in it.
-    struct Payload {
-        entry_addr: usize,
+    struct Payload<'a> {
+        loaded: &'a Loaded,
         argc: c_int,
         argv: *const *const c_char,
-        init_addrs: Vec<usize>,
-        fini_addrs: Vec<usize>,
         status: c_int,
     }
     let mut payload = Payload {
-        entry_addr: entry_ptr as usize,
+        loaded,
         argc,
         argv,
-        init_addrs,
-        fini_addrs,
         status: 0,
     };
 
@@ -1698,13 +1744,7 @@ fn run_main_threaded(
         // SAFETY: arg points at the spawning thread's payload, which
         // that thread keeps alive and untouched until the join.
         let payload = unsafe { &mut *(arg as *mut Payload) };
-        payload.status = run_program(
-            &payload.init_addrs,
-            &payload.fini_addrs,
-            payload.entry_addr,
-            payload.argc,
-            payload.argv,
-        );
+        payload.status = run_program(payload.loaded, payload.argc, payload.argv);
         core::ptr::null_mut()
     }
 
@@ -1737,19 +1777,14 @@ fn run_main_threaded(
             "JIT: pthread_join failed (rc={join_rc})"
         )));
     }
-    // _argv_owned dropped here, after the worker has joined and
-    // any reads through `argv` have completed.
     Ok(payload.status)
 }
 
 #[cfg(target_os = "windows")]
 fn run_main_threaded(
-    entry_ptr: *const u8,
+    loaded: &Loaded,
     argc: c_int,
     argv: *const *const c_char,
-    _argv_owned: Vec<CString>,
-    init_addrs: Vec<usize>,
-    fini_addrs: Vec<usize>,
 ) -> Result<i32, C5Error> {
     // Windows kernel32 thread API. HANDLE is a pointer-sized
     // opaque token; DWORD is 32-bit. The thread entry shape is
@@ -1773,20 +1808,12 @@ fn run_main_threaded(
 
     // The spawning thread owns the payload until the worker has
     // ended; the worker only reads it.
-    struct Payload {
-        entry_addr: usize,
+    struct Payload<'a> {
+        loaded: &'a Loaded,
         argc: c_int,
         argv: *const *const c_char,
-        init_addrs: Vec<usize>,
-        fini_addrs: Vec<usize>,
     }
-    let payload = Payload {
-        entry_addr: entry_ptr as usize,
-        argc,
-        argv,
-        init_addrs,
-        fini_addrs,
-    };
+    let payload = Payload { loaded, argc, argv };
 
     // The program's status is the thread's exit code, a 32-bit DWORD
     // the caller widens back to i32; a negative status round-trips
@@ -1795,13 +1822,7 @@ fn run_main_threaded(
         // SAFETY: arg points at the spawning thread's payload, which
         // that thread keeps alive until this thread has ended.
         let payload = unsafe { &*(arg as *const Payload) };
-        run_program(
-            &payload.init_addrs,
-            &payload.fini_addrs,
-            payload.entry_addr,
-            payload.argc,
-            payload.argv,
-        )
+        run_program(payload.loaded, payload.argc, payload.argv)
     }
 
     let mut thread_id: u32 = 0;
@@ -2574,7 +2595,11 @@ impl Got {
     /// will SIGSEGV when used, which is the right "this isn't
     /// in libc" failure mode for a JIT.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn bind_imports(&mut self, imports: &ResolvedImports, owned: bool) -> Result<(), C5Error> {
+    fn bind_imports(
+        &mut self,
+        imports: &ResolvedImports,
+        calls: &ExitCalls,
+    ) -> Result<(), C5Error> {
         unsafe extern "C" {
             fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
             fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
@@ -2623,7 +2648,7 @@ impl Got {
                 imp.real_symbol.as_str()
             };
             self.note(lookup_name);
-            let mut addr: u64 = atexit_thunk_addr(lookup_name, owned);
+            let mut addr: u64 = calls.address(lookup_name);
             if addr == 0 {
                 addr = image_handle_addr(&imp.real_symbol);
             }
@@ -2653,7 +2678,11 @@ impl Got {
     /// import then resolves through `GetProcAddress` against its
     /// dylib's handle.
     #[cfg(target_os = "windows")]
-    fn bind_imports(&mut self, imports: &ResolvedImports, owned: bool) -> Result<(), C5Error> {
+    fn bind_imports(
+        &mut self,
+        imports: &ResolvedImports,
+        calls: &ExitCalls,
+    ) -> Result<(), C5Error> {
         // Load each dylib once and stash the handle keyed by
         // dylib_index so we don't pay per-import overhead.
         let mut handles: Vec<*mut c_void> = Vec::with_capacity(imports.dylibs.len());
@@ -2688,7 +2717,7 @@ impl Got {
         }
         for (i, imp) in imports.imports.iter().enumerate() {
             self.note(&imp.real_symbol);
-            let mut addr = atexit_thunk_addr(&imp.real_symbol, owned);
+            let mut addr = calls.address(&imp.real_symbol);
             if addr == 0 {
                 let cs = match CString::new(imp.real_symbol.as_str()) {
                     Ok(cs) => cs,
@@ -3585,7 +3614,8 @@ mod placement {
         let sources: super::Sources<'_> = Some(&supplied);
         #[cfg(not(feature = "linker"))]
         let sources = None;
-        let loaded = load(&program, options, sources, &mut |_| {}, false);
+        let calls = super::ExitCalls::of_module().expect("maps the stubs");
+        let loaded = load(&program, options, sources, &mut |_| {}, calls);
         crate::badc_backend::UNIT_AT.with(|a| a.set(0));
         let loaded = loaded.expect("loads");
         let (unit, at) = (&loaded.bound[0], &loaded.placed[0]);

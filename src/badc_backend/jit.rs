@@ -168,9 +168,10 @@ pub fn run(
 
 /// A program the JIT mapped into this process, as a loader maps a shared
 /// object: [`jit_load`] runs its constructors, and dropping it runs the
-/// `atexit` handlers registered on the dropping thread and its destructors,
-/// last registered first, and unmaps it. The addresses it returns are valid
-/// while it lives; an `exit` the program calls ends the process.
+/// `atexit` handlers it registered, on any thread, and its destructors, last
+/// registered first, and unmaps it. The addresses it returns are valid while
+/// it lives; an `exit` the program calls ends the process, after the handlers
+/// of every module.
 pub struct JitModule {
     loaded: Loaded,
 }
@@ -277,7 +278,8 @@ pub fn jit_load(
         ),
     ))]
     {
-        let loaded = jit_impl::load(program, options, sources, report, false)?;
+        let calls = jit_impl::ExitCalls::of_module()?;
+        let loaded = jit_impl::load(program, options, sources, report, calls)?;
         loaded.start();
         Ok(JitModule { loaded })
     }

@@ -61,19 +61,45 @@ Disassembly of section .text:
                	retq
 
 <sum_abs>:
+               	movslq	%esi, %rsi
                	xorl	%eax, %eax
-               	xorps	%xmm0, %xmm0
+               	cmpl	$0x8, %esi
+               	jl	<addr>
+               	movq	%rsi, %rax
+               	andq	$-0x4, %rax
+               	movq	%rax, %rdx
+               	shlq	$0x3, %rdx
+               	xorl	%ecx, %ecx
+               	vxorps	%xmm0, %xmm0, %xmm0
+               	leaq	(%rdi,%rcx), %r8
+               	vmovups	(%r8), %ymm1
+               	vpand	<rip>, %ymm1, %ymm2 # <addr>
+               	vpxor	<rip>, %ymm1, %ymm1 # <addr>
+               	vsubpd	%ymm1, %ymm2, %ymm1
+               	vextracti128	$0x1, %ymm1, %xmm2
+               	vpermilpd	$0x1, %xmm2, %xmm3 # xmm3 = xmm2[1,0]
+               	vpermilpd	$0x1, %xmm1, %xmm4 # xmm4 = xmm1[1,0]
+               	vzeroupper
+               	vaddsd	%xmm1, %xmm0, %xmm0
+               	vaddsd	%xmm4, %xmm0, %xmm0
+               	vaddsd	%xmm2, %xmm0, %xmm0
+               	vaddsd	%xmm3, %xmm0, %xmm0
+               	addq	$0x20, %rcx
+               	cmpq	%rdx, %rcx
+               	jne	<addr>
                	cmpl	%esi, %eax
                	jge	<addr>
                	vmovq	(%rdi,%rax,8), %xmm1
                	vandpd	<rip>, %xmm1, %xmm2 # <addr>
                	vxorpd	<rip>, %xmm1, %xmm1 # <addr>
-               	subsd	%xmm1, %xmm2
-               	addsd	%xmm2, %xmm0
+               	vsubsd	%xmm1, %xmm2, %xmm2
+               	vaddsd	%xmm2, %xmm0, %xmm0
                	incq	%rax
                	cmpl	%esi, %eax
                	jl	<addr>
                	retq
+               	vxorps	%xmm0, %xmm0, %xmm0
+               	jmp	<addr>
 
 <main>:
                	subq	$0x218, %rsp            # imm = 0x218

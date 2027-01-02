@@ -53,7 +53,7 @@ Disassembly of section .text:
                	popq	%r11
                	retq
 		...
-               	addb	%cl, -0x6f3c00b9(%rbp)
+               	addb	%cl, 0x66c3ff47(%rbp)
 
 <outside>:
                	leal	-0x1(%rdi), %eax

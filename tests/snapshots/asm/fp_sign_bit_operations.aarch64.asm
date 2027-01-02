@@ -55,12 +55,28 @@ Disassembly of section .text:
                	ret
 
 <sum_abs>:
-               	mov	x2, x0
+               	mov	x3, x0
+               	sxtw	x1, w1
                	mov	x0, #0x0                // =0
+               	cmp	w1, #0x4
+               	b.lt	<addr>
+               	and	x0, x1, #0xfffffffffffffffe
+               	lsl	x4, x0, #3
+               	mov	x2, #0x0                // =0
                	movi	d0, #0000000000000000
+               	ldr	q1, [x3, x2]
+               	fabs	v2.2d, v1.2d
+               	fneg	v1.2d, v1.2d
+               	fsub	v1.2d, v2.2d, v1.2d
+               	mov	d2, v1.d[1]
+               	fadd	d0, d0, d1
+               	fadd	d0, d0, d2
+               	add	x2, x2, #0x10
+               	cmp	x2, x4
+               	b.ne	<addr>
                	cmp	w0, w1
                	b.ge	<addr>
-               	ldr	d1, [x2, x0, lsl #3]
+               	ldr	d1, [x3, x0, lsl #3]
                	fabs	d2, d1
                	fneg	d1, d1
                	fsub	d1, d2, d1
@@ -69,6 +85,8 @@ Disassembly of section .text:
                	cmp	w0, w1
                	b.lt	<addr>
                	ret
+               	movi	d0, #0000000000000000
+               	b	<addr>
 
 <main>:
                	stp	x29, x30, [sp, #-0x10]!

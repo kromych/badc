@@ -537,7 +537,8 @@ Disassembly of section .text:
                	incq	%rsi
                	vxorps	%xmm3, %xmm3, %xmm3
                	vcvtsi2sd	%rsi, %xmm3, %xmm3
-               	vfmadd231sd	%xmm3, %xmm2, %xmm1 # xmm1 = (xmm2 * xmm3) + xmm1
+               	vmulsd	%xmm3, %xmm2, %xmm2
+               	vaddsd	%xmm2, %xmm1, %xmm1
                	leaq	0xa(%rax), %rsi
                	movq	%rsi, %rdi
                	shlq	%rdi
@@ -554,7 +555,8 @@ Disassembly of section .text:
                	incq	%rsi
                	vxorps	%xmm3, %xmm3, %xmm3
                	vcvtsi2sd	%rsi, %xmm3, %xmm3
-               	vfmadd231sd	%xmm3, %xmm2, %xmm1 # xmm1 = (xmm2 * xmm3) + xmm1
+               	vmulsd	%xmm3, %xmm2, %xmm2
+               	vaddsd	%xmm2, %xmm1, %xmm1
                	leaq	0xf(%rax), %rsi
                	movq	%rsi, %rdi
                	shlq	%rdi
@@ -571,7 +573,8 @@ Disassembly of section .text:
                	incq	%rsi
                	vxorps	%xmm3, %xmm3, %xmm3
                	vcvtsi2sd	%rsi, %xmm3, %xmm3
-               	vfmadd231sd	%xmm3, %xmm2, %xmm1 # xmm1 = (xmm2 * xmm3) + xmm1
+               	vmulsd	%xmm3, %xmm2, %xmm2
+               	vaddsd	%xmm2, %xmm1, %xmm1
                	leaq	0x14(%rax), %rsi
                	movq	%rsi, %rdi
                	shlq	%rdi
@@ -588,7 +591,8 @@ Disassembly of section .text:
                	incq	%rsi
                	vxorps	%xmm3, %xmm3, %xmm3
                	vcvtsi2sd	%rsi, %xmm3, %xmm3
-               	vfmadd231sd	%xmm3, %xmm2, %xmm1 # xmm1 = (xmm2 * xmm3) + xmm1
+               	vmulsd	%xmm3, %xmm2, %xmm2
+               	vaddsd	%xmm2, %xmm1, %xmm1
                	leaq	0x19(%rax), %rsi
                	movq	%rsi, %rdi
                	shlq	%rdi
@@ -605,7 +609,8 @@ Disassembly of section .text:
                	incq	%rsi
                	vxorps	%xmm3, %xmm3, %xmm3
                	vcvtsi2sd	%rsi, %xmm3, %xmm3
-               	vfmadd231sd	%xmm3, %xmm2, %xmm1 # xmm1 = (xmm2 * xmm3) + xmm1
+               	vmulsd	%xmm3, %xmm2, %xmm2
+               	vaddsd	%xmm2, %xmm1, %xmm1
                	leaq	0x1e(%rax), %rsi
                	movq	%rsi, %rdi
                	shlq	%rdi
@@ -622,7 +627,8 @@ Disassembly of section .text:
                	incq	%rsi
                	vxorps	%xmm3, %xmm3, %xmm3
                	vcvtsi2sd	%rsi, %xmm3, %xmm3
-               	vfmadd231sd	%xmm3, %xmm2, %xmm1 # xmm1 = (xmm2 * xmm3) + xmm1
+               	vmulsd	%xmm3, %xmm2, %xmm2
+               	vaddsd	%xmm2, %xmm1, %xmm1
                	leaq	0x23(%rax), %rsi
                	movq	%rsi, %rdi
                	shlq	%rdi
@@ -639,7 +645,8 @@ Disassembly of section .text:
                	incq	%rsi
                	vxorps	%xmm3, %xmm3, %xmm3
                	vcvtsi2sd	%rsi, %xmm3, %xmm3
-               	vfmadd231sd	%xmm3, %xmm2, %xmm1 # xmm1 = (xmm2 * xmm3) + xmm1
+               	vmulsd	%xmm3, %xmm2, %xmm2
+               	vaddsd	%xmm2, %xmm1, %xmm1
                	leaq	0x28(%rax), %rsi
                	movq	%rsi, %rdi
                	shlq	%rdi
@@ -656,7 +663,8 @@ Disassembly of section .text:
                	incq	%rsi
                	vxorps	%xmm3, %xmm3, %xmm3
                	vcvtsi2sd	%rsi, %xmm3, %xmm3
-               	vfmadd231sd	%xmm3, %xmm2, %xmm1 # xmm1 = (xmm2 * xmm3) + xmm1
+               	vmulsd	%xmm3, %xmm2, %xmm2
+               	vaddsd	%xmm2, %xmm1, %xmm1
                	leaq	0x2d(%rax), %rsi
                	movq	%rsi, %rdi
                	shlq	%rdi
@@ -673,7 +681,8 @@ Disassembly of section .text:
                	incq	%rsi
                	vxorps	%xmm3, %xmm3, %xmm3
                	vcvtsi2sd	%rsi, %xmm3, %xmm3
-               	vfmadd231sd	%xmm3, %xmm2, %xmm1 # xmm1 = (xmm2 * xmm3) + xmm1
+               	vmulsd	%xmm3, %xmm2, %xmm2
+               	vaddsd	%xmm2, %xmm1, %xmm1
                	addq	$0x32, %rax
                	movq	%rax, %rsi
                	shlq	%rsi
@@ -690,7 +699,8 @@ Disassembly of section .text:
                	incq	%rax
                	vxorps	%xmm3, %xmm3, %xmm3
                	vcvtsi2sd	%rax, %xmm3, %xmm3
-               	vfmadd231sd	%xmm3, %xmm2, %xmm1 # xmm1 = (xmm2 * xmm3) + xmm1
+               	vmulsd	%xmm3, %xmm2, %xmm2
+               	vaddsd	%xmm2, %xmm1, %xmm1
                	incq	%rdx
                	cmpl	$0xb, %edx
                	jl	<addr>

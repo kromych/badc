@@ -25,13 +25,6 @@ Disassembly of section .text:
                	int3
                	int3
 
-<hides_library>:
-               	pushq	%rax
-               	movq	$-0x5, %rdi
-               	callq	<addr>
-               	popq	%r11
-               	retq
-
 <hides_with_variadic>:
                	pushq	%rax
                	movsd	<rip>, %xmm0
@@ -158,19 +151,13 @@ Disassembly of section .text:
 <main>:
                	pushq	%rbx
                	callq	<addr>
-               	cmpl	$0x5, %eax
+               	ucomisd	<rip>, %xmm0
                	setne	%bl
                	movzbq	%bl, %rbx
-               	shll	$0x6, %ebx
-               	callq	<addr>
-               	ucomisd	<rip>, %xmm0
-               	setne	%al
-               	movzbq	%al, %rax
                	setp	%r10b
                	movzbq	%r10b, %r10
-               	orq	%r10, %rax
-               	shll	$0x8, %eax
-               	orl	%eax, %ebx
+               	orq	%r10, %rbx
+               	shll	$0x8, %ebx
                	callq	<addr>
                	cmpq	$0x138b, %rax           # imm = 0x138B
                	setne	%al

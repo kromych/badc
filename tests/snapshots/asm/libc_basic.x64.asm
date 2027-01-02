@@ -191,14 +191,6 @@ Disassembly of section .text:
                	movl	$0x15, %eax
                	addq	$0x88, %rsp
                	retq
-               	movq	$-0x5, %rdi
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	cmpq	$0x5, %rax
-               	je	<addr>
-               	movl	$0x16, %eax
-               	addq	$0x88, %rsp
-               	retq
                	xorl	%eax, %eax
                	addq	$0x88, %rsp
                	retq

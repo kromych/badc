@@ -413,6 +413,29 @@ pub extern "C" fn seven() -> i32 { 7 }
     }
 }
 
+/// A panic finds the frames of a program that starts without `lang_start`, whose function would
+/// come after the table of the frames.
+#[test]
+fn a_panic_is_caught_in_a_program_with_an_exported_main() {
+    let dir = TempDir::new("badc-rust-no-main");
+    let src = dir.join("program.rs");
+    let text = "#![no_main]
+#[unsafe(no_mangle)] pub extern \"C\" fn main() -> i32 {
+    if std::panic::catch_unwind(|| panic!()).is_err() { 7 } else { 1 }
+}";
+    std::fs::write(&src, text).unwrap();
+    for level in ["-O0", "-O"] {
+        let exe = exe_path(&dir, "program");
+        let out = badc().args([level, "-o"]).arg(&exe).arg(&src).output();
+        let out = out.unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{errors}");
+        let out = Command::new(&exe).output().unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(7), "{level}: {errors}");
+    }
+}
+
 /// A program of the firmware without `std`: what `cfg` says of the target, the ABI `efiapi`,
 /// and the functions that the compiler calls for copies.
 #[test]

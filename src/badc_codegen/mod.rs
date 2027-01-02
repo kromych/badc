@@ -154,7 +154,9 @@ pub fn pc_extent_for_lowering(
     program: &Program,
     ssa_funcs: &[crate::badc_codegen::ir::FunctionSsa],
 ) -> usize {
-    let from_ssa = ssa_funcs.iter().map(|f| f.end_pc).max().unwrap_or(0);
+    // The one at the extent stands for the end of the code.
+    let ends = ssa_funcs.iter().map(|f| f.end_pc.max(f.ent_pc + 1));
+    let from_ssa = ends.max().unwrap_or(0);
     // Cross-TU function-import placeholders sit past the
     // highest `end_pc`; the codegen's per-`Inst::Call` fixup
     // pass uses the same dense `pc_to_native` table to

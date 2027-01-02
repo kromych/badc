@@ -95,6 +95,7 @@ asinh _asinh
 asinhf _asinhf
 asinhl _asinh
 asinl _asin
+asprintf _asprintf
 asprintf_l _asprintf_l
 at_quick_exit _at_quick_exit
 atan _atan
@@ -1131,6 +1132,7 @@ utimensat _utimensat
 utimes _utimes
 utmpxname _utmpxname
 valloc _valloc
+vasprintf _vasprintf
 vasprintf_l _vasprintf_l
 vdprintf _vdprintf
 vdprintf_l _vdprintf_l

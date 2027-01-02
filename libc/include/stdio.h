@@ -188,6 +188,8 @@ typedef struct __c5_FILE FILE;
 #pragma binding(libc::putc_unlocked, "_putc_unlocked")
 #pragma binding(libc::getline,   "_getline")
 #pragma binding(libc::getdelim,  "_getdelim")
+#pragma binding(libc::asprintf,  "_asprintf")
+#pragma binding(libc::vasprintf, "_vasprintf")
 #pragma binding(libc::dprintf,   "_dprintf")
 #pragma binding(libc::vdprintf,  "_vdprintf")
 // libSystem's checking entry points, which an object built with
@@ -500,7 +502,7 @@ int _vsnprintf(char *buf, size_t size, const char *fmt, char *ap);
 int scanf(const char *fmt, ...) __BADC_CRT(scanf);
 int fscanf(FILE *stream, const char *fmt, ...) __BADC_CRT(fscanf);
 int sscanf(const char *src, const char *fmt, ...) __BADC_CRT(sscanf);
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 // GNU asprintf: allocate a buffer for the formatted result and store its
 // address through `strp`, and its `va_list` form.
 int asprintf(char **strp, const char *fmt, ...);

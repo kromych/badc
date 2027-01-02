@@ -14882,6 +14882,45 @@ fn int128_integer_helpers_resolve_on_demand() {
     );
 }
 
+// The C libraries of Linux and macOS have the printf functions that allocate
+// their result.
+#[cfg(unix)]
+#[test]
+fn stdio_declares_the_allocating_printf_functions() {
+    let dir = tempdir("asprintf");
+    let src = write_source(
+        &dir,
+        "m.c",
+        "#include <stdarg.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\
+         static int say(char **out, const char *fmt, ...) {\n\
+             va_list ap;\n\
+             va_start(ap, fmt);\n\
+             int n = vasprintf(out, fmt, ap);\n\
+             va_end(ap);\n\
+             return n;\n\
+         }\n\
+         int main(void) {\n\
+             char *a, *b;\n\
+             if (asprintf(&a, \"%d-%s\", 42, \"x\") != 4 || strcmp(a, \"42-x\")) return 1;\n\
+             if (say(&b, \"%.1f %c\", 2.5, 'y') != 5 || strcmp(b, \"2.5 y\")) return 2;\n\
+             free(a);\n\
+             free(b);\n\
+             return 0;\n\
+         }\n",
+    );
+    let exe = dir.join("m");
+    let mut cmd = Command::new(badc());
+    cmd.arg("-o").arg(&exe).arg(&src);
+    run(
+        cmd.current_dir(&dir),
+        "compile the allocating printf functions",
+    );
+    run(
+        &mut Command::new(&exe),
+        "run the allocating printf functions",
+    );
+}
+
 // The embedded compiler-rt object supplies the __int128 division helpers a
 // program references, with libgcc's results.
 #[test]

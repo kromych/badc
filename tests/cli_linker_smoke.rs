@@ -14921,6 +14921,65 @@ fn stdio_declares_the_allocating_printf_functions() {
     );
 }
 
+// The functions that gcc and clang call for a conversion between a 128-bit
+// integer and a floating-point type, which rounds to nearest with ties to
+// even, and the ones clang calls for a multiplication with an overflow flag.
+// A `_Float16` is the low 16 bits of a `float`'s register.
+const TI_CONVERSION_SRC: &str = r#"
+typedef unsigned __int128 u128; typedef __int128 s128; typedef unsigned long long u64;
+extern double __floattidf(s128), __floatuntidf(u128);
+extern float __floattisf(s128), __floatuntisf(u128);
+extern float __floattihf(s128), __floatuntihf(u128);
+extern s128 __fixdfti(double), __fixsfti(float), __fixhfti(float);
+extern u128 __fixunsdfti(double), __fixunssfti(float), __fixunshfti(float);
+extern long long __mulodi4(long long, long long, int *);
+extern s128 __muloti4(s128, s128, int *);
+#define W(h, l) (((u128)(h) << 64) | (u64)(l))
+union half { float f; unsigned u; };
+#define BITS(call) ((union half){.f = (call)}.u & 0xffff)
+#define HALF(bits) ((union half){.u = (bits)}.f)
+int main(void) {
+    u128 n = W(0x0123456789abcdefULL, 0xfedcba987654321fULL), top = W(1ULL << 63, 0);
+    s128 m = -(s128)n;
+    int o;
+    if (__floattidf((s128)n) != 0x1.23456789abcdfp+120 || __floattidf(m) != -0x1.23456789abcdfp+120) return 1;
+    if (__floatuntidf(top + ((u128)1 << 74)) != 0x1p+127) return 2;
+    if (__floatuntidf(top + ((u128)1 << 74) + 1) != 0x1.0000000000001p+127) return 3;
+    if (__floatuntidf(top + ((u128)3 << 74)) != 0x1.0000000000002p+127) return 4;
+    if (__floatuntidf(~(u128)0) != 0x1p+128 || __floattidf((s128)top) != -0x1p+127) return 5;
+    if (__floattisf((s128)n) != 0x1.234568p+120f || __floattisf(m) != -0x1.234568p+120f) return 6;
+    if (__floatuntisf(top + ((u128)1 << 103)) != 0x1p+127f) return 7;
+    if (__floatuntisf(top + ((u128)1 << 103) + 1) != 0x1.000002p+127f) return 8;
+    if (__floatuntisf(~(u128)0) != __builtin_inff() || __floattisf((s128)top) != -0x1p+127f) return 9;
+    if (BITS(__floattihf(-2049)) != 0xe800 || BITS(__floatuntihf(2051)) != 0x6802) return 10;
+    if (BITS(__floatuntihf(65519)) != 0x7bff || BITS(__floatuntihf(65520)) != 0x7c00 || BITS(__floattihf(0))) return 11;
+    if (__fixdfti(-0x1.23456789abcdfp+120) != -(s128)W(0x0123456789abcdf0ULL, 0)) return 12;
+    if (__fixdfti(-2.75) != -2 || __fixunsdfti(0x1.fffffffffffffp+127) != W(0xfffffffffffff800ULL, 0)) return 13;
+    if (__fixsfti(-0x1p+127f) != (s128)top || __fixunssfti(0x1.fffffep+127f) != W(0xffffff0000000000ULL, 0)) return 14;
+    if (__fixsfti(0.99f) != 0 || __fixhfti(HALF(0xfbff)) != -65504 || __fixunshfti(HALF(0x3e00)) != 1) return 15;
+    if (__mulodi4(3, -5, &o) != -15 || o) return 16;
+    if (__mulodi4(1LL << 62, -2, &o) != -0x7fffffffffffffffLL - 1 || o) return 17;
+    if (__mulodi4(1LL << 62, 2, &o) != -0x7fffffffffffffffLL - 1 || !o) return 18;
+    if (__muloti4((s128)1 << 100, -((s128)1 << 27), &o) != (s128)top || o) return 19;
+    if (__muloti4((s128)1 << 100, (s128)1 << 27, &o) != (s128)top || !o) return 20;
+    if (__muloti4(m, -1, &o) != (s128)n || o) return 21;
+    return 0;
+}
+"#;
+
+#[test]
+fn int128_conversions_resolve_on_demand() {
+    let dir = tempdir("ti-conversion");
+    let src = write_source(&dir, "m.c", TI_CONVERSION_SRC);
+    for opt in ["-O0", "-O"] {
+        let exe = dir.join(format!("m{opt}{}", std::env::consts::EXE_SUFFIX));
+        let mut cmd = Command::new(badc());
+        cmd.arg(opt).arg("-o").arg(&exe).arg(&src);
+        run(cmd.current_dir(&dir), "link the __int128 conversions");
+        run(&mut Command::new(&exe), "run the __int128 conversions");
+    }
+}
+
 // The embedded compiler-rt object supplies the __int128 division helpers a
 // program references, with libgcc's results.
 #[test]

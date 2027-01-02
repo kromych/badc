@@ -1,6 +1,7 @@
 // libgcc's __int128 shift, multiply, negate, compare and bit-count
-// helpers, which gcc calls where badc computes inline. On demand, apart
-// from divti3.c.
+// helpers, which gcc calls where badc computes inline, and compiler-rt's
+// multiplications with an overflow flag, which clang calls. On demand,
+// apart from divti3.c.
 #if defined(__SIZEOF_INT128__)
 
 typedef unsigned __int128 __bcrt_u128;
@@ -16,6 +17,18 @@ __bcrt_s128 __multi3(__bcrt_s128 a, __bcrt_s128 b) {
 }
 
 __bcrt_s128 __negti2(__bcrt_s128 a) { return (__bcrt_s128)(0 - (__bcrt_u128)a); }
+
+long long __mulodi4(long long a, long long b, int *overflow) {
+    long long product;
+    *overflow = __builtin_mul_overflow(a, b, &product);
+    return product;
+}
+
+__bcrt_s128 __muloti4(__bcrt_s128 a, __bcrt_s128 b, int *overflow) {
+    __bcrt_s128 product;
+    *overflow = __builtin_mul_overflow(a, b, &product);
+    return product;
+}
 
 // 0, 1, 2: less, equal, greater.
 int __cmpti2(__bcrt_s128 a, __bcrt_s128 b) { return (a > b) - (a < b) + 1; }

@@ -96,7 +96,8 @@ Each frontend adds options of its own:
 * Rust: `--extern <name>=<file>` names another crate by the file of its root, and
   `--extern-crate-name`, `--extern-edition`, `--extern-cfg`, `--extern-env`, and
   `--extern-deps` what a build tool says of it. `--extern-link` names a native library that is
-  linked if the program uses the crate. `--edition` and `--cfg` are for the crate itself; the
+  linked if the program uses the crate, and `--extern-search` a folder where the libraries of that
+  crate are. `--edition` and `--cfg` are for the crate itself; the
   target features and `--rust-panic` are for all crates.
   A program for Linux is linked with `--gc-sections`, as by rustc; `--no-gc-sections` keeps what
   nothing reaches.

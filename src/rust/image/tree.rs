@@ -92,7 +92,7 @@ structs! {
     }
     Attr { path, args, is_unsafe, span, at, context }
     CallKind { abi, is_unsafe, is_variadic }
-    NativeLink { name, kind, is_verbatim }
+    NativeLink { name, kind, is_verbatim, folders }
     Token { kind, span, is_raw, is_joint, spelling, context }
     MacroImport { is_unclear, is_repeated, is_wider }
     MacroImports { known, missing }

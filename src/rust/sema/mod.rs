@@ -785,7 +785,7 @@ impl Sema {
         self.declare_crates(&crates);
         crates.rotate_left(1);
         for (root, krate) in crates {
-            self.native_links.give(root, krate.links);
+            (self.native_links).give(root, krate.links, krate.link_folders);
             self.collect_module_items(root, krate.items);
         }
         self.log_phase("collect");

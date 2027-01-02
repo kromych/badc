@@ -381,6 +381,7 @@ pub(crate) fn find_native_link(
     target: Target,
 ) -> Option<String> {
     let name = &link.name;
+    let search_paths = &[&link.folders, search_paths].concat();
     match link.kind {
         _ if link.is_verbatim => find_library(&format!(":{name}"), search_paths, target),
         LinkKind::Static { .. } => find_archive(name, search_paths, target),
@@ -473,7 +474,8 @@ pub(crate) fn ingest_rust_native_links(
                 true => format!(":{name}"),
                 false => name.clone(),
             };
-            eprintln!("badc: {}", library_not_found(&name, &lib_paths, cli.target));
+            let searched = [&link.folders[..], &lib_paths].concat();
+            eprintln!("badc: {}", library_not_found(&name, &searched, cli.target));
             std::process::exit(1);
         };
         if inputs.shared_lib_paths.contains(&path) {

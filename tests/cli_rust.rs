@@ -1772,6 +1772,68 @@ fn the_library_of_a_crate_is_linked_if_the_program_uses_the_crate() {
     assert_eq!(run(own, &["--extern-link", ":plain"]).trim(), "41");
 }
 
+/// Two crates can have libraries of one name, as those that two build scripts make. Each crate
+/// gets that of its own folder, also if an attribute names the library.
+#[test]
+fn two_crates_have_libraries_of_the_same_name() {
+    let dir = TempDir::new("badc-cli-rust-extern-search");
+    let mut options = Vec::new();
+    for (krate, number) in [("one", 1), ("two", 2), ("main", 4)] {
+        let folder = dir.join(krate);
+        std::fs::create_dir(&folder).unwrap();
+        let c = folder.join("n.c");
+        std::fs::write(&c, format!("int of_{krate}(void) {{ return {number}; }}\n")).unwrap();
+        let archive = folder.join("libparser.a");
+        let made = badc()
+            .arg("--ar")
+            .arg("-o")
+            .args([&archive, &c])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&made.stderr);
+        assert!(made.status.success(), "{text}");
+        let attribute = match krate {
+            "two" => "#[link(name = \"parser\", kind = \"static\")]\n",
+            _ => "",
+        };
+        let rust = folder.join("lib.rs");
+        let block = format!("unsafe extern \"C\" {{ safe fn of_{krate}() -> i32; }}\n");
+        let public = format!("pub fn number() -> i32 {{ of_{krate}() }}\n");
+        std::fs::write(&rust, format!("{attribute}{block}{public}")).unwrap();
+        let key = if krate == "main" { "" } else { krate };
+        if !key.is_empty() {
+            options.extend(["--extern".into(), format!("{krate}={}", rust.display())]);
+        }
+        if attribute.is_empty() {
+            options.extend(["--extern-link".into(), format!("{key}:static=parser")]);
+        }
+        let search = format!("{key}:{}", folder.display());
+        options.extend(["--extern-search".into(), search]);
+    }
+    let main = dir.join("main.rs");
+    let text = "unsafe extern \"C\" { safe fn of_main() -> i32; }\n\
+                fn main() { println!(\"{}\", one::number() + two::number() + of_main()); }\n";
+    std::fs::write(&main, text).unwrap();
+    let exe = exe_path(&dir, "program");
+    let build = |options: &[String]| {
+        let built = badc().args(options).arg(&main).arg("-o").arg(&exe).output();
+        let built = built.unwrap();
+        (
+            built.status.success(),
+            String::from_utf8_lossy(&built.stderr).into_owned(),
+        )
+    };
+    let (is_built, text) = build(&options);
+    assert!(is_built, "{text}");
+    let out = Command::new(&exe).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "7");
+    let (is_built, text) = build(&["--extern-search".into(), "one:".into()]);
+    assert!(
+        !is_built && text.contains("requires <crate>:<folder>"),
+        "{text}"
+    );
+}
+
 /// A native library can refer to what only code that the program does not reach needs: rustc links
 /// an ELF program with `--gc-sections`.
 #[test]

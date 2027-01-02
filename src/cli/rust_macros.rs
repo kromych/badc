@@ -22,7 +22,7 @@ use super::args::Cli;
 use super::cache;
 use super::inputs::find_native_link;
 use super::rust::rust_debug_assertions_enabled;
-use super::rust_crates::crate_names;
+use super::rust_crates::{crate_names, link_folders};
 use super::rust_records::{
     Digest, Draft, Input, Origins, Place, PlaceOfCrate, Record, program_name,
 };
@@ -394,7 +394,13 @@ impl Options {
         for (name, library) in &cli.front.rust.extern_links {
             if crates.contains(name) {
                 option("--extern-link", format!("{name}:{library}"));
-                libraries.extend(GivenLink::parse(library, badc::Target::host()));
+                let given = GivenLink::parse(library, badc::Target::host());
+                libraries.extend(given.map(|given| (given, link_folders(cli, name))));
+            }
+        }
+        for (name, folder) in &cli.front.rust.extern_searches {
+            if crates.contains(name) {
+                option("--extern-search", format!("{name}:{folder}"));
             }
         }
         for (owner, alias, target) in &cli.front.rust.extern_deps {
@@ -427,7 +433,9 @@ impl Options {
 
         let host = badc::Target::host();
         let files = libraries.iter();
-        let files = files.filter_map(|given| find_native_link(given.library(), &dirs, host));
+        let files = files.filter_map(|(given, folders)| {
+            find_native_link(given.library(), &[&folders[..], &dirs].concat(), host)
+        });
         let changed = |file| {
             let modified = std::fs::metadata(file).and_then(|meta| meta.modified());
             let modified = modified.unwrap_or(UNIX_EPOCH).duration_since(UNIX_EPOCH);

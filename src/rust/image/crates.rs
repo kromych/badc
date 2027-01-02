@@ -25,7 +25,7 @@ use crate::rust::span::{SourceMap, SourceText};
 use crate::rust::{LibrarySources, Source};
 
 structs! {
-    Crate { name, edition, limit, allowed_lints, attrs, items, path_roots, is_for_host, links }
+    Crate { name, edition, limit, allowed_lints, attrs, items, path_roots, is_for_host, links, link_folders }
     GivenLink { name, library, has_kind }
     RustError { phase, span, message, notes, is_consequence, may_follow }
     Note { span, message }

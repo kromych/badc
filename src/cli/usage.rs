@@ -1073,7 +1073,10 @@ Rust options (the `rust` feature; `.rs` inputs are Rust sources):
                            The crate that it calls <name>.
   --extern-link <crate>:[<kind>[:<modifiers>]=]<library>
                            A native library to link if the program uses the
-                           crate. The kinds are static, dylib, and framework."
+                           crate. The kinds are static, dylib, and framework.
+  --extern-search <crate>:<folder>
+                           Where the libraries of that crate are, before the
+                           folders of -L."
     };
 }
 

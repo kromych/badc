@@ -338,6 +338,8 @@ pub struct Crate {
     pub is_for_host: bool,
     /// The libraries that the options name for it.
     pub links: Vec<GivenLink>,
+    /// The folders where the options have its libraries.
+    pub link_folders: Vec<String>,
 }
 
 impl Crate {
@@ -353,6 +355,7 @@ impl Crate {
             path_roots: BTreeSet::new(),
             is_for_host: true,
             links: Vec::new(),
+            link_folders: Vec::new(),
         }
     }
 }

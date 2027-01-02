@@ -192,6 +192,7 @@ impl<'a> Loader<'a> {
                     let (mut krate, own) = read?;
                     let links = self.links_of(Some(name));
                     krate.links = links.map_err(|list| fail(&crates, list))?;
+                    krate.link_folders = link_folders(self.cli, name);
                     imports.extend(own);
                     found.push(krate);
                 }
@@ -215,6 +216,7 @@ impl<'a> Loader<'a> {
                 .parse(&crates, &source, input, None, (&self.cfg, false))
                 .krate?;
             krate.links = self.links_of(None)?;
+            krate.link_folders = link_folders(self.cli, "");
             Ok(krate)
         });
         let own = own.map_err(|list| fail(&crates, list))?;
@@ -688,6 +690,7 @@ struct Ingredients<'a> {
     cfg: CfgContext,
     env: Vec<(&'a str, &'a str)>,
     links: Vec<&'a str>,
+    link_folders: Vec<String>,
     /// The names that it has for others, with the numbers of those, and whether these are all.
     names: (BTreeMap<String, Option<usize>>, bool),
 }
@@ -712,9 +715,18 @@ impl<'a> Ingredients<'a> {
             cfg,
             env: env.map(|(_, k, v)| (k.as_str(), v.as_str())).collect(),
             links: links.map(|(_, library)| library.as_str()).collect(),
+            link_folders: link_folders(cli, name),
             names: (numbers.collect(), names.is_complete),
         }
     }
+}
+
+/// The folders that the options name for the libraries of the crate `owner`, or with "" of the one
+/// to compile.
+pub(super) fn link_folders(cli: &Cli, owner: &str) -> Vec<String> {
+    let folders = cli.front.rust.extern_searches.iter();
+    let folders = folders.filter(|(of, _)| of == owner);
+    folders.map(|(_, folder)| folder.clone()).collect()
 }
 
 /// The names that the options give the crate `owner`, or with "" the one to compile, for others.

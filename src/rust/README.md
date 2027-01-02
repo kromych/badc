@@ -20,7 +20,8 @@ badc --rust-test util/src/lib.rs -o util-tests && ./util-tests
 `--extern-cfg`, and `--extern-env`. `--extern-deps` says which crates a
 dependency can name; without it, a crate can name all of them. `--extern-link`
 names a native library in the form of rustc's `-l`, which is linked if the
-program uses the crate.
+program uses the crate. `--extern-search` names a folder where the libraries of
+that crate are, before those of `-L`: two crates can have libraries of one name.
 
 With `-c`, `-S`, or `--ar`, a crate without `main` and without `#![no_main]` is a library, and
 its object has what other crates can use of it: the `pub` functions and statics that they can

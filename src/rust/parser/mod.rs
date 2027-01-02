@@ -375,6 +375,7 @@ impl ParseEnv<'_> {
                     path_roots: self.path_roots(),
                     is_for_host: false,
                     links: Vec::new(),
+                    link_folders: Vec::new(),
                 });
             }
             Ok(_) => {}

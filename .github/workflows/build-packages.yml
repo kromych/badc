@@ -1,0 +1,150 @@
+name: build packages
+
+# Makes the packages for the package managers, and installs each on the systems it is for, where
+# packaging/check.sh runs it. scripts/packages.py makes them from packaging/ and the archives of
+# badx: those of the release `tag`, or with `built` those of the artifacts `final-<target>` that
+# the jobs before have made. packages.yml and ci.yml call this.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      built:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: The archives of the release
+        if: ${{ !inputs.built }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --force --depth 1 origin "refs/tags/$TAG:refs/tags/$TAG"
+          gh release download "$TAG" --pattern 'badx-*' --pattern SHA256SUMS --dir assets
+      - if: inputs.built
+        uses: actions/download-artifact@v4
+        with:
+          pattern: final-*
+          path: final
+      # The recipes name files of a release. Here these are beside them.
+      - name: Archives of what this run has built
+        if: inputs.built
+        run: |
+          git tag --force "$TAG"
+          scripts/archive_drivers.sh "$TAG" final assets badx
+          mkdir out
+          cp assets/*apple* assets/*windows* out/
+      - name: Make the packages
+        run: python3 scripts/packages.py --tag "$TAG" --assets assets --out out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: out/
+          if-no-files-found: error
+
+  linux:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: out
+      # The oldest and the newest systems: glibc 2.34 is that of RHEL 9, which almalinux:9 follows.
+      - name: Install and check in containers
+        run: |
+          deb='apt-get update -q && apt-get install -yq "./out/badc_$1-1_$(dpkg --print-architecture).deb"'
+          rpm='dnf install -y "./out/badc-$1-1.$(uname -m).rpm"'
+          check() {
+            docker run --rm -v "$PWD:/badc:ro" -w /badc "$1" \
+              sh -ec "$2 && packaging/check.sh \"\$1\" /usr/share/badc/examples" sh "${TAG#v}" > "$RUNNER_TEMP/${1/:/-}.log" 2>&1
+          }
+          declare -A running
+          for image in ubuntu:22.04 ubuntu:26.04 debian:12; do check "$image" "$deb" & running[$image]=$!; done
+          for image in almalinux:9 fedora:latest; do check "$image" "$rpm" & running[$image]=$!; done
+          failed=0
+          for image in "${!running[@]}"; do
+            result=passed
+            wait "${running[$image]}" || { result=failed; failed=1; }
+            echo "::group::$image $result"
+            cat "$RUNNER_TEMP/${image/:/-}.log"
+            echo "::endgroup::"
+          done
+          exit "$failed"
+
+  homebrew:
+    needs: build
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: out
+      # One command at a time: `brew style` replaces gems that `brew install` loads. What the release
+      # does not have yet, as the archive with the examples, comes from the artifact.
+      - name: Install and check
+        run: |
+          brew tap-new --no-git kromych/packages
+          formula="$(brew --repository)/Library/Taps/kromych/homebrew-packages/Formula/badc.rb"
+          cp out/homebrew/badc.rb "$formula"
+          for file in out/*.tar.gz; do
+            sed -i '' "s|https://[^\"]*/${file#out/}|file://$PWD/$file|" "$formula"
+          done
+          brew trust kromych/packages
+          brew style kromych/packages/badc
+          brew audit --strict --formula kromych/packages/badc
+          brew install kromych/packages/badc
+          brew test kromych/packages/badc
+          packaging/check.sh "${TAG#v}" "$(brew --prefix)/share/badc/examples"
+          man -w badc badr badx
+
+  chocolatey:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: out
+      - name: Install, check, and uninstall
+        run: |
+          if ls out/badx-*.zip; then
+            sed -i "s|https://[^\"]*/badx-|$(cygpath -m "$PWD/out")/badx-|" out/chocolatey/tools/chocolateyInstall.ps1
+          fi
+          choco pack out/chocolatey/badc.nuspec --outputdirectory out
+          choco install badc --source "$(cygpath -w "$PWD/out")" --yes --no-progress
+          packaging/check.sh "${TAG#v}" "$(cygpath "$ChocolateyInstall")/lib/badc/examples"
+          choco uninstall badc --yes
+          if command -v badx badc badz badh badf badc3 badm2 badr; then
+            echo "a command is left after the package is removed"
+            exit 1
+          fi

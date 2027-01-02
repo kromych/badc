@@ -2,8 +2,9 @@
 """Choose what a CI run tests, from what runs that passed have tested.
 
 The `verified` job of .github/workflows/ci.yml runs `plan`, which writes the
-job's outputs: `plan`, the rows of the jobs `test` and `frontends`, and
-whether the jobs on the `snapshots` and the `features` run.
+job's outputs: `plan`, the rows of the jobs `test` and `frontends`,
+whether the jobs on the `snapshots` and the `features` run, and the tag for
+which the jobs on the `packages` make them, if they do.
 
 * `plan=none` where a run passed on this very tree. `run` and `head` are that
   run and the head commit it ran for.
@@ -13,6 +14,9 @@ whether the jobs on the `snapshots` and the `features` run.
   that builds other programs with badc does.
 * `plan=full` otherwise, for a run started by hand, and where GitHub does not
   answer.
+
+The packages are made unless a run that passed has made them from the same
+sources, those that `PACKAGES` names, whatever else the run tests.
 
 `record` writes the file that a run uploads under the name `plan` looks for.
 The record counts once its run has succeeded, so a failed or canceled run
@@ -33,8 +37,10 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
+import tomllib
 import zipfile
 from pathlib import Path
 from typing import Callable, Iterable
@@ -52,6 +58,10 @@ OTHERS = tuple(
 ) + ("hello.c3", "hello.f90", "hello.ha", "hello.mod", "hello.zig", "tests/cli_wasm_frontends")
 C = ("src/c5/", "tests/", "hello.c", "scripts/snapshots.py")
 FRONTENDS = ("scripts/frontend_checks.py",)
+PACKAGES = ("packaging/", "scripts/packages.py", "scripts/package_share.py",
+            "scripts/build_drivers.py", "scripts/archive_drivers.sh", "scripts/badr_cargo.py",
+            ".github/workflows/build-packages.yml", "hello.", "tests/perf/", "playground/examples/",
+            "src/cli/usage.rs")
 PLAYGROUND = ("playground/wasm/", "scripts/feature_combos.py", "scripts/backend_layers.py")
 
 
@@ -113,11 +123,12 @@ def rows(plan: str, changed: list[str]) -> dict[str, str]:
 
 
 def digests(listing: Iterable[str]) -> dict[str, str]:
-    """Each part's digest over its lines of `git ls-tree -r`: mode, type,
-    object, and path."""
-    found = {part: hashlib.sha256() for part in PARTS}
+    """The digest of each part, and that of the packages, over its lines of
+    `git ls-tree -r`: mode, type, object, and path."""
+    found = {part: hashlib.sha256() for part in (*PARTS, "packages")}
     for line in listing:
-        for part in parts_of(line.partition("\t")[2]):
+        path = line.partition("\t")[2]
+        for part in parts_of(path) | ({"packages"} if path.startswith(PACKAGES) else set()):
             found[part].update(line.encode() + b"\n")
     return {part: digest.hexdigest()[:40] for part, digest in found.items()}
 
@@ -147,14 +158,22 @@ def passed(name: str, get: Callable[[str], bytes]) -> dict | None:
     return None
 
 
+def release_tag() -> str:
+    """The tag that the version of the crate will have."""
+    with open("Cargo.toml", "rb") as manifest:
+        return f"v{tomllib.load(manifest)['package']['version']}"
+
+
 def plan(event: str, tree: str, now: dict[str, str], get: Callable[[str], bytes]) -> dict[str, str]:
-    full = rows("full", list(PARTS))
+    full = {**rows("full", list(PARTS)), "packages": release_tag()}
     if event == "workflow_dispatch":
         return full
     try:
         if event == "push" and (same := passed(f"tested-tree-{tree}", get)):
             run = same["workflow_run"]
-            return {**rows("none", []), "run": str(run["id"]), "head": run["head_sha"]}
+            return {**rows("none", []), "packages": "", "run": str(run["id"]), "head": run["head_sha"]}
+        if passed(f"tested-packages-{now['packages']}", get):
+            full["packages"] = ""
         before = passed(f"tested-codegen-{now['codegen']}", get)
         if before is None:
             return full
@@ -164,7 +183,7 @@ def plan(event: str, tree: str, now: dict[str, str], get: Callable[[str], bytes]
         print(f"ci_plan: the lookup failed, so everything runs: {e}", file=sys.stderr)
         return full
     changed = [part for part in PARTS if had.get(part) != now[part]]
-    return full if "codegen" in changed else rows("partial", changed)
+    return full if "codegen" in changed else {**rows("partial", changed), "packages": full["packages"]}
 
 
 def self_test() -> None:
@@ -181,7 +200,7 @@ def self_test() -> None:
     files = git("ls-files").splitlines()
     for path in files:
         assert parts_of(path) or not path.startswith(("src/", "libc/", "tests/")), path
-    for prefix in (*CODEGEN, *SHARED, *RUST, *OTHERS, *C, *FRONTENDS, *PLAYGROUND):
+    for prefix in (*CODEGEN, *SHARED, *RUST, *OTHERS, *C, *FRONTENDS, *PLAYGROUND, *PACKAGES):
         assert any(path.startswith(prefix) for path in files), prefix
 
     base = ["100644 blob 1\tsrc/badc_codegen/a.rs", "100644 blob 2\tsrc/rust/b.rs",
@@ -204,7 +223,8 @@ def self_test() -> None:
             if path == "actions/runs/7":
                 return json.dumps({"conclusion": conclusion}).encode()
             name = path.partition("name=")[2].partition("&")[0]
-            known = name in (f"tested-codegen-{was['codegen']}", f"tested-tree-{tree}")
+            known = name in (f"tested-codegen-{was['codegen']}", f"tested-packages-{was['packages']}",
+                             f"tested-tree-{tree}")
             found = [{"id": 5, "expired": False, "workflow_run": run}] if known else []
             return json.dumps({"artifacts": found}).encode()
 
@@ -215,7 +235,8 @@ def self_test() -> None:
     assert full["plan"] == "full" and len(test) == 10 + 14 + 1 and len(frontends) == 15 + 3
     assert full["snapshots"] == full["features"] == "true"
     same = plan("pull_request", "t", was, server())
-    nothing = {"test": "[]", "frontends": "[]", "snapshots": "false", "features": "false"}
+    assert re.fullmatch(r"v\d+\.\d+\.\d+", full["packages"])
+    nothing = {"test": "[]", "frontends": "[]", "snapshots": "false", "features": "false", "packages": ""}
     assert same == {"plan": "partial", **nothing}
     some = plan("pull_request", "t", rust, server())
     assert [r["group"] for r in json.loads(some["frontends"])] == ["rust", "rust-cli"]
@@ -223,10 +244,12 @@ def self_test() -> None:
     assert (some["test"], some["snapshots"], some["features"]) == ("[]", "false", "true")
     assert plan("push", "t", was, server(tree="t")) == {
         "plan": "none", **nothing, "run": "7", "head": "abc"}
+    recipe = digests([*base, "100644 blob 5\tpackaging/check.sh"])
+    assert plan("pull_request", "t", recipe, server()) == {**same, "packages": full["packages"]}
     assert plan("pull_request", "t", was, server("failure")) == full
     assert plan("pull_request", "t", was, server(fork=True)) == full
     other = digests(["100644 blob 8\tsrc/badc_codegen/a.rs", *base[1:]])
-    assert plan("pull_request", "t", other, server()) == full
+    assert plan("pull_request", "t", other, server()) == {**full, "packages": ""}
 
     def unreachable(path: str) -> bytes:
         raise subprocess.CalledProcessError(1, path)

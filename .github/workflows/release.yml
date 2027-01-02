@@ -260,32 +260,9 @@ jobs:
           path: final
 
       - name: Stage archives
-        shell: bash
-        run: |
-          set -euo pipefail
-          ref="${GITHUB_REF_NAME//\//-}"
-          mkdir -p dist/stage
-          for dir in final/final-*/; do
-            target="${dir#final/final-}"
-            target="${target%/}"
-            case "$target" in *windows*) ext=.exe ;; *) ext="" ;; esac
-            for name in badc badz badh badf badc3 badm2 badr badx; do
-              stage="$name-$ref-$target"
-              mkdir -p "dist/stage/$stage"
-              cp "$dir$name$ext" "dist/stage/$stage/"
-              chmod +x "dist/stage/$stage/$name$ext"
-              cp README.md LICENSE* "dist/stage/$stage/"
-              # Builds the packages of Cargo with the Rust frontend.
-              case "$name" in badr|badx) cp scripts/badr_cargo.py "dist/stage/$stage/" ;; esac
-              if [ -n "$ext" ]; then
-                (cd dist/stage && zip -qr "../$stage.zip" "$stage")
-              else
-                tar czf "dist/$stage.tar.gz" -C dist/stage "$stage"
-              fi
-            done
-          done
-          (cd dist && sha256sum *.tar.gz *.zip > SHA256SUMS)
-          cat dist/SHA256SUMS
+        run: >-
+          scripts/archive_drivers.sh "${GITHUB_REF_NAME//\//-}" final dist
+          badc badz badh badf badc3 badm2 badr badx
 
       - uses: actions/attest@v4
         with:

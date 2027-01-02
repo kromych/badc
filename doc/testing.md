@@ -634,8 +634,11 @@ which [`scripts/ci_plan.py`](../scripts/ci_plan.py) compares by content:
   (`src/badc_codegen/`, `src/badc_backend/`, and `rust-toolchain.toml`), only
   the tests of what else changed run, on Linux x86-64: `test` and `snapshots
   clean` for C, the frontends' jobs for the other languages, and `feature
-  combos`. A change of documentation or packaging runs `fmt + clippy` alone.
+  combos`. A change of documentation runs `fmt + clippy` alone.
   The local gate covers the other systems before a push.
+* The [packages](packages.md) are made and installed when something that they
+  are made of has changed since a run that passed: `packaging/`, the scripts
+  that make them, the examples, or the text of `--help`.
 * Otherwise, and when the workflow is started by hand
   (`gh workflow run ci.yml --ref <branch>`), everything runs:
 
@@ -650,6 +653,7 @@ which [`scripts/ci_plan.py`](../scripts/ci_plan.py) compares by content:
 | `frontends`, `Rust frontend` | all five | The unit tests of the opt-in frontends, repeated in debug on Linux x86-64, with the shared debugger and WebAssembly checks. `frontends` also has the CLI tests of all but Rust, repeated in debug on macOS, and, on Linux x86-64, Clippy and the documentation checks. |
 | `Rust programs` | all five | The Rust frontend's CLI tests, and a Rust program over popular crates and their suites. |
 | `frontend suites` | Linux x86-64 and ARM64, macOS | The Modula-2 suites (on Windows a step of `frontends`), the Hare toolchain (Linux), the C3 compiler and suites, and the times of the Fortran loops (Linux x86-64). |
+| `badx`, `packages` | all five | `badx` built for each system, the packages made with it, and each installed and checked on the systems it is for, by `.github/workflows/build-packages.yml` |
 | `snapshots clean` | Linux x86-64 | `scripts/snapshots.py --check` |
 | `perf comparison` | Linux x86-64 and ARM64, Windows x64 and ARM64 | the benchmarks, the compile-throughput check, and `scripts/thread_parity.py`, which compares the objects of one compiler thread with those of several |
 | demo suites | per demo | Tcl, OpenSSL (C and assembly), SymCrypt, System Informer, libmill, libdill, coroutines, uemacs, picocom, GNU Screen, Vim, CPython, nasm, yasm, edk2 |
@@ -662,11 +666,12 @@ which [`scripts/ci_plan.py`](../scripts/ci_plan.py) compares by content:
 GUI demos only build their programs. [`demos/`](../demos/) says what each
 demo exercises.
 
-The `tree verified by a pull request` job finds the earlier runs through two
-artifacts that `fmt + clippy` uploads, named after the tree and after the code
-generator's sources. A run that failed or that came from a fork does not
-count. When a push to `master` has a tree that already passed, `perf records
-of the verified tree` files that run's perf records under the pushed commit.
+The `tree verified by a pull request` job finds the earlier runs through three
+artifacts that `fmt + clippy` uploads, named after the tree, the code
+generator's sources, and those of the packages. A run that failed or that came
+from a fork does not count. When a push to `master` has a tree that already
+passed, `perf records of the verified tree` files that run's perf records under
+the pushed commit.
 
 `.github/workflows/zig-fixpoint.yml` runs `demos/zig/fixpoint.py` on Linux
 x86-64 on demand and on a pull request labeled `zig-fixpoint`: Zig 0.17.1
@@ -675,8 +680,8 @@ byte-identical compilers. Its header gives the measured times and sizes.
 `.github/workflows/rust-fixpoint.yml` runs `scripts/rust_fixpoint.py` on all five
 runners, on demand and on a pull request labeled `rust-fixpoint`: badc compiled by
 its own Rust frontend must reproduce itself, and then runs badc's tests.
-`.github/workflows/packages.yml` makes the [packages](packages.md) of a release and
-installs each on the systems it is for, for each tag and on demand.
+`.github/workflows/packages.yml` does the same with the [packages](packages.md) of a
+release, for each tag and on demand, and can publish them.
 
 ## Before a push
 

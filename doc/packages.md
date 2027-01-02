@@ -47,12 +47,14 @@ gh release download v0.7.1 --pattern 'badx-*' --pattern SHA256SUMS --dir assets
 python3 scripts/packages.py --tag v0.7.1 --assets assets --out out recipes
 ```
 
-`.github/workflows/packages.yml` makes all of them, installs them in containers of
+`.github/workflows/build-packages.yml` makes all of them, installs them in containers of
 Ubuntu, Debian, AlmaLinux, and Fedora, with Homebrew on macOS, and with Chocolatey on
 Windows, and runs `packaging/check.sh` there, which builds and runs a program in each
 language. WinGet's manifests are installed only by the checks of its registry.
-`release.yml` calls the workflow for each tag and publishes the packages that pass. For a
-release that exists, start it by hand:
+CI calls it with a `badx` of the commit that it tests, if the commit
+[changes the packages](testing.md#ci). For each tag, `release.yml` calls
+`packages.yml`, which checks the packages of the release in the same way and publishes
+them if they pass. For a release that exists, start it by hand:
 
 ```sh
 gh workflow run packages.yml -f tag=v0.7.1 -f publish=false

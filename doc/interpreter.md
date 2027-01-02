@@ -222,8 +222,9 @@ congruential one, each from seed 1 until `srand`. `time` reads the host's
 calendar time, and `clock` the time since the run began in the target's
 `CLOCKS_PER_SEC`: 1000 on Windows, 1000000 elsewhere. `clock_gettime`
 gives the calendar time for a realtime clock and the time since the run
-began for a monotonic or CPU-time one, by the target's clock ids. `strerror`,
-`strerror_r`, and `perror` give the library's messages.
+began for a monotonic or CPU-time one, by the target's clock ids, and
+`clock_getres` a microsecond for each. `strerror`, `strerror_r`, and `perror`
+give the library's messages.
 
 `setjmp` and `longjmp` work as C99 7.13 has them. A program has one thread and
 gets no signal: `pthread_create` fails with `EAGAIN`, and `signal` takes only

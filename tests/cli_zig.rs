@@ -738,6 +738,26 @@ fn zig_random_bytes_are_those_of_the_system() {
     }
 }
 
+/// Each clock of `std.Io` is the one that its name says, with the parts of a second that the
+/// system counts.
+#[test]
+fn zig_clocks_are_those_of_the_system() {
+    let src = include_str!("cli_zig/clocks.zig");
+    in_all_modes(src, &[], &[], |mode, out| {
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{mode}");
+        assert_eq!(out.status.code(), Some(0), "{mode}");
+        let host = if mode.contains("target") {
+            ""
+        } else {
+            std::env::consts::OS
+        };
+        common::check_zig_clocks(
+            &format!("{host} {mode}"),
+            &String::from_utf8_lossy(&out.stdout),
+        );
+    });
+}
+
 /// What `main` returns is the exit status, and an error is reported on the
 /// standard error stream with status 1.
 #[test]

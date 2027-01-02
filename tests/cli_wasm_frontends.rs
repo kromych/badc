@@ -1025,6 +1025,34 @@ fn zig_wasi_random_bytes_are_those_of_the_runtime() {
     assert!(!fail.status.success() && text.contains(want), "{text}");
 }
 
+/// The clocks of `std.Io` are those of the WASI runtime. A module without a system has none.
+#[test]
+#[cfg(feature = "zig")]
+fn zig_wasi_clocks_are_those_of_the_runtime() {
+    let dir = tempdir("zig-clocks");
+    write_src(&dir, "clocks.zig", include_str!("cli_zig/clocks.zig"));
+    for target in ["--target=wasm32-wasi", "--target=wasm64-wasi"] {
+        let args = [
+            target,
+            "-O",
+            "--verify-ssa",
+            "clocks.zig",
+            "-o",
+            "clocks.wasm",
+        ];
+        must_badc(&dir, &args);
+        if common::engine_runs(&dir.join("clocks.wasm")) {
+            let out = run_wasi(&dir.join("clocks.wasm"), &["clocks"], &[], &[]);
+            assert_eq!((out.exit, &*out.stderr), (0, ""), "{target}");
+            common::check_zig_clocks(target, &out.stdout);
+        }
+    }
+    let fail = run_badc(&dir, &["--target=wasm32", "clocks.zig", "-o", "none.wasm"]);
+    let text = String::from_utf8_lossy(&fail.stderr);
+    let want = "clocks.zig:24:9: error: this target has no system that gives the time";
+    assert!(!fail.status.success() && text.contains(want), "{text}");
+}
+
 /// `std.process.Init` has the arguments, the environment, and the names of the
 /// directories that a WASI runtime gives, and `main` ends the module with what
 /// it returns.

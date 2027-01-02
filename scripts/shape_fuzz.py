@@ -60,7 +60,8 @@ The generators:
                 writes on both sides of the call
   lanes         lanes written into vectors of 8 to 32 bytes, copies whose lanes
                 are replaced and partly or never read while the first one is
-                stored, vectors that `if`s and loops change, and constants
+                stored, vectors that `if`s and loops change, constants, and lanes
+                loaded from and stored to static objects
   offsets       an `int` from an operation, a conversion, a load, a call, or a
                 parameter that can leave other bits above the low word of its
                 register, as an offset, a start, or a bound of loops over
@@ -2058,7 +2059,7 @@ def vector_function(rnd, f):
         if pick < .5:
             return f"{var()}[{rnd.randrange(lanes)}]"
         if pick < .75 or depth > 1:
-            return rnd.choice(["x", "x", f"({element})c"])
+            return rnd.choice(["x", "x", f"({element})c", f"given{f}[0]", f"kept{f}"])
         if pick < .85:
             return str(rnd.randrange(-30, 30))
         return f"({element})({scalar(depth + 1)} {rnd.choice('+-')} {scalar(depth + 1)})"
@@ -2108,6 +2109,8 @@ def vector_function(rnd, f):
             return [f"{v}[{rnd.randrange(lanes)}] = ({element})({scalar()});", *bounded(v)]
         if pick < .32:
             return replaced_copy()
+        if pick < .37:
+            return [f"{rnd.choice([f'given{f}[0]', f'kept{f}'])} = {v}[{rnd.randrange(lanes)}];"]
         if pick < .42:
             return [f"{v} = {vector()};", *bounded(v)]
         if pick < .5:
@@ -2159,8 +2162,9 @@ def gen_lanes(rnd):
     calls = ""
     for f in range(6):
         name, element, text = vector_function(rnd, f)
-        src += text
-        calls += (f"        {{\n            {name} out[4], in[3];\n"
+        # Two objects, as one of them can be at the start of a page.
+        src += f"{element} given{f}[1], kept{f};\n" + text
+        calls += (f"        {{\n            {name} out[4], in[3];\n            given{f}[0] = 11 - k; kept{f} = k * one;\n"
                   f"            for (int i = 0; i < 4; i++) out[i] = make_{name}(i + 50 * one);\n"
                   f"            for (int i = 0; i < 3; i++) in[i] = make_{name}(k * 7 + i * one);\n"
                   f"            s = hash(s * 31 + f{f}(out, in, make_{name}(k + 20), ({element})(k - 4), k), out, sizeof out);\n"

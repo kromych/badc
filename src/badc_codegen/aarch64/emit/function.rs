@@ -337,9 +337,10 @@ pub(crate) fn emit_function(
         seh_rows: cx.seh_rows.len(),
         text_map_state: *text_map_state,
     };
-    let page_only = super::mem::page_only_data(func, alloc, extern_data_names, data_aligns);
     let ends_path = super::ssa::emit_common::calls_ending_paths(func);
     let lane_mem = lane_memory(func, alloc);
+    let page_only =
+        super::mem::page_only_data(func, alloc, extern_data_names, data_aligns, &lane_mem);
     let post_index = post_indexed(func, alloc);
     let mem_pairs =
         super::mem::memory_pairs(func, alloc, frame, abi, &plan, &lane_mem, &post_index);

@@ -1879,13 +1879,15 @@ pub(super) fn emit_load(
 /// address, since the page of `sym + disp` need not be that of `sym`. The
 /// scaled offset holds only a multiple of the access width, so an address
 /// the data layout keeps off that alignment -- in a packed object -- needs
-/// the whole address too. `data_aligns` is the unit's
+/// the whole address too, and so does an access in `lane_mem`, as `ld1` and
+/// `st1` of a lane have no offset. `data_aligns` is the unit's
 /// [`crate::badc_codegen::layout::data_start_aligns`].
 pub(super) fn page_only_data(
     func: &FunctionSsa,
     alloc: &Allocation,
     extern_names: &alloc::collections::BTreeMap<u32, alloc::string::String>,
     data_aligns: &[(i64, i64)],
+    lane_mem: &[bool],
 ) -> Vec<bool> {
     let n = func.insts.len();
     let (mut folded, mut whole) = (alloc::vec![false; n], alloc::vec![false; n]);
@@ -1911,7 +1913,9 @@ pub(super) fn page_only_data(
                 align: 0,
                 kind,
                 ..
-            } if scalar_load(*kind) && placed(*addr, kind.bytes()) => folded[*addr as usize] = true,
+            } if scalar_load(*kind) && placed(*addr, kind.bytes()) && !lane_mem[v] => {
+                folded[*addr as usize] = true;
+            }
             Inst::Store {
                 addr,
                 value,
@@ -1919,7 +1923,10 @@ pub(super) fn page_only_data(
                 align: 0,
                 kind,
                 ..
-            } if scalar_store(*kind) && placed(*addr, kind.bytes()) => {
+            } if scalar_store(*kind)
+                && placed(*addr, kind.bytes())
+                && !lane_mem[*value as usize] =>
+            {
                 folded[*addr as usize] = true;
                 whole[*value as usize] = true;
             }

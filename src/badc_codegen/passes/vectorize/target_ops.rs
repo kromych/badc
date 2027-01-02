@@ -533,6 +533,44 @@ pub(crate) fn lower_cmp_mask(
     }
 }
 
+/// The instruction that gives the larger or the smaller operand of `cmp` in
+/// each lane: the left one where `cmp` holds, or where it does not if
+/// `takes_lhs` is unset, and else the right one. Also whether its first
+/// operand is the left one of `cmp`.
+///
+/// `maxps` and `minps` give their second operand for equal numbers, which may
+/// be the two zeros, and where one is a NaN. That is a `<` or `>` as it is
+/// written, but none of the instructions of NEON.
+pub(crate) fn lower_extremum(
+    target: Target,
+    x86: X86Features,
+    cmp: &CmpMaskPlan,
+    lane: VecLane,
+    bytes: u8,
+    takes_lhs: bool,
+) -> Option<(u32, bool)> {
+    let w = lane.bytes();
+    let (sem, lhs_is_first) = if let Some(predicate) = cmp.imm {
+        // Quiet or signaling less-than, and its complement with bit 2.
+        if predicate & 0xb != 1 {
+            return None;
+        }
+        let is_min = takes_lhs ^ cmp.swap ^ (predicate & 4 != 0);
+        let op = if is_min { FOp::Min } else { FOp::Max };
+        (Sem::Float(op, w, false), is_min ^ cmp.swap)
+    } else {
+        let signed = match simd::get(cmp.row).sem {
+            Sem::CmpGt(_) | Sem::CmpGe(_) => !cmp.xor_sign_bias,
+            Sem::CmpHi(_) | Sem::CmpHs(_) => false,
+            _ => return None,
+        };
+        let is_max = takes_lhs ^ cmp.swap ^ cmp.invert;
+        let extremum = if is_max { Sem::Max } else { Sem::Min };
+        (extremum(w, signed), true)
+    };
+    Some((simd::find(target, x86, sem, Form::Vv, bytes)?, lhs_is_first))
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum BlendPlan {
     A64BitSelect(u32),

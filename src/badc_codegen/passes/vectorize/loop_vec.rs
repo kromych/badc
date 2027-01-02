@@ -21,9 +21,9 @@ use super::Options;
 use super::target_ops::{
     BinPlan, BlendPlan, ByteWidenAccPlan, CmpMaskPlan, HorizIntRedPlan, Int32ToFpPlan, UnaryPlan,
     canonical_binop, const_splat_imm, find_fp_by_scalar_elem, lower_binop, lower_blend,
-    lower_byte_widen_acc, lower_cmp_mask, lower_const_shift, lower_fma, lower_horiz_int_reduce,
-    lower_int32_to_fp, lower_neg, lower_proven_narrow_shift, slp_widths, splat_cost,
-    vec_const_cost, vec_load_kind, vec_store_kind,
+    lower_byte_widen_acc, lower_cmp_mask, lower_const_shift, lower_extremum, lower_fma,
+    lower_horiz_int_reduce, lower_int32_to_fp, lower_neg, lower_proven_narrow_shift, slp_widths,
+    splat_cost, vec_const_cost, vec_load_kind, vec_store_kind,
 };
 use crate::badc_codegen::ir::{
     BinOp, Block, BlockId, FpCastKind, FunctionSsa, IndexExt, Inst, InstSrc, LoadKind, NO_VALUE,
@@ -2687,6 +2687,25 @@ fn parse_select_cmp(
     })
 }
 
+/// Whether a select of `v_true` where `cmp` holds and else of `v_false` has
+/// the two operands of `cmp`, and if so, whether the left one is `v_true`.
+fn extremum_args(
+    func: &FunctionSsa,
+    cmp: &LaneCmp,
+    v_true: ValueId,
+    v_false: ValueId,
+) -> Option<bool> {
+    let is_rhs = |v: ValueId| match cmp.rhs_imm {
+        Some(c) => matches!(func.insts[v as usize], Inst::Imm(other) if other == c),
+        None => v == cmp.rhs,
+    };
+    if v_true == cmp.lhs && is_rhs(v_false) {
+        Some(true)
+    } else {
+        (v_false == cmp.lhs && is_rhs(v_true)).then_some(false)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_vec_ops(
     func: &FunctionSsa,
@@ -2924,19 +2943,41 @@ fn build_vec_ops(
                     &mut cost.pre_consts,
                     &mut cost.pre_splats,
                 );
+                let extremum =
+                    extremum_args(func, &sp.cmp, sp.v_true, sp.v_false).and_then(|takes_lhs| {
+                        let (target, x86) = (opts.target, opts.x86_features);
+                        lower_extremum(target, x86, &sp.cmp.plan, l, b_bytes, takes_lhs)
+                            .map(|(row, lhs_is_first)| (row, takes_lhs == lhs_is_first))
+                    });
                 cost.scalar_cost += 2;
-                cost.vec_body_cost += 2;
+                cost.vec_body_cost += if extremum.is_some() { 1 } else { 2 };
                 cost.fp_vec_arith_ops += 1;
-                ops.push(ScheduledOp {
-                    pc,
-                    lane: l,
-                    bytes: b_bytes,
-                    op: VecOp::SelectCmp {
+                let op = match extremum {
+                    Some((row, v_true_is_first)) => {
+                        let (mut first, mut second) = (sp.v_true, sp.v_false);
+                        if !v_true_is_first {
+                            core::mem::swap(&mut first, &mut second);
+                        }
+                        VecOp::Simd {
+                            row,
+                            imm: None,
+                            vec_args: [first, second, NO_VALUE],
+                            n_vec: 2,
+                            scalar_arg: NO_VALUE,
+                        }
+                    }
+                    None => VecOp::SelectCmp {
                         cmp: sp.cmp,
                         blend_plan: sp.blend_plan,
                         v_true: sp.v_true,
                         v_false: sp.v_false,
                     },
+                };
+                ops.push(ScheduledOp {
+                    pc,
+                    lane: l,
+                    bytes: b_bytes,
+                    op,
                 });
             }
             Inst::Neg(src) => {

@@ -2603,6 +2603,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("utf16_utf32_string_literals.c", 0),
     row("va_copy.c", 0),
     row("vectorize_conditional_stores.c", 0),
+    row("vectorize_elementwise.c", 0),
     row("vectorize_loop_arrays.c", 0),
     row("vectorize_loop_reduce_select.c", 0),
     row("vectorize_loop_reuse.c", 0),

@@ -4,6 +4,7 @@ use crate::Target;
 use crate::badc_codegen::ssa::reg_alloc::with_pool_size_override;
 
 const STORES: &str = include_str!("../../../../tests/fixtures/c/vectorize_conditional_stores.c");
+const ELEMENTWISE: &str = include_str!("../../../../tests/fixtures/c/vectorize_elementwise.c");
 
 fn dump(src: &str, name: &str, target: Target) -> String {
     with_pool_size_override(usize::MAX, usize::MAX, || {
@@ -93,5 +94,40 @@ fn x64_stores_on_a_condition_test_the_mask_first() {
             insns[at - 2].op == test && insns[at - 1].op == 0x74,
             "{name}: {insns:x?}"
         );
+    }
+}
+
+/// The larger and the smaller of two elements are one instruction where it
+/// chooses the same one. `maxpd` and `minpd` do for `<` and `>`, which give the
+/// second operand for two zeros and for a NaN. `>=` gives the first of two
+/// zeros, and the instructions of NEON have a NaN for a NaN.
+#[test]
+fn the_larger_of_two_elements_is_one_instruction_where_it_is_the_same_one() {
+    let expected = [
+        ("larger_f64", "maxpd256", "bsl"),
+        ("smaller_f64", "minpd256", "bsl"),
+        ("other_f64", "minpd256", "bsl"),
+        ("not_above_f64", "minpd256", "bsl"),
+        ("at_least_f64", "blendvpd256", "bsl"),
+        ("not_below_f64", "blendvpd256", "bsl"),
+        ("equal_f64", "blendvpd256", "bsl"),
+        ("larger_f32", "maxps256", "bsl"),
+        ("larger_i32", "pmaxsd256", "smax"),
+        ("larger_u32", "pmaxud256", "umax"),
+        ("smaller_i16", "pminsw256", "smin"),
+        ("smaller_u8", "pminub256", "umin"),
+        ("larger_i64", "pblendvb256", "bsl"),
+    ];
+    let choices = ["max", "min", "blendv", "bsl"];
+    for &target in super::super::ELF_TARGETS {
+        for (name, x64, arm64) in expected {
+            let dump = dump(ELEMENTWISE, name, target);
+            let op = if target.is_x86_64() { x64 } else { arm64 };
+            let mut chosen = (dump.lines())
+                .filter(|l| l.contains("SimdVal {") && choices.iter().any(|c| l.contains(c)))
+                .peekable();
+            assert!(chosen.peek().is_some(), "{target:?} {name}: {dump}");
+            assert!(chosen.all(|l| l.contains(op)), "{target:?} {name}: {dump}");
+        }
     }
 }

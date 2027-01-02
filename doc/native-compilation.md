@@ -986,7 +986,10 @@ as in `if (y[i] > x[i]) x[i] = y[i];`, may be one that another thread writes
 where the condition is false (C17 5.1.2.4). x86-64 has masked stores for
 elements of 4 and 8 bytes. On aarch64, and for smaller elements on x86-64, such
 a loop is vectorized only where each iteration stores the element anyway, or
-where the array is a local one whose address does not leave the function.
+where the array is a local one whose address does not leave the function. The
+largest and the smallest integer of an array (`if (a[i] > m) m = a[i];`) are
+found with vectors. Those of floating point are not, as the result depends on
+the order of the elements where there are zeros of both signs or a NaN.
 
 Under `-O`, `a*b+c` becomes one fused multiply-add on both architectures, an
 instruction of the [baseline](#instruction-set-baseline). `-ffp-contract=`

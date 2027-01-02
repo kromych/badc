@@ -5,6 +5,7 @@ use crate::badc_codegen::ssa::reg_alloc::with_pool_size_override;
 
 const STORES: &str = include_str!("../../../../tests/fixtures/c/vectorize_conditional_stores.c");
 const ELEMENTWISE: &str = include_str!("../../../../tests/fixtures/c/vectorize_elementwise.c");
+const EXTREMES: &str = include_str!("../../../../tests/fixtures/c/vectorize_extremes_and_counts.c");
 
 fn dump(src: &str, name: &str, target: Target) -> String {
     with_pool_size_override(usize::MAX, usize::MAX, || {
@@ -128,6 +129,49 @@ fn the_larger_of_two_elements_is_one_instruction_where_it_is_the_same_one() {
                 .peekable();
             assert!(chosen.peek().is_some(), "{target:?} {name}: {dump}");
             assert!(chosen.all(|l| l.contains(op)), "{target:?} {name}: {dump}");
+        }
+    }
+}
+
+/// The largest and the smallest integer are a reduction, with the signedness
+/// of the comparison, also where the start is not one of the elements' type.
+/// A loop that reads the value of an iteration otherwise stays scalar.
+#[test]
+fn the_largest_integer_of_an_array_is_a_reduction() {
+    let types = [
+        ("i8", "pmaxsb256", "smax_16b"),
+        ("u8", "pmaxub256", "umax_16b"),
+        ("i16", "pmaxsw256", "smax_8h"),
+        ("u16", "pmaxuw256", "umax_8h"),
+        ("i32", "pmaxsd256", "smax_4s"),
+        ("u32", "pmaxud256", "umax_4s"),
+        ("i64", "pcmpgtq256", "cmgt_2d"),
+        ("i32_of_i16", "pmaxsw256", "smax_8h"),
+        ("i64_of_i32", "pmaxsd256", "smax_4s"),
+    ];
+    for &target in super::super::ELF_TARGETS {
+        for (name, x64, arm64) in types {
+            let max = if target.is_x86_64() { x64 } else { arm64 };
+            let min = max.replace("max", "min");
+            let mut expected = vec![(format!("largest_{name}"), max)];
+            if !name.contains("_of_") {
+                expected.push((format!("last_largest_{name}"), max));
+                expected.push((format!("smallest_{name}"), &min));
+                expected.push((format!("chosen_smallest_{name}"), &min));
+            }
+            for (name, op) in expected {
+                let dump = dump(EXTREMES, &name, target);
+                assert!(dump.contains(op), "{target:?} {name} {op}: {dump}");
+            }
+        }
+        for name in [
+            "last_unequal_i32",
+            "half_largest_i32",
+            "highs_i32",
+            "where_i32",
+        ] {
+            let dump = dump(EXTREMES, name, target);
+            assert!(!dump.contains("SimdVal {"), "{target:?} {name}: {dump}");
         }
     }
 }

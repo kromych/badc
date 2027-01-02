@@ -19,11 +19,12 @@ use super::super::narrow::is_cmp32;
 use super::super::unread_bytes::BytesRead;
 use super::Options;
 use super::target_ops::{
-    BinPlan, BlendPlan, ByteWidenAccPlan, CmpMaskPlan, HorizIntRedPlan, Int32ToFpPlan, UnaryPlan,
-    canonical_binop, const_splat_imm, find_fp_by_scalar_elem, lower_binop, lower_blend,
-    lower_byte_widen_acc, lower_cmp_mask, lower_const_shift, lower_extremum, lower_fma,
-    lower_horiz_int_reduce, lower_int32_to_fp, lower_neg, lower_proven_narrow_shift, slp_widths,
-    splat_cost, vec_const_cost, vec_load_kind, vec_store_kind,
+    BinPlan, BlendPlan, ByteWidenAccPlan, CmpMaskPlan, CombinePlan, HorizIntRedPlan, Int32ToFpPlan,
+    RedOp, UnaryPlan, canonical_binop, const_splat_imm, find_fp_by_scalar_elem, lower_binop,
+    lower_blend, lower_byte_widen_acc, lower_cmp_mask, lower_combine, lower_const_shift,
+    lower_extremum, lower_fma, lower_horiz_int_reduce, lower_int32_to_fp, lower_neg,
+    lower_proven_narrow_shift, slp_widths, splat_cost, vec_const_cost, vec_load_kind,
+    vec_store_kind,
 };
 use crate::badc_codegen::ir::{
     BinOp, Block, BlockId, FpCastKind, FunctionSsa, IndexExt, Inst, InstSrc, LoadKind, NO_VALUE,
@@ -32,6 +33,7 @@ use crate::badc_codegen::ir::{
 };
 use crate::badc_codegen::simd::{Addend, FOp, Form, Sem};
 
+mod choice;
 mod countdown;
 mod emit;
 mod forks;
@@ -40,6 +42,7 @@ mod pointers;
 #[cfg(test)]
 mod tests;
 
+use choice::Choice;
 use emit::apply_plan;
 use forks::{Forks, Guard};
 use limits::{End, First, Limit, Order};
@@ -199,9 +202,10 @@ enum ByteWidenSource {
 #[derive(Clone, Copy, Debug)]
 enum ReductionKind {
     IntAssoc {
-        op: BinOp,
+        op: RedOp,
         feed: ValueId,
         ext_kind: LoadKind,
+        choice: Option<Choice>,
     },
     ByteWiden {
         src: ByteWidenSource,
@@ -263,7 +267,7 @@ struct PlannedReduction {
     lane: VecLane,
     bytes: u8,
     kind: ReductionKind,
-    int_vec_op: Option<BinPlan>,
+    int_vec_op: Option<CombinePlan>,
     byte_widen_plan: Option<ByteWidenAccPlan>,
     cond_cmp: Option<LaneCmp>,
     horiz_plan: Option<HorizIntRedPlan>,
@@ -1862,6 +1866,15 @@ fn analyze_reduction(
         }
     }
 
+    if hr.phi_kind == LoadKind::I64
+        && let Some(lane) = main_lane_hint
+        && matches!(cand.inst(func, core), Inst::Select { .. })
+    {
+        let back = (core, back_ext);
+        return choice::analyze(func, hr, cand, readers, back, &live_in_loop_users, lane)
+            .map(|kind| (lane, kind));
+    }
+
     if live_in_loop_users.as_slice() != [core] {
         return None;
     }
@@ -1993,7 +2006,13 @@ fn analyze_reduction(
                     return None;
                 }
             };
-            Some((target_lane, ReductionKind::IntAssoc { op, feed, ext_kind }))
+            let kind = ReductionKind::IntAssoc {
+                op: RedOp::Binop(op),
+                feed,
+                ext_kind,
+                choice: None,
+            };
+            Some((target_lane, kind))
         }
         _ => None,
     }
@@ -2235,7 +2254,7 @@ fn plan_loop(
             match rkind {
                 ReductionKind::IntAssoc { op, .. } => {
                     let Some(int_vec_op) =
-                        lower_binop(opts.target, opts.x86_features, rlane, bytes, op)
+                        lower_combine(opts.target, opts.x86_features, rlane, bytes, op)
                     else {
                         reds_ok = false;
                         break;
@@ -2270,7 +2289,7 @@ fn plan_loop(
                         opts.x86_features,
                         VecLane::I64,
                         bytes,
-                        BinOp::Add,
+                        RedOp::Binop(BinOp::Add),
                     ) else {
                         reds_ok = false;
                         break;
@@ -3539,10 +3558,10 @@ fn vector_loop_pays(
     let mut has_ordered_fp = false;
     for red in reductions {
         match red.kind {
-            ReductionKind::IntAssoc { feed, .. } => {
+            ReductionKind::IntAssoc { feed, choice, .. } => {
                 note_splat(feed, red.lane, red.bytes, &mut pre_consts, &mut pre_splats);
-                scalar_cost += 1;
-                vec_body_cost += 1;
+                scalar_cost += 1 + i32::from(choice.is_some());
+                vec_body_cost += red.int_vec_op.expect("int_vec_op present").cost();
             }
             ReductionKind::ByteWiden { src, .. } => {
                 let bwp = red.byte_widen_plan.expect("byte_widen_plan present");

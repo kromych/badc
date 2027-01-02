@@ -434,7 +434,6 @@ fn emit_horiz_int_reduction(
     b: &mut Builder<'_>,
     hplan: HorizIntRedPlan,
     acc_lane: VecLane,
-    op: BinOp,
     vec_acc: ValueId,
     ext_kind: LoadKind,
 ) -> ValueId {
@@ -455,7 +454,7 @@ fn emit_horiz_int_reduction(
             },
             false,
         );
-        b.push_inst(hplan.op16.emit(acc_lane, 16, lo, hi), false)
+        emit_combine(b, hplan.op16, (acc_lane, 16), lo, hi)
     } else {
         vec_acc
     };
@@ -496,7 +495,7 @@ fn emit_horiz_int_reduction(
                 },
                 false,
             );
-            v16 = b.push_inst(hplan.op16.emit(acc_lane, 16, v16, shifted), false);
+            v16 = emit_combine(b, hplan.op16, (acc_lane, 16), v16, shifted);
             step /= 2;
         }
         return b.push_inst(
@@ -528,6 +527,7 @@ fn emit_horiz_int_reduction(
         },
         false,
     );
+    let op = hplan.scalar.expect("an operation of scalars");
     b.push_inst(
         Inst::Binop {
             op,
@@ -536,6 +536,76 @@ fn emit_horiz_int_reduction(
         },
         false,
     )
+}
+
+fn emit_combine(
+    b: &mut Builder<'_>,
+    plan: CombinePlan,
+    (lane, bytes): (VecLane, u8),
+    x: ValueId,
+    y: ValueId,
+) -> ValueId {
+    match plan {
+        CombinePlan::One(op) => b.push_inst(op.emit(lane, bytes, x, y), false),
+        CombinePlan::Greater { cmp, blend, is_max } => {
+            let compare = Inst::SimdVal {
+                op: cmp,
+                imm: None,
+                args: vec![x, y],
+            };
+            let mask = b.push_inst(compare, false);
+            let (x, y) = if is_max { (x, y) } else { (y, x) };
+            b.push_inst(blend.emit(mask, x, y), false)
+        }
+    }
+}
+
+/// What the scalar loop keeps of `init` and of `value`, the result of the
+/// vector loop.
+fn emit_choice(
+    b: &mut Builder<'_>,
+    choice: Choice,
+    phi: ValueId,
+    init: ValueId,
+    value: ValueId,
+) -> ValueId {
+    let Inst::Binop { op, lhs, rhs } = b.func.insts[choice.cmp as usize] else {
+        unreachable!("a choice is by a comparison of two values")
+    };
+    let kept = if choice.feed_is_lhs { rhs } else { lhs };
+    let init_read = if kept == phi {
+        init
+    } else {
+        let mut extend = b.func.insts[kept as usize].clone();
+        extend.for_each_operand_mut(|v| *v = init);
+        b.push_inst(extend, false)
+    };
+    let (lhs, rhs) = if choice.feed_is_lhs {
+        (value, init_read)
+    } else {
+        (init_read, value)
+    };
+    let cond = b.push_inst(Inst::Binop { op, lhs, rhs }, false);
+    if is_cmp32(&b.func.cmp32, choice.cmp) {
+        b.func.cmp32[cond as usize] = true;
+    }
+    let init = if choice.keeps_extended {
+        init_read
+    } else {
+        init
+    };
+    let (a, other) = if choice.when {
+        (value, init)
+    } else {
+        (init, value)
+    };
+    let select = Inst::Select {
+        cond,
+        a,
+        b: other,
+        kind: LoadKind::I64,
+    };
+    b.push_inst(select, false)
 }
 
 // A pair of short vector updates can share the address calculations.
@@ -1180,8 +1250,7 @@ fn emit_vec_preheader(
         match red.kind {
             ReductionKind::IntAssoc { op, feed, .. } => {
                 ec.prep_invariant(feed, red.lane, red.bytes);
-                let ident = if op == BinOp::And { -1 } else { 0 };
-                let iv = ec.const_vec(red.bytes, red.lane.store_kind(), ident);
+                let iv = ec.const_vec(red.bytes, red.lane.store_kind(), op.identity(red.lane));
                 red_vec_inits.push(iv);
             }
             ReductionKind::ByteWiden { src, .. } => {
@@ -1670,8 +1739,8 @@ fn emit_vec_body_tail(
         let next_acc = match red.kind {
             ReductionKind::IntAssoc { feed, .. } => {
                 let fv = ec.resolve_vec(feed, red.lane, red.bytes, &vec_val);
-                let bplan = red.int_vec_op.expect("int_vec_op present");
-                ec.b.push_inst(bplan.emit(red.lane, red.bytes, cur_acc, fv), false)
+                let combine = red.int_vec_op.expect("int_vec_op present");
+                emit_combine(&mut ec.b, combine, (red.lane, red.bytes), cur_acc, fv)
             }
             ReductionKind::ByteWiden { src, .. } => {
                 let byte_v = match src {
@@ -1932,15 +2001,25 @@ fn finish_vec_loop(
     for (ri, red) in plan.reductions.iter().enumerate() {
         let next_v = red_body_nexts[ri];
         match red.kind {
-            ReductionKind::IntAssoc { op, ext_kind, .. } => {
+            ReductionKind::IntAssoc {
+                op,
+                ext_kind,
+                choice,
+                ..
+            } => {
                 let hplan = red.horiz_plan.expect("horiz_plan present");
-                let h = emit_horiz_int_reduction(&mut ec.b, hplan, red.lane, op, next_v, ext_kind);
-                let ident = if op == BinOp::And { -1 } else { 0 };
+                let h = emit_horiz_int_reduction(&mut ec.b, hplan, red.lane, next_v, ext_kind);
+                let ident = op.identity(red.lane);
                 let init_is_ident =
                     matches!(ec.b.func.insts[red.init as usize], Inst::Imm(c) if c == ident);
-                let merged = if init_is_ident {
+                let merged = if let Some(choice) = choice {
+                    emit_choice(&mut ec.b, choice, red.phi, red.init, h)
+                } else if init_is_ident {
                     h
                 } else {
+                    let RedOp::Binop(op) = op else {
+                        unreachable!("an extremum has a choice")
+                    };
                     let sum = ec.b.push_inst(
                         Inst::Binop {
                             op,
@@ -1966,14 +2045,8 @@ fn finish_vec_loop(
             }
             ReductionKind::ByteWiden { ext_kind, .. } => {
                 let hplan = red.horiz_plan.expect("horiz_plan present");
-                let h = emit_horiz_int_reduction(
-                    &mut ec.b,
-                    hplan,
-                    VecLane::I64,
-                    BinOp::Add,
-                    next_v,
-                    LoadKind::I64,
-                );
+                let h =
+                    emit_horiz_int_reduction(&mut ec.b, hplan, VecLane::I64, next_v, LoadKind::I64);
                 let init_is_zero_r = matches!(ec.b.func.insts[red.init as usize], Inst::Imm(0));
                 let sum = if init_is_zero_r {
                     h

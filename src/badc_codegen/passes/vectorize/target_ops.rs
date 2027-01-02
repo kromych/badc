@@ -612,12 +612,83 @@ pub(crate) fn lower_blend(
     None
 }
 
+/// How the integers of a reduction combine, in any order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RedOp {
+    Binop(BinOp),
+    Extremum { is_max: bool, signed: bool },
+}
+
+impl RedOp {
+    /// The number of `lane` that leaves each other one as it is.
+    pub(crate) fn identity(self, lane: VecLane) -> i64 {
+        let least = i64::MIN >> (64 - 8 * u32::from(lane.bytes()));
+        match self {
+            Self::Binop(BinOp::And) => -1,
+            Self::Binop(_) => 0,
+            Self::Extremum { is_max, signed } => {
+                let least = if signed { least } else { 0 };
+                if is_max { least } else { !least }
+            }
+        }
+    }
+}
+
+/// The instructions that combine two vectors of a reduction.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum CombinePlan {
+    One(BinPlan),
+    /// A `>` of signed or unsigned lanes and a blend by it.
+    Greater {
+        cmp: u32,
+        blend: BlendPlan,
+        is_max: bool,
+    },
+}
+
+impl CombinePlan {
+    pub(crate) fn cost(self) -> i32 {
+        match self {
+            Self::One(_) => 1,
+            Self::Greater { .. } => 2,
+        }
+    }
+}
+
+pub(crate) fn lower_combine(
+    target: Target,
+    x86: X86Features,
+    lane: VecLane,
+    bytes: u8,
+    op: RedOp,
+) -> Option<CombinePlan> {
+    let (is_max, signed) = match op {
+        RedOp::Binop(op) => {
+            return lower_binop(target, x86, lane, bytes, op).map(CombinePlan::One);
+        }
+        RedOp::Extremum { is_max, signed } => (is_max, signed),
+    };
+    let w = lane.bytes();
+    let extremum = if is_max { Sem::Max } else { Sem::Min };
+    if let Some(row) = simd::find(target, x86, extremum(w, signed), Form::Vv, bytes) {
+        return Some(CombinePlan::One(BinPlan::SimdRow(row)));
+    }
+    let greater = if signed { Sem::CmpGt } else { Sem::CmpHi };
+    Some(CombinePlan::Greater {
+        cmp: simd::find(target, x86, greater(w), Form::Vv, bytes)?,
+        blend: lower_blend(target, x86, lane, bytes)?,
+        is_max,
+    })
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct HorizIntRedPlan {
     pub extract128: Option<u32>,
-    pub op16: BinPlan,
+    pub op16: CombinePlan,
     pub across16: Option<u32>,
     pub byte_shift16: Option<(u32, bool)>,
+    /// Combines the two halves as scalars, where no row shifts a vector.
+    pub scalar: Option<BinOp>,
 }
 
 pub(crate) fn lower_horiz_int_reduce(
@@ -625,9 +696,20 @@ pub(crate) fn lower_horiz_int_reduce(
     x86: X86Features,
     lane: VecLane,
     bytes: u8,
-    op: BinOp,
+    op: RedOp,
 ) -> Option<HorizIntRedPlan> {
-    if lane.is_float() || !matches!(op, BinOp::Add | BinOp::And | BinOp::Or | BinOp::Xor) {
+    let (scalar, across) = match op {
+        RedOp::Binop(op @ (BinOp::Add | BinOp::And | BinOp::Or | BinOp::Xor)) => (
+            Some(op),
+            (op == BinOp::Add).then_some((AcrossOp::Add, false)),
+        ),
+        RedOp::Binop(_) => return None,
+        RedOp::Extremum { is_max, signed } => {
+            let across = if is_max { AcrossOp::Max } else { AcrossOp::Min };
+            (None, Some((across, signed)))
+        }
+    };
+    if lane.is_float() {
         return None;
     }
     let extract128 = match bytes {
@@ -635,14 +717,14 @@ pub(crate) fn lower_horiz_int_reduce(
         32 => Some(simd::find(target, x86, Sem::Move, Form::Narrow, 32)?),
         _ => return None,
     };
-    let op16 = lower_binop(target, x86, lane, 16, op)?;
+    let op16 = lower_combine(target, x86, lane, 16, op)?;
     if target.is_aarch64()
-        && op == BinOp::Add
         && lane.bytes() <= 4
-        && let Some(addv) = simd::find(
+        && let Some((across, signed)) = across
+        && let Some(row) = simd::find(
             target,
             x86,
-            Sem::Across(AcrossOp::Add, lane.bytes(), false, 16),
+            Sem::Across(across, lane.bytes(), signed, 16),
             Form::V,
             16,
         )
@@ -650,8 +732,9 @@ pub(crate) fn lower_horiz_int_reduce(
         return Some(HorizIntRedPlan {
             extract128,
             op16,
-            across16: Some(addv),
+            across16: Some(row),
             byte_shift16: None,
+            scalar,
         });
     }
     let byte_shift16 = if let Some(shr_b) = simd::find(target, x86, Sem::ShrBytes, Form::Shift, 16)
@@ -660,7 +743,7 @@ pub(crate) fn lower_horiz_int_reduce(
     } else {
         simd::find(target, x86, Sem::Ext(16), Form::VvI, 16).map(|ext| (ext, true))
     };
-    if lane.bytes() < 8 && byte_shift16.is_none() {
+    if (lane.bytes() < 8 || scalar.is_none()) && byte_shift16.is_none() {
         return None;
     }
     Some(HorizIntRedPlan {
@@ -668,6 +751,7 @@ pub(crate) fn lower_horiz_int_reduce(
         op16,
         across16: None,
         byte_shift16,
+        scalar,
     })
 }
 

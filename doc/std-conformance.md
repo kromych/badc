@@ -136,8 +136,9 @@ binary128, including subnormal values.
 
 `#pragma STDC FP_CONTRACT` is on by default (C99 6.5p8, 7.12.2). Under `-O`,
 badc fuses a multiply with the add or subtract that uses it into one fused
-multiply-add when both are in one expression and the pragma is on. Without
-`-O` nothing is fused. `-ffp-contract=off` disables fusion.
+multiply-add when both are in one expression and the pragma is on, except for a
+sum that a loop carries from one iteration to the next. Without `-O` nothing is
+fused. `-ffp-contract=off` disables fusion.
 `-ffp-contract=fast` ignores the pragma and also fuses across expressions when
 the product has no other use.
 

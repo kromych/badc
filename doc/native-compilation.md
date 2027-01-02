@@ -999,7 +999,10 @@ floating-point numbers of their size have vectors too, on x86-64 those of signed
 Under `-O`, `a*b+c` becomes one fused multiply-add on both architectures, an
 instruction of the [baseline](#instruction-set-baseline). `-ffp-contract=`
 selects where: `on` (the default) within one expression, `off` nowhere,
-`fast` wherever the product has no other use.
+`fast` wherever the product has no other use. A sum that a loop carries from one
+iteration to the next, as `s += a[i] * b[i];` does, stays apart from the product
+in every mode: each iteration waits for the one ahead of it, and on many
+processors an addition takes less time than the fused operation.
 
 A call of a function of `<math.h>` with constant arguments, such as `pow` or
 `exp`, becomes its value under `-O`, the one nearest to the exact result. The

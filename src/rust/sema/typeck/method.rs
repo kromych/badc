@@ -215,7 +215,7 @@ impl Checker<'_> {
     fn missing_feature(&self, def: Def) -> Option<Rc<str>> {
         let krate = self.krate.as_ref()?;
         let feature = self.sema.fn_decl(def)?.unstable.as_ref()?;
-        let owner = self.sema.crate_of(self.sema.module_of_fn(def)?);
+        let owner = self.sema.crate_of(self.sema.module_of_item(def)?);
         (!krate.can_use(feature, owner)).then(|| Rc::clone(feature))
     }
 

@@ -896,6 +896,19 @@ impl Sema {
         Some(is_limited.then_some(reach))
     }
 
+    /// What the names that other crates can use in the module `m` mean.
+    pub(super) fn public_names<T: Space>(&self, m: usize) -> Vec<T> {
+        let entries = T::table(&self.modules[m].names).values();
+        let all = entries.flat_map(|entry| entry.visible());
+        let public = all.filter(|b| !matches!(b.reach, Reach::Module(_)));
+        public.map(|b| b.to).collect()
+    }
+
+    /// Whether other crates can use an item of the module `m` with the visibility `vis`.
+    pub(super) fn is_public_name(&self, m: usize, vis: Vis) -> bool {
+        self.reach_of(m, vis) == Reach::Everywhere
+    }
+
     /// From where the type `adt` can be used by its name.
     pub(super) fn reach_of_adt(&self, adt: AdtId) -> Reach {
         let find = || {

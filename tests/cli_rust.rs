@@ -372,8 +372,8 @@ pub extern "C" fn add(a: i32, b: i32) -> i32 {
     assert!(String::from_utf8_lossy(&asm.stdout).contains("add"));
 }
 
-/// Without a `main`, all functions and statics of the file are a part of the object, those that
-/// nothing uses, too.
+/// Without a `main`, what others can use of the file is a part of the object, although nothing in
+/// it does.
 #[test]
 fn an_object_of_a_file_without_an_entry() {
     let dir = TempDir::new("badc-rust-no-entry");
@@ -425,13 +425,21 @@ fn listed_functions(src: &std::path::Path, options: &[&str]) -> Vec<String> {
     labels.map(String::from).collect()
 }
 
-/// The object of a library has its functions and what they need. How a panic goes on is not a
-/// part of that if there is none.
+/// The object of a library has the public functions and what they need. How a panic goes on is
+/// not a part of that if there is none.
 #[test]
-fn the_object_of_a_library_has_what_its_functions_need() {
+fn the_object_of_a_library_has_its_public_functions() {
+    const LARGEST: &str = "pub fn largest(x: &[f64]) -> f64 {
+        let mut m = f64::MIN;
+        for &v in x { if v > m { m = v; } }
+        m
+    }";
     const SQUARE: &str = "#[unsafe(no_mangle)] pub fn square(num: i32) -> i32 { num * num }";
     let dir = TempDir::new("badc-rust-public");
-    for (file, text, name) in [("square.rs", SQUARE, "square")] {
+    for (file, text, name) in [
+        ("largest.rs", LARGEST, "_RNvC7largest7largest"),
+        ("square.rs", SQUARE, "square"),
+    ] {
         let src = dir.join(file);
         std::fs::write(&src, text).unwrap();
         for target in ["linux-x64", "linux-aarch64", "windows-x64", "macos-aarch64"] {
@@ -443,6 +451,108 @@ fn the_object_of_a_library_has_what_its_functions_need() {
         }
         let found = listed_functions(&src, &["-O0"]);
         assert!(found.iter().any(|f| f == name), "{found:?}");
+    }
+    let src = dir.join("largest.rs");
+    let found = listed_functions(&src, &["-O", "--crate-name", "other"]);
+    assert_eq!(found, ["_RNvC5other7largest"]);
+}
+
+/// Each object has its own instances of the library, and of the functions of other crates, which
+/// it does not give a symbol. Each finds the frames of its own functions when a panic leaves them.
+#[test]
+fn objects_of_libraries_are_linked_into_one_program() {
+    let dir = TempDir::new("badc-rust-libraries");
+    let files = [
+        ("dep.rs", "pub fn twice(x: u32) -> u32 { x * 2 } pub static TEN: u32 = 10;"),
+        (
+            "one.rs",
+            "pub use dep::{TEN, twice};
+            pub fn add(a: u32, b: u32) -> u32 { twice(a) + b + std::env::args().count() as u32 }
+            #[unsafe(no_mangle)] pub extern \"C\" fn caught(a: u32) -> u32 {
+                std::panic::catch_unwind(|| if a > 3 { panic!(\"{a}\") } else { a }).unwrap_or(50)
+            }",
+        ),
+        (
+            "two.rs",
+            "pub use dep::{TEN, twice};
+            pub struct Count(u32);
+            impl Count { pub fn start() -> u32 { Count(TEN).next() } fn next(self) -> u32 { self.0 + 1 } }
+            pub static LIMIT: u32 = 7;",
+        ),
+        (
+            "main.c",
+            "extern unsigned _RNvC3one3add(unsigned, unsigned), caught(unsigned);
+            extern unsigned _RNvMC3twoNtC3two5Count5start(void);
+            extern const unsigned _RNvC3two5LIMIT;
+            int main(void) {
+                if (_RNvC3one3add(4, 1) < 9) return 1;
+                if (caught(3) != 3 || caught(4) != 50) return 2;
+                if (_RNvMC3twoNtC3two5Count5start() != 11) return 3;
+                return _RNvC3two5LIMIT;
+            }",
+        ),
+        (
+            "main.rs",
+            "unsafe extern \"C\" { safe fn caught(a: u32) -> u32; }
+            unsafe extern \"Rust\" {
+                #[link_name = \"_RNvC3one3add\"] safe fn add(a: u32, b: u32) -> u32;
+                #[link_name = \"_RNvC3two5LIMIT\"] safe static LIMIT: u32;
+            }
+            fn main() -> std::process::ExitCode {
+                let own = std::panic::catch_unwind(|| panic!(\"own\")).is_err();
+                let is_right = own && add(4, 1) >= 9 && caught(4) == 50;
+                std::process::ExitCode::from(if is_right { LIMIT as u8 } else { 1 })
+            }",
+        ),
+    ];
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let run = |command: &mut Command| {
+        let out = command.current_dir(&dir).output().unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{command:?}: {errors}");
+    };
+    let dep = format!("dep={}", dir.join("dep.rs").display());
+    for level in ["-O0", "-O"] {
+        for name in ["one", "two"] {
+            let (object, src) = (format!("{name}.o"), format!("{name}.rs"));
+            run(badc().args(["-c", level, "--extern", &dep, "-o", &object, &src]));
+            let found = listed_functions(&dir.join(&src), &[level, "--extern", &dep]);
+            assert!(!found.iter().any(|f| f == "_RNvC3dep5twice"), "{found:?}");
+        }
+        for main in ["main.c", "main.rs"] {
+            let exe = exe_path(&dir, "program");
+            run(badc().args([level, main, "one.o", "two.o", "-o"]).arg(&exe));
+            let out = Command::new(&exe).output().unwrap();
+            let errors = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(7), "{level} {main}: {errors}");
+        }
+    }
+}
+
+/// A shared library gives others the functions with a symbol of their own. It has the public ones
+/// if it exports all.
+#[test]
+fn a_shared_library_exports_what_the_program_says() {
+    let dir = TempDir::new("badc-rust-shared");
+    let src = dir.join("parts.rs");
+    let text = "pub fn open() -> u32 { 1 } #[unsafe(no_mangle)] pub extern \"C\" fn named() {}";
+    std::fs::write(&src, text).unwrap();
+    let image = dir.join("parts.so");
+    for (options, has_open) in [
+        (&["-shared"][..], false),
+        (&["-shared", "--export-all"], true),
+    ] {
+        let mut link = badc();
+        link.args(["-O", "--target=linux-x64"]).args(options);
+        let out = link.arg("-o").arg(&image).arg(&src).output().unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{errors}");
+        let bytes = std::fs::read(&image).unwrap();
+        let has = |name: &str| bytes.windows(name.len()).any(|w| w == name.as_bytes());
+        assert!(has("named"), "{options:?}");
+        assert_eq!(has("_RNvC5parts4open"), has_open, "{options:?}");
     }
 }
 

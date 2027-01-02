@@ -103,6 +103,8 @@ Each frontend adds options of its own:
   `--rust-debug-assertions` and `--rust-no-debug-assertions` set
   `debug_assertions` with the overflow checks, which `-O` turns off.
   `--rust-no-checks` leaves out the checks of bounds and divisions.
+  `-c` and `-S` compile a crate without `main` as a library, whose object has the `pub`
+  functions that other crates can use.
   `RUST_BACKTRACE=1` in the environment of a program has a panic show the calls that led to
   it, with their files and lines if the program was compiled with `-g`.
 

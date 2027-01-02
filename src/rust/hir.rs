@@ -398,6 +398,8 @@ impl HirAsyncMeta {
 pub enum LinkName {
     /// The name that the program gives, for other objects.
     Exported(String),
+    /// The mangled path of an item of a library that other crates can use.
+    Public(String),
     /// The path of the item. Other objects do not see the symbol.
     Internal(String),
 }
@@ -407,11 +409,16 @@ impl LinkName {
         matches!(self, Self::Exported(_))
     }
 
+    /// Whether other objects see the symbol. Then the object has the item, used or not.
+    pub fn is_external(&self) -> bool {
+        !matches!(self, Self::Internal(_))
+    }
+
     /// The symbol of an internal item has a number after a dot, so it differs from all others and
     /// from every identifier.
     fn symbol(&self, number: fmt::Arguments<'_>) -> String {
         match self {
-            Self::Exported(name) => name.clone(),
+            Self::Exported(name) | Self::Public(name) => name.clone(),
             Self::Internal(path) => format!("{path}.{number}"),
         }
     }
@@ -902,7 +909,7 @@ impl HirGlobal {
             HirGlobalDef::Extern(_) => false,
             HirGlobalDef::Here {
                 link_name, is_used, ..
-            } => link_name.is_exported() || *is_used,
+            } => link_name.is_external() || *is_used,
         }
     }
 }

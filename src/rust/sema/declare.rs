@@ -4,7 +4,7 @@
 
 use super::derive::{block_of, call_expr, path_expr, path_ty};
 use super::generics::{GenericFnId, GenericFnTemplate};
-use super::resolve::attr_str;
+use super::roots::is_exported;
 use super::scope::ValueName;
 use super::testing::TestCase;
 use super::typeck::defs::{Def, DefId, Res};
@@ -20,10 +20,6 @@ use crate::rust::target_features::TargetFeatures;
 pub(crate) enum Role {
     PanicHandler,
     Test(TestCase),
-}
-
-fn is_exported(attrs: &[Attr]) -> bool {
-    has_attr(attrs, "no_mangle") || attr_str(attrs, "export_name").is_some()
 }
 
 impl Sema {
@@ -212,7 +208,7 @@ impl Sema {
     }
 
     /// The function `def`, which has no type parameters.
-    fn plain_instance(&mut self, def: Def) -> Res<FnId> {
+    pub(super) fn plain_instance(&mut self, def: Def) -> Res<FnId> {
         let id = self.def_id(def);
         let made = self.fn_instance(id, &Args::default());
         made.map_err(|e| e.or_at(self.item_name(def).1))
@@ -252,17 +248,7 @@ impl Sema {
             true => self.declare_test_main(tests)?,
             false => self.declare_main()?,
         }
-        for def in self.functions_without_users() {
-            // Nothing can call one whose bounds do not hold.
-            let id = self.def_id(def);
-            if self
-                .def_info(id)
-                .is_ok_and(|info| self.all_hold(&info.preds))
-            {
-                let f = self.plain_instance(def)?;
-                self.requests.without_users.push(f);
-            }
-        }
+        self.instantiate_items()?;
         for check in Check::ALL {
             if let Some(id) = self.library_fn("panicking", check.function().0)? {
                 self.checks.insert(check, id);
@@ -277,9 +263,8 @@ impl Sema {
         self.args = of_env("$badc_rs_argc")
             .zip(of_env("$badc_rs_argv"))
             .map(<[_; 2]>::from);
-        let roots = self.statics_without_users().into_iter();
-        let mut roots = roots.chain(self.args.into_iter().flatten());
-        roots.try_for_each(|id| self.use_static(id))
+        let mut args = self.args.into_iter().flatten();
+        args.try_for_each(|id| self.use_static(id))
     }
 
     /// Makes `f` the function that panics call (Reference, `panic.panic_handler`).
@@ -344,61 +329,6 @@ impl Sema {
             save,
             names: BTreeMap::new(),
         }))
-    }
-
-    /// Whether nothing starts the crate, so that other programs use its functions and statics.
-    fn has_no_entry(&self) -> bool {
-        self.entry_fn.is_none()
-            && !self.config.test_mode
-            && !self.config.freestanding
-            && self.panic_handler.is_none()
-    }
-
-    /// The statics that the program has although nothing in it refers to them: the exported ones,
-    /// those with `#[used]`, and all of the crate if that is a library.
-    fn statics_without_users(&self) -> Vec<GlobalId> {
-        let is_library = self.has_no_entry();
-        let is_own = |id| {
-            let module = self.constants.module_of_static(id);
-            module.is_some_and(|m| self.modules[m].crate_root == 0)
-        };
-        let found = self.globals.iter();
-        let found = found.filter(|g| g.is_root() || is_library && !g.is_extern() && is_own(g.id));
-        found.map(|g| g.id).collect()
-    }
-
-    /// The functions that the program has although nothing in it refers to them: the exported
-    /// ones, and all of the crate if that is a library.
-    fn functions_without_users(&self) -> Vec<Def> {
-        let is_library = self.has_no_entry();
-        let is_root = |mod_id: usize, attrs: &[Attr]| {
-            is_exported(attrs) || is_library && self.modules[mod_id].crate_root == 0
-        };
-        let is_plain = |f: &FnDecl| f.generics.is_empty() && f.body.is_some();
-        let mut found = Vec::new();
-        for (i, f) in self.generic_fns.iter().enumerate() {
-            if is_plain(&f.decl) && is_root(f.mod_id, &f.attrs) {
-                found.push(Def::Free(GenericFnId(i as u32)));
-            }
-        }
-        let mut of_impl = |mod_id, block: &ImplBlock, def: &dyn Fn(u32) -> Def| {
-            for (k, item) in block.items.iter().enumerate() {
-                if let ItemKind::Fn(f) = &item.kind
-                    && block.generics.is_empty()
-                    && is_plain(f)
-                    && is_root(mod_id, &item.attrs)
-                {
-                    found.push(def(k as u32));
-                }
-            }
-        };
-        for (i, imp) in self.generic_impls.iter().enumerate() {
-            of_impl(imp.mod_id, &imp.block, &|k| Def::Inherent(i, k));
-        }
-        for (i, imp) in self.trait_impls.iter().enumerate() {
-            of_impl(imp.mod_id, &imp.block, &|k| Def::ImplItem(i, k));
-        }
-        found
     }
 
     /// Makes a function that passes `main` to `lang_start` the entry: `main` takes nothing and may

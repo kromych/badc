@@ -9,6 +9,7 @@ mod drops_alloc_std;
 mod generics_closures;
 mod hygiene;
 mod layout;
+mod libraries;
 mod patterns;
 pub(crate) mod reference;
 mod regressions;

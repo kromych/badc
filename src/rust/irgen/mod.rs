@@ -76,8 +76,8 @@ impl Default for LowerOptions {
 }
 
 /// Drops what the program cannot reach, and gives what it can.
-pub fn prune_unreachable(hir: &mut HirProgram, freestanding: bool) -> Reachability {
-    let reach = compute_reachability(hir, freestanding);
+pub fn prune_unreachable(hir: &mut HirProgram) -> Reachability {
+    let reach = compute_reachability(hir);
     let is_left = |f: &&mut HirFn| !reach.fns[f.id.0 as usize];
     for f in hir.fns.iter_mut().filter(is_left) {
         f.take_code();
@@ -367,7 +367,7 @@ fn root_file(sources: &Texts) -> u32 {
 
 impl<'a> ModuleIrGen<'a> {
     fn new(hir: &'a HirProgram, target: Target, opts: LowerOptions) -> Self {
-        let reach = compute_reachability(hir, opts.freestanding);
+        let reach = compute_reachability(hir);
         Self::new_with_reachability(hir, target, opts, reach)
     }
 
@@ -1371,7 +1371,7 @@ pub(crate) fn load_int(kind: FixedInt) -> LoadKind {
 }
 
 fn linkage(name: &LinkName) -> Linkage {
-    match name.is_exported() {
+    match name.is_external() {
         true => Linkage::External,
         false => Linkage::Internal,
     }
@@ -1720,7 +1720,7 @@ impl ReachState<'_> {
     }
 }
 
-fn compute_reachability(hir: &HirProgram, freestanding: bool) -> Reachability {
+fn compute_reachability(hir: &HirProgram) -> Reachability {
     let mut st = ReachState {
         hir,
         overflow_checks: false,
@@ -1738,8 +1738,6 @@ fn compute_reachability(hir: &HirProgram, freestanding: bool) -> Reachability {
         vt_queue: Vec::new(),
     };
 
-    let is_builtin = |span: Span| hir.sources.origin(span) == Origin::Library;
-
     if let Some(ef) = hir.entry_fn {
         st.mark_fn(ef);
         // The start of the program stores them.
@@ -1751,22 +1749,10 @@ fn compute_reachability(hir: &HirProgram, freestanding: bool) -> Reachability {
     for asm in &hir.file_asm {
         st.mark_asm(&asm.sym_fns, &asm.sym_globals);
     }
-    let is_lib = hir.entry_fn.is_none() && !freestanding && hir.panic_handler.is_none();
-    for f in &hir.fns {
-        if f.head.link_name.is_exported() || (is_lib && !is_builtin(f.span)) {
-            st.mark_fn(f.id);
-        }
-    }
-    if is_lib {
-        for vt in &hir.vtables {
-            st.mark_vt(vt.id);
-        }
-    }
-    for g in &hir.globals {
-        if g.is_root() || (is_lib && g.has_value() && !is_builtin(g.span)) {
-            st.mark_glo(g.id);
-        }
-    }
+    let external = hir.fns.iter().filter(|f| f.head.link_name.is_external());
+    external.for_each(|f| st.mark_fn(f.id));
+    let roots = hir.globals.iter().filter(|g| g.is_root());
+    roots.for_each(|g| st.mark_glo(g.id));
 
     let panicking = loop {
         st.walk();

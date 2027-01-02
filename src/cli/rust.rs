@@ -167,6 +167,13 @@ fn named_extensions(all: Option<impl Iterator<Item = (&'static str, bool)>>) -> 
         .collect()
 }
 
+/// Whether the result is an image, from which other programs take only what has a symbol of its
+/// own, unless it exports all. An object can have what other crates use of a library.
+fn makes_image(cli: &Cli) -> bool {
+    let links = matches!(cli.mode, Mode::NativeExecutable | Mode::SharedLibrary);
+    links && !cli.compile_only && !cli.syntax_only
+}
+
 fn build_compile_options(cli: &Cli) -> CompileOptions {
     if cli.front.rust.aborts == Some(false) && cli.target.is_wasm() {
         eprint_diagnostic(format!(
@@ -184,6 +191,7 @@ fn build_compile_options(cli: &Cli) -> CompileOptions {
         .with_debug_assertions(rust_debug_assertions_enabled(cli))
         .with_unwinding(cli.front.rust.aborts != Some(true))
         .with_freestanding(cli.front.freestanding || cli.freestanding)
+        .with_public_items(!makes_image(cli) || cli.link.export_all)
         .with_no_fp_regs(cli.codegen.no_fp_regs);
     opts.debug_info = cli.codegen.emit_debug_info || cli.assembly;
     opts = opts.with_extensions(match cli.target.is_aarch64() {
@@ -239,7 +247,7 @@ fn compile_rust_sources_with_links(
     let stats = rust_stats_enabled();
     let (mut hir, opts) = analyze_rust_sources(cli, rust_sources, stdin);
     let t_prune = stats.then(std::time::Instant::now);
-    let reach = badc::rust::irgen::prune_unreachable(&mut hir, opts.freestanding);
+    let reach = badc::rust::irgen::prune_unreachable(&mut hir);
     let (kept_fns, total_fns) = (reach.functions(), hir.fns.len());
     badc::rust::process::trim_heap();
     let prune_ms = t_prune.map(|t| t.elapsed().as_secs_f64() * 1000.0);

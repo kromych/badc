@@ -64,11 +64,11 @@ impl Bits {
 pub(super) enum Roots {
     /// All functions that are lowered.
     Lowered,
-    /// What the program exports, its entry, and the lowered functions of the library.
+    /// What other objects can use, the entry, and the lowered functions of the library.
     Program,
-    /// The same, or all functions of a library, without the instances of generic functions and
-    /// the functions that the compiler has made: something has to refer to them. What a panic
-    /// drops on its way out of a block is listed apart.
+    /// The same without the instances of generic functions and the functions that the compiler has
+    /// made: something has to refer to them. What a panic drops on its way out of a block is
+    /// listed apart.
     Finished,
     Nothing,
 }
@@ -265,7 +265,6 @@ impl Sema {
             lists_held: roots == Roots::Finished,
         };
         let origin = |span: Span| sema.sources.origin(span);
-        let is_for_others = sema.is_for_others();
         // Not an instance, and written in the source text.
         let is_item = |id| {
             let source = sema.defs.instances.sources.get(&id);
@@ -274,14 +273,12 @@ impl Sema {
         let mut lowered = HashMap::default();
         for f in sema.completed_hir_fns.iter() {
             lowered.insert(f.id, f);
-            let is_exported = || f.head.link_name.is_exported();
+            let is_external = f.head.link_name.is_external();
             let is_of_library = || origin(f.span) == Origin::Library;
             let is_root = match roots {
                 Roots::Lowered => true,
-                Roots::Program => is_exported() || is_of_library(),
-                Roots::Finished => {
-                    is_exported() || (is_for_others || is_of_library()) && is_item(f.id)
-                }
+                Roots::Program => is_external || is_of_library(),
+                Roots::Finished => is_external || is_of_library() && is_item(f.id),
                 Roots::Nothing => false,
             };
             if is_root {
@@ -298,9 +295,9 @@ impl Sema {
             args.flatten().for_each(|&g| walk.visit_global(g));
             let globals = asm.flat_map(|a| a.sym_globals.iter().copied());
             globals.for_each(|g| walk.visit_global(g));
-            let has_own = roots == Roots::Lowered || roots == Roots::Finished && is_for_others;
+            let is_own = |span| roots == Roots::Lowered && origin(span) == Origin::Own;
             for global in &sema.globals {
-                if global.is_root() || has_own && origin(global.span) == Origin::Own {
+                if global.is_root() || is_own(global.span) {
                     walk.visit_global(global.id);
                 }
             }

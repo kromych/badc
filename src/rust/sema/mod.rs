@@ -14,10 +14,12 @@ mod duplicates;
 pub(crate) mod generics;
 mod interpret;
 mod lower;
+mod mangling;
 mod reach;
 mod registers;
 mod requests;
 mod resolve;
+mod roots;
 pub(crate) mod scope;
 pub(crate) mod std_prelude;
 mod symbols;
@@ -57,6 +59,8 @@ pub struct SemaConfig {
     pub target: Target,
     pub test_mode: bool,
     pub freestanding: bool,
+    /// The object of a library has the items that other crates can use.
+    pub public_items: bool,
     /// Integer arithmetic panics on overflow.
     pub overflow_checks: bool,
     /// A panic runs the destructors of the frames that it leaves; else it ends the program.
@@ -73,6 +77,7 @@ impl Default for SemaConfig {
             target: Target::host(),
             test_mode: false,
             freestanding: false,
+            public_items: true,
             overflow_checks: true,
             unwinds: true,
             features: BTreeSet::new(),

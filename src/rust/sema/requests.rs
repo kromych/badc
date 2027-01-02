@@ -206,14 +206,6 @@ impl Sema {
         !waiting.is_empty()
     }
 
-    /// Whether the crate is no program, so that others can refer to what it has.
-    pub(super) fn is_for_others(&self) -> bool {
-        self.entry_fn.is_none()
-            && !self.config.test_mode
-            && !self.config.freestanding
-            && self.panic_handler.is_none()
-    }
-
     /// Reports the errors of the functions without a body to which the program refers. That a
     /// type has a destructor is no reference: only a value that some path drops needs it. A
     /// panic that would drop such a value on its way out of a block leaks it.
@@ -221,9 +213,7 @@ impl Sema {
         if self.refused.is_empty() {
             return;
         }
-        let is_refused = |id: &FnId| self.refused.iter().any(|(other, _)| other == id);
-        let without_users = self.requests.without_users.iter().copied();
-        let mut more: Vec<FnId> = without_users.filter(is_refused).collect();
+        let mut more = self.requests.without_users.clone();
         more.extend(self.checks.values());
         let reached = self.reached(Roots::Finished, &more);
         let found = core::mem::take(&mut self.refused).into_iter();
@@ -250,12 +240,8 @@ impl Sema {
         }
     }
 
-    /// Removes the functions, vtables, and values that nothing in the program refers to. A
-    /// library keeps all of them.
+    /// Removes the functions, vtables, and values that nothing in the program refers to.
     pub(super) fn prune(&mut self) -> Res<()> {
-        if self.is_for_others() {
-            return Ok(());
-        }
         let reached = self.reached_with_destructors()?;
         if !self.errors.is_empty() {
             return Ok(());

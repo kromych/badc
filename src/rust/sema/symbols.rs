@@ -59,7 +59,7 @@ impl Sema {
             HirGlobalDef::Extern(_) => None,
         });
         let named = fns.chain(statics).filter_map(|(name, span)| match name {
-            LinkName::Exported(name) => Some((name, span)),
+            LinkName::Exported(name) | LinkName::Public(name) => Some((name, span)),
             LinkName::Internal(_) => None,
         });
         let mut named: Vec<(&String, Span)> = named.collect();

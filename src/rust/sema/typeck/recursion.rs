@@ -137,7 +137,7 @@ impl Sema {
 
     fn is_own_unnamed(&self, id: u32) -> bool {
         let owner = self.defs.closures.get(&id).and_then(|c| c.owner);
-        let module = owner.and_then(|def| self.module_of_fn(self.def(def)));
+        let module = owner.and_then(|def| self.module_of_item(self.def(def)));
         module.is_some_and(|mod_id| self.modules[mod_id].crate_root == 0)
     }
 

@@ -69,6 +69,9 @@ pub struct CompileOptions {
     /// Whether a panic unwinds where it can, see [`CompileOptions::unwinds`].
     pub unwinds: bool,
     pub freestanding: bool,
+    /// Whether the code of a crate without `main` has what other crates can use of it, as that of
+    /// a library does, and not only what has a symbol of its own.
+    pub public_items: bool,
     pub no_fp_regs: bool,
     pub extensions: Vec<&'static str>,
     /// The program describes its types and variables to a debugger.
@@ -89,6 +92,7 @@ impl Default for CompileOptions {
             debug_assertions: true,
             unwinds: true,
             freestanding: false,
+            public_items: true,
             no_fp_regs: false,
             extensions: Vec::new(),
             debug_info: true,
@@ -128,6 +132,11 @@ impl CompileOptions {
 
     pub fn with_freestanding(mut self, enabled: bool) -> Self {
         self.freestanding = enabled;
+        self
+    }
+
+    pub fn with_public_items(mut self, enabled: bool) -> Self {
+        self.public_items = enabled;
         self
     }
 
@@ -280,6 +289,7 @@ pub fn analyze_graph(mut graph: CrateGraph, opts: &CompileOptions) -> Result<Hir
         target: opts.target,
         test_mode: opts.test_mode,
         freestanding: opts.freestanding,
+        public_items: opts.public_items,
         overflow_checks: opts.debug_assertions,
         unwinds: opts.unwinds(),
         features: available(opts.target, &opts.extensions, opts.no_fp_regs),

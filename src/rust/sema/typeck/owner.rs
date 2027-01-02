@@ -126,9 +126,10 @@ impl Sema {
         }
     }
 
-    /// The module that declares the function `def`.
-    pub(super) fn module_of_fn(&self, def: Def) -> Option<usize> {
+    /// The module that declares the function or static `def`.
+    pub(crate) fn module_of_item(&self, def: Def) -> Option<usize> {
         match def {
+            Def::Static(id) => self.constants.module_of_static(id),
             Def::Free(g) => Some(self.generic_fns[g.0 as usize].mod_id),
             Def::Extern(id) => Some(self.extern_decls[id.0 as usize].0),
             Def::Inherent(i, _) => Some(self.generic_impls[i].mod_id),

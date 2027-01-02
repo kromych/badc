@@ -771,6 +771,12 @@ impl Sema {
                 let bytes = name_cv.as_bytes(&self.heap, &self.types)?;
                 let fname = core::str::from_utf8(&bytes).ok()?;
                 let ty = base.ty;
+                let owner = base.val.as_type();
+                if let Some(c) = owner.and_then(|t| self.types.container_id_of(t))
+                    && self.is_hidden(c, fname, (file, span))
+                {
+                    return None;
+                }
                 let v = self.eval_field_in(file, base, fname, span, frame.mode);
                 if v.is_none() {
                     let at = self.expr_span(file, *args.get(1)?);

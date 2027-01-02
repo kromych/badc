@@ -835,6 +835,17 @@ impl Sema {
     /// it is, and so is one without a library, or with Zig's own `std`, whose
     /// `std.start` exports its function itself.
     fn entry_function(&mut self, root: ContainerId) -> Option<FnId> {
+        if let Some(&(decl, false)) = self.containers[root.0 as usize].decls_by_name.get("main") {
+            // A module without a system needs no entry point.
+            let is_needed = self.config.output_mode == OutputMode::Exe
+                && !matches!(self.config.target, Target::Wasm32 | Target::Wasm64);
+            if is_needed {
+                let file = self.containers[root.0 as usize].file;
+                let at = self.files[file.0 as usize].ast.decl(decl).from_keyword();
+                self.err(file, at, "'main' is not marked 'pub'");
+            }
+            return None;
+        }
         let binding = self.resolve_container_decl(root, "main")?;
         let Some(key) = binding.fn_template(&self.types).cloned() else {
             if self.config.output_mode == OutputMode::Exe {

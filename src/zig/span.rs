@@ -8,6 +8,26 @@ pub struct Span {
     pub end: u32,
 }
 
+/// The name in `span`, that of a literal `.name`.
+pub(crate) fn literal_name_span(span: Span) -> Span {
+    Span {
+        start: (span.start + 1).min(span.end),
+        end: span.end,
+    }
+}
+
+/// Where the access `span` to the member named at `name_at` is reported: at
+/// the `.` of `base.name`, and at the whole of `@field(base, name)`.
+pub(crate) fn member_span(span: Span, name_at: Span) -> Span {
+    match name_at.end == span.end {
+        true => Span {
+            start: name_at.start.saturating_sub(1),
+            end: name_at.end,
+        },
+        false => span,
+    }
+}
+
 impl Span {
     pub const DUMMY: Span = Span { start: 0, end: 0 };
 

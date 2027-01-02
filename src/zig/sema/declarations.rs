@@ -34,7 +34,7 @@ impl Sema {
         if let Some(b) = self.containers[cid.0 as usize].resolved.get(name).cloned() {
             return Some(b);
         }
-        if let Some(&(decl_id, _is_pub)) = self.containers[cid.0 as usize].decls_by_name.get(name) {
+        if let Some(&(decl_id, _)) = self.containers[cid.0 as usize].decls_by_name.get(name) {
             if self
                 .failed_decls
                 .iter()
@@ -99,6 +99,46 @@ impl Sema {
             return binding;
         }
         None
+    }
+
+    /// The declaration `name` of `cid` for a use of it as a member, as
+    /// `C.name`, `value.name()`, and `.name` are, at `span` of `file`. One
+    /// without `pub` is visible in the file of its container alone.
+    pub(super) fn resolve_member(
+        &mut self,
+        cid: ContainerId,
+        name: &str,
+        (file, span): (FileId, Span),
+    ) -> Option<DeclBinding> {
+        if self.is_hidden(cid, name, (file, span)) {
+            return None;
+        }
+        self.resolve_container_decl(cid, name)
+    }
+
+    /// Whether `cid` has a declaration `name` that `file` does not see,
+    /// which is reported at `span`.
+    pub(super) fn is_hidden(
+        &mut self,
+        cid: ContainerId,
+        name: &str,
+        (file, span): (FileId, Span),
+    ) -> bool {
+        let container = &self.containers[cid.0 as usize];
+        let declared_in = container.file;
+        let Some(&(decl, false)) = container.decls_by_name.get(name) else {
+            return false;
+        };
+        if declared_in == file {
+            return false;
+        }
+        let at = self.files[declared_in.0 as usize]
+            .ast
+            .decl(decl)
+            .from_keyword();
+        let msg = format!("'{name}' is not marked 'pub'");
+        self.err_with_note_in(file, span, &msg, declared_in, (at, "declared here"));
+        true
     }
 
     pub fn container_has_decl(&mut self, cid: ContainerId, name: &str) -> bool {

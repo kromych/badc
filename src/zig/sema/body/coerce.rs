@@ -5,7 +5,7 @@ use super::super::enum_union::EnumToUnion;
 use super::{FnAnalyzer, LocalEntry, followed_by};
 use crate::zig::ast::*;
 use crate::zig::hir::*;
-use crate::zig::span::Span;
+use crate::zig::span::{Span, literal_name_span};
 use crate::zig::types::*;
 use alloc::boxed::Box;
 use alloc::format;
@@ -504,7 +504,8 @@ impl<'a> FnAnalyzer<'a> {
         let scope = self.sema.types.decl_literal_scope(tt);
         if let Some(tcid) = self.sema.types.container_id_of(scope) {
             self.sema.ensure_container_fields(tcid);
-            if let Some(binding) = self.sema.resolve_container_decl(tcid, &name) {
+            let at = (self.file, literal_name_span(span));
+            if let Some(binding) = self.sema.resolve_member(tcid, &name, at) {
                 return self.binding_to_hir(binding, Some(tt), span);
             }
         }

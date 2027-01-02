@@ -9,6 +9,7 @@ use super::*;
 
 mod frame_slots;
 mod std_sort;
+mod visibility;
 
 /// The interpreter of `prog`, which checks that an address has the alignment that an access
 /// through it states.
@@ -20650,7 +20651,7 @@ fn extern_refuses_a_type_or_options_no_symbol_can_have() {
 fn an_exported_main_is_the_entry_point() {
     run_zig_both(
         r#"
-export fn main() c_int {
+pub export fn main() c_int {
     return 42;
 }
 "#,

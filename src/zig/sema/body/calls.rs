@@ -54,7 +54,8 @@ impl<'a> FnAnalyzer<'a> {
         let mname = mname.clone();
         let scope = self.sema.types.decl_literal_scope(target_ty?);
         let tcid = self.sema.types.container_id_of(scope)?;
-        self.sema.resolve_container_decl(tcid, &mname)
+        let at = (self.file, self.sema.callee_span(self.file, callee_expr));
+        self.sema.resolve_member(tcid, &mname, at)
     }
 
     pub(super) fn check_call(
@@ -105,7 +106,8 @@ impl<'a> FnAnalyzer<'a> {
                 && cv.ty == TypeId::TYPE
                 && let Some(target_t) = cv.val.as_type()
                 && let Some(tcid) = self.sema.types.container_id_of(target_t)
-                && let Some(binding) = self.sema.resolve_container_decl(tcid, &name)
+                && let Some(binding) =
+                    (self.sema).resolve_member(tcid, &name, (self.file, pos.callee))
             {
                 return self.call_binding(binding, arg_exprs, target_ty, pos);
             }
@@ -117,7 +119,7 @@ impl<'a> FnAnalyzer<'a> {
             };
             let method = (self.sema.types.container_id_of(recv_struct_ty))
                 .filter(|_| is_plain)
-                .and_then(|tcid| self.sema.resolve_container_decl(tcid, &name));
+                .and_then(|tcid| (self.sema).resolve_member(tcid, &name, (self.file, pos.callee)));
             // Zig reports a receiver at the `.` of the call.
             let recv_hir = match method.is_some() {
                 true => HirExpr {

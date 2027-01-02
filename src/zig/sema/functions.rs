@@ -2,7 +2,7 @@
 
 use super::super::ast::*;
 use super::super::hir::*;
-use super::super::span::Span;
+use super::super::span::{Span, literal_name_span};
 use super::super::types::*;
 use super::comptime_val::{ComptimeKey, ComptimePtr, ComptimeVal, FnTemplateKey, TypedComptime};
 use super::eval::{EvalEnv, const_env};
@@ -559,10 +559,7 @@ impl Sema {
                 start: name_at.start.saturating_sub(1),
                 end: name_at.end,
             },
-            ExprKind::EnumLiteral(_) => Span {
-                start: e.span.start + 1,
-                end: e.span.end,
-            },
+            ExprKind::EnumLiteral(_) => literal_name_span(e.span),
             _ => e.span,
         }
     }

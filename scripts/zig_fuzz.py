@@ -30,6 +30,7 @@ import dataclasses
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -73,6 +74,7 @@ class Program:
     items: list[str]
     calls: list[str]
     bundled: bool = False  # Whether badc compiles it with its own library.
+    library: str = ""  # The text of `library.zig`, a file that it imports.
 
     def __post_init__(self) -> None:
         self.items = [" ".join(item.split("\n")) for item in self.items]
@@ -194,6 +196,13 @@ class Check:
         self.compilers, self.source = compilers, source
         self.program = source.with_suffix(".exe")
 
+    def write(self, program: Program) -> None:
+        """Writes the program in its directory, where all its variants have one library."""
+        self.source.write_text(program.text)
+        library = self.source.with_name("library.zig")
+        if program.library and not library.exists():
+            library.write_text(program.library)
+
     def difference(self, program: Program) -> Difference | None:
         """What the functions do that both compilers accept, then which ones only one accepts."""
         theirs = self.accepted(program, lambda: self.compilers.reference(self.source, "-fno-emit-bin"))
@@ -215,7 +224,7 @@ class Check:
         return None
 
     def compare_runs(self, program: Program) -> Difference | None:
-        self.source.write_text(program.text)
+        self.write(program)
         result = self.compilers.reference(self.source, f"-femit-bin={self.program}")
         if result.returncode:
             raise Skipped(first_message(result))
@@ -252,7 +261,7 @@ class Check:
         kept, why = list(range(len(program.items))), {}
         while kept:
             present = program.of(kept)
-            self.source.write_text(present.text)
+            self.write(present)
             result = compiler()
             if result.returncode == 0:
                 break
@@ -2415,6 +2424,119 @@ def sorts(rnd: random.Random) -> Program:
     return Program(SORTS, [Sorts(rnd).function(i) for i in range(25)], [Sorts(rnd).call(i) for i in range(25)], bundled=True)
 
 
+VISIBLE = """
+const library = @import("library.zig");
+fn named(comptime T: type, comptime name: []const u8) u32 { return @field(T, name); }
+"""
+
+
+class Visible:
+    """A library of nested containers, where a declaration is public or not by chance, and uses of
+    them. `self.types` has the path of each container, its kind, and the names of its declarations
+    by what they are."""
+
+    def __init__(self, rnd: random.Random):
+        self.rnd, self.count = rnd, 0
+        self.types: list[tuple[str, str, dict[str, list[str]]]] = []
+        self.library = self.container("library", "file", 0)
+        self.mine = [(f"M{i}", rnd.random() < 0.5) for i in range(4)]
+        for name, _ in self.mine:
+            self.library += f"pub fn peek{name}(comptime T: type) u32 {{ return T.{name.lower()} + T.Inner.deep; }}\n"
+        self.head = VISIBLE + "\n".join(
+            f"const {name} = struct {{ {'pub ' if shown else ''}const {name.lower()} = {i}; "
+            f"pub const Inner = struct {{ {'pub ' if shown or i % 2 else ''}const deep = 5; }}; }};"
+            for i, (name, shown) in enumerate(self.mine))
+
+    def container(self, path: str, kind: str, depth: int) -> str:
+        r, names, text = self.rnd, {}, []
+
+        def add(what: str, body: str) -> str:
+            self.count += 1
+            name = f"{what}_{self.count}"
+            names.setdefault(what, []).append(name)
+            text.append(("pub " if r.random() < 0.65 else "") + body.replace("$", name).replace("#", str(r.randint(1, 99))))
+            return name
+
+        value = ".{ .n = # }" if kind == "struct" else ".a"
+        wanted = ["c", "v", "f", *(["m", "o", "new"] if kind != "file" else [])]
+        for what in r.sample(wanted, len(wanted)) + r.sample(wanted, 2):
+            add(what, {
+                "c": "const $: u32 = #;", "v": "var $: u32 = #;", "f": "fn $(x: u32) u32 { return x +% #; }",
+                "m": "fn $(s: @This(), x: u32) u32 { return s.get() +% x +% #; }", "o": f"const $: @This() = {value};",
+                "new": f"fn $(_: u32) @This() {{ return {value}; }}"}[what])
+        self.types.append((path, kind, names))
+        for _ in range(r.randint(2, 3) if depth < 2 else 0):
+            inner = r.choice(["struct", "struct", "enum", "generic"])
+            self.count += 1
+            name = f"T{self.count}"
+            shown = "pub " if r.random() < 0.8 else ""
+            if inner == "generic":
+                body = self.container(f"{path}.{name}(u8)", "struct", depth + 1)
+                text.append(f"{shown}fn {name}(comptime _: type) type {{ return struct {{ n: u32 = 1, {body} }}; }}")
+                continue
+            body = self.container(f"{path}.{name}", inner, depth + 1)
+            text.append(f"{shown}const {name} = {inner} {{ {'n: u32 = 1,' if inner == 'struct' else 'a, b,'} {body} }};")
+            if r.random() < 0.3:
+                held = next(names for of, _, names in self.types if of == f"{path}.{name}")
+                text.append(f"pub const A{self.count} = {name};")
+                self.types.append((f"{path}.A{self.count}", inner, held))
+        get = {"struct": "s.n", "enum": "@intFromEnum(s)"}.get(kind)
+        if get:
+            text.append(f"pub fn get(s: @This()) u32 {{ return {get}; }}")
+        every = [*names.get("c", []), *names.get("v", []), *(f"{f}(1)" for f in names.get("f", []))]
+        text.append(f"pub fn all{self.count}() u32 {{ return {' +% '.join(every)}; }}")
+        names["all"] = [f"all{self.count}"]
+        return "\n".join(text) + "\n"
+
+    def use(self) -> tuple[str, bool]:
+        """Statements that add to `sum`, and whether they can run at comptime."""
+        r = self.rnd
+        if r.random() < 0.08:
+            name, _ = r.choice(self.mine)
+            return f"sum +%= library.peek{name}({name});", True
+        path, kind, names = r.choice(self.types)
+        what = r.choice(list(names))
+        name, value = r.choice(names[what]), {"struct": ".{}", "enum": ".b"}.get(kind)
+        T, before = path, ""
+        if r.random() < 0.25:
+            T, before = "Alias", f"const Alias = {path}; "
+        if r.random() < 0.1:
+            return before + f'sum +%= @intFromBool(@hasDecl({T}, "{name}"));', True
+        of = [f"{T}.{name}", f'@field({T}, "{name}")']
+        use = {
+            "c": [*of, f'named({T}, "{name}")', f"(&{T}.{name}).*", f"@as(@TypeOf({T}.{name}), 3)"],
+            "v": [*of, f"(&{T}.{name}).*"],
+            "f": [f"{T}.{name}(sum)", f"@call(.auto, {T}.{name}, .{{sum}})", f'@field({T}, "{name}")(sum)'],
+            "all": [f"{T}.{name}()"],
+            "m": [f"x.{name}(sum)", f"(&x).{name}(sum)", f"{T}.{name}(x, 4)"],
+            "o": [f"{T}.{name}.get()", f"@as({T}, .{name}).get()", f"@as(?{T}, .{name}).?.get()"],
+            "new": [f"{T}.{name}(1).get()", f"@as({T}, .{name}(sum)).get()"],
+        }[what]
+        if what == "m":
+            before += f"const x: {T} = {value}; "
+        if what == "v" and r.random() < 0.3:
+            return before + f"{T}.{name} +%= 1;", False
+        return before + f"sum +%= {r.choice(use)};", what not in ("v", "all")
+
+    def function(self, i: int) -> tuple[str, str]:
+        uses = [self.use() for _ in range(self.rnd.choice([1, 1, 1, 2]))]
+        body = " ".join(f"{{ {text} }}" for text, _ in uses)
+        text = f'print(.{{ @as([:0]const u8, "{i} $"), # }});'
+        call = text.replace("$", "run").replace("#", f"t{i}(1)")
+        if all(known for _, known in uses):
+            call += " " + text.replace("$", "comptime").replace("#", f"@as(u32, comptime t{i}(2))")
+        return f"fn t{i}(start: u32) u32 {{ var sum = start; sum +%= 1; {body} return sum; }}", call
+
+
+@topic("visible")
+def visible(rnd: random.Random) -> Program:
+    """Uses of the declarations of another file, where some lack `pub`: in containers, generic
+    types, and aliases, by name, `@field`, method call, and declaration literal."""
+    v = Visible(rnd)
+    items, calls = zip(*(v.function(i) for i in range(60)))
+    return Program(v.head, list(items), list(calls), library=v.library)
+
+
 def self_test() -> None:
     """Without a compiler: each topic gives the same program for the same seed, and the parts of
     the tool that read messages and leave out statements."""
@@ -2480,7 +2602,9 @@ def fuzz(args: argparse.Namespace, compilers: Compilers) -> int:
 
     def tried(job: tuple[str, int]) -> tuple[str, int, Difference | str | None]:
         name, seed = job
-        check = Check(compilers, compilers.work / f"{name}_{seed}.zig")
+        place = compilers.work / f"{name}_{seed}"
+        place.mkdir()
+        check = Check(compilers, place / f"{name}_{seed}.zig")
         try:
             difference = check.difference(TOPICS[name].make(random.Random(f"{name}-{seed}")))
             if difference and args.reduce:
@@ -2489,8 +2613,7 @@ def fuzz(args: argparse.Namespace, compilers: Compilers) -> int:
         except Skipped as why:
             return name, seed, str(why)
         finally:
-            check.source.unlink(missing_ok=True)
-            check.program.unlink(missing_ok=True)
+            shutil.rmtree(place, ignore_errors=True)
 
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         for name, seed, result in pool.map(tried, seeds_of(args)):
@@ -2498,9 +2621,11 @@ def fuzz(args: argparse.Namespace, compilers: Compilers) -> int:
                 skipped += 1
                 print(f"{name} {seed}: skipped: {result}", flush=True)
             elif result:
-                keep.mkdir(parents=True, exist_ok=True)
-                path = keep / f"{name}_{seed}.zig"
-                path.write_text(result.program.text)
+                place = keep / f"{name}_{seed}" if result.program.library else keep
+                shutil.rmtree(place, ignore_errors=True) if place != keep else None
+                place.mkdir(parents=True, exist_ok=True)
+                path = place / f"{name}_{seed}.zig"
+                Check(compilers, path).write(result.program)
                 found[name] = found.get(name, 0) + 1
                 if found[name] <= args.show:
                     print(f"{name} {seed}: {path}: {result.what}", flush=True)

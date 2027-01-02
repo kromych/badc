@@ -314,7 +314,7 @@ impl Sema {
                 .types
                 .container_id_of(self.types.decl_literal_scope(tt))
             && let Some(key) = self
-                .resolve_container_decl(tcid, mname)
+                .resolve_member(tcid, mname, (file, at))
                 .and_then(|b| b.fn_template(&self.types).cloned())
         {
             let callee = ParamTypes::Declared(&key);
@@ -354,7 +354,7 @@ impl Sema {
                 };
                 if let Some(tcid) = self.types.container_id_of(target_t)
                     && let Some(key) = self
-                        .resolve_container_decl(tcid, &name)
+                        .resolve_member(tcid, &name, (file, at))
                         .and_then(|b| b.fn_template(&self.types).cloned())
                 {
                     let callee = ParamTypes::Declared(&key);
@@ -375,7 +375,7 @@ impl Sema {
                     _ => base_val.ty,
                 };
                 if let Some(tcid) = self.types.container_id_of(recv_struct_ty)
-                    && let Some(binding) = self.resolve_container_decl(tcid, &name)
+                    && let Some(binding) = self.resolve_member(tcid, &name, (file, at))
                     && (binding.fn_template(&self.types).is_some()
                         || frame.mode.type_only && binding.extern_fn().is_some())
                 {

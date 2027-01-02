@@ -3472,6 +3472,12 @@ pub fn id<F: Future>(f: F) -> F { f }
 pub fn send<F: Future + Send>(f: F) -> F { f }
 pub fn local<'a, F: Future + 'a>(f: F) -> Pin<Box<dyn Future<Output = F::Output> + 'a>> { Box::pin(f) }
 pub fn boxed<'a, F: Future + Send + 'a>(f: F) -> Pin<Box<dyn Future<Output = F::Output> + Send + 'a>> { Box::pin(f) }
+pub trait Side: Sync + Sized { type Other: Side; fn other(self) -> Self::Other; fn value(&self) -> u32; }
+pub struct Left(pub u32); pub struct Right(pub u32);
+impl Side for Left { type Other = Right; fn other(self) -> Right { Right(self.0 + 1) } fn value(&self) -> u32 { self.0 } }
+impl Side for Right { type Other = Left; fn other(self) -> Left { Left(self.0 * 2) } fn value(&self) -> u32 { self.0 } }
+pub async fn both<T, S: Side>(t: T, s: &S) -> u32 { s.value() }
+pub async fn kept<T>(t: T, x: u32) -> u32 { x }
 """
 
 SENT_MAIN = """\
@@ -3523,8 +3529,24 @@ class Sent:
             all_sent = all_sent and is_sent
         return " ".join([*lines, "s"]), all_sent
 
+    def borrowed(self, name: str) -> tuple[str, bool]:
+        """A function with a future that borrows a value of an associated type."""
+        rnd = self.rnd
+        first, is_sent = rnd.choice([("&x", True), ("&x", True), ("&s", True), ("x", True), ("(&x, &s)", True),
+                                     ("&std::cell::Cell::new(x)", False)])
+        kind, other = rnd.choice([("S::Other", "s"), ("S::Other", "s"), ("(S::Other, S)", "s.0"), ("(S::Other, S)", "s.1")])
+        use = rnd.choice(["kept(|| {{ let _ = &one; }}, x).await", "kept(&one, x).await", "kept((&one, 1), x).await",
+                          "{{ let mut one = std::pin::pin!(one); std::future::poll_fn(|c| one.as_mut().poll(c)).await }}",
+                          "{{ let f = id(async {{ one.await }}); kept(|| {{ let _ = &f; }}, x).await }}", "one.await"]).format()
+        value = "Left(x).other()" if kind == "S::Other" else "(Left(x).other(), Left(7))"
+        return (f"async fn {name}_of<S: Side>(x: u32, s: {kind}) -> u32 {{ let k = {first.replace('&std', 'std')}; "
+                f"let one = both({'&k' if 'Cell' in first else 'k'}, &{other}); let v = {use}; v ^ {other}.value() }}\n"
+                f"pub async fn {name}(x: u32) -> u32 {{ {name}_of::<Left>(x, {value}).await }}"), is_sent
+
     def function(self, name: str) -> str:
-        if self.rnd.random() < 0.5:
+        if self.rnd.random() < 0.3:
+            text, is_sent = self.borrowed(name)
+        elif self.rnd.random() < 0.5:
             body, is_sent = self.body()
             text = f"pub async fn {name}(x: u32) -> u32 {{ {body} }}"
         else:

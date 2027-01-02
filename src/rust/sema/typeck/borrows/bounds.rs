@@ -1640,6 +1640,20 @@ impl Borrows<'_, '_> {
         normal.ty
     }
 
+    /// The arguments with their types normalized, and the lifetimes of those.
+    pub(super) fn normalized_list(
+        &mut self,
+        args: &[Arg],
+        lives: &[Life],
+    ) -> (Vec<Arg>, Vec<Life>) {
+        let (mut rest, mut out) = (Rest(lives), Vec::with_capacity(lives.len()));
+        let normal = args.iter().map(|a| match a {
+            Arg::Ty(t) => Arg::Ty(self.normalized_part(*t, &mut rest, &mut out)),
+            other => *other,
+        });
+        (normal.collect(), out)
+    }
+
     /// The bound in scope `k` with its types normalized. None if that needs the bound itself.
     pub(super) fn normalized_known(&mut self, k: Fact) -> Option<Fact> {
         let Fact { bound, needs } = k;

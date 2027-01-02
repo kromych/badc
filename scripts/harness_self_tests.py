@@ -38,6 +38,7 @@ CHECKS = [
     ["scripts/validate_local_boxes.py", "--self-test"],
     ["scripts/capped.py", "--self-test"],
     ["scripts/cargo_test.py", "--self-test"],
+    ["scripts/ci_plan.py", "--self-test"],
     ["scripts/badr_cargo.py", "--self-test"],
     ["scripts/rust_fixpoint.py", "--self-test"],
     ["scripts/compile_throughput.py", "--self-test"],

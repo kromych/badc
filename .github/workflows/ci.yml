@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [master]
+  # Every job, whatever has been tested before.
+  workflow_dispatch:
 
 # A pushed branch + the PR it opens would otherwise run twice. Cancel
 # the older run on every new push.
@@ -31,16 +33,15 @@ env:
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
 jobs:
-  # A push to master whose tree a pull request's run already tested and
-  # passed runs nothing again. That run checked out the merge preview, and a
-  # merge, squash, or rebase onto an unchanged master writes the same tree;
-  # a master that moved meanwhile gives another tree and the full run.
-  # `lint` names each pull request run's tree in an artifact; this job looks
-  # for a successful run that named the pushed one. It runs, and succeeds,
-  # on every event: a job's default condition fails when any job above it
-  # was skipped or failed, so a skipped or failed `verified` would skip every
-  # job below `build`. A failed lookup leaves the outputs empty, and the full
-  # run follows.
+  # What this run has to test: scripts/ci_plan.py gives the jobs below their
+  # rows. A push to master whose tree a pull request's run already tested and
+  # passed runs nothing again: that run checked out the merge preview, and a
+  # merge, squash, or rebase onto an unchanged master writes the same tree.
+  # Where a run that passed has tested the same code generator and back end,
+  # only the tests of what else changed run, on Linux x86-64; the local gate
+  # runs them on every system before a push. `lint` uploads the records that
+  # this job looks for. It runs, and succeeds, on every event: a job's default
+  # condition fails when any job above it was skipped or failed.
   verified:
     name: tree verified by a pull request
     runs-on: ubuntu-latest
@@ -51,30 +52,23 @@ jobs:
     outputs:
       run: ${{ steps.find.outputs.run }}
       head: ${{ steps.find.outputs.head }}
+      plan: ${{ steps.find.outputs.plan }}
+      test: ${{ steps.find.outputs.test }}
+      frontends: ${{ steps.find.outputs.frontends }}
+      snapshots: ${{ steps.find.outputs.snapshots }}
+      features: ${{ steps.find.outputs.features }}
     steps:
-      - if: github.event_name == 'push'
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
       - id: find
-        if: github.event_name == 'push'
-        continue-on-error: true
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          tree=$(git rev-parse 'HEAD^{tree}')
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=tested-tree-$tree&per_page=100" \
-            --jq '.artifacts[] | "\(.workflow_run.id) \(.workflow_run.head_sha)"' |
-          while read -r id head; do
-            if [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq .conclusion)" = success ]; then
-              echo "run=$id" >> "$GITHUB_OUTPUT"
-              echo "head=$head" >> "$GITHUB_OUTPUT"
-              echo "Tree $tree passed in run $id (pull request head $head)." >> "$GITHUB_STEP_SUMMARY"
-              break
-            fi
-          done
+        run: python3 scripts/ci_plan.py plan | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
 
   lint:
     name: fmt + clippy
-    needs: test
+    needs: verified
+    if: needs.verified.outputs.plan != 'none'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -143,9 +137,21 @@ jobs:
           path: tested-tree
           retention-days: 90
           overwrite: true
+      # And its parts, for the runs on other trees.
+      - name: record the tested parts
+        run: |
+          python3 scripts/ci_plan.py record tested-parts/parts.json
+          echo "TESTED_CODEGEN=$(jq -r .codegen tested-parts/parts.json)" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tested-codegen-${{ env.TESTED_CODEGEN }}
+          path: tested-parts
+          retention-days: 90
+          overwrite: true
 
   build:
-    needs: test
+    needs: [verified, test]
+    if: needs.verified.outputs.plan == 'full'
     # One release build of the `badc` binary per runner label, shared with
     # every job below that only runs it. Those jobs took the same build
     # each -- twenty of them a run, two minutes warm and eight to ten on a
@@ -183,41 +189,24 @@ jobs:
           retention-days: 1
 
   # Keep the platform and register-pressure tests in one fail-fast matrix.
-  # A failure cancels the other rows, including those still queued. All
-  # other work on an unverified tree depends on this job succeeding.
+  # A failure cancels the other rows, including those still queued. The
+  # builds and the suites that take them depend on this job succeeding; the
+  # frontends' tests take as long as this job and run beside it.
   test:
     needs: verified
-    if: needs.verified.outputs.run == ''
-    name: ${{ matrix.pressure > 0 && format('pressure N={0} ({1})', matrix.pressure, matrix.os) || format('test ({0})', matrix.os) }}
+    if: needs.verified.outputs.test != '[]'
+    name: ${{ matrix.pressure > 0 && format('pressure N={0} ({1})', matrix.pressure, matrix.os) || format('test {0} ({1})', matrix.part, matrix.os) }}
     strategy:
       fail-fast: true
       matrix:
-        os:
-          - ubuntu-latest
-          - ubuntu-24.04-arm
-        pressure: [2, 3, 5, 7, 8, 9, 16]
-        # The x86-64 scratch pair first in the bank, two registers beside
-        # it: each site that takes scratch meets a register a value holds,
-        # which the caps alone do not reach. Each allocation is checked.
-        include:
-          - os: ubuntu-latest
-            pressure: 4
-            scratch_first: true
-          # Zero selects the ordinary suite. Never pass it as a register cap.
-          - os: ubuntu-latest
-            pressure: 0
-          - os: ubuntu-24.04-arm
-            pressure: 0
-          - os: macos-latest
-            pressure: 0
-          - os: windows-latest
-            pressure: 0
-          - os: windows-11-arm
-            pressure: 0
+        include: ${{ fromJSON(needs.verified.outputs.test) }}
     runs-on: ${{ matrix.os }}
-    # Windows can spend over an hour spawning fixture processes. The
-    # release-mode Linux pressure checks keep their shorter timeout.
-    timeout-minutes: ${{ matrix.pressure > 0 && 30 || 80 }}
+    timeout-minutes: ${{ matrix.pressure > 0 && 30 || 60 }}
+    # The tests run in a debug build, whose assertions and overflow checks stay
+    # on when it is optimized. Level 1 takes longer to build than the default
+    # and saves more: the unit tests take a third of the time.
+    env:
+      CARGO_PROFILE_DEV_OPT_LEVEL: 1
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/rust
@@ -231,7 +220,7 @@ jobs:
           python-version: '3.x'
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.pressure > 0 && 'pressure-' || '' }}${{ matrix.os }}
+          key: ${{ matrix.pressure > 0 && 'pressure' || matrix.part }}-${{ matrix.os }}
       - name: install wine (linux only)
         # `ubuntu-24.04-arm` -> native_pe_arm64 tests via wine 10's
         # aarch64-windows DLL set.
@@ -272,8 +261,8 @@ jobs:
         #  # any X11 init paths that might still be reachable past
         #  # WINEDLLOVERRIDES.
         #  DISPLAY: ""
-      - name: cargo test (full features)
-        if: matrix.pressure == 0
+      - name: cargo test (unit tests, full features)
+        if: matrix.part == 'unit'
         # `BADC_RUN_WINE` maybe be used in the macOS / Linux -> wine -> PE
         # test lane; without it the PE-via-WINE tests skip (so a
         # routine `cargo test` on a developer machine doesn't shell
@@ -316,9 +305,16 @@ jobs:
         # scripts/cargo_test.py fails a test binary that ends before
         # reporting every test it announced, which cargo passes when the
         # binary exits 0.
-        run: python scripts/cargo_test.py --locked --features full --verbose
+        run: python scripts/cargo_test.py --locked --features full --verbose --lib
+      # `--doc` does not go with a choice of other targets.
+      - name: cargo test (all other tests, full features)
+        if: matrix.part == 'cli'
+        shell: bash
+        run: |
+          python scripts/cargo_test.py --locked --features full --verbose --bins --examples --test '*'
+          python scripts/cargo_test.py --locked --features full --verbose --doc
       - name: cargo build --no-default-features --lib
-        if: matrix.pressure == 0
+        if: matrix.part == 'unit'
         # The no_std variant -- no StdHost adapter, alloc only. Library-
         # only because the binary needs std for argv / stdio.
         run: cargo build --locked --no-default-features --lib --verbose
@@ -1013,7 +1009,8 @@ jobs:
         run: python demos/simplevisor/smoke.py
 
   features:
-    needs: test
+    needs: verified
+    if: needs.verified.outputs.features == 'true'
     name: feature combos
     runs-on: ubuntu-latest
     timeout-minutes: 50
@@ -1068,21 +1065,20 @@ jobs:
   # runs on Linux here; the local gate runs it on macOS and Windows as well.
   # A C3 program importing C3's standard library does not link on Windows yet
   # (the C3 driver adds no Windows system library), so C3's suites run on
-  # Linux and macOS. The Rust frontend's tests, which take as long as all
-  # others, have rows of their own; a debug build runs its unit tests only.
+  # Linux and macOS. The tests take an hour on one runner, so they have four
+  # groups of rows: the unit tests of Rust, its CLI tests and programs, the
+  # tests of the others, and the others' suites, which on Windows are short
+  # and follow the tests. A debug build runs Rust's unit tests only.
   frontends:
-    needs: test
-    name: ${{ matrix.group == 'rust' && 'Rust frontend' || 'frontends' }} (${{ matrix.os }})
+    needs: verified
+    if: needs.verified.outputs.frontends != '[]'
+    name: >-
+      ${{ matrix.group == 'rust' && 'Rust frontend' || matrix.group == 'rust-cli' && 'Rust programs'
+          || matrix.group == 'suites' && 'frontend suites' || 'frontends' }} (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        group: [others, rust]
-        os:
-          - ubuntu-latest
-          - ubuntu-24.04-arm
-          - windows-latest
-          - windows-11-arm
-          - macos-latest
+        include: ${{ fromJSON(needs.verified.outputs.frontends) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 110
     steps:
@@ -1103,16 +1099,21 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings -A rustdoc::private_intra_doc_links
       - name: badc with the frontends
-        if: matrix.group == 'others'
+        if: matrix.group == 'suites'
         run: python scripts/frontend_checks.py build
       - name: frontend unit tests
+        if: matrix.group == 'others' || matrix.group == 'rust'
         run: python scripts/frontend_checks.py unit --group ${{ matrix.group }}
       - name: frontend CLI tests
-        run: python scripts/frontend_checks.py cli --group ${{ matrix.group }}
+        if: matrix.group == 'others'
+        run: python scripts/frontend_checks.py cli --group others
+      - name: Rust frontend CLI tests
+        if: matrix.group == 'rust-cli'
+        run: python scripts/frontend_checks.py cli --group rust
       # The general perf job uses the C-only artifact. Reuse the Fortran
       # driver just built here and report native times without a speed gate.
       - name: Fortran stencil and reference DGEMM
-        if: matrix.group == 'others' && matrix.os == 'ubuntu-latest'
+        if: matrix.group == 'suites' && matrix.os == 'ubuntu-latest'
         shell: bash
         run: |
           python demos/fortran/setup.py
@@ -1120,36 +1121,38 @@ jobs:
       # A deep Zig expression can exhaust the debug test thread's stack.
       # On macOS the debug libtest image exceeds ld's compact unwind limit.
       - name: frontend unit tests (debug)
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-latest' && (matrix.group == 'others' || matrix.group == 'rust')
         run: python scripts/frontend_checks.py debug-unit --group ${{ matrix.group }}
       - name: frontend CLI tests (debug)
         if: matrix.group == 'others' && runner.os == 'macOS'
         run: python scripts/frontend_checks.py debug-cli --group others
-      # Each runner builds the libgm2 helpers with its C++ compiler.
+      # Each runner builds the libgm2 helpers with its C++ compiler. On Windows
+      # the CLI tests have built the badc that this runs.
       - name: Modula-2 suites (gm2, ACK)
-        if: matrix.group == 'others'
+        if: matrix.group == 'suites' || matrix.group == 'others' && runner.os == 'Windows'
         run: python demos/modula2/smoke.py
         env:
           BADC_M2_REQUIRE_LIBGM2: "1"
       - name: Hare toolchain built with badc, and badc --hare over its tests
-        if: matrix.group == 'others' && runner.os == 'Linux'
+        if: matrix.group == 'suites' && runner.os == 'Linux'
         run: python demos/hare/smoke.py
       - name: C3 compiler built with badc
-        if: matrix.group == 'others' && runner.os != 'Windows'
+        if: matrix.group == 'suites'
         run: python demos/c3/smoke.py
       - name: C3 frontend over C3's suites
-        if: matrix.group == 'others' && runner.os != 'Windows'
+        if: matrix.group == 'suites'
         run: python demos/c3/frontend_smoke.py
       # The tests above have built the badc that this runs.
       - name: a Rust program over popular crates, and their suites
-        if: matrix.group == 'rust'
+        if: matrix.group == 'rust-cli'
         run: python demos/rust/smoke.py
 
   snapshots-clean:
     name: snapshots clean
     runs-on: ubuntu-latest
-    needs: build
-    timeout-minutes: 10
+    needs: verified
+    if: needs.verified.outputs.snapshots == 'true'
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -1161,14 +1164,15 @@ jobs:
         # than the host's binutils choice. The committed snapshots were
         # produced with llvm-objdump; require it here too.
         run: sudo apt-get update -y && sudo apt-get install -y llvm
-      - name: badc from the build job
-        uses: actions/download-artifact@v4
+      # Without the build job, which waits for the tests and is part of a full
+      # run only.
+      - uses: ./.github/actions/rust
+      - uses: Swatinem/rust-cache@v2
         with:
-          name: badc-ubuntu-latest
-          path: target/release
-      - name: mark badc executable
-        shell: bash
-        run: chmod +x target/release/badc*
+          key: build-ubuntu-latest
+          save-if: false
+      - name: build badc
+        run: cargo build --release --locked --features full --bin badc
       # `--check` compares through `git status`, not `git diff`: a fixture
       # added without its snapshots produces untracked files, which
       # `git diff` does not report.
@@ -1389,7 +1393,7 @@ jobs:
   perf-records:
     name: perf records of the verified tree
     needs: verified
-    if: needs.verified.outputs.run != ''
+    if: needs.verified.outputs.plan == 'none'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

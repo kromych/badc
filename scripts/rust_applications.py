@@ -393,13 +393,17 @@ class Work:
         why = "" if not result["rc"] else f" rc {result['rc']} {' | '.join(result.get('errors', []))[:400]}"
         print(f"{time.strftime('%H:%M')} {name} {step} {key}: {result['seconds']:.0f} s {said}{why}", flush=True)
 
+    def cache(self, name: str) -> Path:
+        """Where badc keeps the parsed crates of an application."""
+        return self.folder / "cache" / self.tag / name
+
     def env(self, name: str, **extra: str) -> dict[str, str]:
         """The environment of Cargo, badc, and the tests, with what `.cargo/config.toml` adds."""
         env = {
             **os.environ, "CARGO_TARGET_DIR": str(self.source(name) / "target"), "CARGO_INCREMENTAL": "0",
             "CARGO_TERM_COLOR": "never", "CARGO_BUILD_JOBS": str(self.args.threads), "RUSTUP_TOOLCHAIN": TOOLCHAIN,
             "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_RELEASE_DEBUG": "0", "RUST_BACKTRACE": "0",
-            "CARGO_NET_OFFLINE": "true", "XDG_CACHE_HOME": str(self.folder / "cache" / self.tag), "BADC_RUST_STATS": "1",
+            "CARGO_NET_OFFLINE": "true", "XDG_CACHE_HOME": str(self.cache(name)), "BADC_RUST_STATS": "1",
             "LK_CUSTOM_WEBRTC": str(self.folder / "given/webrtc"),  # for the crate webrtc-sys
         }
         config = self.source(name) / ".cargo" / "config.toml"
@@ -526,9 +530,9 @@ class Work:
                 output.parent.mkdir(parents=True, exist_ok=True)
                 words = ["build", "-v", "-p", package, "--bin", package, "--from-record", str(self.record(name, what)),
                          "--badc", str(self.args.badc), "-o", str(output), "--", *OPTIONS, *self.args.option]
-                with tempfile.TemporaryDirectory(dir=self.folder) as empty:
-                    extra = {"XDG_CACHE_HOME": empty} if is_cold else {}
-                    done = self.badr_cargo(name, *words, limit=self.args.build_limit, **extra)
+                if is_cold:
+                    shutil.rmtree(self.cache(name), ignore_errors=True)
+                done = self.badr_cargo(name, *words, limit=self.args.build_limit)
                 return outcome(done) | compiler_stats(done.text)
 
             if f"-{key.split()[0]}" in self.args.level:

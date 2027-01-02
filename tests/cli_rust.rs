@@ -372,8 +372,8 @@ pub extern "C" fn add(a: i32, b: i32) -> i32 {
     assert!(String::from_utf8_lossy(&asm.stdout).contains("add"));
 }
 
-/// Without a `main`, all functions and statics of the file are a part of the object, those that
-/// nothing uses, too.
+/// Without a `main`, what others can use of the file is a part of the object, although nothing in
+/// it does.
 #[test]
 fn an_object_of_a_file_without_an_entry() {
     let dir = TempDir::new("badc-rust-no-entry");
@@ -410,6 +410,203 @@ pub extern "C" fn seven() -> i32 { 7 }
             );
         }
         assert_eq!(Command::new(&exe).status().unwrap().code(), Some(7));
+    }
+}
+
+/// The names of the functions in the listing of `src`.
+fn listed_functions(src: &std::path::Path, options: &[&str]) -> Vec<String> {
+    let args = ["-S", "-o", "-"];
+    let out = badc().args(options).args(args).arg(src).output().unwrap();
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{options:?}: {errors}");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let labels = text.lines().filter_map(|l| l.strip_suffix(':'));
+    let labels = labels.filter(|l| !l.starts_with(['.', ' ', '\t']));
+    labels.map(String::from).collect()
+}
+
+/// The object of a library has the public functions and what they need. How a panic goes on is
+/// not a part of that if there is none.
+#[test]
+fn the_object_of_a_library_has_its_public_functions() {
+    const LARGEST: &str = "pub fn largest(x: &[f64]) -> f64 {
+        let mut m = f64::MIN;
+        for &v in x { if v > m { m = v; } }
+        m
+    }";
+    const SQUARE: &str = "#[unsafe(no_mangle)] pub fn square(num: i32) -> i32 { num * num }";
+    let dir = TempDir::new("badc-rust-public");
+    for (file, text, name) in [
+        ("largest.rs", LARGEST, "_RNvC7largest7largest"),
+        ("square.rs", SQUARE, "square"),
+    ] {
+        let src = dir.join(file);
+        std::fs::write(&src, text).unwrap();
+        for target in ["linux-x64", "linux-aarch64", "windows-x64", "macos-aarch64"] {
+            let target = format!("--target={target}");
+            for panics in ["--rust-panic=unwind", "--rust-panic=abort"] {
+                let found = listed_functions(&src, &["-O", &target, panics]);
+                assert_eq!(found, [name], "{target} {panics}");
+            }
+        }
+        let found = listed_functions(&src, &["-O0"]);
+        assert!(found.iter().any(|f| f == name), "{found:?}");
+    }
+    let src = dir.join("largest.rs");
+    let found = listed_functions(&src, &["-O", "--crate-name", "other"]);
+    assert_eq!(found, ["_RNvC5other7largest"]);
+}
+
+/// Each object has its own instances of the library, and of the functions of other crates, which
+/// it does not give a symbol. Each finds the frames of its own functions when a panic leaves them.
+#[test]
+fn objects_of_libraries_are_linked_into_one_program() {
+    let dir = TempDir::new("badc-rust-libraries");
+    let files = [
+        ("dep.rs", "pub fn twice(x: u32) -> u32 { x * 2 } pub static TEN: u32 = 10;"),
+        (
+            "one.rs",
+            "pub use dep::{TEN, twice};
+            pub fn add(a: u32, b: u32) -> u32 { twice(a) + b + std::env::args().count() as u32 }
+            #[unsafe(no_mangle)] pub extern \"C\" fn caught(a: u32) -> u32 {
+                std::panic::catch_unwind(|| if a > 3 { panic!(\"{a}\") } else { a }).unwrap_or(50)
+            }",
+        ),
+        (
+            "two.rs",
+            "pub use dep::{TEN, twice};
+            pub struct Count(u32);
+            impl Count { pub fn start() -> u32 { Count(TEN).next() } fn next(self) -> u32 { self.0 + 1 } }
+            pub static LIMIT: u32 = 7;",
+        ),
+        (
+            "main.c",
+            "extern unsigned _RNvC3one3add(unsigned, unsigned), caught(unsigned);
+            extern unsigned _RNvMC3twoNtC3two5Count5start(void);
+            extern const unsigned _RNvC3two5LIMIT;
+            int main(void) {
+                if (_RNvC3one3add(4, 1) < 9) return 1;
+                if (caught(3) != 3 || caught(4) != 50) return 2;
+                if (_RNvMC3twoNtC3two5Count5start() != 11) return 3;
+                return _RNvC3two5LIMIT;
+            }",
+        ),
+        (
+            "main.rs",
+            "unsafe extern \"C\" { safe fn caught(a: u32) -> u32; }
+            unsafe extern \"Rust\" {
+                #[link_name = \"_RNvC3one3add\"] safe fn add(a: u32, b: u32) -> u32;
+                #[link_name = \"_RNvC3two5LIMIT\"] safe static LIMIT: u32;
+            }
+            fn main() -> std::process::ExitCode {
+                let own = std::panic::catch_unwind(|| panic!(\"own\")).is_err();
+                let is_right = own && add(4, 1) >= 9 && caught(4) == 50;
+                std::process::ExitCode::from(if is_right { LIMIT as u8 } else { 1 })
+            }",
+        ),
+    ];
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let run = |command: &mut Command| {
+        let out = command.current_dir(&dir).output().unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{command:?}: {errors}");
+    };
+    let dep = format!("dep={}", dir.join("dep.rs").display());
+    for level in ["-O0", "-O"] {
+        for name in ["one", "two"] {
+            let (object, src) = (format!("{name}.o"), format!("{name}.rs"));
+            run(badc().args(["-c", level, "--extern", &dep, "-o", &object, &src]));
+            let found = listed_functions(&dir.join(&src), &[level, "--extern", &dep]);
+            assert!(!found.iter().any(|f| f == "_RNvC3dep5twice"), "{found:?}");
+        }
+        for main in ["main.c", "main.rs"] {
+            let exe = exe_path(&dir, "program");
+            run(badc().args([level, main, "one.o", "two.o", "-o"]).arg(&exe));
+            let out = Command::new(&exe).output().unwrap();
+            let errors = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(7), "{level} {main}: {errors}");
+        }
+    }
+}
+
+/// A shared library gives others the functions with a symbol of their own. It has the public ones
+/// if it exports all.
+#[test]
+fn a_shared_library_exports_what_the_program_says() {
+    let dir = TempDir::new("badc-rust-shared");
+    let src = dir.join("parts.rs");
+    let text = "pub fn open() -> u32 { 1 } #[unsafe(no_mangle)] pub extern \"C\" fn named() {}";
+    std::fs::write(&src, text).unwrap();
+    let image = dir.join("parts.so");
+    for (options, has_open) in [
+        (&["-shared"][..], false),
+        (&["-shared", "--export-all"], true),
+    ] {
+        let mut link = badc();
+        link.args(["-O", "--target=linux-x64"]).args(options);
+        let out = link.arg("-o").arg(&image).arg(&src).output().unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{errors}");
+        let bytes = std::fs::read(&image).unwrap();
+        let has = |name: &str| bytes.windows(name.len()).any(|w| w == name.as_bytes());
+        assert!(has("named"), "{options:?}");
+        assert_eq!(has("_RNvC5parts4open"), has_open, "{options:?}");
+    }
+}
+
+/// The unwinder in an object is its own: two objects with one are linked into a program.
+#[test]
+fn objects_that_catch_panics_are_linked_into_one_program() {
+    let dir = TempDir::new("badc-rust-catching");
+    for name in ["one", "two"] {
+        let text = format!(
+            "#[unsafe(no_mangle)] pub extern \"C\" fn {name}(a: u32) -> u32 {{
+                std::panic::catch_unwind(|| if a > 3 {{ panic!() }} else {{ a }}).unwrap_or(50)
+            }}"
+        );
+        std::fs::write(dir.join(format!("{name}.rs")), text).unwrap();
+    }
+    let main = "extern unsigned one(unsigned), two(unsigned);
+        int main(void) { return one(3) + one(4) + two(2) + two(5); }";
+    std::fs::write(dir.join("main.c"), main).unwrap();
+    for level in ["-O0", "-O"] {
+        for args in [
+            &["-c", "-o", "one.o", "one.rs"][..],
+            &["-c", "-o", "two.o", "two.rs"],
+            &["-o", "program.exe", "main.c", "one.o", "two.o"],
+        ] {
+            let out = badc().current_dir(&dir).arg(level).args(args).output();
+            let out = out.unwrap();
+            let errors = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{level} {args:?}: {errors}");
+        }
+        let status = Command::new(dir.join("program.exe")).status().unwrap();
+        assert_eq!(status.code(), Some(105), "{level}");
+    }
+}
+
+/// A panic finds the frames of a program that starts without `lang_start`, whose function would
+/// come after the table of the frames.
+#[test]
+fn a_panic_is_caught_in_a_program_with_an_exported_main() {
+    let dir = TempDir::new("badc-rust-no-main");
+    let src = dir.join("program.rs");
+    let text = "#![no_main]
+#[unsafe(no_mangle)] pub extern \"C\" fn main() -> i32 {
+    if std::panic::catch_unwind(|| panic!()).is_err() { 7 } else { 1 }
+}";
+    std::fs::write(&src, text).unwrap();
+    for level in ["-O0", "-O"] {
+        let exe = exe_path(&dir, "program");
+        let out = badc().args([level, "-o"]).arg(&exe).arg(&src).output();
+        let out = out.unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{errors}");
+        let out = Command::new(&exe).output().unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(7), "{level}: {errors}");
     }
 }
 
@@ -1426,6 +1623,75 @@ fn a_crate_with_another_key_keeps_its_name() {
     );
 }
 
+/// Cargo lists a crate twice if its builds differ in what badc does not ask for. A user of the
+/// second one is parsed after the first.
+#[test]
+fn a_crate_can_be_given_twice() {
+    let dir = TempDir::new("badc-cli-rust-crate-twice");
+    for (name, text) in [
+        ("leaf", "pub fn one() -> i32 { 1 }"),
+        ("mid", "pub fn two() -> i32 { leaf::one() + 1 }"),
+        ("top", "pub fn three() -> i32 { mid::two() + 1 }"),
+        (
+            "main",
+            "fn main() { assert!(top::three() + leaf::one() == 4); }",
+        ),
+    ] {
+        std::fs::write(dir.join(format!("{name}.rs")), text).unwrap();
+    }
+    let mut command = badc();
+    command
+        .current_dir(&dir)
+        .args(["-q", "main.rs", "-o", "main.exe"]);
+    for file in ["leaf=leaf.rs", "leaf_2=leaf.rs", "mid=mid.rs", "top=top.rs"] {
+        command.args(["--extern", file]);
+    }
+    command.args(["--extern-crate-name", "leaf_2:leaf"]);
+    command.args(["--extern-dep", "mid:leaf=leaf_2"]);
+    for uses in ["leaf:", "leaf_2:", "mid:", "top:mid", ":top,leaf"] {
+        command.args(["--extern-deps", uses]);
+    }
+    let built = command.output().unwrap();
+    let text = String::from_utf8_lossy(&built.stderr);
+    assert!(built.status.success(), "{text}");
+    let ran = Command::new(dir.join("main.exe")).status().unwrap();
+    assert!(ran.success());
+}
+
+/// What a macro makes can use the unstable items that the macro allows, in each crate.
+#[test]
+fn a_macro_allows_unstable_items_in_other_crates() {
+    let dir = TempDir::new("badc-cli-rust-allowed");
+    let rules = "#![feature(allow_internal_unstable)]
+        #[macro_export]
+        #[allow_internal_unstable(structural_match)]
+        macro_rules! one {
+            () => {
+                pub struct One;
+                impl PartialEq for One {
+                    fn eq(&self, _: &Self) -> bool { true }
+                }
+                impl ::std::marker::StructuralPartialEq for One {}
+                pub const ONE: One = One;
+            };
+        }";
+    let main = "fn main() { assert!(matches!(user::One, user::ONE)); }";
+    for (name, text) in [("rules", rules), ("user", "rules::one! {}"), ("main", main)] {
+        std::fs::write(dir.join(format!("{name}.rs")), text).unwrap();
+    }
+    let mut command = badc();
+    command
+        .current_dir(&dir)
+        .args(["-q", "main.rs", "-o", "main.exe"]);
+    command.args(["--extern", "rules=rules.rs", "--extern", "user=user.rs"]);
+    // The second time, the crates can be from the cache.
+    for _ in 0..2 {
+        let built = command.output().unwrap();
+        let text = String::from_utf8_lossy(&built.stderr);
+        assert!(built.status.success(), "{text}");
+    }
+}
+
 /// A library that an option names for a crate is linked if the program uses the crate, and
 /// nothing looks for it otherwise. An attribute with the name of the library gets that of the
 /// option.
@@ -1504,6 +1770,94 @@ fn the_library_of_a_crate_is_linked_if_the_program_uses_the_crate() {
     assert!(wrong.contains("unknown library kind `odd`"), "{wrong}");
     let own = "unsafe extern \"C\" { safe fn number() -> i32; }\nfn main() { println!(\"{}\", number()); }";
     assert_eq!(run(own, &["--extern-link", ":plain"]).trim(), "41");
+}
+
+/// Two crates can have libraries of one name, as those that two build scripts make. Each crate
+/// gets that of its own folder, also if an attribute names the library.
+#[test]
+fn two_crates_have_libraries_of_the_same_name() {
+    let dir = TempDir::new("badc-cli-rust-extern-search");
+    let mut options = Vec::new();
+    for (krate, number) in [("one", 1), ("two", 2), ("main", 4)] {
+        let folder = dir.join(krate);
+        std::fs::create_dir(&folder).unwrap();
+        let c = folder.join("n.c");
+        std::fs::write(&c, format!("int of_{krate}(void) {{ return {number}; }}\n")).unwrap();
+        let archive = folder.join("libparser.a");
+        let made = badc()
+            .arg("--ar")
+            .arg("-o")
+            .args([&archive, &c])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&made.stderr);
+        assert!(made.status.success(), "{text}");
+        let attribute = match krate {
+            "two" => "#[link(name = \"parser\", kind = \"static\")]\n",
+            _ => "",
+        };
+        let rust = folder.join("lib.rs");
+        let block = format!("unsafe extern \"C\" {{ safe fn of_{krate}() -> i32; }}\n");
+        let public = format!("pub fn number() -> i32 {{ of_{krate}() }}\n");
+        std::fs::write(&rust, format!("{attribute}{block}{public}")).unwrap();
+        let key = if krate == "main" { "" } else { krate };
+        if !key.is_empty() {
+            options.extend(["--extern".into(), format!("{krate}={}", rust.display())]);
+        }
+        if attribute.is_empty() {
+            options.extend(["--extern-link".into(), format!("{key}:static=parser")]);
+        }
+        let search = format!("{key}:{}", folder.display());
+        options.extend(["--extern-search".into(), search]);
+    }
+    let main = dir.join("main.rs");
+    let text = "unsafe extern \"C\" { safe fn of_main() -> i32; }\n\
+                fn main() { println!(\"{}\", one::number() + two::number() + of_main()); }\n";
+    std::fs::write(&main, text).unwrap();
+    let exe = exe_path(&dir, "program");
+    let build = |options: &[String]| {
+        let built = badc().args(options).arg(&main).arg("-o").arg(&exe).output();
+        let built = built.unwrap();
+        (
+            built.status.success(),
+            String::from_utf8_lossy(&built.stderr).into_owned(),
+        )
+    };
+    let (is_built, text) = build(&options);
+    assert!(is_built, "{text}");
+    let out = Command::new(&exe).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "7");
+    let (is_built, text) = build(&["--extern-search".into(), "one:".into()]);
+    assert!(
+        !is_built && text.contains("requires <crate>:<folder>"),
+        "{text}"
+    );
+}
+
+/// A native library can refer to what only code that the program does not reach needs: rustc links
+/// an ELF program with `--gc-sections`.
+#[test]
+fn an_elf_program_leaves_unreached_code_of_a_library_out() {
+    let dir = TempDir::new("badc-cli-rust-gc-sections");
+    let asm = dir.join("n.s");
+    let text = "\t.section .text.used,\"ax\"\n\t.globl used\nused:\tret\n\
+                \t.section .text.unused,\"ax\"\n\t.globl unused\nunused:\tcall nosuch\n\tret\n";
+    std::fs::write(&asm, text).unwrap();
+    let main = dir.join("main.rs");
+    let text = "unsafe extern \"C\" { safe fn used(); }\nfn main() { used(); }\n";
+    std::fs::write(&main, text).unwrap();
+    for (option, is_linked) in [("-O", true), ("--no-gc-sections", false)] {
+        let mut built = badc();
+        built.args(["--target=linux-x64", option]);
+        built.args([&main, &asm]).arg("-o").arg(dir.join("main"));
+        let built = built.output().unwrap();
+        let text = String::from_utf8_lossy(&built.stderr);
+        assert_eq!(built.status.success(), is_linked, "{text}");
+        assert!(
+            is_linked || text.contains("undefined reference to `nosuch`"),
+            "{text}"
+        );
+    }
 }
 
 #[test]
@@ -3336,6 +3690,18 @@ pub extern "C" fn _start() -> ! {
                 "expected ELF object for {target} ({tag})"
             );
         }
+        // The library of the crate `std`, which the program has not, is not looked for.
+        let image = dir.join(format!("boot_{target}"));
+        let linked = badc()
+            .args(["-q", "--freestanding", "--entry=_start"])
+            .arg(format!("--target={target}"))
+            .arg(&fs_src)
+            .arg("-o")
+            .arg(&image)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&linked.stderr);
+        assert!(linked.status.success(), "{target}: {text}");
     }
 }
 

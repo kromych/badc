@@ -1,5 +1,4 @@
 const std = @import("std");
-const c = std.c;
 
 pub const ns_per_us: u64 = 1000;
 pub const ns_per_ms: u64 = 1000 * ns_per_us;
@@ -64,18 +63,19 @@ pub const epoch = struct {
     }
 };
 
+/// The seconds since the start of 1970 in UTC, as the other functions give parts of them.
 pub fn timestamp() i64 {
-    return c.time(null);
+    return @intCast(@divFloor(nanoTimestamp(), ns_per_s));
 }
 
 pub fn milliTimestamp() i64 {
-    return c.time(null) * 1000;
+    return @intCast(@divFloor(nanoTimestamp(), ns_per_ms));
 }
 
 pub fn microTimestamp() i64 {
-    return c.time(null) * 1000000;
+    return @intCast(@divFloor(nanoTimestamp(), ns_per_us));
 }
 
 pub fn nanoTimestamp() i128 {
-    return @as(i128, c.time(null)) * 1000000000;
+    return std.os.clockNow(.real) orelse 0;
 }

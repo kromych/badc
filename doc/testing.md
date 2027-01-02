@@ -395,6 +395,55 @@ that was taken out though std has what it lacks without a feature. `KNOWN` in th
 has what fails for another reason than an error of badc. The script needs the components
 `rust-src` and `rust-docs`, and takes about six minutes. Run it when the library changes.
 
+### The bootstrap of rustc
+
+```sh
+python3 scripts/rustc_bootstrap.py --badc target/release/badc --llvm-config <path of llvm-config>
+```
+
+`scripts/rustc_bootstrap.py` compiles rustc 1.100.1 from its release archive with badc and
+uses the result as the stage 0 compiler of rustc's own build, `x.py`. A second build starts
+from the official rustc. Stages 2 and 3 of both must be the same bytes, and stage 3 the same as
+stage 2. In this last comparison the script leaves out one thing. The crate `cc` puts a hash of
+an object's directory before its name in a library, and the directory has the number of the stage.
+
+It then runs rustc's tests in `tests/ui` with two compilers: stage 2 of the second build, and
+the rustc that badc has compiled. Both are made of the same sources and have the same LLVM and
+the same standard library, so each test whose result differs is an error of badc. The script
+names these tests and fails. `x.py` tests a stage 0 compiler differently from one that it has
+built, for example in the paths that it replaces in the output. So the tests that fail run again
+with stage 2 of both builds in its place.
+
+The steps are stages that `--stages` selects, and a run goes on after the last one that
+passed. With another badc, only the stages that depend on it run again. The script needs the
+toolchain 1.100.1 of rustup, and an LLVM from version 21 with its shared library, such as
+Homebrew's `llvm@21`. With eight jobs on an Apple M1 Ultra, a whole run took 50 minutes,
+5 GiB of memory, and 17 GB of disk space. `--jobs` and `--gib` limit it further.
+
+### Large Rust applications
+
+```sh
+python3 scripts/rust_applications.py --badc target/release/badc --work <dir> --container <image>
+```
+
+`scripts/rust_applications.py` builds cloud-hypervisor, Firecracker, OpenVMM with its build tool
+xflowey, and the editor Zed with badc, each at a pinned commit: the program at `-O0` and at `-O`,
+and all test programs of the workspace at both levels. What the programs print for options such
+as `--help` has to be what rustc's builds print. The script runs the tests and compares each with
+the same test in rustc's build, since some need a network, a display, or privileges. A program
+that an integration test runs is one that badc has built. Only the step that fetches sources and
+the one that restores packages have a network. In the latter, the xflowey that badc has built
+gets the packages that OpenVMM's build needs, and the files have to be those that rustc's xflowey
+restores. Last, the script boots Linux with the three hypervisors under KVM, and a shell in the
+guest computes a checksum. The step `windows` has OpenVMM boot Windows Server 2022, and runs only
+when it is named, with a folder that has the image of 32 GB.
+
+Results are kept in the folder for each compiler. So a run that was stopped goes on, and another
+compiler repeats only what depends on it. The script needs Linux x86-64, rustc 1.101, and the
+libraries that the applications link: on the machine, or in a docker image, which
+`--dockerfile` describes. `--help` lists the steps, the limits for memory and time, and the files
+that the script does not fetch. Run it before a release.
+
 ### Zig programs
 
 ```sh
@@ -423,6 +472,20 @@ badc compiles the programs with the reference's standard library. The archives
 A difference that badc has on purpose is in the tool's list, with its issue.
 The lanes of the local gate have no official Zig, so they run the tool's
 self-test alone.
+
+### Fortran programs
+
+```sh
+python3 scripts/fortran_fuzz.py --gfortran gfortran --badc target/release/badc --count 50 --keep cases
+```
+
+`scripts/fortran_fuzz.py` has the generators of Fortran programs, by topics; `--help`
+lists them. A program is a list of subroutines, each of which sets its variables, changes
+them, and prints them, and what it prints with gfortran and with badc at `-O0` and at `-O`
+has to be the same. gfortran 16 stores some array expressions before it has read all of
+their operands, so its program copies them first. The options are those of
+`scripts/zig_fuzz.py`, with `--gfortran` (by default `BADC_GFORTRAN_REFERENCE`, else
+`gfortran`) for the reference. The local gate runs the tool's self-test alone.
 
 ### Reducing a case
 
@@ -587,17 +650,34 @@ freestanding WebAssembly.
 ## CI
 
 `.github/workflows/ci.yml` runs on every pull request and every push to
-`master`:
+`master`. What it runs depends on what earlier runs that passed have tested,
+which [`scripts/ci_plan.py`](../scripts/ci_plan.py) compares by content:
+
+* A tree that a run already passed on is not tested again.
+* When a run has passed on the same code generator and back end
+  (`src/badc_codegen/`, `src/badc_backend/`, and `rust-toolchain.toml`), only
+  the tests of what else changed run, on Linux x86-64: `test` and `snapshots
+  clean` for C, the frontends' jobs for the other languages, and `feature
+  combos`. A change of documentation runs `fmt + clippy` alone.
+  The local gate covers the other systems before a push.
+* The [packages](packages.md) are made and installed when something that they
+  are made of has changed since a run that passed: `packaging/`, the scripts
+  that make them, the examples, or the text of `--help`.
+* Otherwise, and when the workflow is started by hand
+  (`gh workflow run ci.yml --ref <branch>`), everything runs:
 
 | job | runners | what it runs |
 |---|---|---|
 | `fmt + clippy` | Linux x86-64 | rustfmt, clippy with and without `full`, the documentation links (`cargo doc`), the scripts' self-tests, the ASCII-only check |
 | `build badc` | all five, and `ubuntu-24.04` | the release binary that later jobs use |
-| `test` | all five | the test suites in a debug build, and the `--no-default-features` build |
+| `test unit`, `test cli` | all five | the library's unit tests with the `--no-default-features` build, and all other test suites, in a debug build at optimization level 1 |
 | `demos` | all five | SQLite, miniz, kissfft, bzip2, TweetNaCl, Monocypher, BearSSL, curl, raylib (Windows), QuickJS, Lua, chibicc, TinyCC, stb, Nuklear, gui_hello, nt_loader, SimpleVisor |
 | `pressure` | Linux x86-64 and ARM64 | the library tests and twelve demos with the register allocator limited to N registers per bank, N in 2, 3, 5, 7, 8, 9 and 16, and on x86-64 N = 4 with the x86-64 scratch pair first in the bank and every allocation checked |
 | `feature combos` | Linux x86-64 | Checks all feature combinations in `scripts/feature_combos.py`, code generation and backend builds without frontends, the all-features package builds and their compressed sizes against the 10 MiB upload limit, and the playground crate for `wasm32-unknown-unknown`. |
-| `frontends`, `Rust frontend` | all five | Runs unit and CLI tests of the opt-in frontends, including shared debugger and WebAssembly checks. Those of Rust are jobs of their own. Repeats unit tests in debug on Linux x86-64 and, except for Rust, CLI tests in debug on macOS. Also runs the Modula-2 suites, the Hare toolchain (Linux), the C3 compiler and suites (Linux and macOS), a Rust program over popular crates and their suites, and, on Linux x86-64, Clippy, the documentation checks, and the times of the Fortran loops. |
+| `frontends`, `Rust frontend` | all five | The unit tests of the opt-in frontends, repeated in debug on Linux x86-64, with the shared debugger and WebAssembly checks. `frontends` also has the CLI tests of all but Rust, repeated in debug on macOS, and, on Linux x86-64, Clippy and the documentation checks. |
+| `Rust programs` | all five | The Rust frontend's CLI tests, and a Rust program over popular crates and their suites. |
+| `frontend suites` | Linux x86-64 and ARM64, macOS | The Modula-2 suites (on Windows a step of `frontends`), the Hare toolchain (Linux), the C3 compiler and suites, and the times of the Fortran loops (Linux x86-64). |
+| `badx`, `packages` | all five | `badx` built for each system, the packages made with it, and each installed and checked on the systems it is for, by `.github/workflows/build-packages.yml` |
 | `snapshots clean` | Linux x86-64 | `scripts/snapshots.py --check` |
 | `perf comparison` | Linux x86-64 and ARM64, Windows x64 and ARM64 | the benchmarks, the compile-throughput check, and `scripts/thread_parity.py`, which compares the objects of one compiler thread with those of several |
 | demo suites | per demo | Tcl, OpenSSL (C and assembly), SymCrypt, System Informer, libmill, libdill, coroutines, uemacs, picocom, GNU Screen, Vim, CPython, nasm, yasm, edk2 |
@@ -610,12 +690,12 @@ freestanding WebAssembly.
 GUI demos only build their programs. [`demos/`](../demos/) says what each
 demo exercises.
 
-A push to `master` whose tree a pull request's run already tested and passed
-runs none of these: the `tree verified by a pull request` job finds that run
-through the artifact `fmt + clippy` names after each pull request run's tree,
-and `perf records of the verified tree` files that run's perf records under
-the pushed commit. A merge onto a `master` that moved since the pull request's
-last run gives another tree, and the full run follows.
+The `tree verified by a pull request` job finds the earlier runs through three
+artifacts that `fmt + clippy` uploads, named after the tree, the code
+generator's sources, and those of the packages. A run that failed or that came
+from a fork does not count. When a push to `master` has a tree that already
+passed, `perf records of the verified tree` files that run's perf records under
+the pushed commit.
 
 `.github/workflows/zig-fixpoint.yml` runs `demos/zig/fixpoint.py` on Linux
 x86-64 on demand and on a pull request labeled `zig-fixpoint`: Zig 0.17.1
@@ -624,6 +704,8 @@ byte-identical compilers. Its header gives the measured times and sizes.
 `.github/workflows/rust-fixpoint.yml` runs `scripts/rust_fixpoint.py` on all five
 runners, on demand and on a pull request labeled `rust-fixpoint`: badc compiled by
 its own Rust frontend must reproduce itself, and then runs badc's tests.
+`.github/workflows/packages.yml` does the same with the [packages](packages.md) of a
+release, for each tag and on demand, and can publish them.
 
 ## Before a push
 

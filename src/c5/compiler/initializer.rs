@@ -1475,6 +1475,16 @@ impl Compiler {
         self.rewind_parse(cp);
     }
 
+    /// The block-scope statics that a dropped parse defined, those past the
+    /// first `kept`, are no objects: their storage went with the data, and a
+    /// parse that follows names its own.
+    pub(super) fn retire_block_statics(&mut self, kept: usize) {
+        for i in self.pending_block_static_syms.split_off(kept) {
+            self.symbols[i].defined_here = false;
+            self.symbols[i].has_initializer = false;
+        }
+    }
+
     /// Undo the parse since `cp` was marked.
     pub(super) fn rewind_parse(&mut self, cp: ParseMark) {
         // By length, ahead of the data: a record staged since the
@@ -1515,12 +1525,7 @@ impl Compiler {
         self.truncate_data(cp.data);
         // The records the truncation by offset keeps go by length.
         self.rewind_fields(cp.fields);
-        // A block-scope static the parse defined is no object: its storage
-        // went with the truncation, and a parse that follows names its own.
-        for i in self.pending_block_static_syms.split_off(cp.block_statics) {
-            self.symbols[i].defined_here = false;
-            self.symbols[i].has_initializer = false;
-        }
+        self.retire_block_statics(cp.block_statics);
         self.rewind_jumps(cp.jumps);
         self.sink.rollback(cp.reported);
         // Last: a restored string literal re-records its boundary, which

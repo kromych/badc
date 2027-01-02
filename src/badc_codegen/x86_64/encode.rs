@@ -528,6 +528,16 @@ pub(crate) fn emit_long_nop(code: &mut CodeBuf, len: usize) {
     code.describe(at, || String::from(TEXT[len - 1]));
 }
 
+/// Fill `n` bytes with the multi-byte NOPs of `X86_NOPS`, the longest form
+/// first.
+pub(crate) fn emit_nop_fill(code: &mut CodeBuf, mut n: usize) {
+    while n > 0 {
+        let k = n.min(crate::badc_codegen::asm::X86_NOPS.len());
+        emit_long_nop(code, k);
+        n -= k;
+    }
+}
+
 /// `UD2`: `0F 0B`, an undefined opcode that raises #UD.
 pub(crate) fn emit_ud2(code: &mut CodeBuf) {
     super::table::encode_into(code, Mnem::Ud2, None, &[]);
@@ -2589,7 +2599,8 @@ impl super::ssa::emit_common::LowerTarget for X64Lower<'_> {
         fn_align: usize,
         lead: usize,
     ) {
-        super::pad_to_alignment(&mut st.code, fn_align, lead, &[0x90]);
+        let end = st.code.len() + lead;
+        emit_nop_fill(&mut st.code, end.next_multiple_of(fn_align) - end);
     }
 
     fn entry_nops(code: &mut CodeBuf, n: u32) {
@@ -2658,7 +2669,7 @@ impl super::ssa::emit_common::LowerTarget for X64Lower<'_> {
             entry,
             native.fixed_regs,
             native.optimizes(),
-            (native.sibling_calls, native.red_zone),
+            (native.makes_sibling_calls(), native.red_zone),
             native.branch_padding(),
         )
     }

@@ -156,6 +156,56 @@ fn two_sources_compile_separately_then_link() {
     assert_eq!(out.status.code(), Some(42), "exit code mismatch");
 }
 
+/// `--ld -shared` leaves a reference to the program that loads the object,
+/// as a plugin makes it to its host; `-z defs` refuses it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_plugin_of_the_ld_persona_binds_to_the_program_that_loads_it() {
+    let dir = tempdir("ld-plugin");
+    write_source(
+        &dir,
+        "plugin.c",
+        "extern int base;\nint twice(int);\nint (*const by_pointer)(int) = twice;\n\
+         int plugin(int x) { return twice(x) + by_pointer(x) + base; }\n",
+    );
+    write_source(
+        &dir,
+        "host.c",
+        "#include <dlfcn.h>\nint base = 7;\nint twice(int x) { return 2 * x; }\n\
+         int main(int n, char **args) {\n\
+             void *l = dlopen(args[1], RTLD_NOW);\n\
+             int (*f)(int) = l ? (int (*)(int))dlsym(l, \"plugin\") : 0;\n\
+             return f ? f(5) : 1;\n\
+         }\n",
+    );
+    let badc = |args: &[&str]| {
+        let mut cmd = Command::new(badc());
+        cmd.args(args).current_dir(&dir).output().expect("run badc")
+    };
+    for args in [
+        &["-fPIC", "-c", "plugin.c", "-o", "plugin.o"][..],
+        &["--ld", "-shared", "plugin.o", "-o", "plugin.so"],
+        &["--ld", "-shared", "-z", "undefs", "plugin.o", "-o", "u.so"],
+        &["--export-all", "--export-data", "host.c", "-o", "host"],
+    ] {
+        let out = badc(args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+    for plugin in ["plugin.so", "u.so"] {
+        let out = Command::new(dir.join("host"))
+            .arg(dir.join(plugin))
+            .output();
+        assert_eq!(
+            out.expect("run the host").status.code(),
+            Some(27),
+            "{plugin}"
+        );
+    }
+    let out = badc(&["--ld", "-shared", "-z", "defs", "plugin.o", "-o", "d.so"]);
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("undefined reference to `twice'"), "{error}");
+}
+
 /// A reference whose asm label names a definition of its own unit binds to
 /// it, as gas binds a name within its file: a static one though another
 /// object defines the name as external, and on ELF a weak one (dyld refuses
@@ -389,6 +439,229 @@ fn a_script_link_collects_unreferenced_sections_under_gc_sections() {
         let bytes = std::fs::read(&image).expect("read the image");
         let found = bytes.windows(marker.len()).any(|w| w == marker);
         assert_eq!(found, kept, "{flags:?}");
+    }
+}
+
+/// What each section of [`a_native_link_drops_what_nothing_reaches`] holds, and
+/// whether something that stays reaches it. `{}` is the section's marker.
+const COLLECTED: [(u8, bool, &str); 15] = [
+    (0x11, true, ".section .rodata.by_code,\"a\"\nby_code: {}\n"),
+    (
+        0x12,
+        false,
+        ".section .text.unused,\"ax\"\n.globl unused\nunused: {call} nosuch\n{}\n",
+    ),
+    (
+        0x13,
+        false,
+        ".section .data.by_unused,\"aw\"\n.p2align 3\nby_unused: .quad nosuch\n{}\n",
+    ),
+    (0x14, true, ".section .data.pointed,\"aw\"\npointed: {}\n"),
+    (
+        0x15,
+        true,
+        ".section .init_array,\"aw\",@init_array\n.p2align 3\n.quad constructor\n\
+         .section .text.constructor,\"ax\"\nconstructor: ret\n{}\n",
+    ),
+    (0x16, true, ".section bounded,\"a\"\n{}\n"),
+    (0x17, false, ".section unbounded,\"a\"\n{}\n"),
+    (0x18, true, ".section .rodata.retained,\"aR\"\n{}\n"),
+    (
+        0x19,
+        true,
+        ".section .gcc_except_table.used,\"a\"\ntable_of_used: {}\n",
+    ),
+    (
+        0x1a,
+        false,
+        ".section .gcc_except_table.unused,\"a\"\ntable_of_unused: {}\n",
+    ),
+    (
+        0x1b,
+        true,
+        ".section .tdata.local,\"awT\",@progbits\n{}\nlocal: .long 7\n",
+    ),
+    (0x1c, false, ".section .tdata.other,\"awT\",@progbits\n{}\n"),
+    (
+        0x1d,
+        true,
+        ".section .data.required,\"aw\"\n.globl required\nrequired: {}\n",
+    ),
+    (
+        0x1e,
+        false,
+        ".weak replaced\n.section .text.replaced,\"ax\"\nreplaced: ret\n{}\n",
+    ),
+    (
+        0x1f,
+        false,
+        ".section .text.cycle,\"ax\"\ncycle: {call} cycle\n{}\n",
+    ),
+];
+
+/// `--gc-sections` drops the input sections that no root reaches through the
+/// relocations of those that stay, and a name that only the dropped ones refer
+/// to is not undefined, as with GNU ld and lld. Without the option it is.
+#[test]
+fn a_native_link_drops_what_nothing_reaches() {
+    let dir = tempdir("native-link-gc");
+    let marker = |b: u8| vec![b; 24];
+    let x64 = "\t.text\n\t.globl main\nmain:\tleaq by_code(%rip), %rax\n\tcmpb $0x11, (%rax)\n\
+         \tjne 1f\n\tmovq pointer(%rip), %rax\n\tcmpb $0x14, (%rax)\n\tjne 1f\n\
+         \tleaq __start_bounded(%rip), %rax\n\tcmpb $0x16, (%rax)\n\tjne 1f\n\
+         \tcmpl $7, %fs:local@tpoff\n\tjne 1f\n\tsubq $8, %rsp\n\tcall replaced\n\
+         \tcall used\n\taddq $8, %rsp\n\tret\n1:\tmovl $1, %eax\n\tret\n\
+         \t.section .text.used,\"ax\"\nused:\
+         \txorl %eax, %eax\n\tret\n\
+         \t.section .text.unwound,\"ax\"\nunwound:\n\
+         \tcall nosuch\n\tret\n";
+    let a64 = "\t.text\n\t.globl main\nmain:\tstp x29, x30, [sp, #-16]!\n\
+         \tadrp x0, by_code\n\tadd x0, x0, :lo12:by_code\n\tldrb w1, [x0]\n\tcmp w1, #0x11\n\
+         \tb.ne 1f\n\tadrp x0, pointer\n\tldr x0, [x0, :lo12:pointer]\n\tldrb w1, [x0]\n\
+         \tcmp w1, #0x14\n\tb.ne 1f\n\tadrp x0, __start_bounded\n\
+         \tadd x0, x0, :lo12:__start_bounded\n\tldrb w1, [x0]\n\tcmp w1, #0x16\n\tb.ne 1f\n\
+         \tmrs x0, tpidr_el0\n\tadd x0, x0, :tprel_hi12:local\n\
+         \tadd x0, x0, :tprel_lo12_nc:local\n\tldr w1, [x0]\n\tcmp w1, #7\n\tb.ne 1f\n\
+         \tbl replaced\n\tbl used\n\tldp x29, x30, [sp], #16\n\tret\n\
+         1:\tmov w0, #1\n\tldp x29, x30, [sp], #16\n\tret\n\
+         \t.section .text.used,\"ax\"\nused:\
+         \tmov w0, #0\n\tret\n\
+         \t.section .text.unwound,\"ax\"\nunwound:\n\
+         \tbl nosuch\n\tret\n";
+    let pointer = "\t.section .data.rel.ro.pointer,\"aw\"\n\t.p2align 3\npointer:\t.quad pointed\n";
+    // A CIE with the encodings of the language-specific data and of the code, and an entry for
+    // `used` and for `unwound`.
+    let entry = |code: &str, table: &str| {
+        format!(
+            "\t.long 3f - 2f\n2:\t.long 2b - cie\n\t.long {code} - .\n\t.long 4\n\
+             \t.uleb128 4\n\t.long {table} - .\n\t.p2align 3\n3:\n"
+        )
+    };
+    let unwind = "\t.section .eh_frame,\"a\",@progbits\n\t.p2align 3\n\
+         cie:\t.long 1f - 0f\n0:\t.long 0\n\t.byte 1\n\t.asciz \"zLR\"\n\
+         \t.uleb128 1\n\t.sleb128 -8\n\t.byte 16\n\t.uleb128 2\n\t.byte 0x1b, 0x1b\n\
+         \t.p2align 3\n1:\n"
+        .to_string()
+        + &entry("used", "table_of_used")
+        + &entry("unwound", "table_of_unused");
+    let strong = "\t.section .text.replaced,\"ax\"\n\t.globl replaced\nreplaced:\tret\n";
+    for (target, arch, code, call) in [
+        ("linux-x64", "x86_64", x64, "call"),
+        ("linux-aarch64", "aarch64", a64, "bl"),
+    ] {
+        let mut unit = format!("{code}{pointer}{unwind}");
+        for (b, _, text) in COLLECTED {
+            let bytes = vec![format!("{b:#x}"); 24].join(", ");
+            unit += &(text.replace("{call}", call)).replace("{}", &format!("\n.byte {bytes}"));
+        }
+        let mut objects = Vec::new();
+        for (name, text) in [("unit.s", unit.as_str()), ("strong.s", strong)] {
+            let src = write_source(&dir, name, text);
+            let obj = src.with_extension("o");
+            run(
+                Command::new(badc())
+                    .args(["-q", &format!("--target={target}"), "-c"])
+                    .arg(&src)
+                    .arg("-o")
+                    .arg(&obj),
+                "assemble a unit",
+            );
+            objects.push(obj);
+        }
+        let image = dir.join("image");
+        let link = |options: &[&str]| {
+            (Command::new(badc()).args(["-q", &format!("--target={target}")]))
+                .args(options)
+                .args(&objects)
+                .arg("-o")
+                .arg(&image)
+                .output()
+                .expect("link")
+        };
+        let holds = |b: u8| {
+            let bytes = std::fs::read(&image).expect("read the image");
+            bytes.windows(24).any(|w| w == marker(b))
+        };
+        for options in [&[][..], &["--gc-sections", "--no-gc-sections"][..]] {
+            let out = link(options);
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "{target} {options:?}");
+            assert!(err.contains("undefined reference to `nosuch`"), "{err}");
+        }
+        for (options, required) in [
+            (&["--gc-sections"][..], false),
+            (&["--gc-sections", "-u", "required"][..], true),
+        ] {
+            let out = link(options);
+            assert!(
+                out.status.success(),
+                "{target}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            for (b, kept, text) in COLLECTED {
+                let kept = kept && (b != 0x1d || required);
+                assert_eq!(holds(b), kept, "{target} {options:?}: {b:#x} {text}");
+            }
+            if cfg!(target_os = "linux") && arch == std::env::consts::ARCH {
+                let out = Command::new(&image).output().expect("run the image");
+                assert_eq!(out.status.code(), Some(0), "{target} {options:?}");
+            }
+        }
+    }
+}
+
+/// The roots of a shared library under `--gc-sections` are what it exports.
+#[test]
+fn gc_sections_keeps_what_a_shared_library_exports() {
+    let dir = tempdir("native-link-gc-shared");
+    let src = write_source(
+        &dir,
+        "s.s",
+        "\t.section .text.exported,\"ax\"\n\t.globl exported\n\t.type exported, @function\n\
+         exported:\t.quad 0x1111111111111111\n\
+         \t.section .text.hidden,\"ax\"\n\t.globl hidden\n\t.hidden hidden\n\
+         \t.type hidden, @function\nhidden:\tcall nosuch\n\t.quad 0x2222222222222222\n",
+    );
+    let image = dir.join("libs.so");
+    run(
+        Command::new(badc())
+            .args(["-q", "--target=linux-x64", "--shared", "--gc-sections"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&image),
+        "link a shared library",
+    );
+    let bytes = std::fs::read(&image).expect("read the image");
+    let holds = |b: u8| bytes.windows(8).any(|w| w == [b; 8]);
+    assert!(holds(0x11) && !holds(0x22));
+}
+
+/// gcc's driver ends a link with `--as-needed -lgcc_s`: a program can declare
+/// the functions of the unwinder itself, and the image names the library only
+/// if it does.
+#[test]
+fn the_unwinders_functions_link_without_naming_their_library() {
+    let dir = tempdir("libgcc-s");
+    let with = "void __register_frame(void *); void __deregister_frame(void *);\n\
+                int main(void) { static int end; __register_frame(&end); __deregister_frame(&end); }\n";
+    let without = "int main(void) { return 0; }\n";
+    for target in ["linux-x64", "linux-aarch64"] {
+        for (text, needed) in [(with, true), (without, false)] {
+            let src = write_source(&dir, "m.c", text);
+            let image = dir.join("image");
+            run(
+                Command::new(badc())
+                    .args(["-q", &format!("--target={target}")])
+                    .arg(&src)
+                    .arg("-o")
+                    .arg(&image),
+                "link",
+            );
+            let bytes = std::fs::read(&image).expect("read the image");
+            let name = b"libgcc_s.so.1\0";
+            let found = bytes.windows(name.len()).any(|w| w == name);
+            assert_eq!(found, needed, "{target}: {text}");
+        }
     }
 }
 
@@ -977,6 +1250,34 @@ fn two_units_including_the_sdk_windows_h_link_and_run() {
             assert!(out.status.success(), "{} {opt}: {err}", sdk.display());
             let status = Command::new(&exe).status().expect("run the program");
             assert_eq!(status.code(), Some(0), "{} {opt}", sdk.display());
+        }
+    }
+}
+
+/// The level decides, as in gcc and clang, whether a call in tail position is
+/// a jump, and `-foptimize-sibling-calls` or its opposite does at any level.
+#[test]
+fn a_tail_call_is_a_call_without_optimization() {
+    let dir = tempdir("tail-call-level");
+    let source = "long scale(long);\nlong via(long x) { return scale(x); }\n";
+    let src = write_source(&dir, "a.c", source);
+    let (keep, jump) = ("-fno-optimize-sibling-calls", "-foptimize-sibling-calls");
+    for (target, call, tail) in [
+        ("linux-x64", "callq\tscale", "jmp\tscale"),
+        ("linux-aarch64", "bl\tscale", "b\tscale"),
+    ] {
+        for (flags, want) in [
+            (&["-O0"][..], call),
+            (&["-O0", jump], tail),
+            (&["-O"], tail),
+            (&["-O", keep], call),
+        ] {
+            let mut cmd = Command::new(badc());
+            cmd.args(flags).args(["-S", "-o", "-", "--target", target]);
+            let out = cmd.arg(&src).output().expect("run badc");
+            let text = String::from_utf8_lossy(&out.stdout);
+            let found = text.lines().any(|l| l.ends_with(&format!(" {want}")));
+            assert!(found, "{target} {flags:?}:\n{text}");
         }
     }
 }
@@ -8498,6 +8799,51 @@ fn an_image_without_a_c_library_refuses_a_c_library_name() {
     }
 }
 
+/// An EFI image whose inputs define only the conventional `efi_main`
+/// still enters at `main` unless the entry is named, as link.exe needs
+/// `/ENTRY` for an EFI subsystem; that refusal is a link diagnostic
+/// naming the remedy and the defined conventional entry, not an
+/// internal compiler error. Naming it with `-e` links.
+#[test]
+fn an_undefined_pe_entry_is_a_link_error_with_a_remedy() {
+    for target in ["windows-x64", "windows-arm64"] {
+        let dir = tempdir(&format!("undefined-pe-entry-{target}"));
+        write_source(
+            &dir,
+            "ce.c",
+            "unsigned long long efi_main(void *image, void *table) { return 77; }\n",
+        );
+        let link = |args: &[&str]| {
+            Command::new(badc())
+                .arg(format!("--target={target}"))
+                .arg("--subsystem=efi_application")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .expect("run badc")
+        };
+        let out = link(&["ce.c", "-o", "ce.efi"]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{target}: {out:?}");
+        for want in [
+            "entry symbol `main` not defined in any input object",
+            "[B6010]",
+            "--entry=<symbol>",
+            "-e <symbol>",
+            "#pragma entrypoint(<symbol>)",
+            "the inputs define `efi_main`, the conventional entry for this subsystem",
+        ] {
+            assert!(err.contains(want), "{target}: missing {want:?} in {err}");
+        }
+        assert!(
+            !err.contains("internal compiler error") && !err.contains("[B9001]"),
+            "{target}: {err}"
+        );
+        let out = link(&["-e", "efi_main", "ce.c", "-o", "ce.efi"]);
+        assert!(out.status.success(), "{target}: {out:?}");
+    }
+}
+
 /// An import library on the command line that supplies a name the bundled
 /// headers bind to the C runtime outranks the binding: the image imports
 /// the name from the library's DLL.
@@ -14835,6 +15181,104 @@ fn int128_integer_helpers_resolve_on_demand() {
         "an __int128 helper disagrees with libgcc: stderr={:?}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+// The C libraries of Linux and macOS have the printf functions that allocate
+// their result.
+#[cfg(unix)]
+#[test]
+fn stdio_declares_the_allocating_printf_functions() {
+    let dir = tempdir("asprintf");
+    let src = write_source(
+        &dir,
+        "m.c",
+        "#include <stdarg.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\
+         static int say(char **out, const char *fmt, ...) {\n\
+             va_list ap;\n\
+             va_start(ap, fmt);\n\
+             int n = vasprintf(out, fmt, ap);\n\
+             va_end(ap);\n\
+             return n;\n\
+         }\n\
+         int main(void) {\n\
+             char *a, *b;\n\
+             if (asprintf(&a, \"%d-%s\", 42, \"x\") != 4 || strcmp(a, \"42-x\")) return 1;\n\
+             if (say(&b, \"%.1f %c\", 2.5, 'y') != 5 || strcmp(b, \"2.5 y\")) return 2;\n\
+             free(a);\n\
+             free(b);\n\
+             return 0;\n\
+         }\n",
+    );
+    let exe = dir.join("m");
+    let mut cmd = Command::new(badc());
+    cmd.arg("-o").arg(&exe).arg(&src);
+    run(
+        cmd.current_dir(&dir),
+        "compile the allocating printf functions",
+    );
+    run(
+        &mut Command::new(&exe),
+        "run the allocating printf functions",
+    );
+}
+
+// The functions that gcc and clang call for a conversion between a 128-bit
+// integer and a floating-point type, which rounds to nearest with ties to
+// even, and the ones clang calls for a multiplication with an overflow flag.
+// A `_Float16` is the low 16 bits of a `float`'s register.
+const TI_CONVERSION_SRC: &str = r#"
+typedef unsigned __int128 u128; typedef __int128 s128; typedef unsigned long long u64;
+extern double __floattidf(s128), __floatuntidf(u128);
+extern float __floattisf(s128), __floatuntisf(u128);
+extern float __floattihf(s128), __floatuntihf(u128);
+extern s128 __fixdfti(double), __fixsfti(float), __fixhfti(float);
+extern u128 __fixunsdfti(double), __fixunssfti(float), __fixunshfti(float);
+extern long long __mulodi4(long long, long long, int *);
+extern s128 __muloti4(s128, s128, int *);
+#define W(h, l) (((u128)(h) << 64) | (u64)(l))
+union half { float f; unsigned u; };
+#define BITS(call) ((union half){.f = (call)}.u & 0xffff)
+#define HALF(bits) ((union half){.u = (bits)}.f)
+int main(void) {
+    u128 n = W(0x0123456789abcdefULL, 0xfedcba987654321fULL), top = W(1ULL << 63, 0);
+    s128 m = -(s128)n;
+    int o;
+    if (__floattidf((s128)n) != 0x1.23456789abcdfp+120 || __floattidf(m) != -0x1.23456789abcdfp+120) return 1;
+    if (__floatuntidf(top + ((u128)1 << 74)) != 0x1p+127) return 2;
+    if (__floatuntidf(top + ((u128)1 << 74) + 1) != 0x1.0000000000001p+127) return 3;
+    if (__floatuntidf(top + ((u128)3 << 74)) != 0x1.0000000000002p+127) return 4;
+    if (__floatuntidf(~(u128)0) != 0x1p+128 || __floattidf((s128)top) != -0x1p+127) return 5;
+    if (__floattisf((s128)n) != 0x1.234568p+120f || __floattisf(m) != -0x1.234568p+120f) return 6;
+    if (__floatuntisf(top + ((u128)1 << 103)) != 0x1p+127f) return 7;
+    if (__floatuntisf(top + ((u128)1 << 103) + 1) != 0x1.000002p+127f) return 8;
+    if (__floatuntisf(~(u128)0) != __builtin_inff() || __floattisf((s128)top) != -0x1p+127f) return 9;
+    if (BITS(__floattihf(-2049)) != 0xe800 || BITS(__floatuntihf(2051)) != 0x6802) return 10;
+    if (BITS(__floatuntihf(65519)) != 0x7bff || BITS(__floatuntihf(65520)) != 0x7c00 || BITS(__floattihf(0))) return 11;
+    if (__fixdfti(-0x1.23456789abcdfp+120) != -(s128)W(0x0123456789abcdf0ULL, 0)) return 12;
+    if (__fixdfti(-2.75) != -2 || __fixunsdfti(0x1.fffffffffffffp+127) != W(0xfffffffffffff800ULL, 0)) return 13;
+    if (__fixsfti(-0x1p+127f) != (s128)top || __fixunssfti(0x1.fffffep+127f) != W(0xffffff0000000000ULL, 0)) return 14;
+    if (__fixsfti(0.99f) != 0 || __fixhfti(HALF(0xfbff)) != -65504 || __fixunshfti(HALF(0x3e00)) != 1) return 15;
+    if (__mulodi4(3, -5, &o) != -15 || o) return 16;
+    if (__mulodi4(1LL << 62, -2, &o) != -0x7fffffffffffffffLL - 1 || o) return 17;
+    if (__mulodi4(1LL << 62, 2, &o) != -0x7fffffffffffffffLL - 1 || !o) return 18;
+    if (__muloti4((s128)1 << 100, -((s128)1 << 27), &o) != (s128)top || o) return 19;
+    if (__muloti4((s128)1 << 100, (s128)1 << 27, &o) != (s128)top || !o) return 20;
+    if (__muloti4(m, -1, &o) != (s128)n || o) return 21;
+    return 0;
+}
+"#;
+
+#[test]
+fn int128_conversions_resolve_on_demand() {
+    let dir = tempdir("ti-conversion");
+    let src = write_source(&dir, "m.c", TI_CONVERSION_SRC);
+    for opt in ["-O0", "-O"] {
+        let exe = dir.join(format!("m{opt}{}", std::env::consts::EXE_SUFFIX));
+        let mut cmd = Command::new(badc());
+        cmd.arg(opt).arg("-o").arg(&exe).arg(&src);
+        run(cmd.current_dir(&dir), "link the __int128 conversions");
+        run(&mut Command::new(&exe), "run the __int128 conversions");
+    }
 }
 
 // The embedded compiler-rt object supplies the __int128 division helpers a

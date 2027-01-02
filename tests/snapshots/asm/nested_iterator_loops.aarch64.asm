@@ -454,7 +454,8 @@ Disassembly of section .text:
                	add	x3, x1, #0x1
                	add	x3, x3, #0x1
                	scvtf	d3, x3
-               	fmadd	d0, d2, d3, d0
+               	fmul	d2, d2, d3
+               	fadd	d0, d0, d2
                	add	x3, x0, #0xa
                	lsl	x4, x3, #1
                	scvtf	d2, x4
@@ -466,7 +467,8 @@ Disassembly of section .text:
                	add	x3, x1, #0x2
                	add	x3, x3, #0x1
                	scvtf	d3, x3
-               	fmadd	d0, d2, d3, d0
+               	fmul	d2, d2, d3
+               	fadd	d0, d0, d2
                	add	x3, x0, #0xf
                	lsl	x4, x3, #1
                	scvtf	d2, x4
@@ -478,7 +480,8 @@ Disassembly of section .text:
                	add	x3, x1, #0x3
                	add	x3, x3, #0x1
                	scvtf	d3, x3
-               	fmadd	d0, d2, d3, d0
+               	fmul	d2, d2, d3
+               	fadd	d0, d0, d2
                	add	x3, x0, #0x14
                	lsl	x4, x3, #1
                	scvtf	d2, x4
@@ -490,7 +493,8 @@ Disassembly of section .text:
                	add	x3, x1, #0x4
                	add	x3, x3, #0x1
                	scvtf	d3, x3
-               	fmadd	d0, d2, d3, d0
+               	fmul	d2, d2, d3
+               	fadd	d0, d0, d2
                	add	x3, x0, #0x19
                	lsl	x4, x3, #1
                	scvtf	d2, x4
@@ -502,7 +506,8 @@ Disassembly of section .text:
                	add	x3, x1, #0x5
                	add	x3, x3, #0x1
                	scvtf	d3, x3
-               	fmadd	d0, d2, d3, d0
+               	fmul	d2, d2, d3
+               	fadd	d0, d0, d2
                	add	x3, x0, #0x1e
                	lsl	x4, x3, #1
                	scvtf	d2, x4
@@ -514,7 +519,8 @@ Disassembly of section .text:
                	add	x3, x1, #0x6
                	add	x3, x3, #0x1
                	scvtf	d3, x3
-               	fmadd	d0, d2, d3, d0
+               	fmul	d2, d2, d3
+               	fadd	d0, d0, d2
                	add	x3, x0, #0x23
                	lsl	x4, x3, #1
                	scvtf	d2, x4
@@ -526,7 +532,8 @@ Disassembly of section .text:
                	add	x3, x1, #0x7
                	add	x3, x3, #0x1
                	scvtf	d3, x3
-               	fmadd	d0, d2, d3, d0
+               	fmul	d2, d2, d3
+               	fadd	d0, d0, d2
                	add	x3, x0, #0x28
                	lsl	x4, x3, #1
                	scvtf	d2, x4
@@ -538,7 +545,8 @@ Disassembly of section .text:
                	add	x3, x1, #0x8
                	add	x3, x3, #0x1
                	scvtf	d3, x3
-               	fmadd	d0, d2, d3, d0
+               	fmul	d2, d2, d3
+               	fadd	d0, d0, d2
                	add	x3, x0, #0x2d
                	lsl	x4, x3, #1
                	scvtf	d2, x4
@@ -550,7 +558,8 @@ Disassembly of section .text:
                	add	x3, x1, #0x9
                	add	x3, x3, #0x1
                	scvtf	d3, x3
-               	fmadd	d0, d2, d3, d0
+               	fmul	d2, d2, d3
+               	fadd	d0, d0, d2
                	add	x0, x0, #0x32
                	lsl	x3, x0, #1
                	scvtf	d2, x3
@@ -562,7 +571,8 @@ Disassembly of section .text:
                	add	x0, x1, #0xa
                	add	x0, x0, #0x1
                	scvtf	d3, x0
-               	fmadd	d0, d2, d3, d0
+               	fmul	d2, d2, d3
+               	fadd	d0, d0, d2
                	add	x2, x2, #0x1
                	cmp	w2, #0xb
                	b.lt	<addr>

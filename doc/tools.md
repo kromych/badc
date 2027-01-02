@@ -44,13 +44,16 @@ The scripts used most:
 | `snapshots.py` | regenerates `tests/snapshots/`; `--check` fails on any difference |
 | `coverage.py` | line and function coverage of `src/` under the test suite |
 | `csmith_fuzz.py`, `c_reduce.py` | differential fuzzing with csmith, and reduction of a failing case |
-| `shape_fuzz.py`, `rust_fuzz.py`, `zig_fuzz.py` | random programs in C, Rust, and Zig, by the constructs that they are about, compared with a reference compiler |
+| `shape_fuzz.py`, `rust_fuzz.py`, `zig_fuzz.py`, `fortran_fuzz.py` | random programs in C, Rust, Zig, and Fortran, by the constructs that they are about, compared with a reference compiler |
 | `badr_cargo.py` | builds and tests the packages of a Cargo project with the Rust frontend |
 | `rust_fixpoint.py` | builds badc with its own Rust frontend until the result reproduces itself, and runs badc's tests with it |
+| `rustc_bootstrap.py` | compiles rustc with badc, bootstraps rustc from the result and from the official rustc, and compares the stages and the results of rustc's UI tests |
+| `rust_applications.py` | builds Zed, Firecracker, cloud-hypervisor, and OpenVMM with their tests, compares the results with those of rustc's builds, and boots guests with the hypervisors |
 | `rust_library.py` | compares the bundled Rust library with rustc's |
 | `run_demos.py` | runs demo smoke tests concurrently |
 | `compile_throughput.py` | checks compile-time ratios against ceilings and reports peak compiler memory per source byte on generated inputs |
 | `diagnostics_doc.py` | writes [diagnostics](diagnostics.md) from the diagnostic catalog |
+| `packages.py`, `package_share.py` | make the [packages](packages.md) of a release for package managers, with the manual page and the examples |
 | `install_hooks.py`, `validate_local_boxes.py` | the git hooks and the pre-push gate |
 | `perf_publish.py` | files a benchmark run in the data repository the performance page reads |
 

@@ -160,13 +160,23 @@ impl Borrows<'_, '_> {
             _ => {}
         }
         // Only its arguments have other normal forms.
-        if let TyKind::Proj(tid, name, args) = self.cx.kind(from) {
-            let (args, lives) = self.normalized_args(tid, &args, lives);
-            if self.cx.sema.tys.mk(TyKind::Proj(tid, name, args.into())) == to {
-                return lives;
+        let (normal, lives_of_normal) = match self.cx.kind(from) {
+            TyKind::Proj(tid, name, args) => {
+                let (args, lives) = self.normalized_args(tid, &args, lives);
+                (TyKind::Proj(tid, name, args.into()), lives)
             }
+            TyKind::Opaque(def, i, args) => {
+                let (own, of_args) = lives.split_at(lives.len() - self.count_all(&args));
+                let (args, of_args) = self.normalized_list(&args, of_args);
+                let lives = [own, &of_args].concat();
+                (TyKind::Opaque(def, i, args.into()), lives)
+            }
+            _ => return self.mixed(lives, to),
+        };
+        match self.cx.sema.tys.mk(normal) == to {
+            true => lives_of_normal,
+            false => self.mixed(lives, to),
         }
-        self.mixed(lives, to)
     }
 
     /// The result of the call of a value, or the future that the call gives.

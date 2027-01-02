@@ -170,8 +170,8 @@ impl Parser {
             // `-fno-optimize-sibling-calls`: every call returns into its
             // caller's frame, so a frame-pointer unwinder sees each caller
             // on the chain.
-            "-foptimize-sibling-calls" => code.sibling_calls = true,
-            "-fno-optimize-sibling-calls" => code.sibling_calls = false,
+            "-foptimize-sibling-calls" => code.sibling_calls = Some(true),
+            "-fno-optimize-sibling-calls" => code.sibling_calls = Some(false),
             "-fomit-frame-pointer" => code.omit_frame_pointer = Some(true),
             "-fno-omit-frame-pointer" => code.omit_frame_pointer = Some(false),
             "-mred-zone" => code.red_zone = true,

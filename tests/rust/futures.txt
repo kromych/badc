@@ -1172,3 +1172,53 @@ in third
 1
 drop third
 drop first
+== a future that holds one with a reference to a value of an associated type, edition 2024
+use std::future::{Future, poll_fn};
+use std::{pin::pin, task::{Context, Poll, Waker}};
+trait Side: Sync { type Other: Side; fn value(&self) -> u32; }
+struct Left;
+struct Right;
+impl Side for Left { type Other = Right; fn value(&self) -> u32 { 1 } }
+impl Side for Right { type Other = Left; fn value(&self) -> u32 { 2 } }
+async fn kept<T>(_: T) -> u32 { 10 }
+async fn both<T, S: Side>(_t: T, s: &S) -> u32 { s.value() }
+async fn by_closure<S: Side>(s: S::Other) -> u32 {
+    let n = 1;
+    let one = both(&n, &s);
+    kept(|| { let _ = &one; }).await
+}
+async fn in_a_list<S: Side>(s: Vec<S::Other>) -> u32 {
+    let n = 1;
+    let one = both(&n, &s[0]);
+    kept(|| { let _ = &one; }).await + one.await
+}
+async fn polled<S: Side>(s: S::Other) -> u32 {
+    let n = 1;
+    let mut one = pin!(both(&n, &s));
+    poll_fn(|c| one.as_mut().poll(c)).await
+}
+fn run(f: impl Future<Output = u32> + Send + 'static) -> u32 {
+    match pin!(f).poll(&mut Context::from_waker(Waker::noop())) { Poll::Ready(v) => v, _ => 0 }
+}
+fn main() {
+    println!("{} {}", run(by_closure::<Left>(Right)), run(in_a_list::<Right>(vec![Left])));
+    println!("{}", run(polled::<Left>(Right)));
+}
+-- prints
+10 11
+2
+== the lifetimes of a future with a value of an associated type stay apart, edition 2024
+use std::future::Future;
+trait Side { type Other; }
+impl Side for u8 { type Other = u16; }
+async fn both<'s, 't, T>(s: &'s u8, _t: &'t T) -> &'s u8 { s }
+fn short<'s, 't, S: Side>(s: &'s u8, t: &'t S::Other) -> impl Future<Output = &'s u8> + use<'s, 't, S> { both(s, t) }
+fn of_u8<'s>(s: &'s u8) {
+    let t = 1;
+    fn forever<T: 'static>(_: T) {}
+    forever(short::<u8>(s, &t));
+}
+fn main() { of_u8(&1); }
+-- errors
+9:* *
+9:* *

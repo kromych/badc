@@ -7,7 +7,7 @@ The manifest states the version requirement badc records for every name
 the bundled headers bind to a Linux shared library, and for every name
 the libraries `-lc` and `-lm` stand for export under a public glibc
 version: libc.so.6, libm.so.6 and the dynamic linker, which GNU ld's
-libc.so script adds. A program may declare such a function itself (C17
+libc.so script adds, and libgcc_s for the unwinder. A program may declare such a function itself (C17
 7.1.4p2), so a name no bundled header declares still links. An object
 is marked `data` with its size and the alignment a copy of it takes. It
 is committed data: the link reads it instead of a library on the build
@@ -68,6 +68,10 @@ EXPORTING = {
     "x86_64": ["libc.so.6", "libm.so.6", "ld-linux-x86-64.so.2"],
     "aarch64": ["libc.so.6", "libm.so.6", "ld-linux-aarch64.so.1"],
 }
+# gcc's driver ends a link with `--as-needed -lgcc_s`. What that library has
+# for arithmetic is in badc's own runtime; the manifest lists the unwinder.
+LIBGCC = "libgcc_s.so.1"
+UNWINDER = re.compile(r"_Unwind_|__(de)?register_frame")
 
 # Where a soname is looked for, ordered as the loader prefers.
 LIB_DIRS = [
@@ -256,13 +260,15 @@ def main() -> int:
     unreviewed: list[str] = []
     body: list[str] = []
     exporting = EXPORTING[args.arch]
-    for soname in sorted(set(bindings) | set(exporting)):
+    for soname in sorted({*bindings, *exporting, LIBGCC}):
         path = locate(soname, args.arch)
         if path is None:
             sys.exit(f"{soname}: not found for {args.arch}")
         versions, default, objects = library_versions(path)
         bound = bindings.get(soname, set())
         exported = {n for n, v in versions.items() if public(v)} if soname in exporting else set()
+        if soname == LIBGCC:
+            exported = {n for n in versions if UNWINDER.match(n)}
         body.append(f"[{soname}]")
         width = max(len(s) for s in bound | exported)
         for symbol in sorted(bound | exported):
@@ -319,7 +325,8 @@ def main() -> int:
         "#",
         "# `[soname]` opens a library; each line under it names a symbol the",
         "# bundled headers bind to it or the library exports under a public",
-        "# glibc version, and the version the image requires. `data SIZE",
+        "# glibc version, or libgcc_s for the unwinder, and the version the",
+        "# image requires. `data SIZE",
         "# ALIGN` marks an object with the size and alignment a copy of it",
         "# takes. `-` is a symbol the reference library does not export, which",
         "# the floor rule cannot answer for: no requirement is recorded, so a",

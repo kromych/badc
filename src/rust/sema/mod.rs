@@ -14,10 +14,12 @@ mod duplicates;
 pub(crate) mod generics;
 mod interpret;
 mod lower;
+mod mangling;
 mod reach;
 mod registers;
 mod requests;
 mod resolve;
+mod roots;
 pub(crate) mod scope;
 pub(crate) mod std_prelude;
 mod symbols;
@@ -44,6 +46,7 @@ use super::image::{Image, Key, Library};
 use super::limit::RecursionLimit;
 use super::links::NativeLinks;
 use super::lints::AllowedLints;
+use super::names;
 use super::span::{Edition, Origin, SourceMap, Span};
 use super::types::*;
 use super::{CrateGraph, MacroImports};
@@ -57,6 +60,8 @@ pub struct SemaConfig {
     pub target: Target,
     pub test_mode: bool,
     pub freestanding: bool,
+    /// The object of a library has the items that other crates can use.
+    pub public_items: bool,
     /// Integer arithmetic panics on overflow.
     pub overflow_checks: bool,
     /// A panic runs the destructors of the frames that it leaves; else it ends the program.
@@ -73,6 +78,7 @@ impl Default for SemaConfig {
             target: Target::host(),
             test_mode: false,
             freestanding: false,
+            public_items: true,
             overflow_checks: true,
             unwinds: true,
             features: BTreeSet::new(),
@@ -599,7 +605,7 @@ impl Sema {
             method_places: self.method_places,
             location_ty,
             tracked: self.track_caller_fns,
-            native_links: self.native_links.into_all(),
+            native_links: self.native_links.into_all(self.has_std),
         })
     }
 
@@ -616,7 +622,10 @@ impl Sema {
         let mut named: HashMap<usize, Vec<usize>> = HashMap::default();
         for (root, krate) in crates {
             let names = krate.path_roots.iter();
-            let used = names.filter_map(|n| self.resolve_extern_crate(*root, n));
+            let used = names.filter_map(|n| {
+                let name = names::crate_key(n).unwrap_or(n);
+                self.resolve_extern_crate(*root, name)
+            });
             let known = self.extern_names.get(root).filter(|n| n.is_complete);
             let known = known.into_iter().flat_map(|n| n.roots.values().copied());
             named.insert(*root, used.chain(known).chain(library).collect());
@@ -780,7 +789,7 @@ impl Sema {
         self.declare_crates(&crates);
         crates.rotate_left(1);
         for (root, krate) in crates {
-            self.native_links.give(root, krate.links);
+            (self.native_links).give(root, krate.links, krate.link_folders);
             self.collect_module_items(root, krate.items);
         }
         self.log_phase("collect");

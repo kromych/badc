@@ -337,12 +337,14 @@ pub(crate) fn emit_function(
         seh_rows: cx.seh_rows.len(),
         text_map_state: *text_map_state,
     };
-    let page_only = super::mem::page_only_data(func, alloc, extern_data_names, data_aligns);
     let ends_path = super::ssa::emit_common::calls_ending_paths(func);
     let lane_mem = lane_memory(func, alloc);
+    let page_only =
+        super::mem::page_only_data(func, alloc, extern_data_names, data_aligns, &lane_mem);
     let post_index = post_indexed(func, alloc);
     let mem_pairs =
         super::mem::memory_pairs(func, alloc, frame, abi, &plan, &lane_mem, &post_index);
+    let steps = flag_steps(func, alloc, abi.strict_align, &post_index);
     let mut em = FunctionEmitter {
         cx,
         fixups,
@@ -383,7 +385,7 @@ pub(crate) fn emit_function(
         lane_mem,
         post_index,
         mem_pairs,
-        flag_steps: flag_steps(func, alloc, abi.strict_align),
+        flag_steps: steps,
         block_offsets: alloc::vec![0; func.blocks.len()],
         branch_fixups: Vec::new(),
         far_cond: alloc::vec![false; func.blocks.len()],
@@ -1202,6 +1204,10 @@ impl FunctionEmitter<'_, '_> {
             || self.lane_mem[v as usize]
             || self.post_index[v as usize] == Some(PostIndex::Step)
         {
+            debug_assert!(
+                self.flag_steps[v as usize].is_none(),
+                "another instruction performs v{v}, whose flags a branch reads"
+            );
             return Ok(());
         }
         // An inline-asm block takes the mapping state itself.
@@ -1377,7 +1383,13 @@ impl FunctionEmitter<'_, '_> {
     }
 
     fn emit_terminator(&mut self, block_idx: usize, block: &super::super::ir::Block) -> Emit {
-        super::ssa::emit_common::record_term_src(block, self.cx.code.len(), self.cx.ssa_line_rows);
+        super::ssa::emit_common::record_term_src(
+            self.fcx.func,
+            block,
+            self.tail_call.as_ref().map(|t| t.pc),
+            self.cx.code.len(),
+            self.cx.ssa_line_rows,
+        );
         let FnCtx {
             func,
             alloc,

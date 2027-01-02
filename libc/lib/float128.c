@@ -737,6 +737,16 @@ unsigned int __fixunstfsi(__bq_tf a) { return (unsigned int)__bq_to_unsigned(__b
 __bq_u64 __fixunstfdi(__bq_tf a) { return (__bq_u64)__bq_to_unsigned(__bq_bits(a), 64, __bq_q); }
 __bq_u128 __fixunstfti(__bq_tf a) { return __bq_to_unsigned(__bq_bits(a), 128, __bq_q); }
 
+// The conversions of 128-bit integers that gcc and clang call for `float`, `double`, and `_Float16`.
+#define __BQ_TI(h, t, in, out, f) \
+    t __floatti##h(__bq_s128 a) { return out(__bq_from_int(__BQ_SIGNED(a), f)); } \
+    t __floatunti##h(__bq_u128 a) { return out(__bq_from_int(0, a, f)); } \
+    __bq_s128 __fix##h##ti(t a) { return __bq_to_signed(in, 128, f); } \
+    __bq_u128 __fixuns##h##ti(t a) { return __bq_to_unsigned(in, 128, f); }
+__BQ_TI(hf, float, __bq_of_f32(a, __bq_h), __bq_f32_of, __bq_h)
+__BQ_TI(sf, float, __bq_of_f32(a, __bq_s), __bq_f32_of, __bq_s)
+__BQ_TI(df, double, __bq_of_f64(a), __bq_f64_of, __bq_d)
+
 __bq_tf truncq(__bq_tf a) { return __bq_vec(__bq_integral(__bq_bits(a), __BQ_TRUNC, __bq_q)); }
 __bq_tf floorq(__bq_tf a) { return __bq_vec(__bq_integral(__bq_bits(a), __BQ_FLOOR, __bq_q)); }
 __bq_tf ceilq(__bq_tf a) { return __bq_vec(__bq_integral(__bq_bits(a), __BQ_CEIL, __bq_q)); }

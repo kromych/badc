@@ -61,6 +61,8 @@ pub struct HirGlobal {
     pub ty: FType,
     pub is_allocatable: bool,
     pub is_pointer: bool,
+    /// As `HirLocal::is_shared`.
+    pub is_shared: bool,
     /// Optional raw byte initialization (for complex `DATA` / `EQUIVALENCE` overlaps).
     pub init_bytes: Option<Vec<u8>>,
     /// If set, this global aliases a COMMON block at `offset` instead of owning its own bytes.
@@ -208,6 +210,9 @@ pub struct HirLocal {
     pub storage: LocalStorage,
     pub is_allocatable: bool,
     pub is_pointer: bool,
+    /// Another name can reach the storage: TARGET, VOLATILE, EQUIVALENCE, or the selector of an
+    /// ASSOCIATE construct.
+    pub is_shared: bool,
     /// True for `BLOCK`-local dynamic arrays/strings whose `alloca` runs at `BLOCK` entry.
     pub is_block_scoped: bool,
     /// Runtime dimension bounds for explicit-shape / automatic / assumed-size arrays.

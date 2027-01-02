@@ -251,46 +251,32 @@ impl<'a> EmitCtx<'a> {
             .expect("vector operand materialized")
     }
 
-    fn prep_cmp_mask(
-        &mut self,
-        cmp_lane: VecLane,
-        bytes: u8,
-        cmp_plan: CmpMaskPlan,
-        cmp_lhs: ValueId,
-        cmp_rhs: ValueId,
-        cmp_rhs_imm: Option<i64>,
-    ) {
-        self.prep_invariant(cmp_lhs, cmp_lane, bytes);
-        if cmp_rhs != NO_VALUE {
-            self.prep_invariant(cmp_rhs, cmp_lane, bytes);
-        } else if let Some(imm) = cmp_rhs_imm {
-            self.const_vec(bytes, cmp_lane.store_kind(), imm);
+    fn prep_cmp_mask(&mut self, cmp: LaneCmp, bytes: u8) {
+        self.prep_invariant(cmp.lhs, cmp.lane, bytes);
+        self.prep_invariant(cmp.rhs, cmp.lane, bytes);
+        if let Some(imm) = cmp.rhs_imm {
+            self.const_vec(bytes, cmp.lane.store_kind(), imm);
         }
-        if cmp_plan.invert {
+        if cmp.plan.invert {
             self.const_vec(bytes, StoreKind::I32, -1);
         }
-        if cmp_plan.xor_sign_bias {
-            let sb = 1i64 << (8 * u32::from(cmp_lane.bytes()) - 1);
-            self.const_vec(bytes, cmp_lane.store_kind(), sb);
+        if cmp.plan.xor_sign_bias {
+            let sb = 1i64 << (8 * u32::from(cmp.lane.bytes()) - 1);
+            self.const_vec(bytes, cmp.lane.store_kind(), sb);
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn emit_cmp_mask(
         &mut self,
-        cmp_lane: VecLane,
+        cmp: LaneCmp,
         bytes: u8,
-        cmp_plan: CmpMaskPlan,
-        cmp_lhs: ValueId,
-        cmp_rhs: ValueId,
-        cmp_rhs_imm: Option<i64>,
         vec_val: &BTreeMap<ValueId, ValueId>,
     ) -> ValueId {
-        let mut cl = self.resolve_vec(cmp_lhs, cmp_lane, bytes, vec_val);
-        let mut cr = if cmp_rhs != NO_VALUE {
-            self.resolve_vec(cmp_rhs, cmp_lane, bytes, vec_val)
-        } else {
-            self.const_cache[&(cmp_lane.bytes(), bytes, cmp_rhs_imm.expect("cmp_rhs_imm"))]
+        let (cmp_lane, cmp_plan) = (cmp.lane, cmp.plan);
+        let mut cl = self.resolve_vec(cmp.lhs, cmp_lane, bytes, vec_val);
+        let mut cr = match cmp.rhs_imm {
+            Some(imm) => self.const_cache[&(cmp_lane.bytes(), bytes, imm)],
+            None => self.resolve_vec(cmp.rhs, cmp_lane, bytes, vec_val),
         };
         if cmp_plan.xor_sign_bias {
             let sb = 1i64 << (8 * u32::from(cmp_lane.bytes()) - 1);
@@ -448,7 +434,6 @@ fn emit_horiz_int_reduction(
     b: &mut Builder<'_>,
     hplan: HorizIntRedPlan,
     acc_lane: VecLane,
-    op: BinOp,
     vec_acc: ValueId,
     ext_kind: LoadKind,
 ) -> ValueId {
@@ -469,7 +454,7 @@ fn emit_horiz_int_reduction(
             },
             false,
         );
-        b.push_inst(hplan.op16.emit(acc_lane, 16, lo, hi), false)
+        emit_combine(b, hplan.op16, (acc_lane, 16), lo, hi)
     } else {
         vec_acc
     };
@@ -510,7 +495,7 @@ fn emit_horiz_int_reduction(
                 },
                 false,
             );
-            v16 = b.push_inst(hplan.op16.emit(acc_lane, 16, v16, shifted), false);
+            v16 = emit_combine(b, hplan.op16, (acc_lane, 16), v16, shifted);
             step /= 2;
         }
         return b.push_inst(
@@ -542,6 +527,7 @@ fn emit_horiz_int_reduction(
         },
         false,
     );
+    let op = hplan.scalar.expect("an operation of scalars");
     b.push_inst(
         Inst::Binop {
             op,
@@ -550,6 +536,76 @@ fn emit_horiz_int_reduction(
         },
         false,
     )
+}
+
+fn emit_combine(
+    b: &mut Builder<'_>,
+    plan: CombinePlan,
+    (lane, bytes): (VecLane, u8),
+    x: ValueId,
+    y: ValueId,
+) -> ValueId {
+    match plan {
+        CombinePlan::One(op) => b.push_inst(op.emit(lane, bytes, x, y), false),
+        CombinePlan::Greater { cmp, blend, is_max } => {
+            let compare = Inst::SimdVal {
+                op: cmp,
+                imm: None,
+                args: vec![x, y],
+            };
+            let mask = b.push_inst(compare, false);
+            let (x, y) = if is_max { (x, y) } else { (y, x) };
+            b.push_inst(blend.emit(mask, x, y), false)
+        }
+    }
+}
+
+/// What the scalar loop keeps of `init` and of `value`, the result of the
+/// vector loop.
+fn emit_choice(
+    b: &mut Builder<'_>,
+    choice: Choice,
+    phi: ValueId,
+    init: ValueId,
+    value: ValueId,
+) -> ValueId {
+    let Inst::Binop { op, lhs, rhs } = b.func.insts[choice.cmp as usize] else {
+        unreachable!("a choice is by a comparison of two values")
+    };
+    let kept = if choice.feed_is_lhs { rhs } else { lhs };
+    let init_read = if kept == phi {
+        init
+    } else {
+        let mut extend = b.func.insts[kept as usize].clone();
+        extend.for_each_operand_mut(|v| *v = init);
+        b.push_inst(extend, false)
+    };
+    let (lhs, rhs) = if choice.feed_is_lhs {
+        (value, init_read)
+    } else {
+        (init_read, value)
+    };
+    let cond = b.push_inst(Inst::Binop { op, lhs, rhs }, false);
+    if is_cmp32(&b.func.cmp32, choice.cmp) {
+        b.func.cmp32[cond as usize] = true;
+    }
+    let init = if choice.keeps_extended {
+        init_read
+    } else {
+        init
+    };
+    let (a, other) = if choice.when {
+        (value, init)
+    } else {
+        (init, value)
+    };
+    let select = Inst::Select {
+        cond,
+        a,
+        b: other,
+        kind: LoadKind::I64,
+    };
+    b.push_inst(select, false)
 }
 
 // A pair of short vector updates can share the address calculations.
@@ -924,41 +980,43 @@ fn emit_vec_preheader(
             false,
         )
     };
-    let init_byte_off = if !has_mem || init_is_zero {
-        None
-    } else if elem_shift == 0 {
-        Some(plan.init)
-    } else {
-        Some(ec.b.push_inst(
+    let scaled = |b: &mut Builder<'_>, lhs: ValueId, rhs_imm: i64| match rhs_imm {
+        0 => lhs,
+        _ => b.push_inst(
             Inst::BinopI {
                 op: BinOp::Shl,
-                lhs: plan.init,
-                rhs_imm: elem_shift,
+                lhs,
+                rhs_imm,
             },
             false,
-        ))
+        ),
     };
+    let init_byte_off =
+        (has_mem && !init_is_zero).then(|| scaled(&mut ec.b, plan.init, elem_shift));
 
     let mut base_map: BTreeMap<BaseDispKey, ValueId> = BTreeMap::new();
     let mut acc_start_base: Vec<ValueId> = Vec::with_capacity(plan.accesses.len());
     for acc in &plan.accesses {
-        let key = (acc.base.canonical_key(), acc.disp);
+        let key = (acc.base.canonical_key(), acc.disp, acc.is_strided);
         if let Some(&sb) = base_map.get(&key) {
             acc_start_base.push(sb);
             continue;
         }
         let mut terms = acc.base.terms.clone();
         let mut need_ibo = init_byte_off;
+        let shift = elem_shift + i64::from(acc.is_strided);
         if let Some(word) = &acc.base.word {
             terms.push((word.value, word.shift, false));
             need_ibo = None;
         } else if !init_is_zero
             && let Some(pos) = terms.iter().position(|&(tv, sh, neg)| {
-                neg && sh == elem_shift as u8 && strip_copy_nsw(ec.b.func, tv) == plan.init
+                neg && sh == shift as u8 && strip_copy_nsw(ec.b.func, tv) == plan.init
             })
         {
             terms.swap_remove(pos);
             need_ibo = None;
+        } else if acc.is_strided && !init_is_zero {
+            need_ibo = Some(scaled(&mut ec.b, plan.init, shift));
         }
         // Emit positive terms before negative ones so `cur` starts from a base pointer.
         terms.sort_by_key(|&(_, _, neg)| neg);
@@ -1038,7 +1096,10 @@ fn emit_vec_preheader(
         for &(wi, oi) in &plan.runtime_checks {
             let [written, other] = [wi, oi].map(|i| {
                 let start = acc_start_base[i];
-                let end = ec.b.push_inst(binop(BinOp::Add, start, byte_end), false);
+                let mut end = ec.b.push_inst(binop(BinOp::Add, start, byte_end), false);
+                if plan.accesses[i].is_strided {
+                    end = ec.b.push_inst(binop(BinOp::Add, end, byte_end), false);
+                }
                 (start, end)
             });
             all_ok = Some(ec.also_apart(all_ok, written, other));
@@ -1133,23 +1194,22 @@ fn emit_vec_preheader(
                     e.insert((init_vec, step_vf));
                 }
             }
-            VecOp::Load { .. } => {}
+            VecOp::Load { .. } | VecOp::LoadEven { .. } => {}
             VecOp::Forward { src } => ec.prep_invariant(src, lane, bytes),
             VecOp::SignBiasShr { lhs, .. } => ec.prep_invariant(lhs, lane, bytes),
-            VecOp::Int32ToFp { src_bytes, src, .. } => {
-                ec.prep_invariant(src, VecLane::I32, src_bytes);
-            }
+            VecOp::Convert {
+                src_lane,
+                src_bytes,
+                src,
+                ..
+            } => ec.prep_invariant(src, src_lane, src_bytes),
             VecOp::SelectCmp {
-                cmp_lane,
-                cmp_plan,
-                cmp_lhs,
-                cmp_rhs,
-                cmp_rhs_imm,
+                cmp,
                 v_true,
                 v_false,
                 ..
             } => {
-                ec.prep_cmp_mask(cmp_lane, bytes, cmp_plan, cmp_lhs, cmp_rhs, cmp_rhs_imm);
+                ec.prep_cmp_mask(cmp, bytes);
                 ec.prep_invariant(v_true, lane, bytes);
                 ec.prep_invariant(v_false, lane, bytes);
             }
@@ -1183,6 +1243,13 @@ fn emit_vec_preheader(
                 }
             }
             VecOp::Store { val, .. } => ec.prep_invariant(val, lane, bytes),
+            VecOp::CondStore { val, cmp, form, .. } => {
+                ec.prep_invariant(val, lane, bytes);
+                if let CondStoreForm::Blend { old: Some(old), .. } = form {
+                    ec.prep_invariant(old, lane, bytes);
+                }
+                ec.prep_cmp_mask(cmp, bytes);
+            }
         }
     }
 
@@ -1191,8 +1258,7 @@ fn emit_vec_preheader(
         match red.kind {
             ReductionKind::IntAssoc { op, feed, .. } => {
                 ec.prep_invariant(feed, red.lane, red.bytes);
-                let ident = if op == BinOp::And { -1 } else { 0 };
-                let iv = ec.const_vec(red.bytes, red.lane.store_kind(), ident);
+                let iv = ec.const_vec(red.bytes, red.lane.store_kind(), op.identity(red.lane));
                 red_vec_inits.push(iv);
             }
             ReductionKind::ByteWiden { src, .. } => {
@@ -1201,13 +1267,16 @@ fn emit_vec_preheader(
                         ec.prep_invariant(feed, VecLane::I8, red.bytes);
                     }
                     ByteWidenSource::CondCount { .. } => {
-                        let (cplan, clhs, crhs, cimm) = red.cond_cmp.expect("cond_cmp present");
-                        ec.prep_cmp_mask(VecLane::I8, red.bytes, cplan, clhs, crhs, cimm);
+                        ec.prep_cmp_mask(red.cond_cmp.expect("cond_cmp present"), red.bytes);
                         ec.const_vec(red.bytes, StoreKind::I8, 1);
                     }
                 }
                 let iv = ec.const_vec(red.bytes, StoreKind::I64, 0);
                 red_vec_inits.push(iv);
+            }
+            ReductionKind::Count { .. } => {
+                ec.prep_cmp_mask(red.cond_cmp.expect("cond_cmp present"), red.bytes);
+                red_vec_inits.push(ec.const_vec(red.bytes, red.lane.store_kind(), 0));
             }
             ReductionKind::OrderedFpFma { a, b: fb, .. } => {
                 ec.prep_invariant(a, red.lane, red.bytes);
@@ -1305,7 +1374,9 @@ fn emit_vec_body_ops(
     let mut red_body_phis: Vec<ValueId> = Vec::with_capacity(plan.reductions.len());
     for (ri, red) in plan.reductions.iter().enumerate() {
         let (pkind, is_f32) = match red.kind {
-            ReductionKind::IntAssoc { .. } | ReductionKind::ByteWiden { .. } => {
+            ReductionKind::IntAssoc { .. }
+            | ReductionKind::ByteWiden { .. }
+            | ReductionKind::Count { .. } => {
                 (vec_load_kind(red.bytes).expect("vec phi kind"), false)
             }
             ReductionKind::OrderedFpFma { .. } | ReductionKind::OrderedFpAddSub { .. } => {
@@ -1392,6 +1463,59 @@ fn addressed_from(
     from
 }
 
+fn emit_load(b: &mut Builder<'_>, (addr, disp): (ValueId, i32), bytes: u8, align: u8) -> ValueId {
+    let load = Inst::Load {
+        addr,
+        disp,
+        kind: vec_load_kind(bytes).expect("vec load kind"),
+        volatile: false,
+        align,
+        pc_rel: false,
+    };
+    b.push_inst(load, false)
+}
+
+fn emit_even(
+    b: &mut Builder<'_>,
+    plan: EvenPlan,
+    (lo, hi): (ValueId, ValueId),
+    lane: VecLane,
+) -> ValueId {
+    let mut simd = |op, imm, args| b.push_inst(Inst::SimdVal { op, imm, args }, false);
+    match plan {
+        EvenPlan::A64 { ext, uzp1 } => {
+            let turned = simd(ext, Some(lane.bytes()), vec![hi, hi]);
+            simd(uzp1, None, vec![lo, turned])
+        }
+        EvenPlan::X86 { shuffle, imm, perm } => {
+            let pairs = simd(shuffle, Some(imm), vec![lo, hi]);
+            match perm {
+                Some(perm) => simd(perm, Some(0xd8), vec![pairs]),
+                None => pairs,
+            }
+        }
+    }
+}
+
+fn emit_store(
+    b: &mut Builder<'_>,
+    (addr, disp): (ValueId, i32),
+    value: ValueId,
+    bytes: u8,
+    align: u8,
+) {
+    let store = Inst::Store {
+        addr,
+        disp,
+        value,
+        kind: vec_store_kind(bytes).expect("vec store kind"),
+        volatile: false,
+        align,
+        pc_rel: false,
+    };
+    b.push_inst(store, false);
+}
+
 fn emit_groups(
     ec: &mut EmitCtx<'_>,
     opts: &Options,
@@ -1409,15 +1533,14 @@ fn emit_groups(
         let Some(rhs) = byte_iv_phi else {
             return (lhs, apart);
         };
-        let addr = *body_addr_cache.entry(lhs).or_insert_with(|| {
-            ec.b.push_inst(
-                Inst::Binop {
-                    op: BinOp::Add,
-                    lhs,
-                    rhs,
-                },
-                false,
-            )
+        let is_strided = plan.accesses[idx].is_strided;
+        let addr = *(body_addr_cache.entry((lhs, is_strided))).or_insert_with(|| {
+            let op = BinOp::Add;
+            let addr = ec.b.push_inst(Inst::Binop { op, lhs, rhs }, false);
+            match is_strided {
+                true => ec.b.push_inst(Inst::Binop { op, lhs: addr, rhs }, false),
+                false => addr,
+            }
         });
         (addr, apart)
     };
@@ -1446,18 +1569,21 @@ fn emit_groups(
                     continue;
                 }
                 let (addr, apart) = address(ec, mem_idx);
-                let lv = ec.b.push_inst(
-                    Inst::Load {
-                        addr,
-                        disp: apart + group,
-                        kind: vec_load_kind(bytes).expect("vec load kind"),
-                        volatile: false,
-                        align: plan.accesses[mem_idx].align,
-                        pc_rel: false,
-                    },
-                    false,
-                );
+                let at = (addr, apart + group);
+                let lv = emit_load(&mut ec.b, at, bytes, plan.accesses[mem_idx].align);
                 vec_val.insert(pc, lv);
+            }
+            VecOp::LoadEven {
+                mem_idx,
+                plan: even,
+            } => {
+                let (addr, apart) = address(ec, mem_idx);
+                let behind = apart + i32::from(bytes) - i32::from(lane.bytes());
+                let align = plan.accesses[mem_idx].align;
+                let [lo, hi] =
+                    [apart, behind].map(|at| emit_load(&mut ec.b, (addr, at), bytes, align));
+                let v = emit_even(&mut ec.b, even, (lo, hi), lane);
+                vec_val.insert(pc, v);
             }
             VecOp::Forward { src } => {
                 let sv = ec.resolve_vec(src, lane, bytes, vec_val);
@@ -1488,14 +1614,15 @@ fn emit_groups(
                 );
                 vec_val.insert(pc, bias);
             }
-            VecOp::Int32ToFp {
+            VecOp::Convert {
+                src_lane,
                 src_bytes,
                 plan: cplan,
                 src,
             } => {
-                let sv = ec.resolve_vec(src, VecLane::I32, src_bytes, vec_val);
+                let sv = ec.resolve_vec(src, src_lane, src_bytes, vec_val);
                 let res = match cplan {
-                    Int32ToFpPlan::SingleRow(row) => ec.b.push_inst(
+                    ConvertPlan::SingleRow(row) => ec.b.push_inst(
                         Inst::SimdVal {
                             op: row,
                             imm: None,
@@ -1503,7 +1630,7 @@ fn emit_groups(
                         },
                         false,
                     ),
-                    Int32ToFpPlan::A64SshllScvtf { sshll_2s, scvtf_2d } => {
+                    ConvertPlan::A64SshllScvtf { sshll_2s, scvtf_2d } => {
                         let wide = ec.b.push_inst(
                             Inst::SimdVal {
                                 op: sshll_2s,
@@ -1525,24 +1652,12 @@ fn emit_groups(
                 vec_val.insert(pc, res);
             }
             VecOp::SelectCmp {
-                cmp_lane,
-                cmp_plan,
+                cmp,
                 blend_plan,
-                cmp_lhs,
-                cmp_rhs,
-                cmp_rhs_imm,
                 v_true,
                 v_false,
             } => {
-                let mask = ec.emit_cmp_mask(
-                    cmp_lane,
-                    bytes,
-                    cmp_plan,
-                    cmp_lhs,
-                    cmp_rhs,
-                    cmp_rhs_imm,
-                    vec_val,
-                );
+                let mask = ec.emit_cmp_mask(cmp, bytes, vec_val);
                 let vt = ec.resolve_vec(v_true, lane, bytes, vec_val);
                 let vf_v = ec.resolve_vec(v_false, lane, bytes, vec_val);
                 let blended = ec.b.push_inst(blend_plan.emit(mask, vt, vf_v), false);
@@ -1598,18 +1713,41 @@ fn emit_groups(
             VecOp::Store { mem_idx, val } => {
                 let (addr, apart) = address(ec, mem_idx);
                 let vv = ec.resolve_vec(val, lane, bytes, vec_val);
-                ec.b.push_inst(
-                    Inst::Store {
-                        addr,
-                        disp: apart + group,
-                        value: vv,
-                        kind: vec_store_kind(bytes).expect("vec store kind"),
-                        volatile: false,
-                        align: plan.accesses[mem_idx].align,
-                        pc_rel: false,
-                    },
-                    false,
-                );
+                let at = (addr, apart + group);
+                emit_store(&mut ec.b, at, vv, bytes, plan.accesses[mem_idx].align);
+            }
+            VecOp::CondStore {
+                mem_idx,
+                val,
+                cmp,
+                form,
+            } => {
+                let align = plan.accesses[mem_idx].align;
+                let mask = ec.emit_cmp_mask(cmp, bytes, vec_val);
+                let value = ec.resolve_vec(val, lane, bytes, vec_val);
+                let (addr, apart) = address(ec, mem_idx);
+                let at = (addr, apart + group);
+                match form {
+                    CondStoreForm::Blend { plan: blend, old } => {
+                        let old = match old {
+                            Some(old) => ec.resolve_vec(old, lane, bytes, vec_val),
+                            None => emit_load(&mut ec.b, at, bytes, align),
+                        };
+                        let all = ec.b.push_inst(blend.emit(mask, value, old), false);
+                        emit_store(&mut ec.b, at, all, bytes, align);
+                    }
+                    CondStoreForm::Masked => {
+                        let store = Inst::MaskedStore {
+                            addr: at.0,
+                            disp: at.1,
+                            mask,
+                            value,
+                            lane: lane.bytes(),
+                            bytes,
+                        };
+                        ec.b.push_inst(store, false);
+                    }
+                }
             }
         }
     }
@@ -1649,8 +1787,8 @@ fn emit_vec_body_tail(
         let next_acc = match red.kind {
             ReductionKind::IntAssoc { feed, .. } => {
                 let fv = ec.resolve_vec(feed, red.lane, red.bytes, &vec_val);
-                let bplan = red.int_vec_op.expect("int_vec_op present");
-                ec.b.push_inst(bplan.emit(red.lane, red.bytes, cur_acc, fv), false)
+                let combine = red.int_vec_op.expect("int_vec_op present");
+                emit_combine(&mut ec.b, combine, (red.lane, red.bytes), cur_acc, fv)
             }
             ReductionKind::ByteWiden { src, .. } => {
                 let byte_v = match src {
@@ -1658,16 +1796,8 @@ fn emit_vec_body_tail(
                         ec.resolve_vec(feed, VecLane::I8, red.bytes, &vec_val)
                     }
                     ByteWidenSource::CondCount { .. } => {
-                        let (cplan, clhs, crhs, cimm) = red.cond_cmp.expect("cond_cmp present");
-                        let mask = ec.emit_cmp_mask(
-                            VecLane::I8,
-                            red.bytes,
-                            cplan,
-                            clhs,
-                            crhs,
-                            cimm,
-                            &vec_val,
-                        );
+                        let cmp = red.cond_cmp.expect("cond_cmp present");
+                        let mask = ec.emit_cmp_mask(cmp, red.bytes, &vec_val);
                         let ones_b = ec.const_cache[&(1, red.bytes, 1)];
                         ec.b.push_inst(
                             Inst::VecBinop {
@@ -1725,6 +1855,13 @@ fn emit_vec_body_tail(
                         )
                     }
                 }
+            }
+            ReductionKind::Count { .. } => {
+                // A lane where the comparison holds is -1.
+                let cmp = red.cond_cmp.expect("cond_cmp present");
+                let mask = ec.emit_cmp_mask(cmp, red.bytes, &vec_val);
+                let sub = red.int_vec_op.expect("int_vec_op present");
+                emit_combine(&mut ec.b, sub, (red.lane, red.bytes), cur_acc, mask)
             }
             ReductionKind::OrderedFpFma {
                 a,
@@ -1919,15 +2056,25 @@ fn finish_vec_loop(
     for (ri, red) in plan.reductions.iter().enumerate() {
         let next_v = red_body_nexts[ri];
         match red.kind {
-            ReductionKind::IntAssoc { op, ext_kind, .. } => {
+            ReductionKind::IntAssoc {
+                op,
+                ext_kind,
+                choice,
+                ..
+            } => {
                 let hplan = red.horiz_plan.expect("horiz_plan present");
-                let h = emit_horiz_int_reduction(&mut ec.b, hplan, red.lane, op, next_v, ext_kind);
-                let ident = if op == BinOp::And { -1 } else { 0 };
+                let h = emit_horiz_int_reduction(&mut ec.b, hplan, red.lane, next_v, ext_kind);
+                let ident = op.identity(red.lane);
                 let init_is_ident =
                     matches!(ec.b.func.insts[red.init as usize], Inst::Imm(c) if c == ident);
-                let merged = if init_is_ident {
+                let merged = if let Some(choice) = choice {
+                    emit_choice(&mut ec.b, choice, red.phi, red.init, h)
+                } else if init_is_ident {
                     h
                 } else {
+                    let RedOp::Binop(op) = op else {
+                        unreachable!("an extremum has a choice")
+                    };
                     let sum = ec.b.push_inst(
                         Inst::Binop {
                             op,
@@ -1951,16 +2098,13 @@ fn finish_vec_loop(
                 };
                 red_exit_scalars.push(merged);
             }
-            ReductionKind::ByteWiden { ext_kind, .. } => {
+            ReductionKind::ByteWiden { ext_kind, .. } | ReductionKind::Count { ext_kind, .. } => {
                 let hplan = red.horiz_plan.expect("horiz_plan present");
-                let h = emit_horiz_int_reduction(
-                    &mut ec.b,
-                    hplan,
-                    VecLane::I64,
-                    BinOp::Add,
-                    next_v,
-                    LoadKind::I64,
-                );
+                let (lane, kind) = match red.lane {
+                    VecLane::I32 => (VecLane::I32, LoadKind::U32),
+                    _ => (VecLane::I64, LoadKind::I64),
+                };
+                let h = emit_horiz_int_reduction(&mut ec.b, hplan, lane, next_v, kind);
                 let init_is_zero_r = matches!(ec.b.func.insts[red.init as usize], Inst::Imm(0));
                 let sum = if init_is_zero_r {
                     h

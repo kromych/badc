@@ -2049,12 +2049,13 @@ impl Compiler {
         let clobbers_sp = clobbers.regs & (1 << sp) != 0;
         // Every register operand is preserved across the statement.
         let clobber_regs = clobbers.regs | asm::fixed_operand_registers(&operands);
-        let template = self.canonical_asm_template(
-            template,
-            &operand_names,
-            is_goto.then_some((&label_names, label_ids.is_empty())),
-            operands.len(),
-        )?;
+        let goto = is_goto.then_some((&label_names, label_ids.is_empty()));
+        let template = match basic {
+            true => template,
+            false => {
+                self.canonical_asm_template(&template, &operand_names, goto, operands.len())?
+            }
+        };
         let block = AsmBlock {
             template,
             operands,
@@ -2102,12 +2103,12 @@ impl Compiler {
         Ok(())
     }
 
-    /// The asm template with its operand and label references in positional
-    /// form. `goto` holds an `asm goto`'s label names and whether it has
+    /// The template of an extended asm with its operand and label references in
+    /// positional form. `goto` holds an `asm goto`'s label names and whether it has
     /// none.
     fn canonical_asm_template(
         &self,
-        template: alloc::vec::Vec<u8>,
+        template: &[u8],
         operand_names: &[Option<alloc::string::String>],
         goto: Option<(&alloc::vec::Vec<alloc::string::String>, bool)>,
         n_operands: usize,
@@ -2115,14 +2116,8 @@ impl Compiler {
         // Canonicalize `%[name]` / `%<modifier>[name]` operand references
         // to their positional `%N` / `%<modifier>N` forms while the names
         // are at hand, so the per-arch template parsers see one spelling.
-        let template = if operand_names.iter().any(Option::is_some) {
-            match asm::rewrite_named_operand_refs(&template, operand_names) {
-                Ok(t) => t,
-                Err(m) => return Err(self.compile_err(Code::ASM_SYNTAX, m)),
-            }
-        } else {
-            template
-        };
+        let template = asm::rewrite_named_operand_refs(template, operand_names)
+            .map_err(|m| self.compile_err(Code::ASM_SYNTAX, m))?;
         // `asm goto` requires a label list; canonicalize the template's
         // `%l[name]` / `%lN` references to label-list indices while the
         // names and operand count are at hand.

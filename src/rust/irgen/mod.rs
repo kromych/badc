@@ -76,8 +76,8 @@ impl Default for LowerOptions {
 }
 
 /// Drops what the program cannot reach, and gives what it can.
-pub fn prune_unreachable(hir: &mut HirProgram, freestanding: bool) -> Reachability {
-    let reach = compute_reachability(hir, freestanding);
+pub fn prune_unreachable(hir: &mut HirProgram) -> Reachability {
+    let reach = compute_reachability(hir);
     let is_left = |f: &&mut HirFn| !reach.fns[f.id.0 as usize];
     for f in hir.fns.iter_mut().filter(is_left) {
         f.take_code();
@@ -349,8 +349,8 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) reachable_externs: Vec<bool>,
     pub(crate) reachable_globals: Vec<bool>,
     pub(crate) reachable_vtables: Vec<bool>,
+    /// The functions that assembly names.
     pub(crate) asm_sym_fns: alloc::collections::BTreeSet<FnId>,
-    pub(crate) asm_sym_globals: alloc::collections::BTreeSet<GlobalId>,
     /// The functions that a panic can leave.
     pub(crate) panicking: Vec<bool>,
     /// The entries of the tables of the frames, by the sections whose code they describe.
@@ -367,7 +367,7 @@ fn root_file(sources: &Texts) -> u32 {
 
 impl<'a> ModuleIrGen<'a> {
     fn new(hir: &'a HirProgram, target: Target, opts: LowerOptions) -> Self {
-        let reach = compute_reachability(hir, opts.freestanding);
+        let reach = compute_reachability(hir);
         Self::new_with_reachability(hir, target, opts, reach)
     }
 
@@ -432,7 +432,6 @@ impl<'a> ModuleIrGen<'a> {
             reachable_globals: reach.globals,
             reachable_vtables: reach.vtables,
             asm_sym_fns: reach.asm_sym_fns,
-            asm_sym_globals: reach.asm_sym_globals,
             panicking: reach.panicking,
             frame_tables: Vec::new(),
         }
@@ -824,15 +823,11 @@ impl<'a> ModuleIrGen<'a> {
             } else {
                 0
             };
-            let export_fn = f.head.link_name.is_exported() || self.asm_sym_fns.contains(&f.id);
             sym.section_name = f.head.link_section.clone();
-            sym.linkage = if export_fn {
-                Linkage::External
-            } else {
-                Linkage::Internal
-            };
+            sym.linkage = linkage(&f.head.link_name);
+            sym.is_used = self.hir.file_asm.iter().any(|a| a.sym_fns.contains(&f.id));
             self.symbols.push(sym);
-            if export_fn {
+            if f.head.link_name.is_exported() {
                 exported_fn_pcs.entry(f.symbol()).or_insert(pc);
                 self.exports.push(ExportedFunction {
                     name: f.symbol(),
@@ -1020,16 +1015,12 @@ impl<'a> ModuleIrGen<'a> {
             sym.is_thread_local = g.is_thread_local;
             sym.storage_is_const = is_const;
             sym.section_name = link_section.map(String::from);
-            sym.is_used = *is_used;
-            let export_glo = link_name.is_exported() || self.asm_sym_globals.contains(&g.id);
-            sym.linkage = if export_glo {
-                Linkage::External
-            } else {
-                Linkage::Internal
-            };
+            let file_asm = &self.hir.file_asm;
+            sym.is_used = *is_used || file_asm.iter().any(|a| a.sym_globals.contains(&g.id));
+            sym.linkage = linkage(link_name);
             self.symbols.push(sym);
             self.global_sym_indices[i] = Some(sym_idx);
-            if export_glo {
+            if link_name.is_exported() {
                 self.exported_objects.push(g.symbol());
             }
         }
@@ -1379,6 +1370,13 @@ pub(crate) fn load_int(kind: FixedInt) -> LoadKind {
     }
 }
 
+fn linkage(name: &LinkName) -> Linkage {
+    match name.is_external() {
+        true => Linkage::External,
+        false => Linkage::Internal,
+    }
+}
+
 /// How memory gets an integer from a register.
 pub(crate) fn store_int(kind: FixedInt) -> StoreKind {
     match kind.bits() {
@@ -1453,7 +1451,6 @@ pub struct Reachability {
     globals: Vec<bool>,
     vtables: Vec<bool>,
     asm_sym_fns: alloc::collections::BTreeSet<FnId>,
-    asm_sym_globals: alloc::collections::BTreeSet<GlobalId>,
     /// The functions that a panic can leave.
     panicking: Vec<bool>,
 }
@@ -1471,7 +1468,9 @@ struct ReachState<'a> {
     /// The callees and their callers.
     calls: Vec<(FnId, FnId)>,
     /// The functions with a call of an unknown function.
-    panicking: Vec<bool>,
+    calls_unknown: Vec<bool>,
+    /// The functions that drop something if a panic leaves one of their calls.
+    cleans_up: Vec<bool>,
     /// Whether the integer arithmetic of the current function panics on overflow.
     overflow_checks: bool,
     fns: Vec<bool>,
@@ -1479,7 +1478,6 @@ struct ReachState<'a> {
     globals: Vec<bool>,
     vtables: Vec<bool>,
     asm_sym_fns: alloc::collections::BTreeSet<FnId>,
-    asm_sym_globals: alloc::collections::BTreeSet<GlobalId>,
     fn_queue: Vec<FnId>,
     glo_queue: Vec<GlobalId>,
     vt_queue: Vec<VtableId>,
@@ -1499,32 +1497,39 @@ impl ReachState<'_> {
 
     /// Notes that the current function calls one that is not known.
     fn mark_unknown_call(&mut self, abi: Abi) {
-        self.panicking[self.current.0 as usize] |= abi.unwinds();
+        self.calls_unknown[self.current.0 as usize] |= abi.unwinds();
     }
 
-    /// The functions that a panic can leave: those that call one of them.
-    fn panicking(mut self) -> Vec<bool> {
+    /// The functions that a panic can leave: those that call one of them. Marks what goes on with
+    /// such a panic after a cleanup, and what ends it where it cannot go on.
+    fn panicking(&mut self) -> Vec<bool> {
+        let mut panicking = self.calls_unknown.clone();
         let Some(unwind) = self.hir.unwind else {
-            return self.panicking;
+            return panicking;
         };
-        self.calls.sort_unstable();
+        // Most are in order already, the second time.
+        self.calls.sort();
         self.calls.dedup();
-        self.panicking[unwind.enter.0 as usize] = true;
-        let ids = (0..self.panicking.len()).filter(|&i| self.panicking[i]);
+        panicking[unwind.enter.0 as usize] = true;
+        let ids = (0..panicking.len()).filter(|&i| panicking[i]);
         let mut queue: Vec<FnId> = ids.map(|i| FnId(i as u32)).collect();
         while let Some(id) = queue.pop() {
+            if self.cleans_up[id.0 as usize] {
+                self.mark_fn(unwind.resume);
+            }
             if !self.hir.fns[id.0 as usize].head.call.abi.unwinds() {
-                self.panicking[id.0 as usize] = false;
+                self.mark_fn(unwind.cannot_unwind);
+                panicking[id.0 as usize] = false;
                 continue;
             }
             let from = self.calls.partition_point(|c| c.0 < id);
             for &(_, caller) in self.calls[from..].iter().take_while(|c| c.0 == id) {
-                if !core::mem::replace(&mut self.panicking[caller.0 as usize], true) {
+                if !core::mem::replace(&mut panicking[caller.0 as usize], true) {
                     queue.push(caller);
                 }
             }
         }
-        self.panicking
+        panicking
     }
 
     /// Marks what reports the failures of `op`.
@@ -1587,7 +1592,12 @@ impl ReachState<'_> {
             HirPart::Expr(e) => self.visit_expr(e),
             HirPart::Block(b) => self.visit_block(b),
             HirPart::Pat(p) => self.visit_pat(p),
-            HirPart::Held(held) => held.iter().for_each(|held| self.mark_fn(held.drop_fn)),
+            HirPart::Held(held) => {
+                if let Some(held) = held {
+                    self.cleans_up[self.current.0 as usize] = true;
+                    self.mark_fn(held.drop_fn);
+                }
+            }
         }
     }
 
@@ -1656,6 +1666,48 @@ impl ReachState<'_> {
         e.each_part(&mut |part| self.visit_part(part));
     }
 
+    /// Marks what the marked functions, statics, and vtables refer to.
+    fn walk(&mut self) {
+        let hir = self.hir;
+        while !self.fn_queue.is_empty() || !self.glo_queue.is_empty() || !self.vt_queue.is_empty() {
+            while let Some(fid) = self.fn_queue.pop() {
+                let hfn = &hir.fns[fid.0 as usize];
+                self.current = fid;
+                self.cleans_up[fid.0 as usize] = hfn.cleanups.iter().any(|c| c.is_used);
+                self.overflow_checks = hir.overflow_checked.contains(&fid);
+                if let Some(meta) = &hfn.async_meta {
+                    self.mark_check(Check::AsyncResumed);
+                    self.mark_check(Check::AsyncPanicked);
+                    self.mark_fn(meta.drop_fn);
+                    for ap in &meta.await_points {
+                        if let Some(df) = ap.drop_fn {
+                            self.cleans_up[fid.0 as usize] = true;
+                            self.mark_call(df);
+                        }
+                    }
+                }
+                hfn.each_part(&mut |part| self.visit_part(part));
+            }
+            while let Some(gid) = self.glo_queue.pop() {
+                if let Some(HirGlobalInit::Value(object)) = hir.globals[gid.0 as usize].init() {
+                    self.visit_data(&object.data);
+                }
+            }
+            while let Some(vid) = self.vt_queue.pop() {
+                let vt = &hir.vtables[vid.0 as usize];
+                if let Some(df) = vt.drop_fn {
+                    self.mark_fn(df);
+                }
+                for fid in vt.methods.iter().flatten() {
+                    self.mark_fn(*fid);
+                }
+                for svid in vt.super_vtables.iter().flatten() {
+                    self.mark_vt(*svid);
+                }
+            }
+        }
+    }
+
     /// What assembly refers to.
     fn mark_asm(&mut self, fns: &[FnId], globals: &[GlobalId]) {
         for &fid in fns {
@@ -1663,104 +1715,52 @@ impl ReachState<'_> {
             self.mark_fn(fid);
         }
         for &gid in globals {
-            self.asm_sym_globals.insert(gid);
             self.mark_glo(gid);
         }
     }
 }
 
-fn compute_reachability(hir: &HirProgram, freestanding: bool) -> Reachability {
+fn compute_reachability(hir: &HirProgram) -> Reachability {
     let mut st = ReachState {
         hir,
         overflow_checks: false,
         current: FnId(0),
         calls: Vec::new(),
-        panicking: vec![false; hir.fns.len()],
+        calls_unknown: vec![false; hir.fns.len()],
+        cleans_up: vec![false; hir.fns.len()],
         fns: vec![false; hir.fns.len()],
         externs: vec![false; hir.extern_fns.len()],
         globals: vec![false; hir.globals.len()],
         vtables: vec![false; hir.vtables.len()],
         asm_sym_fns: alloc::collections::BTreeSet::new(),
-        asm_sym_globals: alloc::collections::BTreeSet::new(),
         fn_queue: Vec::new(),
         glo_queue: Vec::new(),
         vt_queue: Vec::new(),
     };
 
-    let is_builtin = |span: Span| hir.sources.origin(span) == Origin::Library;
-
     if let Some(ef) = hir.entry_fn {
         st.mark_fn(ef);
+        // The start of the program stores them.
+        hir.args.iter().flatten().for_each(|&g| st.mark_glo(g));
     }
     if let Some(ph) = hir.panic_handler {
         st.mark_fn(ph);
     }
-    if let Some(u) = hir.unwind {
-        let fns = [u.enter, u.resume, u.cannot_unwind];
-        fns.into_iter().for_each(|f| st.mark_fn(f));
+    for asm in &hir.file_asm {
+        st.mark_asm(&asm.sym_fns, &asm.sym_globals);
     }
-    for ga in &hir.file_asm {
-        for &fid in &ga.sym_fns {
-            st.asm_sym_fns.insert(fid);
-            st.mark_fn(fid);
-        }
-        for &gid in &ga.sym_globals {
-            st.asm_sym_globals.insert(gid);
-            st.mark_glo(gid);
-        }
-    }
-    let is_lib = hir.entry_fn.is_none() && !freestanding && hir.panic_handler.is_none();
-    for f in &hir.fns {
-        if f.head.link_name.is_exported() || (is_lib && !is_builtin(f.span)) {
-            st.mark_fn(f.id);
-        }
-    }
-    if is_lib {
-        for vt in &hir.vtables {
-            st.mark_vt(vt.id);
-        }
-    }
-    for g in &hir.globals {
-        if g.is_root() || (is_lib && g.has_value() && !is_builtin(g.span)) {
-            st.mark_glo(g.id);
-        }
-    }
+    let external = hir.fns.iter().filter(|f| f.head.link_name.is_external());
+    external.for_each(|f| st.mark_fn(f.id));
+    let roots = hir.globals.iter().filter(|g| g.is_root());
+    roots.for_each(|g| st.mark_glo(g.id));
 
-    while !st.fn_queue.is_empty() || !st.glo_queue.is_empty() || !st.vt_queue.is_empty() {
-        while let Some(fid) = st.fn_queue.pop() {
-            let hfn = &hir.fns[fid.0 as usize];
-            st.current = fid;
-            st.overflow_checks = hir.overflow_checked.contains(&fid);
-            if let Some(meta) = &hfn.async_meta {
-                st.mark_check(Check::AsyncResumed);
-                st.mark_check(Check::AsyncPanicked);
-                st.mark_fn(meta.drop_fn);
-                for ap in &meta.await_points {
-                    if let Some(df) = ap.drop_fn {
-                        st.mark_call(df);
-                    }
-                }
-            }
-            hfn.each_part(&mut |part| st.visit_part(part));
+    let panicking = loop {
+        st.walk();
+        let panicking = st.panicking();
+        if st.fn_queue.is_empty() {
+            break panicking;
         }
-        while let Some(gid) = st.glo_queue.pop() {
-            if let Some(HirGlobalInit::Value(object)) = hir.globals[gid.0 as usize].init() {
-                st.visit_data(&object.data);
-            }
-        }
-        while let Some(vid) = st.vt_queue.pop() {
-            let vt = &hir.vtables[vid.0 as usize];
-            if let Some(df) = vt.drop_fn {
-                st.mark_fn(df);
-            }
-            for fid in vt.methods.iter().flatten() {
-                st.mark_fn(*fid);
-            }
-            for svid in vt.super_vtables.iter().flatten() {
-                st.mark_vt(*svid);
-            }
-        }
-    }
+    };
 
     let take = core::mem::take::<Vec<bool>>;
     Reachability {
@@ -1769,7 +1769,6 @@ fn compute_reachability(hir: &HirProgram, freestanding: bool) -> Reachability {
         globals: take(&mut st.globals),
         vtables: take(&mut st.vtables),
         asm_sym_fns: core::mem::take(&mut st.asm_sym_fns),
-        asm_sym_globals: core::mem::take(&mut st.asm_sym_globals),
-        panicking: st.panicking(),
+        panicking,
     }
 }

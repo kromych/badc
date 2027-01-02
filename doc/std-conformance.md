@@ -16,6 +16,7 @@ says nothing, badc follows C17. It records:
 - [Implementation-defined choices](#implementation-defined-choices)
   - [Types and sizes](#types-and-sizes)
   - [`long double`](#long-double)
+  - [Accesses to volatile objects](#accesses-to-volatile-objects)
   - [Floating-point contraction](#floating-point-contraction)
   - [`_Atomic` objects](#_atomic-objects)
   - [Standard predefined macros](#standard-predefined-macros)
@@ -132,12 +133,20 @@ On `wasm32-wasi` and `wasm64-wasi`, the bundled C library formats the full
 `strtold` and `wcstold` round decimal and hexadecimal input directly to
 binary128, including subnormal values.
 
+### Accesses to volatile objects
+
+A read or a write of an object through a volatile lvalue is an access (C17
+6.7.3p7), and badc performs each as the program does. A vectorized loop over one
+member of an array of structures may also read the member between two that it
+needs, even if that one is volatile, as with gcc and clang, and drops the value.
+
 ### Floating-point contraction
 
 `#pragma STDC FP_CONTRACT` is on by default (C99 6.5p8, 7.12.2). Under `-O`,
 badc fuses a multiply with the add or subtract that uses it into one fused
-multiply-add when both are in one expression and the pragma is on. Without
-`-O` nothing is fused. `-ffp-contract=off` disables fusion.
+multiply-add when both are in one expression and the pragma is on, except for a
+sum that a loop carries from one iteration to the next. Without `-O` nothing is
+fused. `-ffp-contract=off` disables fusion.
 `-ffp-contract=fast` ignores the pragma and also fuses across expressions when
 the product has no other use.
 

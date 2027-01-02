@@ -1686,7 +1686,7 @@ fn template_text(
             "aarch64 inline asm: non-UTF8 template",
         ));
     };
-    let stripped = crate::badc_codegen::asm::strip_asm_comments(
+    let stripped = crate::badc_codegen::asm::scrub_asm_text(
         raw_text,
         crate::badc_codegen::asm::AsmComments::A64,
     );

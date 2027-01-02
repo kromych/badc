@@ -827,6 +827,19 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         }
     }
 
+    /// Records that another name can reach the storage of the variable that `e` selects from.
+    fn mark_shared_root(&mut self, e: &HirExpr) {
+        match &e.kind {
+            HirExprKind::Local(lid) => self.locals[lid.0 as usize].is_shared = true,
+            HirExprKind::Global(gid) => self.ctx.globals[gid.0 as usize].is_shared = true,
+            HirExprKind::ArrayIndex { base, .. }
+            | HirExprKind::ArraySection { base, .. }
+            | HirExprKind::Substring { base, .. }
+            | HirExprKind::Field { base, .. } => self.mark_shared_root(base),
+            _ => {}
+        }
+    }
+
     fn lower_associate(
         &mut self,
         construct_name: &Option<String>,
@@ -888,6 +901,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 } else {
                     hsel.ty.clone()
                 };
+                self.mark_shared_root(&hsel);
                 let lid = self.alloc_local(
                     alias.clone(),
                     ptr_ty.clone(),
@@ -1770,6 +1784,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             storage: LocalStorage::Stack,
             is_allocatable: false,
             is_pointer: false,
+            is_shared: false,
             is_block_scoped: true,
             dim_exprs: Vec::new(),
             char_len_expr: None,

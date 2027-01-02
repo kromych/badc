@@ -40,26 +40,113 @@ pub fn getStdErr() StdFile {
 }
 
 pub const Clock = enum {
+    /// The time since the start of 1970 in UTC. Somebody can set it.
     real,
+    /// Goes on from some point in the past, without the time that the system sleeps where the
+    /// system tells it apart.
     awake,
+    /// The same with that time.
     boot,
+    /// The time that processors have worked for the process, in it and in the system.
     cpu_process,
+    /// The same for the thread.
     cpu_thread,
+
+    pub const ResolutionError = error{ ClockUnavailable, Unexpected };
+
+    pub fn now(clock: Clock, _: Io) Timestamp {
+        return .{ .nanoseconds = std.os.clockNow(clock) orelse return .zero };
+    }
+
+    /// The time from one value of the clock to the next.
+    pub fn resolution(clock: Clock, _: Io) ResolutionError!Duration {
+        return .{ .nanoseconds = std.os.clockResolution(clock) orelse return error.ClockUnavailable };
+    }
 };
 
 pub const Timestamp = struct {
     nanoseconds: i96,
 
-    pub fn now(_: Io, _: Clock) Timestamp {
-        return .{ .nanoseconds = @as(i96, time.milliTimestamp()) * 1_000_000 };
+    pub const zero: Timestamp = .{ .nanoseconds = 0 };
+
+    /// A clock that the system lacks gives zero.
+    pub fn now(io: Io, clock: Clock) Timestamp {
+        return clock.now(io);
+    }
+
+    pub fn untilNow(self: Timestamp, io: Io, clock: Clock) Duration {
+        return self.durationTo(clock.now(io));
+    }
+
+    pub fn durationTo(from: Timestamp, to: Timestamp) Duration {
+        return .{ .nanoseconds = to.nanoseconds - from.nanoseconds };
+    }
+
+    pub fn addDuration(from: Timestamp, duration: Duration) Timestamp {
+        return .{ .nanoseconds = from.nanoseconds + duration.nanoseconds };
+    }
+
+    pub fn subDuration(from: Timestamp, duration: Duration) Timestamp {
+        return .{ .nanoseconds = from.nanoseconds - duration.nanoseconds };
+    }
+
+    pub fn fromNanoseconds(n: i96) Timestamp {
+        return .{ .nanoseconds = n };
+    }
+
+    pub fn toNanoseconds(self: Timestamp) i96 {
+        return self.nanoseconds;
+    }
+
+    pub fn toMicroseconds(self: Timestamp) i64 {
+        return @intCast(@divTrunc(self.nanoseconds, time.ns_per_us));
     }
 
     pub fn toMilliseconds(self: Timestamp) i64 {
-        return @intCast(@divTrunc(self.nanoseconds, 1_000_000));
+        return @intCast(@divTrunc(self.nanoseconds, time.ns_per_ms));
     }
 
     pub fn toSeconds(self: Timestamp) i64 {
-        return @intCast(@divTrunc(self.nanoseconds, 1_000_000_000));
+        return @intCast(@divTrunc(self.nanoseconds, time.ns_per_s));
+    }
+};
+
+pub const Duration = struct {
+    nanoseconds: i96,
+
+    pub const zero: Duration = .{ .nanoseconds = 0 };
+    pub const max: Duration = .{ .nanoseconds = math.maxInt(i96) };
+
+    pub fn fromNanoseconds(n: i96) Duration {
+        return .{ .nanoseconds = n };
+    }
+
+    pub fn fromMicroseconds(n: i64) Duration {
+        return .{ .nanoseconds = @as(i96, n) * time.ns_per_us };
+    }
+
+    pub fn fromMilliseconds(n: i64) Duration {
+        return .{ .nanoseconds = @as(i96, n) * time.ns_per_ms };
+    }
+
+    pub fn fromSeconds(n: i64) Duration {
+        return .{ .nanoseconds = @as(i96, n) * time.ns_per_s };
+    }
+
+    pub fn toNanoseconds(self: Duration) i96 {
+        return self.nanoseconds;
+    }
+
+    pub fn toMicroseconds(self: Duration) i64 {
+        return @intCast(@divTrunc(self.nanoseconds, time.ns_per_us));
+    }
+
+    pub fn toMilliseconds(self: Duration) i64 {
+        return @intCast(@divTrunc(self.nanoseconds, time.ns_per_ms));
+    }
+
+    pub fn toSeconds(self: Duration) i64 {
+        return @intCast(@divTrunc(self.nanoseconds, time.ns_per_s));
     }
 };
 

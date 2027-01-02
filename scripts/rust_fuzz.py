@@ -243,6 +243,9 @@ class Check:
                     else:
                         what = f"rustc rejects this, and badc does not: {why[i]}"
                     alone = program.of(sorted({i, *(n for n in kept if n < i)}))
+                    # Another item can be the cause of the message on this line.
+                    if i not in program.unsound and self.agree_on_last(alone):
+                        continue
                     return Difference(f"{what}\n  {program.items[i][:600]}", alone)
             accepted = program.of(kept)
             if not accepted.calls:
@@ -261,6 +264,12 @@ class Check:
                 return self.difference(accepted.of(left))
         return found
 
+    def agree_on_last(self, program: Parts) -> bool:
+        """Whether both compilers accept the last item of the program, or both reject it."""
+        last = len(program.items) - 1
+        theirs, ours = (self.accepted(program, c)[0] for c in (self.reference, self.ours))
+        return (last in theirs) == (last in ours)
+
     def compare_crates(self, program: Crates, folder: Path) -> Difference | None:
         """The object and the messages depend neither on the number of threads nor on the cache,
         and the program prints what the reference's prints."""
@@ -270,14 +279,30 @@ class Check:
                 edits[name] = text
             else:
                 (folder / name).write_text(text)
-        options = [f"--edition={program.edition}"]
+        options, given = [f"--edition={program.edition}"], {}
+
+        def give(name: str, file: str, known: dict[str, str]) -> None:
+            options.extend(["--extern", f"{name}={file}"])
+            options.extend(["--extern-edition", f"{name}:{known.get('edition', '2024')}"])
+            for flag in filter(None, known.get("cfg", "").split(",")):
+                options.extend(["--extern-cfg", f"{name}:{flag}"])
+            if "env" in known:
+                options.extend(["--extern-env", f"{name}:V={known['env']}"])
+            second = known.get("second")
+            if "deps" in known:
+                deps = [n for n in known["deps"].split(",") if n != second]
+                options.extend(["--extern-deps", f"{name}:{','.join(deps)}"])
+            if second:
+                options.extend(["--extern-dep", f"{name}:{second}={second}_2"])
+
         for name, file, known in program.externs():
-            options += ["--extern", f"{name}={file}"]
-            options += ["--extern-edition", f"{name}:{known.get('edition', '2024')}"]
-            options += [w for f in known.get("cfg", "").split(",") if f
-                        for w in ("--extern-cfg", f"{name}:{f}")]
-            options += ["--extern-env", f"{name}:V={known['env']}"] if "env" in known else []
-            options += ["--extern-deps", f"{name}:{known['deps']}"] if "deps" in known else []
+            second = known.get("second")
+            if second and f"{second}_2" not in given:
+                given[f"{second}_2"] = given[second]
+                give(f"{second}_2", *given[second])
+                options.extend(["--extern-crate-name", f"{second}_2:{second}"])
+            given[name] = (file, known)
+            give(name, file, known)
 
         def ours(cache: str, *more: str) -> tuple[int, str, bytes]:
             command = [self.compilers.badc, *options, *more, "-q", "main.rs"]
@@ -3435,6 +3460,116 @@ def auto_traits(rnd: random.Random) -> Program:
     """types that contain each other through pointers, cells, and collections: which of them are Send
     and Sync"""
     return Whole(auto_traits_text(rnd))
+
+
+SENT = """\
+#![allow(warnings)]
+use std::future::Future;
+use std::pin::Pin;
+pub struct D(pub u32); impl Drop for D { fn drop(&mut self) {} }
+pub async fn leaf(x: u32) -> u32 { x }
+pub fn id<F: Future>(f: F) -> F { f }
+pub fn send<F: Future + Send>(f: F) -> F { f }
+pub fn local<'a, F: Future + 'a>(f: F) -> Pin<Box<dyn Future<Output = F::Output> + 'a>> { Box::pin(f) }
+pub fn boxed<'a, F: Future + Send + 'a>(f: F) -> Pin<Box<dyn Future<Output = F::Output> + Send + 'a>> { Box::pin(f) }
+pub trait Side: Sync + Sized { type Other: Side; fn other(self) -> Self::Other; fn value(&self) -> u32; }
+pub struct Left(pub u32); pub struct Right(pub u32);
+impl Side for Left { type Other = Right; fn other(self) -> Right { Right(self.0 + 1) } fn value(&self) -> u32 { self.0 } }
+impl Side for Right { type Other = Left; fn other(self) -> Left { Left(self.0 * 2) } fn value(&self) -> u32 { self.0 } }
+pub async fn both<T, S: Side>(t: T, s: &S) -> u32 { s.value() }
+pub async fn kept<T>(t: T, x: u32) -> u32 { x }
+"""
+
+SENT_MAIN = """\
+#![allow(warnings)]
+use std::{future::Future, pin::pin, task::{Context, Poll, Waker}};
+struct W<T>(T); trait N { fn sent(&self) -> u8 { 0 } } impl<T> N for W<T> {}
+impl<T: Send> W<T> { fn sent(&self) -> u8 { 1 } }
+fn run<F: Future<Output = u32>>(f: F) -> u32 {
+    match pin!(f).poll(&mut Context::from_waker(Waker::noop())) { Poll::Ready(v) => v, _ => 0 } }
+"""
+
+
+class Sent:
+    """Writes async code, and tells of each text whether its future is Send."""
+
+    def __init__(self, rnd: random.Random):
+        self.rnd = rnd
+        self.functions: list[tuple[str, bool]] = []
+
+    def wrapped(self, depth: int) -> tuple[str, bool]:
+        """A future that a function with a bound gives back."""
+        body, is_sent = self.body(depth)
+        name = self.rnd.choice(["id", "id", "local", *["send", "boxed"] * is_sent])
+        return f"{name}(async move {{ {body} }})", is_sent and name != "local"
+
+    def future(self, depth: int) -> tuple[str, bool]:
+        if depth < 3 and self.rnd.random() < 0.6:
+            return self.wrapped(depth + 1)
+        name, is_sent = self.rnd.choice([("leaf", True), *self.functions])
+        return f"{name}(x % 7)", is_sent
+
+    def body(self, depth: int = 0) -> tuple[str, bool]:
+        rnd, lines, all_sent = self.rnd, ["let mut s = x;"], True
+        for i in range(rnd.randrange(1, 4)):
+            future, is_sent = self.future(depth)
+            way = rnd.randrange(6)
+            if way == 0:
+                lines.append(f"for x in 0..2u32 {{ match {future}.await {{ 0 => {{}} v => s ^= v }} }}")
+            elif way == 1:
+                lines.append(f"let f = |x: u32| {future}; s ^= f(s).await ^ f({i}).await;")
+            elif way == 2:
+                kept, is_kept_sent = rnd.choice([
+                    ("D(x)", True), ("std::cell::Cell::new(x)", True), ("&std::cell::Cell::new(x)", False),
+                    ("std::rc::Rc::new(x)", False), ("std::sync::Arc::new(D(x))", True)])
+                is_sent = is_sent and is_kept_sent
+                lines.append(f"let k{i} = {kept}; s ^= {future}.await; drop(k{i});")
+            else:
+                lines.append(f"s = s.rotate_left(3) ^ {future}.await;")
+            all_sent = all_sent and is_sent
+        return " ".join([*lines, "s"]), all_sent
+
+    def borrowed(self, name: str) -> tuple[str, bool]:
+        """A function with a future that borrows a value of an associated type."""
+        rnd = self.rnd
+        first, is_sent = rnd.choice([("&x", True), ("&x", True), ("&s", True), ("x", True), ("(&x, &s)", True),
+                                     ("&std::cell::Cell::new(x)", False)])
+        kind, other = rnd.choice([("S::Other", "s"), ("S::Other", "s"), ("(S::Other, S)", "s.0"), ("(S::Other, S)", "s.1")])
+        use = rnd.choice(["kept(|| {{ let _ = &one; }}, x).await", "kept(&one, x).await", "kept((&one, 1), x).await",
+                          "{{ let mut one = std::pin::pin!(one); std::future::poll_fn(|c| one.as_mut().poll(c)).await }}",
+                          "{{ let f = id(async {{ one.await }}); kept(|| {{ let _ = &f; }}, x).await }}", "one.await"]).format()
+        value = "Left(x).other()" if kind == "S::Other" else "(Left(x).other(), Left(7))"
+        return (f"async fn {name}_of<S: Side>(x: u32, s: {kind}) -> u32 {{ let k = {first.replace('&std', 'std')}; "
+                f"let one = both({'&k' if 'Cell' in first else 'k'}, &{other}); let v = {use}; v ^ {other}.value() }}\n"
+                f"pub async fn {name}(x: u32) -> u32 {{ {name}_of::<Left>(x, {value}).await }}"), is_sent
+
+    def function(self, name: str) -> str:
+        if self.rnd.random() < 0.3:
+            text, is_sent = self.borrowed(name)
+        elif self.rnd.random() < 0.5:
+            body, is_sent = self.body()
+            text = f"pub async fn {name}(x: u32) -> u32 {{ {body} }}"
+        else:
+            body, is_sent = self.wrapped(0)
+            bound = " + Send" if is_sent and self.rnd.random() < 0.3 else ""
+            text = f"pub fn {name}(x: u32) -> impl Future<Output = u32>{bound} {{ {body} }}"
+        self.functions.append((name, is_sent))
+        return text
+
+
+@topic("sent_futures")
+def sent_futures(rnd: random.Random) -> Program:
+    """futures of other crates, with bounds and with values that they hold while they wait: which
+    of them are Send, and their results"""
+    sent = Sent(rnd)
+    first = [sent.function(f"f{i}") for i in range(rnd.randrange(1, 5))]
+    second = [sent.function(f"g{i}") for i in range(rnd.randrange(3))]
+    calls = [f'println!("{name} {{}} {{}}", W({name}(3)).sent(), run({name}(5)));'
+             for name, _ in rnd.sample(sent.functions, len(sent.functions))]
+    return Crates("\n".join([
+        "//# c0.rs extern edition=2024", SENT + "\n".join(first),
+        "//# c1.rs extern edition=2024", "#![allow(warnings)]\nuse std::future::Future;\npub use c0::*;",
+        *second, "//# main.rs", SENT_MAIN + "use c1::*;\nfn main() {", *calls, "}", ""]))
 
 
 PARTS = """\
@@ -7676,7 +7811,8 @@ class Package:
             f"{{ let t = {inner()}; t.rotate_left({rnd.randrange(32)}) }}",
             f"[{inner()}, {inner()}].iter().map(|&n: &u32| n / 3).sum::<u32>()",
             f"if cfg!(flag{self.i}) {{ {inner()} }} else {{ {inner()} }}",
-            f'(stringify!({inner()}).len() as u32)', f'(concat!("a", {rnd.randrange(999)}).len() as u32)',
+            # rustc breaks a longer text into lines.
+            f'(stringify!({self.value(0)}).len() as u32)', f'(concat!("a", {rnd.randrange(999)}).len() as u32)',
             f'option_env!("V").map_or({self.number()}, |v| v.len() as u32)',
             "(module_path!().len() as u32)", "line!()",
             f"match {inner()} {{ 0..=9 => {inner()}, n => n >> 1 }}",
@@ -7792,6 +7928,8 @@ def crates(rnd: random.Random) -> Program:
         words += [f"cfg={','.join(p.flags)}"] if p.flags else []
         words += [f"env={p.env}"] if p.env else []
         words += [f"deps={','.join(u.name for u in p.uses)}"] if has_lists else []
+        # Cargo can list a crate twice. This one uses the second of them.
+        words += [f"second={rnd.choice(p.uses).name}"] if has_lists and p.uses and rnd.random() < 0.3 else []
         for name, text in p.files.items():
             parts.append(f"//# {' '.join(words) if name == f'{p.name}.rs' else name}\n{text}")
             files[name] = text
@@ -7817,6 +7955,63 @@ def crates(rnd: random.Random) -> Program:
         changed = files[name] + rnd.choice(["\n", "// more\n", "fn more() { let = 1; }\n", "fn (\n"])
     parts.append(f"//# {name} edit\n{changed}")
     return Crates("".join(parts))
+
+
+LOADED = """\
+#![allow(warnings)]
+extern "C" fn early() {{ unsafe {{ std::env::set_var("LOADED_{0}", "") }} }}
+#[used]
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+#[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
+static EARLY: extern "C" fn() = early;
+#[macro_export] macro_rules! m{0} {{ () => {{ $crate::value() }}; }}
+"""
+
+# Each has items and a value, with the name of a crate. An import and a macro use the crate even if
+# a module has the name as well, other paths do not.
+MENTIONS = [
+    ("", "{0}::value()"),
+    ("mod {0} {{ pub fn value() -> u32 {{ 1 }} }}", "::{0}::value()"),
+    ("use {0} as _;", "2u32"),
+    ("extern crate {0};", "{0}::value()"),
+    ("fn u{0}() -> u32 {{ {0}::value() }}", "3u32"),
+    ("mod n{0} {{ mod {0} {{}} pub mod inner {{ pub fn f() -> u32 {{ {0}::value() }} }} }}", "n{0}::inner::f()"),
+    ("use {0}::value as w{0};", "w{0}()"),
+    ("", "{0}::m{0}!()"),
+    ("use {0} as o{0};", "o{0}::value()"),
+    ("mod {0} {{ pub fn value() -> u32 {{ 4 }} }}", "{0}::value()"),
+    ("mod g{0} {{ pub mod {0} {{ pub fn value() -> u32 {{ 5 }} }} }} use g{0}::*;", "{0}::value()"),
+    ("mod {0} {{ pub fn v{0}() -> u32 {{ 6 }} }} pub use {0}::*;", "v{0}()"),
+    ("mod {0} {{ pub fn value() -> u32 {{ 7 }} }} pub use {0}::value as v{0};", "v{0}()"),
+    ("mod {0} {{ pub fn value() -> u32 {{ 7 }} }} pub use self::{0}::value as v{0};", "v{0}()"),
+    ("mod {0} {{ macro_rules! z {{ () => {{ 7u32 }}; }} pub(crate) use z; }}", "{0}::z!()"),
+    ("", "{{ mod {0} {{ pub fn value() -> u32 {{ 8 }} }} {0}::value() }}"),
+    ("", "{{ let {0} = 9u32; {0} }}"),
+    ("fn {0}() -> u32 {{ 10 }}", "{0}()"),
+    ("#[cfg(any())] use {0} as _;", "11u32"),
+    ("macro_rules! q{0} {{ () => {{ {0}::value() }}; }}", "12u32"),
+]
+
+
+@topic("loaded")
+def loaded(rnd: random.Random) -> Program:
+    """crates that run a function at the start of the program, and others that use them or only have
+    something with their name: which of them are a part of the program"""
+    names, parts, has_lists = [], [], rnd.random() < 0.6
+    for name in [*(f"c{i}" for i in range(rnd.randrange(1, 6))), "main"]:
+        some = [(n, *rnd.choice(MENTIONS)) for n in names if rnd.random() < 0.6]
+        items = [items.format(n) for n, items, _ in some]
+        value = " ^ ".join([f"{len(names) + 20}", *(f"{value.format(n)}.rotate_left({i + 1})" for i, (n, _, value) in enumerate(some))])
+        known = f" edition={rnd.choice(['2018', '2021', '2024'])}" + (f" deps={','.join(names)}" if has_lists else "")
+        text = [f"//# {name}.rs" + (f" extern{known}" if name != "main" else ""), "#![allow(warnings)]" if name == "main" else LOADED.format(name).rstrip()]
+        text += [*items, f"pub fn value() -> u32 {{ {value} }}"]
+        if name == "main":
+            text += ["fn main() {", 'println!("{}", value());',
+                     f'for i in 0..{len(names)} {{ if std::env::var_os(format!("LOADED_c{{i}}")).is_some() {{ println!("c{{i}}"); }} }}', "}"]
+        parts.append("\n".join(text))
+        names.append(name)
+    return Crates("\n".join(parts) + "\n")
 
 
 def seeds_of(args: argparse.Namespace) -> list[tuple[str, int]]:
@@ -8852,6 +9047,89 @@ fn main() {{
     }}
 }}
 """)
+
+
+MISTAKES = """#![allow(unused, clippy::all)]
+macro_rules! nothing { ($($t:tt)*) => {}; }
+macro_rules! text { () => { "a" }; }
+macro_rules! function { ($n:ident) => { fn $n() {} }; }"""
+# Items to put a mistake in. N is the number of the item.
+RIGHT = [
+    "use std::ops::Deref as DN;",
+    "use std::{fmt as fN, ops::{Add as aN, Sub as bN}};",
+    "use ::core::{self as cN, cell::Cell as CN};",
+    "pub(crate) use std::collections::*;",
+    "nothing!(1 | 2);",
+    "nothing![a b];",
+    "nothing! { a => b }",
+    "function!(gN);",
+    "struct SN; impl SN { nothing!(a); fn f() {} }",
+    "trait TN { nothing! { a } fn f(); }",
+    "macro_rules! mN { ($a:expr, $($b:ident),*) => { 1 }; (b) => { [2] } }",
+    "macro_rules! mN { () => { fn gN() {} } } mN!();",
+    "#[allow(clippy::foo, unused)] fn gN() {}",
+    "#[doc = text!()] fn gN() {}",
+    '#[doc = "a"] #[inline(never)] #[must_use] fn gN() -> u8 { 1 }',
+    "#[derive(Clone, Copy, PartialEq)] struct SN { a: u8, b: [u8; 2] }",
+    "#[derive(Debug)] enum EN { A, B(u8, i8), C { d: u8 } }",
+    '#[cfg(any(unix, windows, not(target_os = "none")))] fn gN() {}',
+    "#[repr(C, align(8))] struct SN(u8);",
+    "pub(in crate) const CN: u8 = 1 + 2 * 3;",
+    "static SN: &[(u8, &str)] = &[(1, \"a\"), (2, \"b\")];",
+    "type AN<'a, T> = Option<&'a mut [T]>;",
+    "fn gN<'a, T: Clone + 'a, const M: usize>(a: &'a [T; M]) -> &'a T where T: Copy { &a[0] }",
+    "trait TN: Clone { type A: Copy; const B: u8 = 1; fn f(&self) -> Self::A; }",
+    "struct SN<T>(T); impl<T> Drop for SN<T> { fn drop(&mut self) {} }",
+    "fn gN(a: u8) -> u8 { match a { 0 | 1 => 2, 3..=5 if a > 4 => { 6 } _ => a } }",
+    "fn gN(a: Option<u8>) -> u8 { let Some(b) = a else { return 0 }; if let Some(c) = a { b + c } else { b } }",
+    "fn gN() { 'a: loop { while true { break 'a; } } for i in 0..3 { let _ = i as u8; } }",
+    "fn gN() -> u8 { let f = |a: u8, b| -> u8 { a + b }; let (x, mut y) = (1, 2); y += x; f(x, y) }",
+    "fn gN(a: &[u8]) -> usize { a.iter().map(|b| *b as usize).sum::<usize>() + a[..1].len() }",
+    "unsafe fn gN(a: *const u8) -> u8 { unsafe { *a } }",
+    'extern "C" fn gN(a: u8) -> u8 { !a }',
+    "mod nN { pub fn f() -> u8 { super::hN() } } fn hN() -> u8 { self::nN::f(); 1 }",
+]
+MISTAKEN = re.compile(r"""'\w+\b(?!')|"[^"]*"|\w+|::|=>|->|\.\.=?|&&|\|\||[-+*/%&|^=!<>]=|.""")
+SLIPS = [
+    "::", ",", ";", ":", "=", "=>", "->", "|", "&", "!", "#", "$", ".", "..", "?", "<", ">", "+", "-", "*", "@", "'a", "1",
+    '"a"', "a", "_", "mod", "fn", "self", "super", "crate", "pub", "mut", "ref", "where", "as", "in", "if", "let", "const",
+]
+
+
+@topic("mistakes")
+def mistakes(rnd: random.Random) -> Program:
+    """items with one token too many, one too few, or a wrong one, also where `cfg` removes the
+    item, which the compilers have to reject alike"""
+
+    def item(n: int) -> str:
+        text = re.sub(r"(?<=[A-Za-z])N\b", str(n), rnd.choice(RIGHT))
+        tokens = MISTAKEN.findall(text)
+        places = [i for i, token in enumerate(tokens) if token not in " ([{"]
+        i = rnd.choice(places)
+        shape = rnd.randrange(5)
+        if tokens[i] in ")]}":
+            # The rest of the file is no part of the item.
+            tokens[i] = rnd.choice(")]}") if shape == 0 else f"{rnd.choice(SLIPS)} {tokens[i]}"
+        elif shape == 0:
+            tokens[i] = ""
+        elif shape == 1:
+            tokens[i] = f"{tokens[i]} {tokens[i]}"
+        elif shape == 2:
+            tokens[i] = f" {rnd.choice(SLIPS)} {tokens[i]}"
+        elif shape == 3:
+            tokens[i] = f" {rnd.choice(SLIPS)} "
+        else:
+            k = rnd.choice(places)
+            if tokens[k] not in ")]}":
+                tokens[i], tokens[k] = tokens[k], tokens[i]
+        if re.search(r"& *(mut +)?self *:", "".join(tokens)):
+            # rustc drops a `:` without a type here, except in the input of a macro.
+            return item(n)
+        # rustc checks the names of lints before `cfg` removes the item.
+        is_removed = "allow" not in text and rnd.random() < 0.25
+        return "#[cfg(false)] " * is_removed + "".join(tokens)
+
+    return Parts(MISTAKES, [item(n) for n in range(12)], is_strict=True)
 
 
 def described() -> str:

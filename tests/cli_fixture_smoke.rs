@@ -6009,8 +6009,10 @@ fn parse_function(lines: &[String], func: &str) -> Vec<DisInsn> {
             continue;
         }
         let at = u64::from_str_radix(addr, 16).expect("hex offset");
+        // GNU objdump can name the prefixes of a no-op: `data16 cs nopw`.
         let mut toks = body.split_whitespace();
-        let mnemonic = toks.next().unwrap_or("").to_string();
+        let mnemonic = toks.find(|t| !["data16", "cs"].contains(t));
+        let mnemonic = mnemonic.unwrap_or("").to_string();
         let target = body
             .find(&marker)
             .and_then(|i| body[i + marker.len()..].split('>').next())

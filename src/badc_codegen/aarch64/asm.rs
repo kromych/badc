@@ -2017,11 +2017,9 @@ pub(super) fn split_sym_addend(s: &str) -> Option<&str> {
 fn template_text(tmpl: &[u8]) -> Result<String, String> {
     let text =
         core::str::from_utf8(tmpl).map_err(|_| String::from("inline asm: non-UTF8 template"))?;
-    let text = crate::badc_codegen::asm::strip_asm_comments(
-        text,
-        crate::badc_codegen::asm::AsmComments::A64,
-    )
-    .unwrap_or_else(|| String::from(text));
+    let text =
+        crate::badc_codegen::asm::scrub_asm_text(text, crate::badc_codegen::asm::AsmComments::A64)
+            .unwrap_or_else(|| String::from(text));
     Ok(crate::badc_codegen::asm::expand_template_uniq(&text).unwrap_or(text))
 }
 

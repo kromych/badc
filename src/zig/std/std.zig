@@ -26,6 +26,7 @@ pub const mem = @import("mem.zig");
 pub const meta = @import("meta.zig");
 pub const os = @import("os.zig");
 pub const process = @import("process.zig");
+pub const sort = @import("sort.zig");
 pub const start = @import("start.zig");
 pub const testing = @import("testing.zig");
 pub const time = @import("time.zig");

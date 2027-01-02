@@ -1,6 +1,6 @@
 [package]
 name = "badc_backend"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/kromych/badc"
@@ -14,7 +14,7 @@ path = "lib.rs"
 test = false
 
 [dependencies]
-badc_codegen = { path = "../badc_codegen", version = "=0.7.0", default-features = false }
+badc_codegen = { path = "../badc_codegen", version = "=0.7.1", default-features = false }
 
 [features]
 default = ["std"]

@@ -738,6 +738,26 @@ fn zig_random_bytes_are_those_of_the_system() {
     }
 }
 
+/// Each clock of `std.Io` is the one that its name says, with the parts of a second that the
+/// system counts.
+#[test]
+fn zig_clocks_are_those_of_the_system() {
+    let src = include_str!("cli_zig/clocks.zig");
+    in_all_modes(src, &[], &[], |mode, out| {
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{mode}");
+        assert_eq!(out.status.code(), Some(0), "{mode}");
+        let host = if mode.contains("target") {
+            ""
+        } else {
+            std::env::consts::OS
+        };
+        common::check_zig_clocks(
+            &format!("{host} {mode}"),
+            &String::from_utf8_lossy(&out.stdout),
+        );
+    });
+}
+
 /// What `main` returns is the exit status, and an error is reported on the
 /// standard error stream with status 1.
 #[test]
@@ -1988,6 +2008,35 @@ export fn zig_dot(a: Point, b: Point) i64 {
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(std::fs::metadata(&tasm).unwrap().len() > 0);
+    }
+}
+
+/// The jump that the last call becomes with `-O` has the line of the call. Of a call that is
+/// replaced with the body of a function, that is the line in the caller.
+#[test]
+fn zig_tail_calls_have_their_own_lines() {
+    let dir = TempDir::new("badc-cli-zig-tail");
+    let source = dir.join("a.zig");
+    let text = "extern fn puts(s: [*:0]const u8) c_int;
+fn show(s: [*:0]const u8) void {
+    _ = puts(s);
+}
+export fn f() void {
+    show(\"x\");
+    show(\"y\");
+}
+";
+    std::fs::write(&source, text).unwrap();
+    for target in ["linux-x64", "linux-aarch64", "windows-x64"] {
+        let out = badc()
+            .args(["-q", "-O", "-g", "-S", "-o", "-", "--target", target])
+            .arg(&source)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let lines = text.lines().filter_map(|l| l.split_once("a.zig:"));
+        let lines: Vec<_> = lines.map(|(_, line)| line).collect();
+        assert_eq!(lines, ["6", "7"], "{target}: {text}");
     }
 }
 

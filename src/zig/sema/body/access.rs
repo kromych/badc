@@ -5,7 +5,7 @@ use super::super::eval::HeldOperand;
 use super::{FnAnalyzer, LocalEntry, ResultLoc};
 use crate::zig::ast::*;
 use crate::zig::hir::*;
-use crate::zig::span::Span;
+use crate::zig::span::{Span, member_span};
 use crate::zig::types::*;
 use alloc::boxed::Box;
 use alloc::format;
@@ -398,7 +398,12 @@ impl<'a> FnAnalyzer<'a> {
             }
             if cv.ty == TypeId::TYPE {
                 if let Some(target_t) = cv.val.as_type() {
-                    if let Some(tcid) = self.sema.types.container_id_of(target_t)
+                    let owner = self.sema.types.container_id_of(target_t);
+                    let at = (self.file, member_span(span, name_at));
+                    if owner.is_some_and(|c| self.sema.is_hidden(c, fname, at)) {
+                        return Runtime(self.void_expr(span));
+                    }
+                    if let Some(tcid) = owner
                         && let Some(binding) = self.sema.resolve_container_decl(tcid, fname)
                     {
                         if access == Access::Address

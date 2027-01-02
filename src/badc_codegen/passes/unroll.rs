@@ -409,6 +409,7 @@ fn find_partial_unrollable(
                         | Inst::AtomicCas16 { .. }
                         | Inst::AtomicLoad { .. }
                         | Inst::AtomicStore { .. }
+                        | Inst::MaskedStore { .. }
                         | Inst::Intrinsic { .. }
                         | Inst::Load { volatile: true, .. }
                         | Inst::Store { volatile: true, .. }
@@ -1109,6 +1110,7 @@ fn is_cloneable(inst: &Inst) -> bool {
             | Inst::AtomicCas16 { .. }
             | Inst::AtomicLoad { .. }
             | Inst::AtomicStore { .. }
+            | Inst::MaskedStore { .. }
             | Inst::Intrinsic { .. }
             | Inst::AllocaInit(_)
             | Inst::BlockAddr(_)

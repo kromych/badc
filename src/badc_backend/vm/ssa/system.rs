@@ -17,6 +17,7 @@ pub(super) const NAMES: &[&str] = &[
     "time",
     "clock",
     "clock_gettime",
+    "clock_getres",
     "difftime",
     "rand",
     "srand",
@@ -376,24 +377,30 @@ pub(super) fn call<H: Host>(
         }),
         // POSIX: the calendar time for a realtime clock, and the time since
         // the run began for a monotonic or CPU-time one, numbered as the
-        // target's <time.h> numbers them; EINVAL for another id.
-        "clock_gettime" => {
+        // target's <time.h> numbers them; EINVAL for another id. The
+        // resolution is that of the host's time, a microsecond.
+        "clock_gettime" | "clock_getres" => {
             let id = arg(name, args, 0)?;
             let (realtime, elapsed): (&[i64], &[i64]) = match Libc::of(mem.target) {
-                Libc::Glibc => (&[0], &[1, 2, 3, 4]),
+                Libc::Glibc => (&[0], &[1, 2, 3, 4, 7]),
                 Libc::Apple => (&[0], &[4, 5, 6, 8, 9, 12, 16]),
                 Libc::Ucrt => (&[0, 4], &[1, 2, 3]),
             };
-            let (sec, nsec) = if realtime.contains(&id) {
-                (host.time(), 0)
-            } else if elapsed.contains(&id) {
-                let us = host.elapsed_micros();
-                (us / 1_000_000, us % 1_000_000 * 1000)
-            } else {
+            let time = if !realtime.contains(&id) && !elapsed.contains(&id) {
                 mem.set_errno(super::strtox::EINVAL);
                 return Ok(-1);
+            } else if name == "clock_getres" {
+                1000
+            } else if realtime.contains(&id) {
+                host.time_nanos()
+            } else {
+                host.elapsed_micros() * 1000
             };
+            let (sec, nsec) = (time / 1_000_000_000, time % 1_000_000_000);
             let out = super::host_index(arg(name, args, 1)?);
+            if name == "clock_getres" && out == 0 {
+                return Ok(0);
+            }
             mem.write_checked(out, &sec.to_le_bytes())?;
             let long = mem.target.long_width_bytes();
             mem.write_checked(out + 8, &nsec.to_le_bytes()[..long])?;

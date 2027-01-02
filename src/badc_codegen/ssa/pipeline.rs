@@ -1623,7 +1623,7 @@ pub(crate) static O_LAST: &[Pass] = &[
         when: always,
         run: |cx, funcs| {
             let tags = super::emit_common::callee_return_tags(cx.program, funcs);
-            passes::return_call::run(funcs, &tags, cx.target, cx.native.sibling_calls);
+            passes::return_call::run(funcs, &tags, cx.target, cx.native.makes_sibling_calls());
         },
     },
     // An access past a pointer's step reads through the stepped value.

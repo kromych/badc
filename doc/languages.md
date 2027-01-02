@@ -44,7 +44,7 @@ cargo build --release --features "full modula2 hare c3 zig fortran rust"
 ```
 
 A library user names the features it needs, as in
-`badc = { version = "0.7.0", features = ["full", "modula2"] }`.
+`badc = { version = "0.7.1", features = ["full", "modula2"] }`.
 
 ## Running
 
@@ -96,13 +96,18 @@ Each frontend adds options of its own:
 * Rust: `--extern <name>=<file>` names another crate by the file of its root, and
   `--extern-crate-name`, `--extern-edition`, `--extern-cfg`, `--extern-env`, and
   `--extern-deps` what a build tool says of it. `--extern-link` names a native library that is
-  linked if the program uses the crate. `--edition` and `--cfg` are for the crate itself; the
+  linked if the program uses the crate, and `--extern-search` a folder where the libraries of that
+  crate are. `--edition` and `--cfg` are for the crate itself; the
   target features and `--rust-panic` are for all crates.
+  A program for Linux is linked with `--gc-sections`, as by rustc; `--no-gc-sections` keeps what
+  nothing reaches.
   `--rust-test` builds a runner for the `#[test]` functions,
   `--rust-panic=<unwind|abort>` says what a panic does, and
   `--rust-debug-assertions` and `--rust-no-debug-assertions` set
   `debug_assertions` with the overflow checks, which `-O` turns off.
   `--rust-no-checks` leaves out the checks of bounds and divisions.
+  `-c` and `-S` compile a crate without `main` as a library, whose object has the `pub`
+  functions that other crates can use.
   `RUST_BACKTRACE=1` in the environment of a program has a panic show the calls that led to
   it, with their files and lines if the program was compiled with `-g`.
 

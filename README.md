@@ -30,12 +30,12 @@ From any host, `badc` builds native images for macOS on ARM64, Linux on ARM64
 and x86-64, and Windows on ARM64 and x86-64, and WebAssembly modules,
 freestanding or for WASI, with 32-bit or 64-bit memory.
 
-CI runs 109 jobs and about 10,200 tests on every pull request and every push to
-`master`. The tests run a second time with the register allocator held to two
-registers per bank. Each test program must give the same result in the
-interpreter and natively. The SSA and the x86-64 and ARM64 assembly of every
-test fixture are kept as snapshots, so each change shows its effect on the code
-as a diff.
+CI runs about 120 jobs and 10,200 tests on every change to the code generator or
+the back end, and the tests of the changed parts on any other. The tests run a
+second time with the register allocator held to two registers per bank. Each test
+program must give the same result in the interpreter and natively. The SSA and the
+x86-64 and ARM64 assembly of every test fixture are kept as snapshots, so each
+change shows its effect on the code as a diff.
 
 Development goes along with [fuzzing](./doc/testing.md#fuzzing): a change to a
 frontend or to the optimizer is tested with random programs of the constructs
@@ -55,7 +55,8 @@ project can also be used as a Rust library.
 >   for `--target`.
 > * On native targets, `-S` lists the instructions of the object `-c` would
 >   write, with their offsets, bytes, and text, the block labels, and the
->   symbols the operands name. On WebAssembly targets it writes the module
+>   symbols the operands name. With `-g`, a comment names the source line of
+>   the instructions that follow it. On WebAssembly targets it writes the module
 >   in WebAssembly text format (WAT).
 
 ## Contents
@@ -76,7 +77,7 @@ project can also be used as a Rust library.
 | [C3](./src/c3/README.md) | `c3` | c3c's test suite, its unit tests, and the hosted `lib/std` modules |
 | [Zig](./src/zig/README.md) 0.17.1 | `zig` | the Zig 0.17.1 compiler, [Zig's behavior tests](./demos/zig/README.md#zigs-behavior-suite), and eight Zig library suites. badc compiles the tests directly. The compiler badc builds from Zig's sources emits the official `zig2.c` byte for byte. Built from that `zig2.c`, the compiler compiles itself to a byte-identical fixed point. badc also compiles [Ghostty](./demos/ghostty/README.md) 1.4.0, whose terminal core and complete test suite pass on macOS. |
 | [Fortran](./src/fortran/README.md) 90, FORTRAN 77 fixed form | `fortran` | Reference BLAS, a part of Reference LAPACK, MINPACK, FFTPACK, and QUADPACK, with their tests |
-| [Rust](./src/rust/README.md), editions 2015 to 2024 | `rust` | the examples of the Rust Reference, rustc's UI tests, and [25 popular crates](./demos/rust/README.md). The rustc 1.100 that badc compiles compiles itself to a byte-identical fixed point. On the five native targets, badc compiled by its own Rust frontend reproduces itself byte for byte and passes badc's own tests, about 7,700 on each. badc also compiles the Zed editor, Firecracker, cloud-hypervisor, and OpenVMM, and their tests; the three hypervisors boot Linux, and OpenVMM also boots Windows Server 2022. |
+| [Rust](./src/rust/README.md), editions 2015 to 2024 | `rust` | the examples of the Rust Reference, rustc's UI tests, and [25 popular crates](./demos/rust/README.md). The rustc 1.100 that badc compiles compiles itself to a byte-identical fixed point. On the five native targets, badc compiled by its own Rust frontend reproduces itself byte for byte and passes badc's own tests, 7,800 to 8,000 on each. badc also compiles the Zed editor, Firecracker, cloud-hypervisor, and OpenVMM, and their tests; the three hypervisors boot Linux, and OpenVMM also boots Windows Server 2022. |
 
 All seven languages share the optimizer (`-O`), the interpreter (`--interp`),
 the JIT (`--jit`), and `-g` debug information. Each frontend compiles for
@@ -244,6 +245,7 @@ exit(0) cycle = 11152710
 * [Testing](./doc/testing.md): the suites, fixtures, snapshots, fuzzing,
   benchmarks, and CI.
 * [Tools](./doc/tools.md): the helper programs under `tools/` and `scripts/`.
+* [Packages](./doc/packages.md): how the packages for package managers are made.
 * [Performance](https://badc.dev/performance/): the speed of compiled programs beside
   that of the reference compilers, for seven languages, and CI's benchmark results.
 * [Playground](https://badc.dev/playground/): badc compiled to WebAssembly,

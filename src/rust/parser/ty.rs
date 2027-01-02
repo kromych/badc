@@ -309,6 +309,12 @@ impl<'a> Parser<'a> {
                             )
                             | TokenKind::Question
                             | TokenKind::LParen
+                            | TokenKind::Comma
+                            | TokenKind::Semi
+                            | TokenKind::Eq
+                            | TokenKind::LBrace
+                            | TokenKind::RBrace
+                            | TokenKind::RParen
                     )
             {
                 self.cursor.reset(save_start);

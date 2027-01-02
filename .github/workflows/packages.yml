@@ -1,0 +1,129 @@
+name: packages
+
+# The packages of a release, made and checked by build-packages.yml. With `publish` they are then
+# attached to the release and sent to the registries. A registry without its credential is left
+# out (doc/packages.md):
+#   HOMEBREW_TAP_DEPLOY_KEY  ssh key that can push to kromych/homebrew-tap
+#   CHOCOLATEY_API_KEY       key of the account on community.chocolatey.org
+#   WINGET_TOKEN             GitHub token that can fork microsoft/winget-pkgs and open pull requests
+#   COPR_CONFIG              the file ~/.config/copr of the account on copr.fedorainfracloud.org
+# release.yml calls this for a tag; `workflow_dispatch` does it for a release that exists.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      publish:
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "tag of the release, as v0.7.1"
+        type: string
+        required: true
+      publish:
+        description: "attach the packages to the release and send them to the registries"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  check:
+    uses: ./.github/workflows/build-packages.yml
+    with:
+      tag: ${{ inputs.tag }}
+
+  publish:
+    if: inputs.publish
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      HOMEBREW: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY != '' }}
+      COPR: ${{ secrets.COPR_CONFIG != '' }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: out
+      - uses: actions/attest@v4
+        with:
+          subject-path: |
+            out/*.deb
+            out/*.x86_64.rpm
+            out/*.aarch64.rpm
+            out/badc-share-*.tar.gz
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: >-
+          gh release upload "$TAG" out/*.deb out/*.x86_64.rpm out/*.aarch64.rpm
+          out/badc-share-*.tar.gz --clobber
+      # After the release has the archive that the formula names.
+      - name: Homebrew tap
+        if: env.HOMEBREW == 'true'
+        env:
+          DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        run: |
+          install -m 700 -d ~/.ssh
+          (umask 077 && printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/tap)
+          ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/tap -o IdentitiesOnly=yes"
+          git clone --depth 1 git@github.com:kromych/homebrew-tap.git tap
+          install -D -m 644 out/homebrew/badc.rb tap/Formula/badc.rb
+          cd tap
+          git add Formula/badc.rb
+          if git diff --cached --quiet; then echo "the tap has this formula"; exit 0; fi
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com \
+            commit -m "badc ${TAG#v}"
+          git push origin HEAD
+      - name: Copr
+        if: ${{ !cancelled() && env.COPR == 'true' }}
+        env:
+          COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
+        run: |
+          (umask 077 && mkdir -p ~/.config && printf '%s\n' "$COPR_CONFIG" > ~/.config/copr)
+          pipx run copr-cli build badc out/*.src.rpm
+
+  publish-windows:
+    if: inputs.publish
+    needs: check
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      CHOCOLATEY: ${{ secrets.CHOCOLATEY_API_KEY != '' }}
+      WINGET: ${{ secrets.WINGET_TOKEN != '' }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: out
+      - name: Chocolatey
+        if: env.CHOCOLATEY == 'true'
+        env:
+          API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
+        shell: bash
+        run: |
+          choco pack out/chocolatey/badc.nuspec --outputdirectory out
+          choco push "out/badc.${TAG#v}.nupkg" --source https://push.chocolatey.org/ --api-key "$API_KEY"
+      - name: WinGet
+        if: ${{ !cancelled() && env.WINGET == 'true' }}
+        env:
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        shell: bash
+        run: |
+          curl -sSfL https://aka.ms/wingetcreate/latest -o wingetcreate.exe
+          ./wingetcreate.exe submit --no-open out/winget

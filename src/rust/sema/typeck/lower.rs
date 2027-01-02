@@ -905,6 +905,7 @@ impl<'a> Lower<'a> {
         let krate = self.sema.crate_of(self.scope.mod_id);
         let is_missing = |f: &&str| {
             !krate.can_use(f, self.sema.crate_of(owner))
+                && !span.allows_unstable()
                 && self.sema.sources.origin(span) != Origin::Library
         };
         match feature.filter(is_missing) {

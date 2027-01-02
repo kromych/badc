@@ -186,6 +186,9 @@ for the linker options and runtime requirements.
 - The bundled `std` is a subset of Zig's: what it lacks is a compile error.
   `std.fmt` and `std.Io.Writer` print as Zig's do. `std.math` calls the C
   library, so its results follow the platform's libm.
+- `std.mem.sortUnstable` and the `pdq` and `heap` of `std.sort` can leave equal
+  elements in another order than Zig's. The stable sorts do not check `lessThan`
+  in Debug, where Zig stops at one that gives `a < b` and `b < a`.
 - `--interp` runs programs with the bundled `std`. A program that Zig's own
   `std` starts (`--zig-std`) calls system functions that the interpreter
   does not have.

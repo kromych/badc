@@ -421,7 +421,7 @@ pub(crate) fn result_kind(inst: &Inst) -> ResultKind {
         AtomicRmw { .. } | AtomicCas { .. } | AtomicCas16 { .. } | AtomicLoad { .. } => {
             ResultKind::Int
         }
-        AtomicStore { .. } => ResultKind::None,
+        AtomicStore { .. } | MaskedStore { .. } => ResultKind::None,
         Intrinsic { kind, .. } => {
             use crate::badc_codegen::op::Intrinsic as I;
             // The unary FP math intrinsics (sqrt / fabs / floor / ceil /

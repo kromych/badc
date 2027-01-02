@@ -4,7 +4,7 @@
 use crate::badc_backend::linker::object::{
     absolute_in_pie_body, elf_reloc_desc, locate_reloc, narrow_import_body, weak_pc_in_pie_body,
 };
-use crate::badc_codegen::elf_reloc_types as rt;
+use crate::badc_codegen::elf_reloc_types::{self as rt, GOT_BASE_SYMBOL as GOT_SYMBOL};
 use crate::hash::{HashMap, HashSet};
 use alloc::collections::BTreeSet;
 use alloc::string::String;
@@ -13,8 +13,8 @@ use super::inputs::RawReloc;
 use super::preempt::Reach;
 use super::{
     Att, EM_386, EM_AARCH64, EM_X86_64, LdsEmit, LdsLinker, Piece, R_NONE, SHF_ALLOC,
-    SHF_EXECINSTR, SHF_WRITE, SHN_ABS, SHN_COMMON, SHN_UNDEF, STB_LOCAL, STB_WEAK, STT_SECTION,
-    STV_DEFAULT, SYNTH_GOT, SYNTH_GOTPLT, SecFate, Stmt,
+    SHF_EXECINSTR, SHF_WRITE, SHN_ABS, SHN_COMMON, SHN_UNDEF, STB_GLOBAL, STB_LOCAL, STB_WEAK,
+    STT_SECTION, STV_DEFAULT, SYNTH_GOT, SYNTH_GOTPLT, SecFate, Stmt,
 };
 
 /// A relocation writing a whole load address into a field narrower
@@ -139,8 +139,9 @@ impl<'a> LdsLinker<'a> {
     }
 
     /// The imports, and the ones a call reaches. A shared object also
-    /// imports a default-visibility weak reference nothing defines: the
-    /// loader writes 0 or another component's definition.
+    /// imports a default-visibility reference nothing defines: the loader
+    /// finds the definition, writes 0 for a weak one without any, and
+    /// refuses the object otherwise. `-z defs` keeps that to weak ones.
     fn bind_shared_libraries(&mut self) {
         // The script's own definitions satisfy a reference on their
         // own, whether or not a library exports the same name.
@@ -176,6 +177,7 @@ impl<'a> LdsLinker<'a> {
                         || weak_dynamic.contains(s.name.as_str())
                         || weak_pc.contains(s.name.as_str()))
                         && self.undefweak_dynamic(oi, si)
+                    || self.left_to_loader(oi, si)
                 {
                     names.insert(&s.name);
                     if s.binding() != STB_WEAK {
@@ -404,6 +406,28 @@ impl<'a> LdsLinker<'a> {
             // out; the previous pass's values match at convergence.
             && !self.script_now.contains_key(&sym.name)
             && !self.script_prev.contains_key(&sym.name)
+    }
+
+    /// Whether a shared object leaves the reference, which is not weak, to
+    /// the loader: of default visibility, without a definition in an input
+    /// or the script, and no name of the link's own, which are the GOT's
+    /// base, the dynamic section, and the bounds of an output section.
+    pub(super) fn left_to_loader(&self, oi: usize, si: usize) -> bool {
+        if !self.opts.shared || self.opts.no_undefined {
+            return false;
+        }
+        let sym = &self.objects[oi].symbols[si];
+        let name = sym.name.as_str();
+        let bound = name
+            .strip_prefix("__start_")
+            .or(name.strip_prefix("__stop_"));
+        sym.shndx as u16 == SHN_UNDEF
+            && sym.binding() == STB_GLOBAL
+            && !matches!(name, "" | GOT_SYMBOL | "_DYNAMIC")
+            && !bound.is_some_and(|section| self.outs.iter().any(|o| o.name == section))
+            && self.visibility_of(name) == STV_DEFAULT
+            && !self.globals.contains_key(name)
+            && !self.script_assigned.contains(name)
     }
 
     /// True when an ABS64 site against this symbol names a load

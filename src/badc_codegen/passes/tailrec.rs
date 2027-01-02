@@ -249,6 +249,7 @@ fn is_effectful(inst: &Inst) -> bool {
             | Inst::AtomicCas16 { .. }
             | Inst::AtomicLoad { .. }
             | Inst::AtomicStore { .. }
+            | Inst::MaskedStore { .. }
             | Inst::Intrinsic { .. }
             | Inst::InlineAsm { .. }
             | Inst::Load { volatile: true, .. }

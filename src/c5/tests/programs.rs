@@ -10592,6 +10592,7 @@ fn the_interpreter_runs_the_crt_write_read_and_fileno() {
 /// `clock_gettime` under the interpreter reads each target's clock ids: two
 /// monotonic readings are ordered, the realtime clock is past 2023, a
 /// CPU-time clock answers, and an unknown id fails with `EINVAL`.
+/// `clock_getres` takes the same ids, and a null pointer.
 #[cfg(feature = "headers")]
 #[test]
 fn clock_gettime_runs_under_the_interpreter_for_every_target() {
@@ -10613,6 +10614,12 @@ fn clock_gettime_runs_under_the_interpreter_for_every_target() {
             errno = 0;
             if (clock_gettime(99, &a) != -1 || errno != EINVAL)
                 return 6;
+        #ifndef _WIN32
+            if (clock_getres(CLOCK_REALTIME, 0) || clock_getres(CLOCK_MONOTONIC, &a))
+                return 7;
+            if (a.tv_sec != 0 || a.tv_nsec <= 0 || clock_getres(99, &a) != -1)
+                return 8;
+        #endif
             return 0;
         }
     "#;

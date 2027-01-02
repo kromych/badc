@@ -1,4 +1,4 @@
-//! Array control constructs: `WHERE`, `FORALL`, implied-DO loops, and lazy `WHERE` fusion.
+//! Array control constructs: `WHERE`, `FORALL`, and implied-DO loops.
 
 mod defined_assign;
 
@@ -11,10 +11,9 @@ use crate::badc_codegen::target::CallConv;
 use crate::fortran::hir::*;
 use crate::fortran::types::*;
 
-use super::super::expr::{RVal, VecSubMatch, is_null_intrinsic_expr};
+use super::super::expr::{Elements, Mask, RVal, VecSubMatch, is_elemental_intrinsic};
 use super::super::load_store_for_scalar;
 use super::super::runtime::ensure_str_copy;
-use super::assign::ScalarSnapClean;
 use super::{FuncIrGen, collect_hir_expr_local_refs};
 
 impl<'a, 'm> FuncIrGen<'a, 'm> {
@@ -27,63 +26,45 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.lower_where_nested(mask, then_body, else_wheres, None);
     }
 
-    pub(crate) fn eval_where_expr(
-        &mut self,
-        expr: &HirExpr,
-        mask: Option<(ValueId, LoadKind)>,
-    ) -> RVal {
-        if let Some((mdesc, mlk)) = mask {
-            if let HirExprKind::Call {
-                callee,
-                args,
-                is_elemental: true,
-                ret_is_pointer,
-                ..
-            } = &expr.kind
-            {
-                return self.eval_elemental_call_masked(
+    /// The value of `expr`, whose elemental operations are done where `mask` is true.
+    pub(crate) fn eval_where_expr(&mut self, expr: &HirExpr, mask: Mask) -> RVal {
+        if mask.is_some() {
+            if self.is_elementwise(expr, expr.ty.rank(), true) {
+                return self.eval_elementwise(expr, mask);
+            }
+            match &expr.kind {
+                HirExprKind::Call {
                     callee,
                     args,
-                    &expr.ty,
-                    *ret_is_pointer,
-                    mask,
-                );
-            }
-            if expr.ty.is_array()
-                && self.is_lazy_where_expr(expr, expr.ty.rank())
-                && !matches!(
-                    expr.ty.base,
-                    BaseType::Character(CharLen::Dynamic | CharLen::Assumed | CharLen::Deferred)
-                )
-            {
-                let rank = expr.ty.rank();
-                let lbase = expr.ty.base;
-                let (tdesc, tbuf) = self.alloc_temp_array_like(
-                    mdesc,
-                    rank,
-                    lbase,
-                    self.m.hir.types.type_has_allocatable(&expr.ty),
-                );
-                let l_esz = self.load_desc_elem_size(tdesc);
-                self.lower_masked_lazy_rhs(tdesc, lbase, l_esz, expr, mdesc, mlk, rank);
-                return RVal::Array {
-                    desc_ptr: tdesc,
-                    owned_buf: Some(tbuf),
-                };
-            }
-            if expr.ty.is_array()
-                && let HirExprKind::IntrinsicCall { kind, args, .. } = &expr.kind
-                && is_elemental_where_intrinsic(*kind)
-            {
-                return self.eval_elemental_intrinsic(*kind, args, &expr.ty, mask);
-            }
-            if expr.ty.is_array()
-                && let HirExprKind::Binary { op, lhs, rhs } = &expr.kind
-            {
-                return self.eval_array_binary(op, lhs, rhs, &expr.ty, mask);
+                    is_elemental: true,
+                    ret_is_pointer,
+                    ..
+                } => {
+                    let ty = &expr.ty;
+                    return self.eval_elemental_call_masked(
+                        callee,
+                        args,
+                        ty,
+                        *ret_is_pointer,
+                        mask,
+                    );
+                }
+                HirExprKind::IntrinsicCall { kind, args }
+                    if expr.ty.is_array() && is_elemental_intrinsic(*kind) =>
+                {
+                    return self.eval_elemental_intrinsic(*kind, args, &expr.ty, mask);
+                }
+                _ => {}
             }
         }
         self.eval_expr(expr)
+    }
+
+    /// The logical array `e` as default logicals in `desc`, where `mask` is true.
+    fn fill_logicals(&mut self, desc: ValueId, e: &HirExpr, mask: (ValueId, LoadKind)) {
+        let size = self.b.imm(4);
+        let base = BaseType::LOGICAL4;
+        self.eval_elements_into(Elements { desc, base, size }, e, Some(mask));
     }
 
     pub(super) fn lower_where_nested(
@@ -95,22 +76,13 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
     ) {
         let rank = mask.ty.rank();
         // Compute effective active mask for the WHERE branch (intersected with any outer WHERE mask).
-        // Under an outer control mask, evaluate lazy mask expressions only on active elements.
+        // Under an outer control mask, an elementwise mask is evaluated on active elements only.
         let (mask_desc, mask_buf) = if let Some((om_desc, om_base)) = outer_mask
-            && self.is_lazy_where_expr(mask, rank)
+            && self.is_elementwise(mask, rank, false)
         {
             let (md, mb) = self.alloc_zero_temp_array(om_desc, rank, BaseType::LOGICAL4);
             let (om_lk, _, _, _, _) = load_store_for_scalar(om_base);
-            let log4_esz = self.b.imm(4);
-            self.lower_masked_lazy_rhs(
-                md,
-                BaseType::LOGICAL4,
-                log4_esz,
-                mask,
-                om_desc,
-                om_lk,
-                rank,
-            );
+            self.fill_logicals(md, mask, (om_desc, om_lk));
             (md, mb)
         } else {
             let om_arg = outer_mask.map(|(om_desc, om_base)| {
@@ -169,7 +141,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 self.alloc_zero_temp_array(mask_desc, rank, BaseType::LOGICAL4);
             let mut apply_outer_mask = true;
             if let Some(em) = ew_mask {
-                let is_lazy = self.is_lazy_where_expr(em, rank);
+                let is_elementwise = self.is_elementwise(em, rank, false);
                 let is_elem_call = matches!(
                     em.kind,
                     HirExprKind::Call {
@@ -177,7 +149,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                         ..
                     }
                 );
-                if is_lazy || is_elem_call {
+                if is_elementwise || is_elem_call {
                     let (pend_desc, pend_buf) =
                         self.alloc_zero_temp_array(mask_desc, rank, BaseType::LOGICAL4);
                     if let Some((om_desc, om_base)) = outer_mask {
@@ -203,17 +175,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                             this.b.store(outp, not_d, StoreKind::I32);
                         });
                     }
-                    if is_lazy {
-                        let log4_esz = self.b.imm(4);
-                        self.lower_masked_lazy_rhs(
-                            eff_desc,
-                            BaseType::LOGICAL4,
-                            log4_esz,
-                            em,
-                            pend_desc,
-                            LoadKind::I32,
-                            rank,
-                        );
+                    if is_elementwise {
+                        self.fill_logicals(eff_desc, em, (pend_desc, LoadKind::I32));
                     } else if let RVal::Array {
                         desc_ptr: ed,
                         owned_buf: eo,
@@ -362,54 +325,30 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 });
                 self.free_vector_section(sec);
                 self.cleanup_scalar_snap(rv_clean);
-            } else if self.is_lazy_where_expr(rhs, rank) {
+            } else {
                 let Some(sec) = self.prepare_vector_section(&vm, true) else {
                     return;
                 };
-                let l_esz = sec.esz;
-                let (tdesc, tbuf) = self.alloc_temp_array_like_esz(
-                    mask_desc,
-                    rank,
-                    l_esz,
-                    self.m.hir.types.type_has_allocatable(&lhs.ty),
-                );
-                self.lower_masked_lazy_rhs(tdesc, lbase, l_esz, rhs, mask_desc, mlk, rank);
-                self.emit_scatter_desc_to_vector_section(
-                    sec,
-                    tdesc,
-                    lbase,
-                    lbase,
-                    Some((mask_desc, mlk)),
-                );
-                self.emit_free_array_temp(tdesc, tbuf, &lhs.ty);
-            } else {
-                let RVal::Array {
-                    desc_ptr: rdesc,
-                    owned_buf: rown,
-                } = self.eval_where_expr(rhs, Some((mask_desc, mlk)))
-                else {
-                    return;
+                let mask = Some((mask_desc, mlk));
+                let has_allocatable = self.m.hir.types.type_has_allocatable(&lhs.ty);
+                let (desc, buffer) =
+                    self.alloc_temp_array_like_esz(mask_desc, rank, sec.esz, has_allocatable);
+                let to = Elements {
+                    desc,
+                    base: lbase,
+                    size: sec.esz,
                 };
-                let rbase = rhs.ty.base;
-                let (src_desc, tmp) = if let Some(ob) = rown {
-                    (rdesc, ob)
-                } else {
-                    self.clone_array_to_temp(rdesc, rank, rbase)
-                };
-                if let Some(sec) = self.prepare_vector_section(&vm, true) {
-                    self.emit_scatter_desc_to_vector_section(
-                        sec,
-                        src_desc,
-                        rbase,
-                        lbase,
-                        Some((mask_desc, mlk)),
-                    );
-                }
-                self.emit_free_array_temp(src_desc, tmp, &rhs.ty);
+                self.eval_elements_into(to, rhs, mask);
+                self.emit_scatter_desc_to_vector_section(sec, desc, lbase, lbase, mask);
+                self.emit_free_array_temp(desc, buffer, &lhs.ty);
             }
             return;
         }
 
+        if rhs.ty.is_array() {
+            self.assign_elements(lhs, rhs, Some((mask_desc, mlk)));
+            return;
+        }
         let RVal::Array {
             desc_ptr: ldesc,
             owned_buf: lown,
@@ -418,271 +357,18 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             return;
         };
         let l_esz = self.load_desc_elem_size(ldesc);
-
-        if rhs.ty.is_scalar() {
-            let rv_raw = self.eval_expr(rhs);
-            let rv = self.coerce_rval_base(rv_raw, rhs.ty.base, lbase);
-            let (rv, rv_clean) = self.snapshot_scalar_rval(rv);
-            self.emit_array_zip2(ldesc, mask_desc, rank, |this, lptr, mptr| {
-                let mv = this.b.load(mptr, mlk);
-                let do_bb = this.b.new_block();
-                let skip_bb = this.b.new_block();
-                this.b.branch_nonzero(mv, do_bb, skip_bb);
-                this.b.switch_to(do_bb);
+        let rv_raw = self.eval_expr(rhs);
+        let rv = self.coerce_rval_base(rv_raw, rhs.ty.base, lbase);
+        let (rv, rv_clean) = self.snapshot_scalar_rval(rv);
+        self.emit_array_zip2(ldesc, mask_desc, rank, |this, lptr, mptr| {
+            let mv = this.b.load(mptr, mlk);
+            this.emit_if_present(Some(mv), |this| {
                 this.store_rval_to_ptr(lptr, &rv, lbase, Some(l_esz));
-                this.b.jmp(skip_bb);
-                this.b.switch_to(skip_bb);
             });
-            self.cleanup_scalar_snap(rv_clean);
-        } else if self.is_lazy_where_expr(rhs, rank) {
-            self.lower_masked_lazy_rhs(ldesc, lbase, l_esz, rhs, mask_desc, mlk, rank);
-        } else {
-            let RVal::Array {
-                desc_ptr: rdesc,
-                owned_buf: rown,
-            } = self.eval_where_expr(rhs, Some((mask_desc, mlk)))
-            else {
-                if let Some(ob) = lown {
-                    self.emit_free_array_temp(ldesc, ob, &lhs.ty);
-                }
-                return;
-            };
-            let rbase = rhs.ty.base;
-            let r_esz = self.load_desc_elem_size(rdesc);
-            let (src_desc, tmp) = if rown.is_none() {
-                let (td, tb) = self.clone_array_to_temp(rdesc, rank, rbase);
-                (td, Some(tb))
-            } else {
-                (rdesc, None)
-            };
-            self.emit_array_zip3(
-                ldesc,
-                src_desc,
-                mask_desc,
-                rank,
-                |this, lptr, rptr, mptr| {
-                    let mv = this.b.load(mptr, mlk);
-                    let do_bb = this.b.new_block();
-                    let skip_bb = this.b.new_block();
-                    this.b.branch_nonzero(mv, do_bb, skip_bb);
-                    this.b.switch_to(do_bb);
-                    let rv = this.load_rval_from_ptr(rptr, rbase, Some(r_esz));
-                    let rv = this.coerce_rval_base(rv, rbase, lbase);
-                    this.store_rval_to_ptr(lptr, &rv, lbase, Some(l_esz));
-                    this.b.jmp(skip_bb);
-                    this.b.switch_to(skip_bb);
-                },
-            );
-            if let Some(tb) = tmp {
-                self.emit_free_array_temp(src_desc, tb, &rhs.ty);
-            }
-            if let Some(ob) = rown {
-                self.emit_free_array_temp(rdesc, ob, &rhs.ty);
-            }
-        }
+        });
+        self.cleanup_scalar_snap(rv_clean);
         if let Some(ob) = lown {
             self.emit_free_array_temp(ldesc, ob, &lhs.ty);
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn lower_masked_lazy_rhs(
-        &mut self,
-        ldesc: ValueId,
-        lbase: BaseType,
-        l_esz: ValueId,
-        rhs: &HirExpr,
-        mask_desc: ValueId,
-        mlk: LoadKind,
-        rank: usize,
-    ) {
-        enum LazyLeaf {
-            Scalar(RVal),
-            Array {
-                base_ptr: ValueId,
-                strides: Vec<ValueId>,
-                esz: ValueId,
-                base: BaseType,
-            },
-        }
-        let mut leaf_exprs: Vec<&HirExpr> = Vec::new();
-        self.collect_lazy_leaves(rhs, rank, &mut leaf_exprs);
-
-        let mut leaves: Vec<LazyLeaf> = Vec::with_capacity(leaf_exprs.len());
-        let mut to_free_arrays: Vec<(ValueId, ValueId, FType)> = Vec::new();
-        let mut scalar_cleans: Vec<ScalarSnapClean> = Vec::new();
-        for le in leaf_exprs {
-            if le.ty.is_array() {
-                if let RVal::Array {
-                    desc_ptr,
-                    owned_buf,
-                } = self.eval_where_expr(le, Some((mask_desc, mlk)))
-                {
-                    let (src_desc, owned) = if let Some(ob) = owned_buf {
-                        (desc_ptr, ob)
-                    } else {
-                        self.clone_array_to_temp(desc_ptr, rank, le.ty.base)
-                    };
-                    to_free_arrays.push((src_desc, owned, le.ty.clone()));
-                    let bp = self.b.load(src_desc, LoadKind::I64);
-                    let esz = self.load_desc_elem_size(src_desc);
-                    let strides: Vec<ValueId> = (0..rank)
-                        .map(|d| self.desc_load_i64(src_desc, desc_dim_stride_off(d)))
-                        .collect();
-                    leaves.push(LazyLeaf::Array {
-                        base_ptr: bp,
-                        strides,
-                        esz,
-                        base: le.ty.base,
-                    });
-                } else {
-                    leaves.push(LazyLeaf::Scalar(RVal::Scalar(self.b.imm(0))));
-                }
-            } else {
-                let raw_rv = self.eval_expr(le);
-                let (rv, rv_clean) = self.snapshot_scalar_rval(raw_rv);
-                scalar_cleans.push(rv_clean);
-                leaves.push(LazyLeaf::Scalar(rv));
-            }
-        }
-
-        let l_base_p = self.b.load(ldesc, LoadKind::I64);
-        let m_base_p = self.b.load(mask_desc, LoadKind::I64);
-        let extents: Vec<ValueId> = (0..rank)
-            .map(|d| self.desc_load_i64(ldesc, desc_dim_extent_off(d)))
-            .collect();
-        let l_strides: Vec<ValueId> = (0..rank)
-            .map(|d| self.desc_load_i64(ldesc, desc_dim_stride_off(d)))
-            .collect();
-        let m_strides: Vec<ValueId> = (0..rank)
-            .map(|d| self.desc_load_i64(mask_desc, desc_dim_stride_off(d)))
-            .collect();
-
-        fn eval_tree(
-            this: &mut FuncIrGen<'_, '_>,
-            e: &HirExpr,
-            rank: usize,
-            leaves: &[LazyLeaf],
-            cur_ptrs: &[Option<ValueId>],
-            cursor: &mut usize,
-        ) -> RVal {
-            if !this.is_lazy_where_expr(e, rank) {
-                let idx = *cursor;
-                *cursor += 1;
-                return match &leaves[idx] {
-                    LazyLeaf::Scalar(rv) => rv.clone(),
-                    LazyLeaf::Array { esz, base, .. } => {
-                        let p = cur_ptrs[idx].expect("array leaf ptr");
-                        this.load_rval_from_ptr(p, *base, Some(*esz))
-                    }
-                };
-            }
-            match &e.kind {
-                HirExprKind::Cast {
-                    expr: inner,
-                    target_base,
-                } => {
-                    let v = eval_tree(this, inner, rank, leaves, cur_ptrs, cursor);
-                    this.coerce_rval_base(v, inner.ty.base, *target_base)
-                }
-                HirExprKind::Unary { op, expr: inner } => {
-                    let v = eval_tree(this, inner, rank, leaves, cur_ptrs, cursor);
-                    this.eval_scalar_unary(op, v, inner.ty.base)
-                }
-                HirExprKind::Binary { op, lhs, rhs } => {
-                    let lv = eval_tree(this, lhs, rank, leaves, cur_ptrs, cursor);
-                    let rv = eval_tree(this, rhs, rank, leaves, cur_ptrs, cursor);
-                    this.apply_scalar_binary(op, lv, lhs.ty.base, rv, rhs.ty.base, e.ty.base)
-                }
-                HirExprKind::IntrinsicCall { kind, args, .. } => {
-                    let vals: Vec<Option<(RVal, BaseType)>> = args
-                        .iter()
-                        .map(|a| {
-                            a.as_ref().map(|ae| {
-                                (
-                                    eval_tree(this, ae, rank, leaves, cur_ptrs, cursor),
-                                    ae.ty.base,
-                                )
-                            })
-                        })
-                        .collect();
-                    this.apply_scalar_intrinsic(*kind, &vals, e.ty.base)
-                }
-                HirExprKind::Call {
-                    callee,
-                    args,
-                    is_elemental: true,
-                    ret_is_pointer,
-                    ..
-                } => {
-                    let mut eval_args: Vec<(Option<RVal>, &HirCallArg)> =
-                        Vec::with_capacity(args.len());
-                    for a in args {
-                        match a {
-                            HirCallArg::Absent { .. } => eval_args.push((None, a)),
-                            HirCallArg::Expr { expr: ae, .. } => {
-                                let v = eval_tree(this, ae, rank, leaves, cur_ptrs, cursor);
-                                eval_args.push((Some(v), a));
-                            }
-                        }
-                    }
-                    let res =
-                        this.emit_scalar_rval_call(callee, &eval_args, e.ty.base, *ret_is_pointer);
-                    for (rv_opt, _) in &eval_args {
-                        if let Some(rv) = rv_opt {
-                            this.emit_cleanup_scalar_rval(rv);
-                        }
-                    }
-                    res
-                }
-                _ => RVal::Scalar(this.b.imm(0)),
-            }
-        }
-
-        if rank > 0 {
-            let mut loop_bases: Vec<ValueId> = alloc::vec![l_base_p, m_base_p];
-            let mut loop_strides: Vec<&[ValueId]> =
-                alloc::vec![l_strides.as_slice(), m_strides.as_slice()];
-            let mut leaf_streams: Vec<Option<usize>> = Vec::with_capacity(leaves.len());
-            for lf in &leaves {
-                if let LazyLeaf::Array {
-                    base_ptr, strides, ..
-                } = lf
-                {
-                    let idx = loop_bases.len();
-                    loop_bases.push(*base_ptr);
-                    loop_strides.push(strides.as_slice());
-                    leaf_streams.push(Some(idx));
-                } else {
-                    leaf_streams.push(None);
-                }
-            }
-            self.emit_nd_strided_loop(&extents, &loop_bases, &loop_strides, |this, ptrs| {
-                let clp = ptrs[0];
-                let cmp = ptrs[1];
-                let cptrs: Vec<Option<ValueId>> =
-                    leaf_streams.iter().map(|os| os.map(|i| ptrs[i])).collect();
-                let mv = this.b.load(cmp, mlk);
-                let do_bb = this.b.new_block();
-                let skip_bb = this.b.new_block();
-                this.b.branch_nonzero(mv, do_bb, skip_bb);
-                this.b.switch_to(do_bb);
-                let sp = this.save_alloca_stack();
-                let mut cur = 0usize;
-                let rv = eval_tree(this, rhs, rank, &leaves, &cptrs, &mut cur);
-                let rv = this.coerce_rval_base(rv, rhs.ty.base, lbase);
-                this.store_rval_to_ptr(clp, &rv, lbase, Some(l_esz));
-                this.emit_cleanup_scalar_rval(&rv);
-                this.restore_alloca_stack(sp);
-                this.b.jmp(skip_bb);
-                this.b.switch_to(skip_bb);
-            });
-        }
-        for (d, ob, ty) in to_free_arrays {
-            self.emit_free_array_temp(d, ob, &ty);
-        }
-        for sc in scalar_cleans {
-            self.cleanup_scalar_snap(sc);
         }
     }
 
@@ -930,30 +616,13 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 t2.b.switch_to(s_bb);
             });
             self.emit_cleanup_scalar_rval(&rv);
-        } else if self.is_lazy_where_expr(rhs, rank) {
-            self.lower_masked_lazy_rhs(tdesc, lbase, l_esz, rhs, mdesc, mlk, rank);
-        } else if let RVal::Array {
-            desc_ptr: rdesc,
-            owned_buf: rown,
-        } = self.eval_where_expr(rhs, Some((mdesc, mlk)))
-        {
-            let rbase = rhs.ty.base;
-            let r_esz = self.load_desc_elem_size(rdesc);
-            self.emit_array_zip3(tdesc, rdesc, mdesc, rank, |t2, lp, rp, mp| {
-                let mv = t2.b.load(mp, mlk);
-                let d_bb = t2.b.new_block();
-                let s_bb = t2.b.new_block();
-                t2.b.branch_nonzero(mv, d_bb, s_bb);
-                t2.b.switch_to(d_bb);
-                let rv = t2.load_rval_from_ptr(rp, rbase, Some(r_esz));
-                let rv = t2.coerce_rval_base(rv, rbase, lbase);
-                t2.store_rval_to_ptr(lp, &rv, lbase, Some(l_esz));
-                t2.b.jmp(s_bb);
-                t2.b.switch_to(s_bb);
-            });
-            if let Some(ob) = rown {
-                self.emit_free_array_temp(rdesc, ob, &rhs.ty);
-            }
+        } else {
+            let to = Elements {
+                desc: tdesc,
+                base: lbase,
+                size: l_esz,
+            };
+            self.eval_elements_into(to, rhs, Some((mdesc, mlk)));
         }
     }
 
@@ -983,20 +652,11 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             let off = this.b.binop_imm(BinOp::Mul, k, dsz);
             let outer_md = outer_descs.map(|od| this.b.binop(BinOp::Add, od, off));
             let pair = if let Some(omd) = outer_md
-                && this.is_lazy_where_expr(wm, rank)
+                && this.is_elementwise(wm, rank, false)
             {
                 let (cd, _) = this.alloc_zero_temp_array(omd, rank, BaseType::LOGICAL4);
                 let (rd, _) = this.alloc_zero_temp_array(omd, rank, BaseType::LOGICAL4);
-                let log4_esz = this.b.imm(4);
-                this.lower_masked_lazy_rhs(
-                    cd,
-                    BaseType::LOGICAL4,
-                    log4_esz,
-                    wm,
-                    omd,
-                    LoadKind::I32,
-                    rank,
-                );
+                this.fill_logicals(cd, wm, (omd, LoadKind::I32));
                 this.emit_array_zip3(cd, rd, omd, rank, |t2, cp, rp, op| {
                     let cv = t2.b.load(cp, LoadKind::I32);
                     let ov = t2.b.load(op, LoadKind::I32);
@@ -1075,21 +735,12 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 let cur_md = this.b.binop(BinOp::Add, cur_descs, off);
                 let rem_md = this.b.binop(BinOp::Add, rem_descs, off);
                 if let Some(em) = ew_mask {
-                    if this.is_lazy_where_expr(em, rank) {
+                    if this.is_elementwise(em, rank, false) {
                         this.emit_array_foreach(cur_md, rank, |t2, cp| {
                             let z0 = t2.b.imm(0);
                             t2.b.store(cp, z0, StoreKind::I32);
                         });
-                        let log4_esz = this.b.imm(4);
-                        this.lower_masked_lazy_rhs(
-                            cur_md,
-                            BaseType::LOGICAL4,
-                            log4_esz,
-                            em,
-                            rem_md,
-                            LoadKind::I32,
-                            rank,
-                        );
+                        this.fill_logicals(cur_md, em, (rem_md, LoadKind::I32));
                     } else if let RVal::Array {
                         desc_ptr: ed,
                         owned_buf: eo,
@@ -1663,25 +1314,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let z = self.b.imm(0);
         self.b.store_local(cnt_s, z, StoreKind::I64);
 
-        let eff_rhs = Self::unwrap_outer_assign_cast(rhs, lhs.ty.base);
         emit_forall_space_action(self, space, &mut |this| {
             let sp = this.save_alloca_stack();
-            let lhs_desc = this.eval_slot_addr(lhs);
-            let RVal::Array {
-                desc_ptr: rdesc,
-                owned_buf: rown,
-            } = this.eval_expr(eff_rhs)
-            else {
-                this.restore_alloca_stack(sp);
-                return;
-            };
-            let new_desc = this.build_reallocated_desc(
-                lhs,
-                lhs_desc,
-                rdesc,
-                eff_rhs.ty.base,
-                matches!(eff_rhs.kind, HirExprKind::Call { .. }),
-            );
+            let (lhs_desc, new_desc, _) = this.eval_reallocated(lhs, rhs, false);
             let idx = this.b.load_local(cnt_s, LoadKind::I64);
             let poff = this.b.binop_imm(BinOp::Mul, idx, 8);
             let pslot = this.b.binop(BinOp::Add, lhs_slots_buf, poff);
@@ -1691,9 +1326,6 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             this.b.mcpy(dslot, new_desc, dsz, 8);
             let ni = this.b.binop_imm(BinOp::Add, idx, 1);
             this.b.store_local(cnt_s, ni, StoreKind::I64);
-            if let Some(ob) = rown {
-                this.emit_free_array_temp(rdesc, ob, &eff_rhs.ty);
-            }
             this.restore_alloca_stack(sp);
         });
 
@@ -1704,7 +1336,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             let lhs_desc = this.b.load(pslot, LoadKind::I64);
             let doff = this.b.binop_imm(BinOp::Mul, kv, dsz);
             let new_desc = this.b.binop(BinOp::Add, new_descs_buf, doff);
-            this.commit_reallocated_desc(lhs_desc, new_desc, &lhs.ty);
+            this.commit_reallocated_desc(lhs_desc, new_desc, &lhs.ty, false);
         });
         self.emit_free(lhs_slots_buf);
         self.emit_free(new_descs_buf);
@@ -2313,144 +1945,6 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
         self.emit_free(inner_trips_buf);
     }
-
-    pub(super) fn is_lazy_where_expr(&self, e: &HirExpr, rank: usize) -> bool {
-        if e.ty.is_scalar() || e.ty.rank() != rank {
-            return false;
-        }
-        match &e.kind {
-            HirExprKind::Cast { .. } | HirExprKind::Unary { .. } | HirExprKind::Binary { .. } => {
-                true
-            }
-            HirExprKind::IntrinsicCall { kind, args, .. } => {
-                is_elemental_where_intrinsic(*kind)
-                    && args.iter().enumerate().all(|(i, a)| {
-                        a.as_ref().is_none_or(|ae| {
-                            (ae.ty.is_scalar() || ae.ty.rank() == rank)
-                                && !(super::super::intrinsics::is_intrinsic_optional_pos(*kind, i)
-                                    && self.expr_may_be_absent(ae))
-                        })
-                    })
-            }
-            HirExprKind::Call {
-                is_elemental: true,
-                args,
-                ..
-            } => {
-                !matches!(e.ty.base, BaseType::Character(CharLen::Assumed))
-                    && args.iter().all(|a| match a {
-                        HirCallArg::Absent { .. } => true,
-                        HirCallArg::Expr {
-                            expr,
-                            is_value,
-                            pass_as_descriptor,
-                            is_proc_arg,
-                            formal_is_opt_non_ap,
-                            force_copy,
-                            ..
-                        } => {
-                            let eff = match &expr.kind {
-                                HirExprKind::Cast { expr: inner, .. }
-                                    if *formal_is_opt_non_ap && *is_value && !*force_copy =>
-                                {
-                                    inner.as_ref()
-                                }
-                                _ => expr,
-                            };
-                            let is_opt = matches!(
-                                &eff.kind,
-                                HirExprKind::Local(lid) if self.is_optional_param_local(*lid)
-                            );
-                            !is_opt
-                                && !self.is_allocatable_or_pointer_expr(eff)
-                                && !super::super::expr::is_null_intrinsic_expr(eff)
-                                && !pass_as_descriptor
-                                && !is_proc_arg
-                                && (expr.ty.is_scalar() || expr.ty.rank() == rank)
-                        }
-                    })
-            }
-            _ => false,
-        }
-    }
-
-    pub(super) fn collect_lazy_leaves<'b>(
-        &self,
-        e: &'b HirExpr,
-        rank: usize,
-        out: &mut Vec<&'b HirExpr>,
-    ) {
-        if !self.is_lazy_where_expr(e, rank) {
-            out.push(e);
-            return;
-        }
-        match &e.kind {
-            HirExprKind::Cast { expr: inner, .. } | HirExprKind::Unary { expr: inner, .. } => {
-                self.collect_lazy_leaves(inner, rank, out);
-            }
-            HirExprKind::Binary { lhs, rhs, .. } => {
-                self.collect_lazy_leaves(lhs, rank, out);
-                self.collect_lazy_leaves(rhs, rank, out);
-            }
-            HirExprKind::IntrinsicCall { args, .. } => {
-                for ae in args.iter().flatten() {
-                    self.collect_lazy_leaves(ae, rank, out);
-                }
-            }
-            HirExprKind::Call {
-                is_elemental: true,
-                args,
-                ..
-            } => {
-                for a in args {
-                    if let HirCallArg::Expr { expr: ae, .. } = a {
-                        self.collect_lazy_leaves(ae, rank, out);
-                    }
-                }
-            }
-            _ => out.push(e),
-        }
-    }
-}
-
-fn is_elemental_where_intrinsic(kind: IntrinsicFnKind) -> bool {
-    use IntrinsicFnKind::*;
-    !matches!(
-        kind,
-        Sum | Product
-            | Maxval
-            | Minval
-            | Maxloc
-            | Minloc
-            | All
-            | Any
-            | Count
-            | DotProduct
-            | Matmul
-            | Transpose
-            | Pack
-            | Unpack
-            | Spread
-            | Reshape
-            | Cshift
-            | Eoshift
-            | Transfer
-            | Size
-            | Shape
-            | Lbound
-            | Ubound
-            | Allocated
-            | Associated
-            | Present
-            | Len
-            | Trim
-            | Repeat
-            | Null
-            | CLoc
-            | CAssociated
-            | CommandArgumentCount
-            | Etime
-    )
 }
 
 #[derive(Clone, Copy)]

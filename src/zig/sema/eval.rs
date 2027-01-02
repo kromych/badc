@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 use crate::zig::ast::*;
 use crate::zig::hir::GlobalId;
-use crate::zig::span::Span;
+use crate::zig::span::{Span, literal_name_span};
 use crate::zig::types::*;
 
 use super::comptime_val::*;
@@ -836,7 +836,7 @@ impl Sema {
                         .types
                         .container_id_of(self.types.decl_literal_scope(tt))
                         && let Some(DeclBinding::Comptime(dv)) =
-                            self.resolve_container_decl(tcid, &name)
+                            self.resolve_member(tcid, &name, (file, literal_name_span(span)))
                     {
                         return EvalFlow::Value(self.coerce_comptime(file, span, dv, tt));
                     }

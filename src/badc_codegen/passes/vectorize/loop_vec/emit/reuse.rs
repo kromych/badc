@@ -33,7 +33,8 @@ pub(super) fn seed(
     let VecOp::Store { mem_idx: dst, .. } = store.op else {
         return None;
     };
-    if body.iter().any(|op| matches!(op.op, VecOp::Store { .. })) {
+    let is_store = |op: &VecOp| matches!(op, VecOp::Store { .. } | VecOp::CondStore { .. });
+    if body.iter().any(|op| is_store(&op.op)) {
         return None;
     }
     let loads = body.iter().filter_map(|op| match op.op {

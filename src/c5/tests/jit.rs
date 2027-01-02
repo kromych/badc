@@ -921,6 +921,85 @@ fn a_programs_code_outlasts_its_threads() {
     }
 }
 
+/// A function that calls `run` on a thread of its own and waits for it.
+#[cfg(feature = "headers")]
+const ON_A_THREAD: &str = if cfg!(windows) {
+    "#include <windows.h>\n\
+     static DWORD WINAPI thread(void *run) { ((void (*)(void))run)(); return 0; }\n\
+     static void on_a_thread(void (*run)(void)) {\n\
+         HANDLE t = CreateThread(0, 0, thread, (void *)run, 0, 0);\n\
+         WaitForSingleObject(t, INFINITE);\n\
+         CloseHandle(t);\n\
+     }\n"
+} else {
+    "#include <pthread.h>\n\
+     static void *thread(void *run) { ((void (*)(void))run)(); return 0; }\n\
+     static void on_a_thread(void (*run)(void)) {\n\
+         pthread_t t;\n\
+         if (!pthread_create(&t, 0, thread, (void *)run)) pthread_join(t, 0);\n\
+     }\n"
+};
+
+/// C17 7.22.4.4p3: `exit` calls every function registered with `atexit`, in
+/// the reverse order, whichever thread of the program registered it.
+#[cfg(feature = "headers")]
+#[test]
+fn exit_runs_the_handlers_that_other_threads_registered() {
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    static TRAIL: AtomicU64 = AtomicU64::new(0);
+    let src = format!(
+        "#include <stdlib.h>\n{ON_A_THREAD}\
+         #define trail (*(volatile long long *){:p})\n\
+         static void one(void) {{ trail = trail * 10 + 1; }}\n\
+         static void two(void) {{ trail = trail * 10 + 2; }}\n\
+         static void three(void) {{ trail = trail * 10 + 3; atexit(two); }}\n\
+         static void add(void) {{ atexit(three); }}\n\
+         __attribute__((destructor)) static void last(void) {{ trail = trail * 10 + 4; }}\n\
+         int main(void) {{ atexit(one); on_a_thread(add); atexit(one); return 5; }}\n",
+        TRAIL.as_ptr()
+    );
+    assert_eq!(jit_exit(&src, &["jit-thread-atexit"]), 5);
+    assert_eq!(TRAIL.load(SeqCst), 13214);
+}
+
+/// Dropping a module runs the handlers it registered, on any thread, and no
+/// other module's.
+#[cfg(feature = "headers")]
+#[test]
+fn a_dropped_module_runs_its_own_handlers() {
+    let load = || {
+        let src = format!(
+            "#include <stdlib.h>\n{ON_A_THREAD}\
+             int *seen;\n\
+             static void one(void) {{ *seen = *seen * 10 + 1; }}\n\
+             static void two(void) {{ *seen = *seen * 10 + 2; }}\n\
+             static void add(void) {{ atexit(two); }}\n\
+             void start(int *at) {{ seen = at; atexit(one); on_a_thread(add); }}\n\
+             __attribute__((destructor)) static void last(void) {{ *seen = *seen * 10 + 3; }}\n"
+        );
+        let front = crate::CompileOptions::default().with_no_entry_point(true);
+        let program = Compiler::with_options(src, crate::Target::host(), front);
+        let program = program.compile().expect("compiles");
+        let module = crate::jit_load(&program, NativeOptions::default(), &mut |_| {});
+        module.expect("loads")
+    };
+    let start = |module: &crate::JitModule, at: *mut i32| {
+        let f: extern "C" fn(*mut i32) =
+            unsafe { core::mem::transmute(module.symbol("start").expect("start")) };
+        f(at)
+    };
+    let seen: [core::cell::Cell<i32>; 2] = Default::default();
+    let modules = [load(), load()];
+    for (module, seen) in modules.iter().zip(&seen) {
+        start(module, seen.as_ptr());
+    }
+    let [first, second] = modules;
+    drop(first);
+    assert_eq!(seen.each_ref().map(|s| s.get()), [213, 0]);
+    drop(second);
+    assert_eq!(seen.each_ref().map(|s| s.get()), [213, 213]);
+}
+
 /// A call to a program's vectored handler that ends its thread, as `exit` in
 /// one does, holds back no run's end.
 #[cfg(windows)]

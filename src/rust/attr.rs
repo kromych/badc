@@ -32,6 +32,8 @@ pub enum AttrArgs {
     Empty,
     /// `= value`
     Value(MetaValue),
+    /// The tokens after the `=` of a documentation that begins with the call of a macro.
+    Macro(Rc<[Token]>),
     /// The tokens between delimiters.
     Group(Delim, Rc<[Token]>),
     /// The traits of the library that a `derive` names, once its macros are expanded.
@@ -43,7 +45,7 @@ pub enum MetaValue {
     Str(String),
     Int(u128),
     Bool(bool),
-    /// Another literal, or a macro in the place of a documentation.
+    /// Another literal.
     Other,
     /// Another expression, which no attribute can have.
     Expr,
@@ -170,8 +172,8 @@ impl MetaItem {
         loop {
             let token = cursor.cur();
             path.push(match &token.kind {
-                TokenKind::Ident(name) => String::from(name),
-                TokenKind::Kw(kw) => String::from(kw.as_str()),
+                TokenKind::Ident(name) if !token.is_word("_") => String::from(name),
+                TokenKind::Kw(kw) if kw.is_path_root() => String::from(kw.as_str()),
                 _ => return Err(token.span),
             });
             end = token.span;

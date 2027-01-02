@@ -80,8 +80,23 @@ Disassembly of section .text:
 
 <count_below>:
                	mov	x4, x0
+               	sxtw	x1, w1
                	mov	x0, #0x0                // =0
-               	mov	x3, x0
+               	cmp	w1, #0x8
+               	b.lt	<addr>
+               	and	x0, x1, #0xfffffffffffffffc
+               	lsl	x5, x0, #2
+               	mov	x3, #0x0                // =0
+               	dup	v1.4s, w2
+               	movi	v0.2d, #0000000000000000
+               	ldr	q2, [x4, x3]
+               	cmgt	v2.4s, v1.4s, v2.4s
+               	sub	v0.4s, v0.4s, v2.4s
+               	add	x3, x3, #0x10
+               	cmp	x3, x5
+               	b.ne	<addr>
+               	addv	s0, v0.4s
+               	mov	w3, v0.s[0]
                	cmp	w0, w1
                	b.ge	<addr>
                	ldrsw	x6, [x4, x0, lsl #2]
@@ -92,6 +107,8 @@ Disassembly of section .text:
                	b.lt	<addr>
                	mov	x0, x3
                	ret
+               	mov	x3, x0
+               	b	<addr>
 
 <inc_unless>:
                	cmp	w1, #0x0

@@ -19,27 +19,34 @@ use super::super::narrow::is_cmp32;
 use super::super::unread_bytes::BytesRead;
 use super::Options;
 use super::target_ops::{
-    BinPlan, BlendPlan, ByteWidenAccPlan, CmpMaskPlan, HorizIntRedPlan, Int32ToFpPlan, UnaryPlan,
-    canonical_binop, const_splat_imm, find_fp_by_scalar_elem, lower_binop, lower_blend,
-    lower_byte_widen_acc, lower_cmp_mask, lower_const_shift, lower_fma, lower_horiz_int_reduce,
-    lower_int32_to_fp, lower_neg, lower_proven_narrow_shift, slp_widths, splat_cost,
-    vec_const_cost, vec_load_kind, vec_store_kind,
+    BinPlan, BlendPlan, ByteWidenAccPlan, CmpMaskPlan, CombinePlan, ConvertPlan, EvenPlan,
+    HorizIntRedPlan, RedOp, UnaryPlan, canonical_binop, const_splat_imm, find_fp_by_scalar_elem,
+    lower_binop, lower_blend, lower_byte_widen_acc, lower_cmp_mask, lower_combine,
+    lower_const_shift, lower_convert, lower_even, lower_extremum, lower_fabs, lower_fma,
+    lower_horiz_int_reduce, lower_int32_to_fp, lower_neg, lower_proven_narrow_shift, lower_unary,
+    slp_widths, splat_cost, vec_const_cost, vec_load_kind, vec_store_kind,
 };
 use crate::badc_codegen::ir::{
     BinOp, Block, BlockId, FpCastKind, FunctionSsa, IndexExt, Inst, InstSrc, LoadKind, NO_VALUE,
     StoreKind, Terminator, ValueId, VecBits, VecLane, is_divmod_op, is_fp_comparison_op,
     is_int_comparison_op,
 };
-use crate::badc_codegen::simd::{Addend, FOp, Form, Sem};
+use crate::badc_codegen::op::Intrinsic;
+use crate::badc_codegen::simd::{Addend, Cvt, FOp, Form, RoundTo, Sem};
 
+mod choice;
+mod count;
 mod countdown;
 mod emit;
+mod forks;
 mod limits;
 mod pointers;
 #[cfg(test)]
 mod tests;
 
+use choice::Choice;
 use emit::apply_plan;
+use forks::{Forks, Guard};
 use limits::{End, First, Limit, Order};
 
 const MAX_LOOPS_PER_FUNC: usize = 16;
@@ -50,7 +57,7 @@ const MAX_ADDR_DEPTH: u32 = 8;
 const NO_BLOCK: BlockId = BlockId::MAX;
 
 type BaseKey = BaseExpr;
-type BaseDispKey = (BaseKey, i64);
+type BaseDispKey = (BaseKey, i64, bool);
 
 pub(crate) fn run_one(func: &mut FunctionSsa, opts: &Options, objects: &[(i64, i64)]) -> usize {
     if opts.strict_align || func.blocks.len() < 3 {
@@ -154,6 +161,10 @@ struct MemAccess {
     disp: i64,
     align: u8,
     lane: VecLane,
+    /// Whether the iterations load every other element.
+    is_strided: bool,
+    /// The condition of the arm that the access is in.
+    guard: Option<Guard>,
 }
 
 fn shifted(terms: &Terms, by: u8) -> impl Iterator<Item = (ValueId, u8, bool)> + '_ {
@@ -195,12 +206,20 @@ enum ByteWidenSource {
 #[derive(Clone, Copy, Debug)]
 enum ReductionKind {
     IntAssoc {
-        op: BinOp,
+        op: RedOp,
         feed: ValueId,
         ext_kind: LoadKind,
+        choice: Option<Choice>,
     },
     ByteWiden {
         src: ByteWidenSource,
+        ext_kind: LoadKind,
+    },
+    /// The number of iterations where `cond` holds, in lanes as wide as those
+    /// of its operands.
+    Count {
+        cond: ValueId,
+        count_when_zero: bool,
         ext_kind: LoadKind,
     },
     OrderedFpFma {
@@ -222,6 +241,35 @@ struct HeaderReduction {
     phi_kind: LoadKind,
 }
 
+/// A comparison of the lanes of two vectors, or of one with a constant.
+#[derive(Clone, Copy, Debug)]
+struct LaneCmp {
+    lane: VecLane,
+    plan: CmpMaskPlan,
+    lhs: ValueId,
+    rhs: ValueId,
+    rhs_imm: Option<i64>,
+}
+
+type SplatConsts = BTreeSet<(VecLane, i64)>;
+type Splats = BTreeSet<(ValueId, VecLane, u8)>;
+
+impl LaneCmp {
+    /// Hand the operands that are the same in each iteration to `note`.
+    fn note_splats(
+        &self,
+        note: &impl Fn(ValueId, VecLane, u8, &mut SplatConsts, &mut Splats),
+        bytes: u8,
+        consts: &mut SplatConsts,
+        splats: &mut Splats,
+    ) {
+        for u in [self.lhs, self.rhs] {
+            note(u, self.lane, bytes, consts, splats);
+        }
+        consts.extend(self.rhs_imm.map(|imm| (self.lane, imm)));
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct PlannedReduction {
     phi: ValueId,
@@ -230,9 +278,9 @@ struct PlannedReduction {
     lane: VecLane,
     bytes: u8,
     kind: ReductionKind,
-    int_vec_op: Option<BinPlan>,
+    int_vec_op: Option<CombinePlan>,
     byte_widen_plan: Option<ByteWidenAccPlan>,
-    cond_cmp: Option<(CmpMaskPlan, ValueId, ValueId, Option<i64>)>,
+    cond_cmp: Option<LaneCmp>,
     horiz_plan: Option<HorizIntRedPlan>,
 }
 
@@ -249,6 +297,12 @@ enum VecOp {
     IvStep,
     Load {
         mem_idx: usize,
+    },
+    /// Every other element, from two vectors of which the second ends at the
+    /// last element that the scalar loop loads.
+    LoadEven {
+        mem_idx: usize,
+        plan: EvenPlan,
     },
     Forward {
         src: ValueId,
@@ -275,18 +329,15 @@ enum VecOp {
         n_vec: u8,
         scalar_arg: ValueId,
     },
-    Int32ToFp {
+    Convert {
+        src_lane: VecLane,
         src_bytes: u8,
-        plan: Int32ToFpPlan,
+        plan: ConvertPlan,
         src: ValueId,
     },
     SelectCmp {
-        cmp_lane: VecLane,
-        cmp_plan: CmpMaskPlan,
+        cmp: LaneCmp,
         blend_plan: BlendPlan,
-        cmp_lhs: ValueId,
-        cmp_rhs: ValueId,
-        cmp_rhs_imm: Option<i64>,
         v_true: ValueId,
         v_false: ValueId,
     },
@@ -294,6 +345,24 @@ enum VecOp {
         mem_idx: usize,
         val: ValueId,
     },
+    CondStore {
+        mem_idx: usize,
+        val: ValueId,
+        cmp: LaneCmp,
+        form: CondStoreForm,
+    },
+}
+
+/// What a store on a condition does with the lanes that do not have it.
+#[derive(Clone, Copy, Debug)]
+enum CondStoreForm {
+    /// They are stored as they were, which is `old`, or else loaded.
+    Blend {
+        plan: BlendPlan,
+        old: Option<ValueId>,
+    },
+    /// They are not stored.
+    Masked,
 }
 
 struct LoopPlan {
@@ -356,11 +425,17 @@ struct LoopCandidate {
     const_trip: Option<u64>,
     limits: Vec<Limit>,
     header_reds: Vec<HeaderReduction>,
+    forks: Forks,
 }
 
 impl LoopCandidate {
     fn contains_block(&self, b: BlockId) -> bool {
         b == self.header || self.body_blocks.contains(&b)
+    }
+
+    /// The instruction `v`, as a select if it is a phi where two arms meet.
+    fn inst<'f>(&'f self, func: &'f FunctionSsa, v: ValueId) -> &'f Inst {
+        self.forks.pick(v).unwrap_or(&func.insts[v as usize])
     }
 }
 
@@ -547,9 +622,10 @@ fn analyze_loop_shape(
     let (mut cand, enter, latch) =
         analyze_loop_header(func, header, body, preds, idom, dom, holder)?;
     let in_loop = |b: BlockId| body.binary_search(&b).is_ok();
+    let is_inside = |b: BlockId| b != header && in_loop(b);
     let body_blocks = &mut cand.body_blocks;
     let mut cur = enter;
-    let mut prev = header;
+    let mut prev = vec![header];
     while cur != header {
         if !in_loop(cur)
             || cur == 0
@@ -558,10 +634,17 @@ fn analyze_loop_shape(
         {
             return None;
         }
-        if preds[cur as usize] != [prev] {
+        let entries = &preds[cur as usize];
+        if entries.len() != prev.len() || prev.iter().any(|b| !entries.contains(b)) {
             return None;
         }
         body_blocks.push(cur);
+        if let Some((arms, join, ends)) = cand.forks.add(func, preds, cur, &is_inside) {
+            body_blocks.extend(arms);
+            prev = ends.to_vec();
+            cur = join;
+            continue;
+        }
         let next = match func.blocks[cur as usize].terminator {
             Terminator::Jmp(t) => t,
             ref term if matches!(cand.bound, BoundVal::Countdown(_)) => {
@@ -577,10 +660,10 @@ fn analyze_loop_shape(
                 next
             }
         };
-        prev = cur;
+        prev = vec![cur];
         cur = next;
     }
-    if prev != latch || body_blocks.len() + 1 != body.len() {
+    if prev != [latch] || body_blocks.len() + 1 != body.len() {
         return None;
     }
 
@@ -753,6 +836,7 @@ fn analyze_loop_header(
             const_trip,
             limits: limit.into_iter().collect(),
             header_reds,
+            forks: Forks::default(),
         },
         enter,
         latch,
@@ -1339,7 +1423,7 @@ fn decompose_addr(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn extract_unit_stride_access(
+fn extract_access(
     func: &FunctionSsa,
     pc: ValueId,
     block: BlockId,
@@ -1419,8 +1503,11 @@ fn extract_unit_stride_access(
         _ => return None,
     };
 
+    let guard = cand.forks.guard_of(block);
+    let is_strided = aff.stride == 2 * i64::from(lane.bytes());
     if !is_f32_consistent(func, checked_val, lane)
-        || aff.stride != i64::from(lane.bytes())
+        || (!is_strided && aff.stride != i64::from(lane.bytes()))
+        || (is_strided && (is_store || guard.is_some() || aff.base.word.is_some()))
         || aff.base.is_empty()
     {
         return None;
@@ -1438,7 +1525,16 @@ fn extract_unit_stride_access(
         disp: aff.disp,
         align,
         lane,
+        is_strided,
+        guard,
     })
+}
+
+fn stored_value(func: &FunctionSsa, store: ValueId) -> Option<ValueId> {
+    match func.insts[store as usize] {
+        Inst::Store { value, .. } | Inst::StoreIndexed { value, .. } => Some(value),
+        _ => None,
+    }
 }
 
 fn is_pure_body_helper(inst: &Inst) -> bool {
@@ -1461,10 +1557,14 @@ fn is_pure_body_helper(inst: &Inst) -> bool {
             | Inst::MulAdd { .. }
             | Inst::ShiftOp { .. }
             | Inst::LifetimeEnd(_)
-    ) || matches!(
-        inst,
-        Inst::Binop { op, .. } | Inst::BinopI { op, .. } if !is_divmod_op(*op)
-    )
+    ) || match inst {
+        Inst::Binop { op, .. } | Inst::BinopI { op, .. } => !is_divmod_op(*op),
+        Inst::Intrinsic { kind, .. } => matches!(
+            Intrinsic::from_i64(*kind),
+            Some(Intrinsic::Sqrt | Intrinsic::Sqrtf | Intrinsic::Fabs | Intrinsic::Fabsf)
+        ),
+        _ => false,
+    }
 }
 
 /// Whether `v` is computed without a read of memory from values that
@@ -1703,7 +1803,7 @@ fn analyze_reduction(
     let mut core = hr.back;
     let mut back_ext: Option<LoadKind> = None;
     for _ in 0..3 {
-        match func.insts[core as usize] {
+        match *cand.inst(func, core) {
             Inst::Copy { value, .. } => core = value,
             Inst::Extend { value, kind, .. } if hr.phi_kind == LoadKind::I64 => {
                 back_ext = Some(kind);
@@ -1714,82 +1814,20 @@ fn analyze_reduction(
     }
 
     if hr.phi_kind == LoadKind::I64
-        && main_lane_hint == Some(VecLane::I8)
-        && let Inst::Select { cond, a, b, .. } = func.insts[core as usize]
-        && ((a == hr.phi) ^ (b == hr.phi))
+        && let Some(lane) = main_lane_hint
+        && let back = (core, back_ext)
+        && let Some(kind) = count::analyze(func, hr, cand, readers, back, &live_in_loop_users, lane)
     {
-        let (step_raw, count_when_zero) = if a == hr.phi { (b, true) } else { (a, false) };
-        let mut chain = Vec::with_capacity(4);
-        let mut cur = step_raw;
-        for _ in 0..3 {
-            match func.insts[cur as usize] {
-                Inst::Copy { value, .. } | Inst::Extend { value, .. } => {
-                    chain.push(cur);
-                    cur = value;
-                }
-                _ => break,
-            }
-        }
-        chain.push(cur);
-        let is_add_one = match func.insts[cur as usize] {
-            Inst::BinopI {
-                op: BinOp::Add,
-                lhs,
-                rhs_imm: 1,
-            } => lhs == hr.phi,
-            Inst::Binop {
-                op: BinOp::Add,
-                lhs,
-                rhs,
-            } => {
-                (lhs == hr.phi && matches!(func.insts[rhs as usize], Inst::Imm(1)))
-                    || (rhs == hr.phi && matches!(func.insts[lhs as usize], Inst::Imm(1)))
-            }
-            _ => false,
-        };
-        let chain_private = is_add_one
-            && live_in_loop_users.iter().all(|&u| u == core || u == cur)
-            && live_in_loop_users.contains(&core)
-            && live_in_loop_users.contains(&cur)
-            && chain.iter().all(|&cv| {
-                (readers.of(cv).iter()).all(|&(b, _)| cand.contains_block(b))
-                    && core::iter::once(cand.header)
-                        .chain(cand.body_blocks.iter().copied())
-                        .all(|b| {
-                            let blk = &func.blocks[b as usize];
-                            let mut ok = true;
-                            blk.terminator.for_each_operand(|op| {
-                                if op == cv {
-                                    ok = false;
-                                }
-                            });
-                            for pc in blk.inst_range.clone() {
-                                if readers.of(pc).is_empty()
-                                    && is_ignorable_dead_inst(func, &func.insts[pc as usize])
-                                {
-                                    continue;
-                                }
-                                func.insts[pc as usize].for_each_operand(|op| {
-                                    if op == cv && pc != core && !chain.contains(&pc) {
-                                        ok = false;
-                                    }
-                                });
-                            }
-                            ok
-                        })
-            });
-        if chain_private {
-            return Some((
-                VecLane::I8,
-                ReductionKind::ByteWiden {
-                    src: ByteWidenSource::CondCount {
-                        cond,
-                        count_when_zero,
-                    },
-                    ext_kind: back_ext.unwrap_or(LoadKind::I64),
-                },
-            ));
-        }
+        return Some((lane, kind));
+    }
+
+    if hr.phi_kind == LoadKind::I64
+        && let Some(lane) = main_lane_hint
+        && matches!(cand.inst(func, core), Inst::Select { .. })
+    {
+        let back = (core, back_ext);
+        return choice::analyze(func, hr, cand, readers, back, &live_in_loop_users, lane)
+            .map(|kind| (lane, kind));
     }
 
     if live_in_loop_users.as_slice() != [core] {
@@ -1872,19 +1910,6 @@ fn analyze_reduction(
             if target_lane.is_float() {
                 return None;
             }
-            let test = strip_copy_nsw(func, feed);
-            if target_lane == VecLane::I8
-                && op == BinOp::Add
-                && let Inst::Binop { op, .. } | Inst::BinopI { op, .. } = func.insts[test as usize]
-                && is_int_comparison_op(op)
-            {
-                let src = ByteWidenSource::CondCount {
-                    cond: test,
-                    count_when_zero: false,
-                };
-                let ext_kind = back_ext.unwrap_or(LoadKind::I64);
-                return Some((VecLane::I8, ReductionKind::ByteWiden { src, ext_kind }));
-            }
             if target_lane == VecLane::I8
                 && op == BinOp::Add
                 && is_unsigned_at_lane(func, feed, VecLane::I8, cand)
@@ -1923,7 +1948,13 @@ fn analyze_reduction(
                     return None;
                 }
             };
-            Some((target_lane, ReductionKind::IntAssoc { op, feed, ext_kind }))
+            let kind = ReductionKind::IntAssoc {
+                op: RedOp::Binop(op),
+                feed,
+                ext_kind,
+                choice: None,
+            };
+            Some((target_lane, kind))
         }
         _ => None,
     }
@@ -2006,11 +2037,13 @@ fn plan_loop(
             {
                 continue;
             }
-            if let Some(acc) =
-                extract_unit_stride_access(func, pc, b, cand, idom, dom, holder, &loop_inv)
-            {
+            if cand.forks.pick(pc).is_some() {
+                body_insts.push(pc);
+                continue;
+            }
+            if let Some(acc) = extract_access(func, pc, b, cand, idom, dom, holder, &loop_inv) {
                 if let Some(l) = mem_lane_opt {
-                    if l != acc.lane {
+                    if l.bytes() != acc.lane.bytes() {
                         return None;
                     }
                 } else {
@@ -2033,8 +2066,9 @@ fn plan_loop(
                     volatile: false,
                     pc_rel: false,
                     ..
-                } if loop_inv.contains(&addr)
-                    || is_available_at_pre(addr, cand.pre, idom, dom, holder) =>
+                } if cand.forks.guard_of(b).is_none()
+                    && (loop_inv.contains(&addr)
+                        || is_available_at_pre(addr, cand.pre, idom, dom, holder)) =>
                 {
                     Some((Base::Address(addr), disp, kind))
                 }
@@ -2075,6 +2109,10 @@ fn plan_loop(
             }
             body_insts.push(pc);
         }
+    }
+
+    if !forks::loads_are_safe(&accesses) {
+        return None;
     }
 
     // The loads read once, ahead of the vector loop, if no store of the loop
@@ -2156,7 +2194,7 @@ fn plan_loop(
             match rkind {
                 ReductionKind::IntAssoc { op, .. } => {
                     let Some(int_vec_op) =
-                        lower_binop(opts.target, opts.x86_features, rlane, bytes, op)
+                        lower_combine(opts.target, opts.x86_features, rlane, bytes, op)
                     else {
                         reds_ok = false;
                         break;
@@ -2191,7 +2229,7 @@ fn plan_loop(
                         opts.x86_features,
                         VecLane::I64,
                         bytes,
-                        BinOp::Add,
+                        RedOp::Binop(BinOp::Add),
                     ) else {
                         reds_ok = false;
                         break;
@@ -2202,7 +2240,7 @@ fn plan_loop(
                             cond,
                             count_when_zero,
                         } => {
-                            let Some((_, cplan, clhs, crhs, cimm)) = parse_cmp_mask(
+                            let cmp = parse_cmp_mask(
                                 func,
                                 opts,
                                 cand,
@@ -2210,11 +2248,12 @@ fn plan_loop(
                                 count_when_zero,
                                 VecLane::I8,
                                 bytes,
-                            ) else {
+                            );
+                            if cmp.is_none() {
                                 reds_ok = false;
                                 break;
-                            };
-                            Some((cplan, clhs, crhs, cimm))
+                            }
+                            cmp
                         }
                     };
                     planned_reds.push(PlannedReduction {
@@ -2228,6 +2267,34 @@ fn plan_loop(
                         byte_widen_plan: Some(bw_plan),
                         cond_cmp,
                         horiz_plan: Some(horiz_plan),
+                    });
+                }
+                ReductionKind::Count {
+                    cond,
+                    count_when_zero: inverts,
+                    ..
+                } => {
+                    let (target, x86) = (opts.target, opts.x86_features);
+                    let lane = rlane.int_of_same_width();
+                    let cmp = parse_cmp_mask(func, opts, cand, cond, inverts, rlane, bytes);
+                    let sub = lower_combine(target, x86, lane, bytes, RedOp::Binop(BinOp::Sub));
+                    let add = RedOp::Binop(BinOp::Add);
+                    let horiz_plan = lower_horiz_int_reduce(target, x86, lane, bytes, add);
+                    if cmp.is_none() || sub.is_none() || horiz_plan.is_none() {
+                        reds_ok = false;
+                        break;
+                    }
+                    planned_reds.push(PlannedReduction {
+                        phi: hr.phi,
+                        init: hr.init,
+                        phi_kind: hr.phi_kind,
+                        lane,
+                        bytes,
+                        kind: rkind,
+                        int_vec_op: sub,
+                        byte_widen_plan: None,
+                        cond_cmp: cmp,
+                        horiz_plan,
                     });
                 }
                 ReductionKind::OrderedFpFma { .. } | ReductionKind::OrderedFpAddSub { .. } => {
@@ -2254,11 +2321,11 @@ fn plan_loop(
             func,
             opts,
             cand,
-            lane,
             bytes,
             vf,
             &body_insts,
             &accesses,
+            alias,
             &base_keys,
             &mem_by_inst,
             &planned_reds,
@@ -2308,7 +2375,7 @@ fn check_memory_deps(
     let mut apart = i128::MAX;
     let spelled_out: Vec<Terms> = accesses.iter().map(MemAccess::spelled_out).collect();
     let mut checks: Vec<(usize, usize)> = Vec::new();
-    let mut seen_base_pairs: BTreeSet<(BaseKey, i64, BaseKey, i64)> = BTreeSet::new();
+    let mut seen_base_pairs = BTreeSet::new();
 
     for i in 0..accesses.len() {
         for j in (i + 1)..accesses.len() {
@@ -2316,6 +2383,10 @@ fn check_memory_deps(
             let b = &accesses[j];
             if !a.is_store && !b.is_store {
                 continue;
+            }
+            let is_strided = a.is_strided || b.is_strided;
+            if is_strided && spelled_out[i] == spelled_out[j] {
+                return None;
             }
             if spelled_out[i] == spelled_out[j] {
                 let d = i128::from(a.distance_to(b));
@@ -2330,6 +2401,7 @@ fn check_memory_deps(
             }
             match sweep_bases_rel(func, a, b, alias) {
                 SweepRel::Disjoint => continue,
+                SweepRel::SameObjectDiff(_) if is_strided => return None,
                 SweepRel::SameObjectDiff(d) => {
                     if d != 0 && d.abs() < w_bytes {
                         return None;
@@ -2343,13 +2415,14 @@ fn check_memory_deps(
             }
 
             let (wi, oi) = if a.is_store { (i, j) } else { (j, i) };
-            let kw = &base_keys[wi];
-            let ko = &base_keys[oi];
-            let pair_key = if (kw, accesses[wi].disp) <= (ko, accesses[oi].disp) {
-                (kw.clone(), accesses[wi].disp, ko.clone(), accesses[oi].disp)
-            } else {
-                (ko.clone(), accesses[oi].disp, kw.clone(), accesses[wi].disp)
+            let span = |i: usize| {
+                (
+                    base_keys[i].clone(),
+                    accesses[i].disp,
+                    accesses[i].is_strided,
+                )
             };
+            let pair_key = (span(wi).min(span(oi)), span(wi).max(span(oi)));
             if seen_base_pairs.insert(pair_key) {
                 if checks.len() >= MAX_RUNTIME_CHECKS {
                     return None;
@@ -2483,12 +2556,8 @@ fn matches_iv_step(func: &FunctionSsa, v: ValueId, lane: VecLane, cand: &LoopCan
 }
 
 struct SelectParsed {
-    cmp_lane: VecLane,
-    cmp_plan: CmpMaskPlan,
+    cmp: LaneCmp,
     blend_plan: BlendPlan,
-    lhs: ValueId,
-    rhs: ValueId,
-    rhs_imm: Option<i64>,
     v_true: ValueId,
     v_false: ValueId,
 }
@@ -2502,7 +2571,7 @@ fn parse_cmp_mask(
     invert_cond: bool,
     dst_lane: VecLane,
     dst_bytes: u8,
-) -> Option<(VecLane, CmpMaskPlan, ValueId, ValueId, Option<i64>)> {
+) -> Option<LaneCmp> {
     let (cur_c, peeled_inv) = peel_bool_cond(func, cond)?;
     let inverted = peeled_inv ^ invert_cond;
 
@@ -2515,27 +2584,20 @@ fn parse_cmp_mask(
         }
         _ => (BinOp::Ne, cur_c, NO_VALUE, Some(0)),
     };
-    if inverted {
-        if is_int_comparison_op(cmp_op) {
-            cmp_op = invert_int_cmp(cmp_op)?;
-        } else {
-            return None;
-        }
+    let is_fp = is_fp_comparison_op(cmp_op);
+    if inverted && !is_fp {
+        cmp_op = invert_int_cmp(cmp_op)?;
     }
 
     let cmp_is_32 = is_cmp32(&func.cmp32, cur_c);
-    let cmp_lane = if is_fp_comparison_op(cmp_op) {
+    let cmp_lane = if is_fp {
         let is_f32 = func.is_f32(lhs);
         if rhs != NO_VALUE && func.is_f32(rhs) != is_f32 {
             return None;
         }
         if is_f32 { VecLane::F32 } else { VecLane::F64 }
-    } else if !dst_lane.is_float() {
-        dst_lane
-    } else if dst_lane == VecLane::F32 {
-        VecLane::I32
     } else {
-        VecLane::I64
+        dst_lane.int_of_same_width()
     };
 
     if cmp_lane.bytes() != dst_lane.bytes() || (cmp_is_32 && cmp_lane.bytes() > 4) {
@@ -2564,7 +2626,7 @@ fn parse_cmp_mask(
         }
     }
 
-    let cmp_plan = lower_cmp_mask(
+    let mut plan = lower_cmp_mask(
         opts.target,
         opts.x86_features,
         cmp_lane,
@@ -2572,7 +2634,16 @@ fn parse_cmp_mask(
         cmp_op,
         unsigned_narrow,
     )?;
-    Some((cmp_lane, cmp_plan, lhs, rhs, rhs_imm))
+    if inverted && is_fp {
+        plan = plan.complement();
+    }
+    Some(LaneCmp {
+        lane: cmp_lane,
+        plan,
+        lhs,
+        rhs,
+        rhs_imm,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2595,18 +2666,122 @@ fn parse_select_cmp(
     if inverted {
         core::mem::swap(&mut v_true, &mut v_false);
     }
-    let (cmp_lane, cmp_plan, lhs, rhs, rhs_imm) =
-        parse_cmp_mask(func, opts, cand, cur_c, false, dst_lane, dst_bytes)?;
+    let cmp = parse_cmp_mask(func, opts, cand, cur_c, false, dst_lane, dst_bytes)?;
     Some(SelectParsed {
-        cmp_lane,
-        cmp_plan,
+        cmp,
         blend_plan,
-        lhs,
-        rhs,
-        rhs_imm,
         v_true,
         v_false,
     })
+}
+
+/// The row for the absolute value of an integer if the select `sp` gives that,
+/// and the integer.
+fn absolute_value(
+    func: &FunctionSsa,
+    opts: &Options,
+    sp: &SelectParsed,
+    lane: VecLane,
+    bytes: u8,
+) -> Option<(u32, ValueId)> {
+    let x = sp.cmp.lhs;
+    let negates = |v: ValueId| matches!(func.insts[v as usize], Inst::Neg(of) if of == x);
+    let below_zero = if sp.v_false == x && negates(sp.v_true) {
+        true
+    } else if sp.v_true == x && negates(sp.v_false) {
+        false
+    } else {
+        return None;
+    };
+    if sp.cmp.rhs_imm != Some(0) || sp.cmp.plan.takes_negative()? != below_zero {
+        return None;
+    }
+    let row = lower_unary(
+        opts.target,
+        opts.x86_features,
+        Sem::Abs(lane.bytes()),
+        bytes,
+    )?;
+    Some((row, x))
+}
+
+/// The lane of `value` and the instructions that convert it to lanes of `to`,
+/// with the result that `kind` has for every number.
+///
+/// The vector instructions that truncate to 32 bits do not: they have no result
+/// for the upper half of the unsigned numbers, or saturate, and a conversion
+/// whose low 32 bits are stored does not tell the signedness.
+fn convert(
+    func: &FunctionSsa,
+    opts: &Options,
+    cand: &LoopCandidate,
+    (kind, value): (FpCastKind, ValueId),
+    to: VecLane,
+    bytes: u8,
+) -> Option<(VecLane, ConvertPlan)> {
+    let find = |cvt| lower_convert(opts.target, opts.x86_features, cvt, bytes);
+    let signed = matches!(kind, FpCastKind::IntToFp | FpCastKind::FpToInt);
+    match (kind, to) {
+        (FpCastKind::IntToFp, VecLane::F32 | VecLane::F64) if is_proven_i32(func, value, cand) => {
+            let plan = lower_int32_to_fp(opts.target, opts.x86_features, to, bytes)?;
+            Some((VecLane::I32, plan))
+        }
+        (FpCastKind::IntToFp | FpCastKind::UIntToFp, VecLane::F32)
+            if is_unsigned_at_lane(func, value, VecLane::I32, cand) =>
+        {
+            Some((VecLane::I32, find(Cvt::UIntToSingle)?))
+        }
+        (FpCastKind::IntToFp | FpCastKind::UIntToFp, VecLane::F64) => {
+            Some((VecLane::I64, find(Cvt::Int64ToDouble { signed })?))
+        }
+        (FpCastKind::FpToInt | FpCastKind::UFpToInt, VecLane::I64) if !func.is_f32(value) => {
+            let to = RoundTo::Zero;
+            Some((VecLane::F64, find(Cvt::ToIntSat { w: 8, signed, to })?))
+        }
+        _ => None,
+    }
+}
+
+/// The square root or the absolute value of lanes of `lane`.
+fn float_unary(
+    opts: &Options,
+    kind: i64,
+    args: &[ValueId],
+    lane: VecLane,
+    bytes: u8,
+) -> Option<(UnaryPlan, ValueId)> {
+    let &[arg] = args else { return None };
+    let w = lane.bytes();
+    let plan = match (Intrinsic::from_i64(kind)?, lane) {
+        (Intrinsic::Sqrt, VecLane::F64) | (Intrinsic::Sqrtf, VecLane::F32) => {
+            let sem = Sem::Float(FOp::Sqrt, w, false);
+            UnaryPlan::SimdRow(lower_unary(opts.target, opts.x86_features, sem, bytes)?)
+        }
+        (Intrinsic::Fabs, VecLane::F64) | (Intrinsic::Fabsf, VecLane::F32) => {
+            lower_fabs(opts.target, opts.x86_features, lane, bytes)?
+        }
+        _ => return None,
+    };
+    Some((plan, arg))
+}
+
+/// Whether a select of `v_true` where `cmp` holds and else of `v_false` has
+/// the two operands of `cmp`, and if so, whether the left one is `v_true`.
+fn extremum_args(
+    func: &FunctionSsa,
+    cmp: &LaneCmp,
+    v_true: ValueId,
+    v_false: ValueId,
+) -> Option<bool> {
+    let is_rhs = |v: ValueId| match cmp.rhs_imm {
+        Some(c) => matches!(func.insts[v as usize], Inst::Imm(other) if other == c),
+        None => v == cmp.rhs,
+    };
+    if v_true == cmp.lhs && is_rhs(v_false) {
+        Some(true)
+    } else {
+        (v_false == cmp.lhs && is_rhs(v_true)).then_some(false)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2614,11 +2789,11 @@ fn build_vec_ops(
     func: &FunctionSsa,
     opts: &Options,
     cand: &LoopCandidate,
-    main_lane: VecLane,
     main_bytes: u8,
     vf: u8,
     body_insts: &[ValueId],
     accesses: &[MemAccess],
+    alias: &Alias<'_>,
     base_keys: &[BaseKey],
     mem_by_inst: &BTreeMap<ValueId, usize>,
     reductions: &[PlannedReduction],
@@ -2633,7 +2808,6 @@ fn build_vec_ops(
         opts,
         cand,
         vf,
-        main_lane,
         body_insts,
         accesses,
         mem_by_inst,
@@ -2673,34 +2847,80 @@ fn build_vec_ops(
         if let Some(&midx) = mem_by_inst.get(&pc) {
             let acc = &accesses[midx];
             if acc.is_store {
-                let val = match func.insts[pc as usize] {
-                    Inst::Store { value, .. } | Inst::StoreIndexed { value, .. } => value,
-                    _ => return None,
-                };
+                let val = stored_value(func, pc)?;
+                if forks::is_replaced(accesses, midx) {
+                    cost.scalar_cost += 1;
+                    continue;
+                }
                 note_splat(
                     val,
-                    main_lane,
+                    acc.lane,
                     main_bytes,
                     &mut cost.pre_consts,
                     &mut cost.pre_splats,
                 );
+                let op = match acc.guard {
+                    None => VecOp::Store { mem_idx: midx, val },
+                    Some(Guard { cond, when }) => {
+                        let (lane, bytes) = (acc.lane, main_bytes);
+                        let cmp = parse_cmp_mask(func, opts, cand, cond, !when, lane, bytes)?;
+                        cmp.note_splats(
+                            &note_splat,
+                            bytes,
+                            &mut cost.pre_consts,
+                            &mut cost.pre_splats,
+                        );
+                        let is_read = |v| demanded_lane.contains_key(&v);
+                        let form =
+                            forks::cond_store(func, opts, alias, accesses, midx, bytes, &is_read)?;
+                        if let CondStoreForm::Blend { old: Some(old), .. } = form {
+                            note_splat(
+                                old,
+                                lane,
+                                bytes,
+                                &mut cost.pre_consts,
+                                &mut cost.pre_splats,
+                            );
+                        }
+                        cost.scalar_cost += 2;
+                        cost.vec_body_cost += 1 + form.cost();
+                        VecOp::CondStore {
+                            mem_idx: midx,
+                            val,
+                            cmp,
+                            form,
+                        }
+                    }
+                };
                 ops.push(ScheduledOp {
                     pc,
-                    lane: main_lane,
+                    lane: acc.lane,
                     bytes: main_bytes,
-                    op: VecOp::Store { mem_idx: midx, val },
+                    op,
                 });
                 cost.scalar_cost += 1;
                 cost.vec_body_cost += 1;
             } else if demanded_lane.contains_key(&pc) {
+                let (op, op_cost) = if acc.is_strided {
+                    let plan = lower_even(opts.target, opts.x86_features, acc.lane, main_bytes)?;
+                    (
+                        VecOp::LoadEven {
+                            mem_idx: midx,
+                            plan,
+                        },
+                        plan.cost(),
+                    )
+                } else {
+                    (VecOp::Load { mem_idx: midx }, 1)
+                };
                 ops.push(ScheduledOp {
                     pc,
-                    lane: main_lane,
+                    lane: acc.lane,
                     bytes: main_bytes,
-                    op: VecOp::Load { mem_idx: midx },
+                    op,
                 });
                 cost.scalar_cost += 1;
-                cost.vec_body_cost += 1;
+                cost.vec_body_cost += op_cost;
             }
             continue;
         }
@@ -2723,7 +2943,7 @@ fn build_vec_ops(
             continue;
         }
 
-        match func.insts[pc as usize] {
+        match *cand.inst(func, pc) {
             Inst::Imm(_) => {}
             Inst::Copy { value, .. } => {
                 note_splat(
@@ -2757,31 +2977,47 @@ fn build_vec_ops(
                     op: VecOp::Forward { src: value },
                 });
             }
-            Inst::FpCast {
-                kind: FpCastKind::IntToFp,
-                value,
-            } if l.is_float() => {
-                let cplan = lower_int32_to_fp(opts.target, opts.x86_features, l, b_bytes)?;
-                let src_bytes = (vf * 4).max(16);
+            Inst::FpCast { kind, value } => {
+                let (src_lane, cplan) = convert(func, opts, cand, (kind, value), l, b_bytes)?;
+                let src_bytes = (vf * src_lane.bytes()).max(16);
                 note_splat(
                     value,
-                    VecLane::I32,
+                    src_lane,
                     src_bytes,
                     &mut cost.pre_consts,
                     &mut cost.pre_splats,
                 );
                 cost.scalar_cost += 2;
                 cost.vec_body_cost += cplan.cost();
-                cost.has_heavy_fp_feed = true;
+                cost.has_heavy_fp_feed |= src_lane == VecLane::I32;
                 ops.push(ScheduledOp {
                     pc,
                     lane: l,
                     bytes: b_bytes,
-                    op: VecOp::Int32ToFp {
+                    op: VecOp::Convert {
+                        src_lane,
                         src_bytes,
                         plan: cplan,
                         src: value,
                     },
+                });
+            }
+            Inst::Intrinsic { kind, ref args } => {
+                let (plan, src) = float_unary(opts, kind, args, l, b_bytes)?;
+                note_splat(src, l, b_bytes, &mut cost.pre_consts, &mut cost.pre_splats);
+                let is_root = matches!(
+                    Intrinsic::from_i64(kind),
+                    Some(Intrinsic::Sqrt | Intrinsic::Sqrtf)
+                );
+                cost.has_heavy_fp_feed |= is_root;
+                cost.scalar_cost += 1;
+                cost.vec_body_cost += plan.cost(opts.target);
+                cost.fp_vec_arith_ops += 1;
+                ops.push(ScheduledOp {
+                    pc,
+                    lane: l,
+                    bytes: b_bytes,
+                    op: VecOp::Unary { plan, src },
                 });
             }
             Inst::Select {
@@ -2791,24 +3027,25 @@ fn build_vec_ops(
                 ..
             } => {
                 let sp = parse_select_cmp(func, opts, cand, cond, vt, vf_val, l, vf)?;
-                note_splat(
-                    sp.lhs,
-                    sp.cmp_lane,
+                if let Some((row, src)) = absolute_value(func, opts, &sp, l, b_bytes) {
+                    note_splat(src, l, b_bytes, &mut cost.pre_consts, &mut cost.pre_splats);
+                    cost.scalar_cost += 2;
+                    cost.vec_body_cost += 1;
+                    let plan = UnaryPlan::SimdRow(row);
+                    ops.push(ScheduledOp {
+                        pc,
+                        lane: l,
+                        bytes: b_bytes,
+                        op: VecOp::Unary { plan, src },
+                    });
+                    continue;
+                }
+                sp.cmp.note_splats(
+                    &note_splat,
                     b_bytes,
                     &mut cost.pre_consts,
                     &mut cost.pre_splats,
                 );
-                if sp.rhs != NO_VALUE {
-                    note_splat(
-                        sp.rhs,
-                        sp.cmp_lane,
-                        b_bytes,
-                        &mut cost.pre_consts,
-                        &mut cost.pre_splats,
-                    );
-                } else if let Some(imm) = sp.rhs_imm {
-                    cost.pre_consts.insert((sp.cmp_lane, imm));
-                }
                 note_splat(
                     sp.v_true,
                     l,
@@ -2823,23 +3060,41 @@ fn build_vec_ops(
                     &mut cost.pre_consts,
                     &mut cost.pre_splats,
                 );
+                let extremum =
+                    extremum_args(func, &sp.cmp, sp.v_true, sp.v_false).and_then(|takes_lhs| {
+                        let (target, x86) = (opts.target, opts.x86_features);
+                        lower_extremum(target, x86, &sp.cmp.plan, l, b_bytes, takes_lhs)
+                            .map(|(row, lhs_is_first)| (row, takes_lhs == lhs_is_first))
+                    });
                 cost.scalar_cost += 2;
-                cost.vec_body_cost += 2;
+                cost.vec_body_cost += if extremum.is_some() { 1 } else { 2 };
                 cost.fp_vec_arith_ops += 1;
+                let op = match extremum {
+                    Some((row, v_true_is_first)) => {
+                        let (mut first, mut second) = (sp.v_true, sp.v_false);
+                        if !v_true_is_first {
+                            core::mem::swap(&mut first, &mut second);
+                        }
+                        VecOp::Simd {
+                            row,
+                            imm: None,
+                            vec_args: [first, second, NO_VALUE],
+                            n_vec: 2,
+                            scalar_arg: NO_VALUE,
+                        }
+                    }
+                    None => VecOp::SelectCmp {
+                        cmp: sp.cmp,
+                        blend_plan: sp.blend_plan,
+                        v_true: sp.v_true,
+                        v_false: sp.v_false,
+                    },
+                };
                 ops.push(ScheduledOp {
                     pc,
                     lane: l,
                     bytes: b_bytes,
-                    op: VecOp::SelectCmp {
-                        cmp_lane: sp.cmp_lane,
-                        cmp_plan: sp.cmp_plan,
-                        blend_plan: sp.blend_plan,
-                        cmp_lhs: sp.lhs,
-                        cmp_rhs: sp.rhs,
-                        cmp_rhs_imm: sp.rhs_imm,
-                        v_true: sp.v_true,
-                        v_false: sp.v_false,
-                    },
+                    op,
                 });
             }
             Inst::Neg(src) => {
@@ -3160,7 +3415,6 @@ fn demand_lanes(
     opts: &Options,
     cand: &LoopCandidate,
     vf: u8,
-    main_lane: VecLane,
     body_insts: &[ValueId],
     accesses: &[MemAccess],
     mem_by_inst: &BTreeMap<ValueId, usize>,
@@ -3216,12 +3470,16 @@ fn demand_lanes(
 
     for acc in accesses {
         if acc.is_store {
-            let val = match func.insts[acc.inst as usize] {
-                Inst::Store { value, .. } | Inst::StoreIndexed { value, .. } => value,
-                _ => return None,
-            };
-            if !demand(val, main_lane, &mut work) {
+            let val = stored_value(func, acc.inst)?;
+            if !demand(val, acc.lane, &mut work) {
                 return None;
+            }
+            if let Some(Guard { cond, when }) = acc.guard {
+                let bytes = vf * acc.lane.bytes();
+                let cmp = parse_cmp_mask(func, opts, cand, cond, !when, acc.lane, bytes)?;
+                if !demand(cmp.lhs, cmp.lane, &mut work) || !demand(cmp.rhs, cmp.lane, &mut work) {
+                    return None;
+                }
             }
         }
     }
@@ -3239,14 +3497,20 @@ fn demand_lanes(
                     }
                 }
                 ByteWidenSource::CondCount { .. } => {
-                    let (_, clhs, crhs, _) = red.cond_cmp.expect("cond_cmp present");
-                    if !demand(clhs, VecLane::I8, &mut work)
-                        || (crhs != NO_VALUE && !demand(crhs, VecLane::I8, &mut work))
+                    let cmp = red.cond_cmp.expect("cond_cmp present");
+                    if !demand(cmp.lhs, cmp.lane, &mut work)
+                        || !demand(cmp.rhs, cmp.lane, &mut work)
                     {
                         return None;
                     }
                 }
             },
+            ReductionKind::Count { .. } => {
+                let cmp = red.cond_cmp.expect("cond_cmp present");
+                if !demand(cmp.lhs, cmp.lane, &mut work) || !demand(cmp.rhs, cmp.lane, &mut work) {
+                    return None;
+                }
+            }
             ReductionKind::OrderedFpFma { a, b, .. } => {
                 if !demand(a, red.lane, &mut work) || !demand(b, red.lane, &mut work) {
                     return None;
@@ -3264,7 +3528,7 @@ fn demand_lanes(
         if mem_by_inst.contains_key(&v) || matches_iv_step(func, v, l, cand) {
             continue;
         }
-        match func.insts[v as usize] {
+        match *cand.inst(func, v) {
             Inst::Imm(_) => {}
             Inst::Copy { value, .. } => {
                 if !demand(value, l, &mut work) {
@@ -3278,13 +3542,17 @@ fn demand_lanes(
                     return None;
                 }
             }
-            Inst::FpCast {
-                kind: FpCastKind::IntToFp,
-                value,
-            } if l.is_float() => {
+            Inst::FpCast { kind, value } => {
                 let dst_bytes = (vf * l.bytes()).max(16);
-                lower_int32_to_fp(opts.target, opts.x86_features, l, dst_bytes)?;
-                if !is_proven_i32(func, value, cand) || !demand(value, VecLane::I32, &mut work) {
+                let (src_lane, _) = convert(func, opts, cand, (kind, value), l, dst_bytes)?;
+                if !demand(value, src_lane, &mut work) {
+                    return None;
+                }
+            }
+            Inst::Intrinsic { kind, ref args } => {
+                let dst_bytes = (vf * l.bytes()).max(16);
+                let (_, src) = float_unary(opts, kind, args, l, dst_bytes)?;
+                if !demand(src, l, &mut work) {
                     return None;
                 }
             }
@@ -3295,8 +3563,15 @@ fn demand_lanes(
                 ..
             } => {
                 let sp = parse_select_cmp(func, opts, cand, cond, vt, vf_val, l, vf)?;
-                if !demand(sp.lhs, sp.cmp_lane, &mut work)
-                    || (sp.rhs != NO_VALUE && !demand(sp.rhs, sp.cmp_lane, &mut work))
+                let bytes = (vf * l.bytes()).max(16);
+                if let Some((_, src)) = absolute_value(func, opts, &sp, l, bytes) {
+                    if !demand(src, l, &mut work) {
+                        return None;
+                    }
+                    continue;
+                }
+                if !demand(sp.cmp.lhs, sp.cmp.lane, &mut work)
+                    || !demand(sp.cmp.rhs, sp.cmp.lane, &mut work)
                     || !demand(sp.v_true, l, &mut work)
                     || !demand(sp.v_false, l, &mut work)
                 {
@@ -3341,8 +3616,8 @@ fn splat_or_const(
     u: ValueId,
     l: VecLane,
     b_bytes: u8,
-    pre_consts: &mut BTreeSet<(VecLane, i64)>,
-    pre_splats: &mut BTreeSet<(ValueId, VecLane, u8)>,
+    pre_consts: &mut SplatConsts,
+    pre_splats: &mut Splats,
 ) {
     if u != NO_VALUE && !demanded_lane.contains_key(&u) {
         if let Some((_, c)) = const_splat_imm(&func.insts[u as usize], l) {
@@ -3361,8 +3636,8 @@ struct LoopCost {
     vec_body_cost: i32,
     has_heavy_fp_feed: bool,
     fp_vec_arith_ops: usize,
-    pre_splats: BTreeSet<(ValueId, VecLane, u8)>,
-    pre_consts: BTreeSet<(VecLane, i64)>,
+    pre_splats: Splats,
+    pre_consts: SplatConsts,
     pre_fp_scalars: BTreeSet<ValueId>,
     seen_iv_steps: BTreeSet<(VecLane, u8)>,
 }
@@ -3397,10 +3672,10 @@ fn vector_loop_pays(
     let mut has_ordered_fp = false;
     for red in reductions {
         match red.kind {
-            ReductionKind::IntAssoc { feed, .. } => {
+            ReductionKind::IntAssoc { feed, choice, .. } => {
                 note_splat(feed, red.lane, red.bytes, &mut pre_consts, &mut pre_splats);
-                scalar_cost += 1;
-                vec_body_cost += 1;
+                scalar_cost += 1 + i32::from(choice.is_some());
+                vec_body_cost += red.int_vec_op.expect("int_vec_op present").cost();
             }
             ReductionKind::ByteWiden { src, .. } => {
                 let bwp = red.byte_widen_plan.expect("byte_widen_plan present");
@@ -3417,30 +3692,19 @@ fn vector_loop_pays(
                         vec_body_cost += bwp.cost();
                     }
                     ByteWidenSource::CondCount { .. } => {
-                        let (_, clhs, crhs, cimm) = red.cond_cmp.expect("cond_cmp present");
-                        note_splat(
-                            clhs,
-                            VecLane::I8,
-                            red.bytes,
-                            &mut pre_consts,
-                            &mut pre_splats,
-                        );
-                        if crhs != NO_VALUE {
-                            note_splat(
-                                crhs,
-                                VecLane::I8,
-                                red.bytes,
-                                &mut pre_consts,
-                                &mut pre_splats,
-                            );
-                        } else if let Some(imm) = cimm {
-                            pre_consts.insert((VecLane::I8, imm));
-                        }
+                        let cmp = red.cond_cmp.expect("cond_cmp present");
+                        cmp.note_splats(&note_splat, red.bytes, &mut pre_consts, &mut pre_splats);
                         pre_consts.insert((VecLane::I8, 1));
                         scalar_cost += 2;
                         vec_body_cost += 2 + bwp.cost();
                     }
                 }
+            }
+            ReductionKind::Count { .. } => {
+                let cmp = red.cond_cmp.expect("cond_cmp present");
+                cmp.note_splats(&note_splat, red.bytes, &mut pre_consts, &mut pre_splats);
+                scalar_cost += 2;
+                vec_body_cost += 1 + red.int_vec_op.expect("int_vec_op present").cost();
             }
             ReductionKind::OrderedFpFma { a, b, .. } => {
                 has_ordered_fp = true;
@@ -3495,7 +3759,9 @@ fn vector_loop_pays(
     for red in reductions {
         if matches!(
             red.kind,
-            ReductionKind::IntAssoc { .. } | ReductionKind::ByteWiden { .. }
+            ReductionKind::IntAssoc { .. }
+                | ReductionKind::ByteWiden { .. }
+                | ReductionKind::Count { .. }
         ) {
             pre_cost += 4;
         }

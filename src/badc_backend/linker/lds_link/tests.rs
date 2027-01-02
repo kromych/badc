@@ -5560,6 +5560,75 @@ fn a_shared_object_imports_an_undefined_weak_reference() {
     );
 }
 
+/// As GNU ld does without `-z defs`, a shared object leaves a reference
+/// nothing defines to the loader, in a GLOBAL UND row, but not one that the
+/// link defines: a script symbol, a section's bound, or the GOT's base. A
+/// hidden reference and an executable's one stay errors.
+#[test]
+fn a_shared_object_leaves_an_undefined_reference_to_the_loader() {
+    let script = parse_linker_script(SHARED_SCRIPT).expect("script parses");
+    let object = |vis| {
+        // call foo; mov bar@GOTPCREL(%rip), %rax; ret
+        let body = [
+            0xe8, 0, 0, 0, 0, 0x48, 0x8b, 0x05, 0, 0, 0, 0, 0xc3, 0, 0, 0,
+        ];
+        let a = TestObj::new()
+            .sec(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 16, &body)
+            .sec("mysec", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, 8, &[0; 32])
+            .sym("foo", STB_GLOBAL, STT_NOTYPE, usize::MAX, 0, 0)
+            .sym("bar", STB_GLOBAL, STT_NOTYPE, usize::MAX, 0, 0)
+            .vis(vis)
+            .sym("prov_sym", STB_GLOBAL, STT_NOTYPE, usize::MAX, 0, 0)
+            .sym("__stop_mysec", STB_GLOBAL, STT_NOTYPE, usize::MAX, 0, 0)
+            .sym(GOT_SYMBOL, STB_GLOBAL, STT_NOTYPE, usize::MAX, 0, 0)
+            // Symtab: null(0), sections(1, 2), foo(3), bar(4), prov_sym(5), ...
+            .reloc(0, 1, 3, rt::R_X86_64_PLT32, -4)
+            .reloc(0, 8, 4, rt::R_X86_64_REX_GOTPCRELX, -4)
+            .reloc(1, 0, 3, rt::R_X86_64_64, 0)
+            .reloc(1, 8, 5, rt::R_X86_64_64, 0)
+            .reloc(1, 16, 6, rt::R_X86_64_64, 0)
+            .build(EM_X86_64);
+        alloc::vec![parse_lds_object("a.o", a).expect("parses")]
+    };
+    let res = link_with_script(&script, object(STV_DEFAULT), &shared_opts(EM_X86_64));
+    let image = res.expect("links").image;
+    let undefined = |name: &str| dynsym_entries(&image).into_iter().find(|e| e.0 == name);
+    for name in ["foo", "bar"] {
+        let row = undefined(name).map(|e| (e.1, e.2));
+        assert_eq!(
+            row,
+            Some(((STB_GLOBAL << 4) | STT_NOTYPE, STV_DEFAULT)),
+            "{name}"
+        );
+    }
+    let mut named: Vec<(String, u32)> = (dyn_relocs(&image).into_iter())
+        .filter(|r| !r.2.is_empty())
+        .map(|r| (r.2, r.1))
+        .collect();
+    named.sort();
+    let want = [
+        ("bar", rt::R_X86_64_GLOB_DAT),
+        ("foo", rt::R_X86_64_64),
+        ("foo", rt::R_X86_64_JUMP_SLOT),
+        ("prov_sym", rt::R_X86_64_64),
+    ];
+    assert_eq!(named, want.map(|(name, kind)| (String::from(name), kind)));
+
+    let refused = |vis, opts: LdsOptions, name: &str| {
+        let error = link_with_script(&script, object(vis), &opts).expect_err("refused");
+        let text = alloc::format!("{error}");
+        assert!(text.contains(name), "{text}");
+    };
+    let mut defs = shared_opts(EM_X86_64);
+    let mut z = ZKeywords::default();
+    z.push(ZKeyword::Defs(true));
+    defs.take_z_keywords(&z).expect("the engine takes it");
+    refused(STV_DEFAULT, defs, "undefined reference to `foo'");
+    refused(STV_HIDDEN, shared_opts(EM_X86_64), "`bar'");
+    let exec = LdsOptions::default();
+    refused(STV_DEFAULT, exec, "undefined reference to `foo'");
+}
+
 /// `.symtab` as `(name, st_info, st_other)`, in table order.
 fn symtab_entries(image: &[u8]) -> Vec<(String, u8, u8)> {
     let (_, syms) = image_section(image, ".symtab");

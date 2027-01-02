@@ -78,6 +78,7 @@ impl Compiler {
         // scans the associations; they are rewound before the selected
         // expression is parsed.
         let data_start = self.data.len();
+        let statics = self.pending_block_static_syms.len();
 
         // Controlling expression: recover its type as lvalue conversion
         // leaves it (6.5.1.1p2), discard everything the parse pushed
@@ -172,6 +173,7 @@ impl Compiler {
         // unevaluated (6.5.1.1p3): they are parsed for their diagnostics.
         for at in unselected {
             self.truncate_data(data_start);
+            self.retire_block_statics(statics);
             self.restore_lex(at);
             self.next()?;
             self.discard_unevaluated_expr()?;
@@ -183,6 +185,7 @@ impl Compiler {
         // association's `:`; the following `next` re-lexes its first
         // token, appending any string data at `data_start`.
         self.truncate_data(data_start);
+        self.retire_block_statics(statics);
         self.restore_lex(chosen);
         self.next()?; // the `:` -> the expression's first token
         Ok(after)

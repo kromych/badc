@@ -18,7 +18,7 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use super::link_err;
-use super::object::{NativeObject, NativeReloc, SectionFamily};
+use super::object::{InputSection, NativeObject, NativeReloc, SectionFamily};
 use crate::badc_codegen::diag::Code;
 use crate::badc_codegen::error::C5Error;
 
@@ -52,12 +52,14 @@ pub struct Dedup {
     pub dropped: HashSet<SecId>,
 }
 
-/// The COFF COMDAT groups of a link, as `(object, section record)` pairs.
+/// The COMDAT groups of a native link, as `(object, section record)` pairs,
+/// and the sections that leave it.
 #[derive(Default)]
 pub struct CoffSelection {
     /// Every group's sections.
     pub members: HashSet<(usize, u32)>,
-    /// The sections of the groups another group of their key displaced.
+    /// The sections of the groups another group of their key displaced, and
+    /// those that nothing reaches under `--gc-sections`.
     pub dropped: HashSet<(usize, u32)>,
     /// The bytes those sections hold of each object's family blobs, as
     /// ascending `(start, end)` ranges.
@@ -70,6 +72,30 @@ impl CoffSelection {
     /// Whether another group displaced `unit`'s group `group`.
     pub fn lost(&self, unit: usize, group: u32) -> bool {
         self.lost.contains(&(unit, group))
+    }
+
+    /// Take `sections` out of the link, with what was dropped before.
+    pub fn drop_sections(
+        &mut self,
+        objs: &[NativeObject],
+        sections: impl Iterator<Item = (usize, u32)>,
+    ) {
+        for (unit, k) in sections {
+            if self.dropped.insert((unit, k)) {
+                let s = &objs[unit].sections[k as usize];
+                let held = self.spans.entry((unit, s.family as u8)).or_default();
+                held.push((s.offset, s.offset + s.size));
+            }
+        }
+        for held in self.spans.values_mut() {
+            held.sort_unstable();
+        }
+    }
+
+    /// Whether `unit`'s section `s` left the link.
+    pub fn holds(&self, unit: usize, s: &InputSection) -> bool {
+        (self.spans.get(&(unit, s.family as u8)))
+            .is_some_and(|spans| s.size > 0 && in_spans(spans, s.offset))
     }
 
     /// The ranges of `unit`'s `family` blob that displaced groups hold.

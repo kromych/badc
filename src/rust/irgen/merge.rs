@@ -22,7 +22,7 @@ impl ModuleIrGen<'_> {
         let shown = self.hir.frames.as_ref().map(|frames| &frames.names);
         for f in &self.hir.fns {
             let is_reached = self.reachable_fns[f.id.0 as usize];
-            if !is_reached || f.head.link_name.is_exported() || self.asm_sym_fns.contains(&f.id) {
+            if !is_reached || f.head.link_name.is_external() || self.asm_sym_fns.contains(&f.id) {
                 continue;
             }
             let name = shown.and_then(|names| names.get(&f.id));

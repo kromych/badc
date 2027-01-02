@@ -6,7 +6,7 @@ use super::super::{DeclBinding, EvalSite, InitAddress, Peer, ResultLoc, Sema};
 use super::{EvalFlow, EvalFrame, EvalMode, LocalSlot, SlotPlace};
 use crate::zig::ast::*;
 use crate::zig::hir::GlobalId;
-use crate::zig::span::Span;
+use crate::zig::span::{Span, member_span};
 use crate::zig::types::*;
 use alloc::boxed::Box;
 use alloc::format;
@@ -431,6 +431,9 @@ impl Sema {
             .as_type()
             .and_then(|t| self.types.container_id_of(t))
         {
+            if self.is_hidden(owner, name, (site.file, member_span(site.span, name_at))) {
+                return Err(EvalFlow::Err);
+            }
             if consts {
                 self.ensure_container_fields(owner);
             }

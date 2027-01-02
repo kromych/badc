@@ -310,7 +310,8 @@ pub(crate) struct Codegen {
     pub(crate) jump_tables: bool,
     pub(crate) conserve_stack: bool,
     pub(crate) zero_init_in_bss: bool,
-    pub(crate) sibling_calls: bool,
+    /// `-foptimize-sibling-calls` / `-fno-optimize-sibling-calls`.
+    pub(crate) sibling_calls: Option<bool>,
     /// `-fomit-frame-pointer` / `-fno-omit-frame-pointer`, `None` for the
     /// default ([`badc::NativeOptions::omit_frame_pointer`]).
     pub(crate) omit_frame_pointer: Option<bool>,
@@ -369,7 +370,7 @@ impl Default for Codegen {
             jump_tables: true,
             conserve_stack: false,
             zero_init_in_bss: true,
-            sibling_calls: true,
+            sibling_calls: None,
             omit_frame_pointer: None,
             red_zone: true,
             no_plt: false,
@@ -773,12 +774,6 @@ impl Cli {
         }
     }
 
-    /// The first link option the link does not implement, by name, with
-    /// what stands in its way: a `-T` link's engine or the image writer
-    /// of the link without one. The `-z` keywords take the answers of the
-    /// table the `--ld` persona shares ([`badc::ZKeyword::in_script_link`],
-    /// [`badc::ZKeyword::in_hosted_link`]). The image without -T keeps
-    /// every local symbol of its inputs (`--discard-none`).
     /// Whether a reference no input defines becomes a load-time import
     /// rather than a link error: in an ELF shared library unless `-z defs`;
     /// in a Mach-O image under an `-undefined` other
@@ -802,6 +797,12 @@ impl Cli {
         self.link.gc_sections.unwrap_or(self.target.is_wasm())
     }
 
+    /// The first link option the link does not implement, by name, with
+    /// what stands in its way: a `-T` link's engine or the image writer
+    /// of the link without one. The `-z` keywords take the answers of the
+    /// table the `--ld` persona shares ([`badc::ZKeyword::in_script_link`],
+    /// [`badc::ZKeyword::in_hosted_link`]). The image without -T keeps
+    /// every local symbol of its inputs (`--discard-none`).
     pub(crate) fn link_refusal(&self, script: bool) -> Option<(String, &'static str)> {
         let link = &self.link;
         let elf = self.target.binary_format() == badc::BinaryFormat::Elf;
@@ -812,7 +813,7 @@ impl Cli {
             || (link.z.iter()).any(|kw| !wasm || !matches!(kw, badc::ZKeyword::StackSize(_)));
         let z_refusal = link.z.refusal(|kw| {
             if script {
-                kw.in_script_link()
+                kw.in_script_link(shared)
             } else {
                 kw.in_hosted_link(shared, !shared && self.exec_form().placed())
             }
@@ -1168,6 +1169,17 @@ pub(crate) fn link_args_exec_form(args: &[String]) -> badc::ExecForm {
         let _ = p.link_option(&arg, &mut iter);
     }
     p.link.exec_form(false)
+}
+
+/// The color that `-fdiagnostics-color[=...]` or its negation asks for, `None` for
+/// what the terminal takes.
+pub(crate) fn color_choice(arg: &str) -> Result<Option<bool>, String> {
+    match arg.split_once('=').unwrap_or((arg, "")) {
+        ("-fno-diagnostics-color", "") | (_, "never") => Ok(Some(false)),
+        ("-fdiagnostics-color", "" | "always") => Ok(Some(true)),
+        (_, "auto") => Ok(None),
+        _ => Err(format!("`{arg}` takes `always`, `never` or `auto`")),
+    }
 }
 
 /// How many arguments, `arg` and operands from `rest`, the driver takes as

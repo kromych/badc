@@ -57,14 +57,17 @@ impl ZKeyword {
     }
 
     /// The answer of the script engine: the `-T` link and the `--ld`
-    /// persona's final link.
-    pub fn in_script_link(self) -> ZSupport {
+    /// persona's final link; `shared` is a `-shared` link.
+    pub fn in_script_link(self, shared: bool) -> ZSupport {
         match self {
-            ZKeyword::Relro(false) | ZKeyword::Defs(true) | ZKeyword::SeparateCode(false) => {
+            ZKeyword::Defs(true) if shared => ZSupport::Applies,
+            ZKeyword::Defs(false) if !shared => {
+                ZSupport::Refused("an executable's unresolved reference is an error")
+            }
+            ZKeyword::Relro(false) | ZKeyword::Defs(_) | ZKeyword::SeparateCode(false) => {
                 ZSupport::Holds
             }
             ZKeyword::Relro(true) => ZSupport::Refused("the link writes no PT_GNU_RELRO"),
-            ZKeyword::Defs(false) => ZSupport::Refused("an unresolved reference is an error"),
             ZKeyword::SeparateCode(true) => {
                 ZSupport::Refused("code shares its load with the read-only data on its pages")
             }
@@ -380,8 +383,8 @@ mod tests {
     }
 
     /// Each link's answer to every keyword: the engine behind -T and the
-    /// `--ld` persona, and the link without -T for a position-independent
-    /// executable and for a shared library. `A` applies, `H` holds, `R` is
+    /// `--ld` persona for an executable, and the link without -T for a
+    /// position-independent executable and for a shared library. `A` applies, `H` holds, `R` is
     /// refused.
     #[test]
     fn the_table_answers_every_keyword_for_each_link() {
@@ -415,11 +418,14 @@ mod tests {
         {
             let kw = parse_z_keyword(spelling).expect("GNU ld has it");
             let got = (
-                code(kw.in_script_link()),
+                code(kw.in_script_link(false)),
                 code(kw.in_hosted_link(false, false)),
                 code(kw.in_hosted_link(true, false)),
             );
             assert_eq!(got, (script, exe, shared), "-z {spelling}");
+        }
+        for (on, want) in [(true, 'A'), (false, 'H')] {
+            assert_eq!(code(ZKeyword::Defs(on).in_script_link(true)), want);
         }
         let large = parse_z_keyword("max-page-size=0x800000").unwrap();
         assert_eq!(code(large.in_hosted_link(false, true)), 'R');
@@ -457,6 +463,6 @@ mod tests {
             z.get(|kw| matches!(kw, ZKeyword::Now(_)).then_some(kw)),
             Some(ZKeyword::Now(false))
         );
-        assert_eq!(z.refusal(ZKeyword::in_script_link), None);
+        assert_eq!(z.refusal(|kw| kw.in_script_link(false)), None);
     }
 }

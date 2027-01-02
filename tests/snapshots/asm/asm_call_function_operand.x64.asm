@@ -7,28 +7,8 @@ Disassembly of section .text:
                	endbr64
                	jmp	<addr>
 		R_X86_64_PLT32	__x86_return_thunk-0x4
-               	nop
-               	nop
-               	nop
-               	nop
-               	nop
-               	nop
-               	nop
-               	nop
-               	nop
-               	nop
-               	nop
-               	nop
-               	nop
-               	nop
-               	nop
-               	nop
-               	nop
-               	nop
-               	nop
-               	nop
-               	nop
-               	nop
+               	nopw	%cs:(%rax,%rax)
+               	nopw	%cs:(%rax,%rax)
                	nop
 
 <run_external>:
@@ -52,11 +32,7 @@ Disassembly of section .text:
                	leave
                	jmp	<addr>
 		R_X86_64_PLT32	__x86_return_thunk-0x4
-               	nop
-               	nop
-               	nop
-               	nop
-               	nop
+               	nopl	(%rax,%rax)
 
 <run_local>:
                	endbr64
@@ -78,11 +54,7 @@ Disassembly of section .text:
                	leave
                	jmp	<addr>
 		R_X86_64_PLT32	__x86_return_thunk-0x4
-               	nop
-               	nop
-               	nop
-               	nop
-               	nop
+               	nopl	(%rax,%rax)
 
 <jump_external>:
                	endbr64

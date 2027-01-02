@@ -29,7 +29,7 @@ pub(super) fn transcribe(
     let mut transcriber = Transcriber {
         values,
         site,
-        span: site.span.in_edition(def.span.edition()),
+        span: (site.span.in_edition(def.span.edition())).allowing(&def.allowed),
         expansion: Expansion::new(&mut contexts, def.id, &def.krate, module),
         is_transparent: def.hygiene == Hygiene::Transparent,
         is_definition: module.is_some(),

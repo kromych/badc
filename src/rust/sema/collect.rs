@@ -231,7 +231,11 @@ impl Sema {
     fn collect_extern_block(&mut self, mod_id: usize, block: ExternBlock) {
         let krate = self.modules[mod_id].crate_root;
         let links = block.links.into_iter();
-        let links = links.map(|link| self.native_links.of_attribute(krate, link));
+        let is_std = self.sources.origin(block.span) == Origin::Library;
+        let links = links.map(|link| match is_std {
+            true => self.native_links.of_std(link),
+            false => self.native_links.of_attribute(krate, link),
+        });
         let links: Vec<_> = links.collect();
         let wasm_module: Option<Arc<str>> = block.wasm_module.map(Arc::from);
         for item in block.items {

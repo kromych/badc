@@ -269,6 +269,7 @@ impl<'a> Link<'a> {
             &mut self.bss_map,
             &mut named_extents,
             &self.groups,
+            &self.comdats,
         );
         // A C-identifier name takes GNU ld's `__start_` / `__stop_`, protected
         // as `-z start-stop-visibility` defaults; a Mach-O `seg,sect` takes
@@ -325,6 +326,10 @@ impl<'a> Link<'a> {
                 self.section_map.discarded.push((i, name.clone(), *size));
             }
             for s in &obj.sections {
+                if self.comdats.holds(i, s) {
+                    (self.section_map.discarded).push((i, s.name.clone(), s.size));
+                    continue;
+                }
                 let tls_at = self.unit_tls_offset(i, s.offset);
                 let (list, offset) = match s.family {
                     SectionFamily::Text => {

@@ -1417,7 +1417,9 @@ impl FnEmit<'_, '_> {
         tail_call: Option<TailCall<'_>>,
     ) -> Emit {
         super::ssa::emit_common::record_term_src(
+            self.fcx.func,
             block,
+            tail_call.as_ref().map(|t| t.pc),
             self.out.cx.code.len(),
             self.out.cx.ssa_line_rows,
         );
@@ -1758,7 +1760,7 @@ impl FnEmit<'_, '_> {
         };
         let w = &code.windows;
         if w.here && closes && len > 0 && len < 32 && at + len >= 32 {
-            code.pad(|code| push_x86_nops(code, 32 - at));
+            code.pad(|code| super::encode::emit_nop_fill(code, 32 - at));
         }
         let start = code.len();
         let w = &mut code.windows;
@@ -1963,17 +1965,6 @@ impl FnEmit<'_, '_> {
                 }
             },
         );
-    }
-}
-
-/// Fill `n` bytes with the multi-byte NOPs of `X86_NOPS`, the longest form
-/// first.
-fn push_x86_nops(code: &mut CodeBuf, mut n: usize) {
-    use crate::badc_codegen::asm::X86_NOPS;
-    while n > 0 {
-        let k = n.min(X86_NOPS.len());
-        super::encode::emit_long_nop(code, k);
-        n -= k;
     }
 }
 
@@ -3130,7 +3121,7 @@ pub(super) fn pad_group(code: &mut CodeBuf, lead: usize, len: usize, ends: Ends)
     let from = code.windows.prefixes.group(point, lead, len, None);
     let at = (point + lead) % 32;
     if at + len >= 32 {
-        code.pad(|code| push_x86_nops(code, 32 - at));
+        code.pad(|code| super::encode::emit_nop_fill(code, 32 - at));
     }
     let start = code.len();
     let w = &mut code.windows;

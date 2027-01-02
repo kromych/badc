@@ -45,6 +45,9 @@ The generators:
   iterators     loops in loops, driven by the result of an inlined function, a
                 flag, or a counter with a constant start, left by `break` and
                 `continue`, with their values read afterwards
+  steps         pointers and counts that take a step beside a load or a store
+                through them, and are then tested, behind comparisons of other
+                values
   counts        loops that count up or down in every integer type and test the
                 count before or after the step against any bound, from starts
                 at the ends of the type as well, where the step wraps
@@ -57,7 +60,8 @@ The generators:
                 writes on both sides of the call
   lanes         lanes written into vectors of 8 to 32 bytes, copies whose lanes
                 are replaced and partly or never read while the first one is
-                stored, vectors that `if`s and loops change, and constants
+                stored, vectors that `if`s and loops change, constants, and lanes
+                loaded from and stored to static objects
   offsets       an `int` from an operation, a conversion, a load, a call, or a
                 parameter that can leave other bits above the low word of its
                 register, as an offset, a start, or a bound of loops over
@@ -100,6 +104,12 @@ The generators:
   orders        `(x > y) - (x < y)` of numbers of each type, tested, switched on,
                 and used in sorts and searches, and `memcmp` of up to 40 bytes
                 of which one differs, or one before or behind them
+  elements      loops that take one step for each element of up to three arrays:
+                stores on a condition, selects, the greatest and the least
+                element, counts and sums on a condition, conversions, roots, and
+                absolute values, for every type and count of elements, with
+                arrays that overlap, that end at a page no access may touch, or
+                that are local, and with NaN and both zeros
   positions     objects with a few elements and the positions of a walk over them,
                 read at offsets that vary, by elements and by bytes; loops with
                 small counts, `continue`, and checks that end in `longjmp`, in one
@@ -118,6 +128,11 @@ The generators:
                 output: `badc` assembles and links what the reference
                 assembles and links, and the two programs print the same. A
                 statement `badc` refuses as unsupported skips the program.
+                ELF hosts only.
+  sections      functions, tables, and objects in sections of their own, of
+                which those that nothing reaches refer to names that no unit
+                defines: `badc --gc-sections` links the units of each
+                compiler and the program prints what the reference's does.
                 ELF hosts only.
 
 A mismatch saves the program under `--keep` and fails the run. The reference
@@ -195,7 +210,8 @@ def setup_wasm_ref(badc, cc, target, root):
 class Case:
     """One generated program: its files and how the reference builds it."""
 
-    def __init__(self, files, ref_flags=(), calls=False, mutated=False, assembly=False, flags=(), strict_align=False):
+    def __init__(self, files, ref_flags=(), calls=False, mutated=False, assembly=False, flags=(), strict_align=False,
+                 sections=False):
         self.files = files
         self.strict_align = strict_align
         self.ref_flags = list(ref_flags)
@@ -203,8 +219,10 @@ class Case:
         self.calls = calls
         self.mutated = mutated
         self.assembly = assembly
+        self.sections = sections
 
 
+MATH_LIBRARY = ["-lm"] if os.name == "posix" else []
 # Undefined behavior traps, which needs no sanitizer runtime on the host.
 SANITIZE = ["-fsanitize=undefined", "-fsanitize-undefined-trap-on-error"]
 
@@ -375,7 +393,8 @@ int main(void) {{
     return 0;
 }}
 """
-    return Case({"main.c": src})
+    # An object in a section of its own has no other at its offset.
+    return Case({"main.c": src}, flags=["-fdata-sections"])
 
 
 # --- layout ---------------------------------------------------------------
@@ -593,7 +612,7 @@ def gen_alignment(rnd):
         return f"s += __builtin_add_overflow(({ty})i1, ({ty})3, &{place});"
 
     body, calls = "", ""
-    offset = 0
+    sizes = []
     for f in range(rnd.randint(2, 3)):
         params, args, roots, setup = [], [], [], ""
         for n in range(rnd.randint(2, 4)):
@@ -607,6 +626,7 @@ def gen_alignment(rnd):
             args.append(f"q{n}")
             place = f"_Alignof({spelled}) * {rnd.choice([1, 3, 5])}"
             setup += f"  {spelled} *q{n} = ({spelled} *)(room + offset + {place}); offset += (sizeof *q{n} + {place} + 15) & ~15;\n"
+            sizes.append(f"sizeof({spelled}) + {place} + 15")
             whole = ty.places(f"q{n}[0]") if isinstance(ty, PlacedType) else []
             setup += "".join(f"  {place} = store + {rnd.randrange(3)};\n" for place, t in whole if t == "*")
             roots.append((at, ty))
@@ -621,8 +641,9 @@ def gen_alignment(rnd):
         calls += f'  printf("f{f} %llx\\n", s);\n }}\n'
     src += body + (
         "static int store[8] = {1, 2, 3, 4, 5, 6, 7, 8};\n"
-        "int main(void) {\n unsigned char *room = malloc(1 << 16); int offset = 0;\n"
-        " for (int i = 0; i < 1 << 16; i++) room[i] = (unsigned char)(i * 37 + 11);\n"
+        f"int main(void) {{\n int size = {' + '.join(sizes)};\n"
+        " unsigned char *room = malloc(size); int offset = 0;\n"
+        " for (int i = 0; i < size; i++) room[i] = (unsigned char)(i * 37 + 11);\n"
         f"{calls} for (int i = 0; i < 8; i++) s = s * 31 + (unsigned)store[i];\n"
         ' for (int i = 0; i < offset; i++) if (i % 16 == 0) s ^= 1;\n printf("%llx\\n", s);\n free(room);\n return 0;\n}\n'
     )
@@ -1548,6 +1569,44 @@ def gen_iterators(rnd):
     return Case({"main.c": src + "        }\n    return 0;\n}\n"}, ["-O1"] + SANITIZE)
 
 
+# --- steps ---------------------------------------------------------------------
+
+
+STEPS = """#include <stdio.h>
+typedef unsigned long long U;
+"""
+
+
+def gen_steps(rnd):
+    src, calls = STEPS, ""
+    types = ["U", "U", "long long", "int", "unsigned", "short", "unsigned short", "signed char", "unsigned char", "double", "float"]
+
+    def other(names):
+        return f"{rnd.choice(names)} {rnd.choice(['==', '!=', '<', '>', '<=', '>='])} {rnd.randrange(4)}"
+
+    for k in range(rnd.randrange(6, 11)):
+        t, at, body, names = rnd.choice(types), 8, "", ["x", "y"]
+        for j in range(rnd.randrange(2, 6)):
+            by = rnd.choice([1, 1, 1, 2, 3, -1, -1, -2])
+            by = by if 0 <= at + by <= 15 else -by
+            # The element that the step leaves, or else the one that it reaches.
+            spot, held, number = -by if rnd.random() < 0.8 else 0, f"e{j}", f"(U){rnd.choice(names)}"
+            access = rnd.choice([f"{t} {held} = q[{spot}];", f"{t} {held} = q[{spot}];", f"{t} {held} = 3; q[{spot}] = ({t})({number} & 63);", f"{t} {held} = 1; q[{spot}] = 0;"])
+            read = f"h = h * 31 + (U)(long long){held};"
+            ahead = rnd.choice([f"if ({other(names)}) return h + {j};", f"if ({other(names)}) return h + {j};", f"if ({other(names)}) h ^= {j + 9};", ""])
+            test = rnd.choice(["if (q)", "if (q)", "if (!q) h += 100; else", "if (q != 0)", "if (q == 0) return 7;", f"if (q && {other(names)})", "h += q ? 5 : 50;", f"if ({other(names)})"])
+            steps = f"q = q {'+' if by > 0 else '-'} {abs(by)};"
+            if rnd.random() < 0.3:
+                count = rnd.choice(names)
+                steps, test = f"{steps} {count} -= 1;", rnd.choice([f"if ({count})", f"if ({count} != 0)", f"if ({count} == 0)", test])
+            body += f"    {ahead}\n    {steps} {access}\n    {test} {{ {read} h ^= (U)(long long)q[0]; }}\n"
+            at += by
+        src += f"__attribute__((noinline)) static U f{k}({t} *q, {rnd.choice(['U', 'int', 'long long'])} x, {rnd.choice(['U', 'unsigned', 'long long'])} y, U h) {{\n{body}    return h + (U)(q != 0);\n}}\n"
+        calls += (f"        {{ {t} a[16]; for (int i = 0; i < 16; i++) a[i] = ({t})((i * 37 + {k}) & 127);\n"
+                  f"          printf(\"%llu \", f{k}(a + 8, n % 4, n / 4, {k})); U s = 0; for (int i = 0; i < 16; i++) s = s * 5 + (U)(long long)a[i]; printf(\"%llu\\n\", s); }}\n")
+    return Case({"main.c": f"{src}int main(void) {{\n    for (volatile int v = 0; v < 16; v++) {{\n        int n = v;\n{calls}    }}\n    return 0;\n}}\n"}, ["-O1"] + SANITIZE)
+
+
 # --- counts --------------------------------------------------------------------
 
 COUNT_TYPES = [
@@ -2009,7 +2068,7 @@ def vector_function(rnd, f):
         if pick < .5:
             return f"{var()}[{rnd.randrange(lanes)}]"
         if pick < .75 or depth > 1:
-            return rnd.choice(["x", "x", f"({element})c"])
+            return rnd.choice(["x", "x", f"({element})c", f"given{f}[0]", f"kept{f}"])
         if pick < .85:
             return str(rnd.randrange(-30, 30))
         return f"({element})({scalar(depth + 1)} {rnd.choice('+-')} {scalar(depth + 1)})"
@@ -2059,6 +2118,8 @@ def vector_function(rnd, f):
             return [f"{v}[{rnd.randrange(lanes)}] = ({element})({scalar()});", *bounded(v)]
         if pick < .32:
             return replaced_copy()
+        if pick < .37:
+            return [f"{rnd.choice([f'given{f}[0]', f'kept{f}'])} = {v}[{rnd.randrange(lanes)}];"]
         if pick < .42:
             return [f"{v} = {vector()};", *bounded(v)]
         if pick < .5:
@@ -2110,8 +2171,9 @@ def gen_lanes(rnd):
     calls = ""
     for f in range(6):
         name, element, text = vector_function(rnd, f)
-        src += text
-        calls += (f"        {{\n            {name} out[4], in[3];\n"
+        # Two objects, as one of them can be at the start of a page.
+        src += f"{element} given{f}[1], kept{f};\n" + text
+        calls += (f"        {{\n            {name} out[4], in[3];\n            given{f}[0] = 11 - k; kept{f} = k * one;\n"
                   f"            for (int i = 0; i < 4; i++) out[i] = make_{name}(i + 50 * one);\n"
                   f"            for (int i = 0; i < 3; i++) in[i] = make_{name}(k * 7 + i * one);\n"
                   f"            s = hash(s * 31 + f{f}(out, in, make_{name}(k + 20), ({element})(k - 4), k), out, sizeof out);\n"
@@ -3482,6 +3544,177 @@ def gen_tables(rnd):
     return Case({"main.c": src}, ["-O1"] + SANITIZE)
 
 
+# --- elements ----------------------------------------------------------------
+
+ELEMENTS_HEAD = """#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+typedef unsigned long long U;
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/mman.h>
+#endif
+enum { PAGE = 65536 };
+static U seed = 1, h = 14695981039346656037u;
+static U next(void) { seed = seed * 6364136223846793005u + 1442695040888963407u; return seed >> 33; }
+static void add(U x) { h = (h ^ x) * 1099511628211u; }
+/* The last of two pages that programs may access, in front of one that they may not. */
+static char *ending(void) {
+#if defined(__unix__) || defined(__APPLE__)
+    char *p = mmap(0, 4 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (p != MAP_FAILED && !mprotect(p + 2 * PAGE, 2 * PAGE, PROT_NONE)) return p + 2 * PAGE;
+#endif
+    return (char *)malloc(2 * PAGE) + 2 * PAGE;
+}
+"""
+ELEMENT_TYPES = ["signed char", "unsigned char", "short", "unsigned short", "int", "unsigned", "long long", "U",
+                 "float", "double", "int", "unsigned", "float", "double", "long long"]
+FLOATING = ("float", "double")
+MOST_ELEMENTS = 70
+
+
+def element_operand(rnd, ty, arrays, apart_from):
+    """An operand of a comparison of numbers of `ty`, or a number to store. The array `apart_from` is a rare one."""
+    same = [f"{a}[i]" for a, other in arrays if other == ty and (a != apart_from or rnd.random() < 0.1)]
+    number = rnd.choice(ORDERED[ty] + ["3", "5"]) if ty in FLOATING else rnd.choice(["0", "1", "3", "7", "100"])
+    k = "k" if ty == arrays[0][1] else f"({ty})k" if arrays[0][1] not in FLOATING else f"({ty})1"
+    return rnd.choice([*same, *same, *same, k, f"({ty})({number})"])
+
+
+def element_test(rnd, arrays):
+    ty = rnd.choice([t for _, t in arrays])
+    first = rnd.choice([a for a, other in arrays if other == ty])
+    order = rnd.choice(["<", ">", "<", ">", "<=", ">=", "==", "!="])
+    test = f"{first}[i] {order} {element_operand(rnd, ty, arrays, first)}"
+    return f"!({test})" if rnd.random() < 0.15 else test
+
+
+def element_body(rnd, arrays):
+    """The body of a loop over `arrays`, and the variable that it changes, if any, with its type and start."""
+    (a, ty), (b, other) = arrays[:2]
+    shape = rnd.randrange(15)
+    value = lambda: element_operand(rnd, ty, arrays, a)
+    test = element_test(rnd, arrays)
+    if shape < 4:
+        text = f"if ({test}) {a}[i] = {value()};"
+        extra = rnd.randrange(8)
+        if extra == 0:
+            text += f" else {a}[i] = {value()};"
+        elif extra == 1:
+            text = f"{a}[i] = {value()}; {text}"
+        elif extra == 2:
+            text += f" else {{ {b}[i] = ({other}){rnd.randrange(9)}; }}"
+        elif extra == 3:
+            text = f"if ({test}) {{ {a}[i] = {value()}; {b}[i] = ({other}){rnd.randrange(9)}; }}"
+        elif extra == 4:
+            text += f" {b}[i] = {element_operand(rnd, other, arrays, b)};"
+        return text, None
+    if shape < 6:
+        chosen = f"{test} ? {value()} : {value()}"
+        return rnd.choice([f"{a}[i] = {chosen};", f"{ty} v = {value()}; if ({test}) v = {value()}; {a}[i] = v;"]), None
+    if shape < 8:
+        order = rnd.choice("<>") + rnd.choice(["", "", "="])
+        start = rnd.choice(["k", "k", f"({ty})({rnd.choice(ORDERED[ty])})"])
+        x = f"{a}[i]"
+        return rnd.choice([f"if ({x} {order} m) m = {x};", f"m = {x} {order} m ? {x} : m;", f"m = m {order} {x} ? m : {x};",
+                           f"{x} {order} m ? m = {x} : 0;"]), (ty, start)
+    if shape < 10:
+        count = rnd.choice(["int", "unsigned", "long long", "U", "unsigned char", "short"])
+        step = rnd.choice(["1", "1", "3", f"(unsigned){a}[i]" if ty not in FLOATING else "2"])
+        count = "unsigned" if "[" in step else count
+        return rnd.choice([f"m += {test};", f"if ({test}) m++;", f"if ({test}) m += {step};", f"m -= {test};",
+                           f"m += {test} ? {step} : 0;"]), (count, str(rnd.randrange(100)))
+    if shape in (10, 13, 14):
+        x = f"{b}[{rnd.choice(['2 * i', '2 * i + 1', 'i * 2'])}]"
+        op = "+" if ty in FLOATING else "^"
+        if other != ty or rnd.random() < 0.4:
+            return f"{a}[i] = ({ty}){x};", None
+        if ty not in FLOATING and rnd.random() < 0.3:
+            return f"m ^= {x};", (ty, "k")
+        return f"{a}[i] = {x} {op} {rnd.choice([f'{b}[2 * i + 1]', f'{b}[2 * i]', f'{a}[i]', f'{b}[i]', 'k'])};", None
+    if shape == 11 and ty in FLOATING:
+        root, size = ("sqrtf", "fabsf") if ty == "float" else ("sqrt", "fabs")
+        x = f"{rnd.choice([a, b]) if other == ty else a}[i]"
+        return f"{a}[i] = {rnd.choice([f'{root}({x})', f'{size}({x})', f'{root}({size}({x}))', f'{x} < 0 ? -{x} : {x}', f'-{x}'])};", None
+    if shape == 11 and ty in ("int", "long long"):
+        size = "abs" if ty == "int" else "llabs"
+        x = f"{rnd.choice([a, b]) if other == ty else a}[i] / 2"
+        return f"{a}[i] = {rnd.choice([f'{size}({x})', f'{x} < 0 ? -({x}) : {x}'])};", None
+    return f"{a}[i] = ({ty}){b}[i];", None
+
+
+def gen_elements(rnd):
+    """Each function is called for every count of elements up to a few vectors. Its arrays are parts of one object, where they
+    may overlap, or end at a page without access. A conversion of a floating-point number to an integer is defined for the
+    numbers of a small type alone, so the arrays of such a program hold those."""
+    text, calls = ELEMENTS_HEAD, []
+    for ty in dict.fromkeys(ELEMENT_TYPES):
+        name = ty.replace(" ", "_")
+        numbers = ", ".join(ORDERED[ty])
+        show = "if (x != x) { add(7); continue; } " if ty in FLOATING else ""
+        text += (f"static const {ty} s_{name}[] = {{ {numbers} }};\n"
+                 f"static void fill_{name}({ty} *p, int n, int small) {{\n"
+                 f"    for (int i = 0; i < n; i++) p[i] = small || next() % 3 ? ({ty})(next() % 12) : s_{name}[next() % {len(ORDERED[ty])}];\n}}\n"
+                 f"static void add_{name}(const {ty} *p, int n) {{\n"
+                 f"    for (int i = 0; i < n; i++) {{ {ty} x = p[i]; {show}U u = 0; memcpy(&u, &x, sizeof x); add(u); }}\n}}\n")
+    for f in range(rnd.randrange(3, 7)):
+        ty = rnd.choice(ELEMENT_TYPES)
+        types = [ty, ty if rnd.random() < 0.6 else rnd.choice(ELEMENT_TYPES), ty if rnd.random() < 0.6 else rnd.choice(ELEMENT_TYPES)]
+        arrays = list(zip("abc", types))
+        body, variable = element_body(rnd, arrays)
+        names = [t.replace(" ", "_") for t in types]
+        is_strided = "2" in body and ("2 * i" in body or "i * 2" in body)
+        is_small = ty not in FLOATING and types[1] in FLOATING and f"({ty})b[" in body
+        result, start = variable or ("int", "0")
+        counter = rnd.choice(["int", "int", "unsigned", "long", "size_t"])
+        bound = rnd.choice(["n", "n", "n", "n", str(rnd.randrange(1, 34 if is_strided else 40))])
+        restrict = rnd.choice(["", "", "restrict "])
+        loop = f"for ({counter} i = 0; i < ({counter}){bound}; i++) {{ {body} }}"
+        if rnd.random() < 0.15:
+            loop = f"{{ {counter} i = 0; while (i < ({counter}){bound}) {{ {body} i++; }} }}"
+        heads = ", ".join(f"{t} *{restrict}{a}" for a, t in arrays)
+        text += f"__attribute__((noinline)) static {result} f{f}(int n, {heads}, {ty} k) {{\n    {result} m = {start};\n    (void)k; (void)c;\n"
+        is_local = not is_strided and rnd.random() < 0.3
+        if is_local:
+            text += (f"    {ty} v[{MOST_ELEMENTS}];\n    memcpy(v, a, sizeof v);\n"
+                     f"    {{ {ty} *{rnd.choice(['', 'const '])}a = v;\n    {loop} }}\n    memcpy(a, v, sizeof v);\n")
+        else:
+            text += f"    {loop}\n"
+        text += "    return m;\n}\n"
+        # The arrays: `room` elements each, at an offset that lets them overlap where that is defined, or at the end of a page.
+        room = MOST_ELEMENTS
+        most = 33 if is_strided else 67
+        for end in rnd.sample([0, 1, 2], 2):
+            placed = []
+            for at, (a, t) in enumerate(arrays):
+                size = f"(int)sizeof({t})"
+                if end == 0:
+                    placed.append(f"({t} *)(page[{at}] - {room} * {size})")
+                elif end == 1 and not is_local and not restrict and t == ty:
+                    placed.append(f"({t} *)(page[0] - 4096 + {rnd.choice([0, 0, 1, 2, 3, 4, 5, 8, 9])} * 8)")
+                else:
+                    placed.append(f"({t} *)(page[{at}] - 2048 + {rnd.randrange(4)} * {size})")
+            shift = f"{room} - " if end == 0 and not is_strided and not is_local and bound == "n" else ""
+            heads = ", ".join(f"{a} + {shift}n" if shift else a for a, _ in arrays)
+            if end == 0 and is_strided and bound == "n":
+                # The last element that the loop reads is the last of the page.
+                heads = f"a + {room} - n, b + {room} - (n ? 2 * n - {int('+ 1]' not in body)} : 0), c"
+            filled = "".join(f"            fill_{name}({a}, {room}, {int(is_small)});\n" for (a, _), name in zip(arrays, names))
+            if is_small and end == 1:
+                continue
+            added = "".join(f"            add_{name}({a}, {room});\n" for (a, _), name in zip(arrays, names))
+            pointers = "".join(f"            {t} *{a} = {where};\n" for (a, t), where in zip(arrays, placed))
+            calls.append(f"    for (int n = 0; n < {most}; n++)\n        for (int j = 0; j < 2; j++) {{\n{pointers}{filled}"
+                         f"            {ty} k; fill_{names[0]}(&k, 1, {int(is_small)});\n"
+                         f"            {result} m = f{f}(n, {heads}, k);\n"
+                         f"            add_{result.replace(' ', '_')}(&m, 1);\n{added}        }}\n"
+                         f"    printf(\"f{f} %llx\\n\", h);\n")
+    body = "".join(calls)
+    text += f"int main(void) {{\n    char *page[3] = {{ ending(), ending(), ending() }};\n{body}    return 0;\n}}\n"
+    # `0.0f > k ? k : 0.0f` is -0.0 for a `k` of -0.0 with the optimizer of Apple clang 21.
+    return Case({"main.c": text}, ["-O0", "-fno-strict-aliasing", "-ffp-contract=off"])
+
+
 # --- mutated -----------------------------------------------------------------
 
 TOKEN = re.compile(
@@ -3500,7 +3733,74 @@ SPLICED = (
 # The generators that rewrite another's program.
 DERIVED = ("mutated", "assembly")
 # A callee and a caller, each a unit of its own.
-TWO_UNITS = ("calls", "vector_calls")
+TWO_UNITS = ("calls", "vector_calls", "sections")
+
+
+# --- sections ----------------------------------------------------------------
+
+def gen_sections(rnd):
+    """A graph of functions and objects over two units. An edge goes to a node with a higher
+    number, so that every call ends."""
+    count = rnd.randint(6, 14)
+    kinds = [rnd.choice(["function", "function", "function", "object", "table", "thread"]) for _ in range(count)]
+    functions = [i for i, kind in enumerate(kinds) if kind == "function"] or [0]
+    kinds[functions[0]] = "function"
+    edges = {i: rnd.sample(range(i + 1, count), min(count - i - 1, rnd.randint(0, 3))) for i in range(count)}
+    for i, kind in enumerate(kinds):
+        if kind in ("object", "thread"):
+            edges[i] = []
+        elif kind == "table":
+            edges[i] = [j for j in functions if j > i][:3]
+    starts = rnd.sample(functions, rnd.randint(1, min(3, len(functions))))
+    constructed = starts.pop() if len(starts) > 1 else None
+    bounded = rnd.choice([None, *(i for i, kind in enumerate(kinds) if kind == "object")])
+    reached, todo = set(), [*starts, *([constructed] if constructed is not None else [])]
+    todo += [bounded] if bounded is not None else []
+    while todo:
+        i = todo.pop()
+        if i not in reached:
+            reached.add(i)
+            todo += edges[i]
+    declared = {
+        "function": "U n{i}(U x);", "object": "extern U n{i}[4];", "table": "extern U (*const n{i}[])(U);",
+        "thread": "extern _Thread_local U n{i};",
+    }
+    head = "typedef unsigned long long U;\nU absent(U x);\nextern U absent_object;\nextern U total;\n"
+    head += "".join(declared[kind].format(i=i) + "\n" for i, kind in enumerate(kinds))
+    units = ["#include <stdio.h>\n#include \"nodes.h\"\nU total;\n", "#include \"nodes.h\"\n"]
+    for i, kind in enumerate(kinds):
+        lost = i not in reached and rnd.random() < 0.7
+        unit = rnd.randrange(2)
+        text = ""
+        if kind == "object":
+            section = '__attribute__((section("bounded"))) ' if i == bounded else ""
+            text = f"{section}U n{i}[4] = {{ {', '.join(str(rnd.randint(1, 99)) for _ in range(4))} }};\n"
+        elif kind == "thread":
+            text = f"_Thread_local U n{i}{rnd.choice(['', f' = {rnd.randint(1, 99)}'])};\n"
+        elif kind == "table":
+            entries = [f"n{j}" for j in edges[i]] + (["absent"] if lost else [])
+            text = f"U (*const n{i}[])(U) = {{ {', '.join([*entries, '0'])} }};\n"
+        else:
+            body = [f"x = x * {rnd.randrange(3, 99, 2)} + {i};"]
+            for j in edges[i]:
+                body.append({
+                    "function": f"x += n{j}(x);", "object": f"x ^= n{j}[x % 4];", "thread": f"n{j} += x; x ^= n{j};",
+                    "table": f"for (int k = 0; n{j}[k]; k++) x += n{j}[k](x);",
+                }[kinds[j]])
+            if lost:
+                body.append(rnd.choice(["x += absent(x);", "x += absent_object;"]))
+            text = f"U n{i}(U x) {{ {' '.join(body)} return x; }}\n"
+        units[unit] += text
+    if constructed is not None:
+        units[1] += f"__attribute__((constructor)) static void construct(void) {{ total = n{constructed}(5); }}\n"
+    if bounded is not None:
+        units[0] += "extern U __start_bounded[], __stop_bounded[];\n"
+    units[0] += "int main(void) {\n"
+    if bounded is not None:
+        units[0] += "    for (U *p = __start_bounded; p < __stop_bounded; p++) total = total * 31 + *p;\n"
+    units[0] += "".join(f"    total += n{i}({rnd.randint(0, 99)});\n" for i in starts)
+    units[0] += "    printf(\"%llu\\n\", total);\n}\n"
+    return Case({"nodes.h": head, "main.c": units[0], "other.c": units[1]}, sections=True)
 
 
 # --- orders ------------------------------------------------------------------
@@ -3650,6 +3950,7 @@ GENERATORS = {
     "masks": gen_masks,
     "rotates": gen_rotates,
     "iterators": gen_iterators,
+    "steps": gen_steps,
     "counts": gen_counts,
     "pressure": gen_pressure,
     "pointers": gen_pointers,
@@ -3666,11 +3967,13 @@ GENERATORS = {
     "arms": gen_arms,
     "repeats": gen_repeats,
     "orders": gen_orders,
+    "elements": gen_elements,
     "positions": gen_positions,
     "truths": gen_truths,
     "tables": gen_tables,
     "mutated": gen_mutated,
     "assembly": gen_assembly,
+    "sections": gen_sections,
 }
 
 
@@ -3729,7 +4032,7 @@ def check_run(case, cc, badc, cwd, target="", self_check=False, wasm_ref_inc=Non
         if want is None:
             return "skip", "reference: " + failure
     elif not self_check:
-        built = run([cc, "-w", *case.ref_flags, ref_src, "-o", "ref"], cwd)
+        built = run([cc, "-w", *case.ref_flags, ref_src, "-o", "ref", *MATH_LIBRARY], cwd)
         if built.returncode != 0:
             return "skip", "reference: " + first_error(built)
         want, failure = output_of("./ref", cwd)
@@ -3750,7 +4053,7 @@ def check_run(case, cc, badc, cwd, target="", self_check=False, wasm_ref_inc=Non
     out_name = "out.wasm" if wasm else "out"
     for opt in ([], ["-O"]):
         level = "-O" if opt else "-O0"
-        built = run([badc, *BADC_FLAGS, *tflags, *opt, *contract, "main.c", "-o", out_name], cwd)
+        built = run([badc, *BADC_FLAGS, *tflags, *opt, *contract, *case.flags, "main.c", "-o", out_name], cwd)
         if built.returncode != 0:
             return "differ", f"badc {level}: " + first_error(built)
         got, failure = output_of(out_name if wasm else "./out", cwd, wasm=wasm)
@@ -3959,6 +4262,31 @@ def check_assembly(case, cc, badc, cwd):
     return "ok", ""
 
 
+def check_sections(case, cc, badc, cwd):
+    """The two units by each compiler, linked by `badc --gc-sections`."""
+    apart = ["-w", "-ffunction-sections", "-fdata-sections"]
+    for compiler, flags in (("ref", [cc, "-O1", "-fPIE"]), ("badc", [badc, "-q"]), ("badc-O", [badc, "-q", "-O"])):
+        for unit in ("main", "other"):
+            built = run([*flags, *apart, "-c", f"{unit}.c", "-o", f"{unit}-{compiler}.o"], cwd)
+            if built.returncode != 0:
+                return ("skip" if compiler == "ref" else "differ"), f"{compiler}: " + first_error(built)
+    linked = run([cc, "-Wl,--gc-sections", "main-ref.o", "other-ref.o", "-o", "ref"], cwd)
+    if linked.returncode != 0:
+        return "skip", "reference: " + first_error(linked)
+    want, failure = output_of("./ref", cwd)
+    if want is None:
+        return "skip", "reference: " + failure
+    for one, other in itertools.product(("ref", "badc", "badc-O"), repeat=2):
+        pair = f"main by {one}, other by {other}"
+        built = run([badc, "-q", "--gc-sections", f"main-{one}.o", f"other-{other}.o", "-o", "out"], cwd)
+        if built.returncode != 0:
+            return "differ", f"{pair}: " + first_error(built)
+        got, failure = output_of("./out", cwd)
+        if got != want:
+            return "differ", f"{pair}: " + (failure or first_difference(want, got))
+    return "ok", ""
+
+
 def reference_compiler(named):
     for cc in [named] if named else ["clang", "gcc", "cc"]:
         if shutil.which(cc):
@@ -3988,8 +4316,8 @@ def fuzz(args):
     wasm_ref_inc = setup_wasm_ref(badc, cc, target, wasm_ref_root) if wasm_ref_root else None
     try:
       for name in names:
-        if name == "assembly" and (wasm or not sys.platform.startswith("linux")):
-            print("shape_fuzz: assembly: not run, target is not native ELF")
+        if name in ("assembly", "sections") and (wasm or not sys.platform.startswith("linux")):
+            print(f"shape_fuzz: {name}: not run, target is not native ELF")
             continue
         if name == "vector_calls" and wasm:
             print("shape_fuzz: vector_calls: not run, no convention for all of its vectors")
@@ -4003,6 +4331,8 @@ def fuzz(args):
                         f.write(text)
                 if case.mutated:
                     verdict, detail = check_ends(case, cc, badc, cwd, target=target)
+                elif case.sections:
+                    verdict, detail = check_sections(case, cc, badc, cwd)
                 elif case.assembly:
                     verdict, detail = check_assembly(case, cc, badc, cwd)
                 elif case.calls:

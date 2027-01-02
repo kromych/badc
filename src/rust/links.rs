@@ -21,6 +21,8 @@ pub struct NativeLink {
     pub kind: LinkKind,
     /// The name is that of a file, without a prefix or suffix to add.
     pub is_verbatim: bool,
+    /// The folders of the crate that names it, which come before those of the link.
+    pub folders: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,16 +53,29 @@ pub struct GivenLink {
 pub struct NativeLinks {
     /// What options name for the crates, by the numbers of these.
     given: BTreeMap<usize, Vec<GivenLink>>,
+    /// Where options have the libraries of these crates.
+    folders: BTreeMap<usize, Vec<String>>,
     /// The names in the attributes of each of these crates.
     named: BTreeMap<usize, BTreeSet<String>>,
     found: Vec<Arc<NativeLink>>,
+    of_std: Vec<Arc<NativeLink>>,
 }
 
 impl NativeLinks {
-    pub fn give(&mut self, krate: usize, links: Vec<GivenLink>) {
+    pub fn give(&mut self, krate: usize, links: Vec<GivenLink>, folders: Vec<String>) {
         if !links.is_empty() {
             self.given.insert(krate, links);
         }
+        if !folders.is_empty() {
+            self.folders.insert(krate, folders);
+        }
+    }
+
+    /// The library that an attribute in `std` names by `link`.
+    pub fn of_std(&mut self, link: NativeLink) -> Arc<NativeLink> {
+        let link = Arc::new(link);
+        self.of_std.push(Arc::clone(&link));
+        link
     }
 
     /// The library that an attribute in a crate names by `link`.
@@ -70,10 +85,12 @@ impl NativeLinks {
             names.insert(link.name.clone());
             link = GivenLink::applied(given, link);
         }
-        self.add(link)
+        self.add(Some(krate), link)
     }
 
-    fn add(&mut self, link: NativeLink) -> Arc<NativeLink> {
+    fn add(&mut self, krate: Option<usize>, mut link: NativeLink) -> Arc<NativeLink> {
+        let folders = krate.and_then(|krate| self.folders.get(&krate));
+        link.folders = folders.cloned().unwrap_or_default();
         if let Some(found) = self.found.iter().find(|found| ***found == link) {
             return Arc::clone(found);
         }
@@ -82,11 +99,15 @@ impl NativeLinks {
         link
     }
 
-    pub fn into_all(mut self) -> Vec<Arc<NativeLink>> {
+    /// The libraries for the link. Those of `std` are among them if the program has that crate.
+    pub fn into_all(mut self, has_std: bool) -> Vec<Arc<NativeLink>> {
+        for link in core::mem::take(&mut self.of_std).iter().filter(|_| has_std) {
+            self.add(None, NativeLink::clone(link));
+        }
         for (krate, given) in core::mem::take(&mut self.given) {
             let names = self.named.remove(&krate).unwrap_or_default();
             for link in given.iter().filter_map(|link| link.unnamed(&names)) {
-                self.add(link.clone());
+                self.add(Some(krate), link.clone());
             }
         }
         self.found
@@ -177,6 +198,7 @@ impl Link {
             name,
             kind: LinkKind::Dylib,
             is_verbatim: false,
+            folders: Vec::new(),
         };
         if let Some((kind, span)) = kind {
             link.kind =
@@ -213,6 +235,7 @@ impl GivenLink {
             name: own.into(),
             kind: LinkKind::Dylib,
             is_verbatim: false,
+            folders: Vec::new(),
         };
         if let Some(how) = how {
             let (kind, modifiers) = match how.split_once(':') {

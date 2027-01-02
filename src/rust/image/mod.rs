@@ -68,7 +68,7 @@ pub(super) struct Library {
     pub imports: MacroImports,
 }
 
-const MAGIC: [u8; 8] = *b"badcrs\x02\n";
+const MAGIC: [u8; 8] = *b"badcrs\x03\n";
 
 /// The sections of an image, whose lengths are at its start behind `MAGIC` and the check sum.
 #[derive(Clone, Copy)]
@@ -510,10 +510,10 @@ impl Stored for Span {
         let distance = (start as i64).wrapping_sub(w.last as i64);
         w.number((distance << 1 ^ distance >> 63) as u64);
         w.last = start;
-        let has_edition = self.edition() != w.edition;
-        w.number((self.size() as u64) << 1 | u64::from(has_edition));
-        if has_edition {
-            self.edition().write(w);
+        let has_marks = self.edition() != w.edition || self.allows_unstable();
+        w.number((self.size() as u64) << 1 | u64::from(has_marks));
+        if has_marks {
+            w.out.push(self.marks());
         }
     }
 
@@ -523,12 +523,12 @@ impl Stored for Span {
         r.last = r.last.wrapping_add(distance as u64);
         let start = r.place(r.last);
         let n = r.number();
-        let edition = match n & 1 {
-            0 => r.of.edition,
-            _ => Edition::read(r),
-        };
         let end = start.saturating_add((n >> 1) as u32);
-        Self::DUMMY.with(start, end).in_edition(edition)
+        let place = Self::DUMMY.with(start, end);
+        match n & 1 {
+            0 => place.in_edition(r.of.edition),
+            _ => place.with_marks(r.byte()),
+        }
     }
 }
 

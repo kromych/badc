@@ -115,6 +115,9 @@ impl CfgContext {
         let [name] = &meta.path[..] else {
             return Err("a path that is no identifier".into());
         };
+        if matches!(&**name, "crate" | "self" | "super" | "Self") {
+            return Err(format!("`{name}` is a keyword"));
+        }
         Ok(match &meta.args {
             AttrArgs::Empty => self.is_set(name),
             AttrArgs::Value(MetaValue::Str(value)) => self.has(name, value),

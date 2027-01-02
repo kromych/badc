@@ -1,12 +1,14 @@
-//! Calls of functions of `<math.h>` that need no library.
+//! Calls of functions of `<math.h>`, and of `abs`, that need no library.
 
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use crate::badc_codegen::ir::{BinOp, FpCastKind, FunctionSsa, Inst, ValueId};
+use crate::badc_codegen::ir::{BinOp, FpCastKind, FunctionSsa, Inst, LoadKind, ValueId};
 use crate::badc_codegen::library_fns::{LibraryCalls, LibraryFn, MathFn};
 use crate::badc_codegen::op::Intrinsic;
 use crate::badc_codegen::passes::invokes;
 use crate::badc_codegen::program::Program;
+use crate::badc_codegen::ssa::tape::{self, At, Insertion};
 use crate::math::wide;
 
 /// Puts its value, the nearest one of its type, in place of each such call with constant arguments,
@@ -21,6 +23,7 @@ pub(crate) fn run(funcs: &mut [FunctionSsa], program: &Program) {
 }
 
 fn run_one(func: &mut FunctionSsa, library: &LibraryCalls) {
+    select_absolute_values(func, library);
     if func.fenv_access {
         return;
     }
@@ -38,6 +41,64 @@ fn run_one(func: &mut FunctionSsa, library: &LibraryCalls) {
     }
     if changed {
         super::constfold::run_one(func);
+    }
+}
+
+/// Puts `x < 0 ? -x : x` in place of each call of `abs` (C17 7.22.6.1).
+fn select_absolute_values(func: &mut FunctionSsa, library: &LibraryCalls) {
+    let mut ins: Vec<Insertion> = Vec::new();
+    let mut calls: Vec<ValueId> = Vec::new();
+    for call in func.blocks.iter().flat_map(|b| b.inst_range.clone()) {
+        let inst = &func.insts[call as usize];
+        let Some((LibraryFn::Abs, &[arg])) = library.get(func, inst) else {
+            continue;
+        };
+        if invokes::cleans_up(inst) {
+            continue;
+        }
+        let first = (func.insts.len() + ins.len()) as ValueId;
+        let extend = |value| Inst::Extend {
+            value,
+            kind: LoadKind::I32,
+            nsw: false,
+        };
+        let is_negative = Inst::BinopI {
+            op: BinOp::Lt,
+            lhs: first,
+            rhs_imm: 0,
+        };
+        let select = Inst::Select {
+            cond: first + 1,
+            a: first + 2,
+            b: first,
+            kind: LoadKind::I64,
+        };
+        let arg = argument(func, arg);
+        let insts = [
+            extend(arg),
+            is_negative,
+            Inst::Neg(first),
+            select,
+            extend(first + 3),
+        ];
+        ins.extend(insts.map(|inst| Insertion {
+            at: At::Before(call),
+            inst,
+            is_f32: false,
+            copy_of: None,
+        }));
+        calls.push(call);
+    }
+    if calls.is_empty() {
+        return;
+    }
+    let rewrite = tape::insert(func, &ins);
+    let results: BTreeMap<ValueId, ValueId> = (calls.iter().zip(rewrite.ids.chunks(5)))
+        .map(|(&call, ids)| (rewrite.remap[call as usize], ids[4]))
+        .collect();
+    func.map_operands(|v| results.get(&v).copied().unwrap_or(v));
+    for &call in results.keys() {
+        func.blank(call as usize);
     }
 }
 
@@ -185,6 +246,24 @@ mod tests {
             b.return_(call);
             let left = left_of(b.finish(), call, name);
             assert!(matches!(left, Inst::CallExt { .. }), "{name}: {left:?}");
+        }
+    }
+
+    #[test]
+    fn abs_is_a_select_of_an_int() {
+        for (width, is_called) in [(4, false), (8, true)] {
+            let mut b = SsaBuilder::hand_built(1, 1, false);
+            let arg = b.param_ref(0, LoadKind::I32);
+            let call = b.call_ext(0, alloc::vec![arg], FpMask::EMPTY, false);
+            let mut widths = ArgWidths::default();
+            widths.set(0, width);
+            b.set_call_arg_widths(call, widths);
+            b.return_(call);
+            let mut func = b.finish();
+            run_one(&mut func, &LibraryCalls::binding(0, LibraryFn::Abs));
+            let has = |is: fn(&Inst) -> bool| func.insts.iter().any(is);
+            assert_eq!(has(|i| matches!(i, Inst::CallExt { .. })), is_called);
+            assert_eq!(has(|i| matches!(i, Inst::Select { .. })), !is_called);
         }
     }
 

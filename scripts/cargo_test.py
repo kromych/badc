@@ -19,6 +19,10 @@ the run leaves them out and then runs them alone, one at a time, holding
 the host's load lock exclusively. A caller naming its own tests after
 `--` gets one run of them.
 
+`--except-lib` stands for the targets besides the library: the binaries, the
+examples, and the files under `tests/` whose features the run has. cargo
+leaves the others out by itself only where the library is a target too.
+
 cargo's output passes through as it arrives. The exit status is cargo's,
 or 1 when cargo succeeded and a binary's count does not add up.
 
@@ -51,6 +55,8 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
+from pathlib import Path
 from typing import BinaryIO, Mapping
 
 import capped
@@ -304,6 +310,16 @@ def self_test() -> int:
     assert phases(["--lib", "--", "--nocapture", "table"]) == [
         (["cargo", "test", "--lib", "--", "--nocapture", "table"], False)
     ]
+    manifest = {
+        "features": {"default": ["std"], "full": ["std", "linker"], "linker": [], "zig": []},
+        "test": [{"name": "cli", "required-features": ["linker"]},
+                 {"name": "cli_zig", "required-features": ["full", "zig"]}],
+    }
+    files = ["cli", "cli_zig", "pdb"]
+    assert name_targets(["--features", "full", EXCEPT_LIB, "-v"], manifest, files) == [
+        "--features", "full", "--bins", "--examples", "--test", "cli", "--test", "pdb", "-v"]
+    assert "cli_zig" in name_targets([EXCEPT_LIB, "--features", "zig full"], manifest, files)
+    assert name_targets(["--lib"], manifest, files) == ["--lib"]
     hosts = ((7.39, 8), (15.99, 8), (31.17, 12), (4.0, 4))
     assert [memory_jobs(gib, cpus, False) for gib, cpus in hosts] == [1, 8, 12, 1]
     assert memory_jobs(15.99, 4, True) == 4 and memory_jobs(15.99, 16, True) < 16
@@ -353,6 +369,28 @@ def phases(args: list[str]) -> list[tuple[list[str], bool]]:
     ]
 
 
+EXCEPT_LIB = "--except-lib"
+
+
+def name_targets(args: list[str], manifest: dict, files: list[str]) -> list[str]:
+    """`args` with the targets that `EXCEPT_LIB` stands for in its place.
+    `files` are the names of the files under `tests/`."""
+    if EXCEPT_LIB not in args:
+        return args
+    has: set[str] = set()
+    found = ["default", *args[args.index("--features") + 1].split()]
+    while found:
+        feature = found.pop()
+        if feature not in has:
+            has.add(feature)
+            found += manifest["features"].get(feature, [])
+    needs = {name: set() for name in files}
+    needs |= {test["name"]: set(test.get("required-features", ())) for test in manifest["test"]}
+    named = [arg for name in sorted(needs) if needs[name] <= has for arg in ("--test", name)]
+    at = args.index(EXCEPT_LIB)
+    return [*args[:at], "--bins", "--examples", *named, *args[at + 1 :]]
+
+
 def skipped(log: str) -> list[str]:
     """The distinct lines of the skip log `log`."""
     try:
@@ -386,8 +424,10 @@ def main() -> int:
 
 
 def run_phases() -> int:
+    with open("Cargo.toml", "rb") as f:
+        args = name_targets(sys.argv[1:], tomllib.load(f), [p.stem for p in Path("tests").glob("*.rs")])
     total, cpus = capped.total_memory_gib(), os.cpu_count() or 1
-    if omit_test_symbols(total, sys.argv[1:], os.environ):
+    if omit_test_symbols(total, args, os.environ):
         os.environ["CARGO_PROFILE_TEST_DEBUG"] = "0"
         print(f"cargo_test.py: omitting Rust test symbols for {total:.1f} GiB of memory", flush=True)
     if total is not None and "CARGO_BUILD_JOBS" not in os.environ:
@@ -395,7 +435,7 @@ def run_phases() -> int:
         os.environ["CARGO_BUILD_JOBS"] = str(jobs)
         if jobs < cpus:
             print(f"cargo_test.py: {jobs} build jobs for {total:.1f} GiB of memory", flush=True)
-    for argv, exclusive in phases(sys.argv[1:]):
+    for argv, exclusive in phases(args):
         # A suite loads the host; a timer-bound phase waits for it.
         with host_load.held(exclusive=exclusive):
             status = run(argv, sys.stdout.buffer)

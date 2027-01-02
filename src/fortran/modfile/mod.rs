@@ -111,13 +111,16 @@ pub fn serialize_mod(m: &ModuleInterface) -> String {
             Some((None, off)) => format!(" COMMON=-:{off}"),
             None => String::new(),
         };
+        // Without the word, as in a file of an older version, the storage may be shared.
+        let own_tail = if v.is_shared { "" } else { " OWN" };
         out.push_str(&format!(
-            "VAR {} {} {} {} {}{}\n",
+            "VAR {} {} {} {} {}{}{}\n",
             name,
             v.link_name,
             u8::from(v.is_allocatable),
             u8::from(v.is_pointer),
             encode_ftype(&v.ty),
+            own_tail,
             common_tail
         ));
         if is_priv && emitted_priv.insert(name.as_str()) {
@@ -457,7 +460,12 @@ pub fn deserialize_mod(text: &str) -> Option<ModuleInterface> {
                 let is_allocatable = sp.next()? == "1";
                 let is_pointer = sp.next()? == "1";
                 let ty = decode_ftype(sp.next()?)?;
-                let common_alias = match sp.next() {
+                let mut tail = sp.next();
+                let is_shared = tail != Some("OWN");
+                if !is_shared {
+                    tail = sp.next();
+                }
+                let common_alias = match tail {
                     Some(tok) => {
                         let body = tok.strip_prefix("COMMON=")?;
                         let (cn, off_s) = body.split_once(':')?;
@@ -477,6 +485,7 @@ pub fn deserialize_mod(text: &str) -> Option<ModuleInterface> {
                         ty,
                         is_allocatable,
                         is_pointer,
+                        is_shared,
                         global_id: None,
                         common_alias,
                     },

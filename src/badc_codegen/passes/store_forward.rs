@@ -1159,6 +1159,7 @@ fn run_one_with(
                 | Inst::AtomicCas16 { .. }
                 | Inst::AtomicLoad { .. }
                 | Inst::AtomicStore { .. }
+                | Inst::MaskedStore { .. }
                 | Inst::AllocaInit(_) => {
                     table.clear();
                     indexed.clear();
@@ -2260,6 +2261,7 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                 | Inst::AtomicCas16 { .. }
                 | Inst::AtomicLoad { .. }
                 | Inst::AtomicStore { .. }
+                | Inst::MaskedStore { .. }
                 | Inst::AllocaInit(_) => {
                     table.clear();
                     slot_table.retain(|e| !exposed.contains(&e.off));

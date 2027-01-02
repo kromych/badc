@@ -615,7 +615,8 @@ pub fn fixed_operand_registers(operands: &[AsmOperand]) -> u32 {
 /// Canonicalize named operand references: `%[name]` and `%<modifier>[name]`
 /// (one modifier letter, e.g. `%c[x]` / `%w[x]`) become `%N` /
 /// `%<modifier>N` with `N` the operand's position. `%l[label]` is the
-/// `asm goto` label reference and is left as it is.
+/// `asm goto` label reference and is left as it is. `%{`, `%|`, and `%}` are the
+/// characters themselves, which gcc otherwise reads as alternatives of dialects.
 pub fn rewrite_named_operand_refs(
     template: &[u8],
     names: &[Option<String>],
@@ -630,6 +631,11 @@ pub fn rewrite_named_operand_refs(
         }
         if template.get(i + 1) == Some(&b'%') {
             out.extend_from_slice(&template[i..i + 2]);
+            i += 2;
+            continue;
+        }
+        if let Some(&c @ (b'{' | b'|' | b'}')) = template.get(i + 1) {
+            out.push(c);
             i += 2;
             continue;
         }

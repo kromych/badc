@@ -26,6 +26,8 @@ mod bulk_copy;
 mod countdown;
 #[cfg(feature = "optimizer")]
 mod jam;
+#[cfg(feature = "optimizer")]
+mod loop_conditions;
 #[cfg(all(badc_x86_64, feature = "optimizer"))]
 mod x64_vec_addr;
 
@@ -6541,7 +6543,7 @@ fn x64_negation_does_not_fuse_a_comparison_into_the_branch() {
 fn short_branch_choosing_values_is_a_select() {
     const SRC: &str = "long count_below(const int *p, int n, int k) {\n\
     long c = 0;\n\
-    for (int i = 0; i < n; i++) { if (p[i] < k) c++; }\n\
+    for (int i = 0; i < n; i++) { if (p[c] < k) c++; }\n\
     return c;\n}\n\
 long diamond(long x, long y) { long r; if (x < y) r = y - x; else r = x - y; return r; }\n\
 void minmax(long a, long b, long *lo, long *hi) {\n\
@@ -11757,6 +11759,29 @@ fn a_pointer_stepped_in_a_loop_is_read_through_its_step() {
     m.finish();
 }
 
+/// A post-indexed access sets no flags, so the branch on a pointer that one
+/// steps tests the register.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
+#[test]
+fn a64_a_pointer_stepped_by_an_access_is_tested_itself() {
+    const SRC: &str = "long two(long *p, long k) {\n\
+    if (k != 1) return -1;\n\
+    long *q = p + 1;\n\
+    long n = q[-1];\n\
+    if (q) return n + *q;\n\
+    return 0;\n\
+}\n";
+    let ws = a64(SRC, "two");
+    // `ldr xN, [xM], #8`, and `cbz` or `cbnz` of xM behind it.
+    let step = ws.iter().position(|&w| w & 0xFFFF_FC00 == 0xF840_8400);
+    let step = step.unwrap_or_else(|| panic!("no post-indexed load: {ws:08x?}"));
+    let base = ws[step] >> 5 & 31;
+    assert!(
+        matches!(ws[step + 1], w if w & 0xFE00_001F == 0xB400_0000 | base),
+        "{ws:08x?}"
+    );
+}
+
 #[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_counted_loop_closes_on_its_decrement() {
@@ -13485,6 +13510,7 @@ __m128 k(__m128 a, __m128 b, __m128 c, __m128 d) {\n\
 fn x64_a_floating_load_read_once_is_its_readers_memory_operand() {
     const SRC: &str = "double scale(double a, const double *p) { return a * p[2]; }\n\
 float less(float a, const float *p, long i) { return a - p[i]; }\n\
+double fuse(double a, const double *p, double c, long i) { return a * p[i] + c; }\n\
 double dot(const double *x, const double *y, int n) {\n\
     double s = 0;\n\
     for (int i = 0; i < n; i++) s += x[i] * y[i];\n\
@@ -13503,7 +13529,8 @@ double dot(const double *x, const double *y, int n) {\n\
     for (name, ops, indexed, loads) in [
         ("scale", &[0x0F59u16][..], false, 0),
         ("less", &[0x0F5C][..], true, 0),
-        ("dot", &[0x3899, 0x38A9, 0x38B9][..], true, 1),
+        ("fuse", &[0x3899, 0x38A9, 0x38B9][..], true, 0),
+        ("dot", &[0x0F59][..], true, 1),
     ] {
         let insns = x64_insns(&function_bytes(&obj, name));
         assert!(
@@ -13556,6 +13583,52 @@ int cmp(double a, double b) { return a + 2.0 < b * 2.0 && a > 2.0; }\n";
         insns.iter().any(|i| compare(i) && rip(i)),
         "cmp: no literal compare: {insns:x?}"
     );
+}
+
+/// A product that is added to a sum from the iteration ahead stays apart, so
+/// that only the addition is in the chain. It is fused where the sum is not
+/// carried, and where it is one of the values the product is formed from, as
+/// the product is in the chain then.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_sum_that_a_loop_carries_is_not_fused_with_its_product() {
+    const SRC: &str = "double dot(const double *a, const double *b, int n) {\n\
+    double s = 0; for (int i = 0; i < n; i++) s += a[i] * b[i]; return s; }\n\
+float less(const float *a, const float *b, float s, int n) {\n\
+    for (int i = 0; i < n; i++) s -= a[i] * b[i]; return s; }\n\
+double twice(const double *a, const double *b, int n) {\n\
+    double s = 0;\n\
+    for (int i = 0; i < n; i++) { s += a[i] * 3; s = b[i] * 5 + s; }\n\
+    return s; }\n\
+double addend(const double *a, const double *b, int n) {\n\
+    double s = 0; for (int i = 0; i < n; i++) s += a[i] * b[i] + b[i + 1]; return s; }\n\
+double horner(const double *a, double x, int n) {\n\
+    double r = 0; for (int i = 0; i < n; i++) r = r * x + a[i]; return r; }\n\
+double spring(double x, double v, double dt, int n) {\n\
+    for (int i = 0; i < n; i++) { v -= dt * x; x += dt * v; } return x; }\n\
+void axpy(double *y, const double *x, double k, int n) {\n\
+    for (int i = 0; i < n; i++) y[i] += k * x[i]; }\n\
+double last(const double *a, double x, double y, int n) {\n\
+    double s = 0; for (int i = 0; i < n; i++) s += a[i]; return x * y + s; }\n";
+    for &target in super::ELF_TARGETS {
+        for (name, is_fused) in [
+            ("dot", false),
+            ("less", false),
+            ("twice", false),
+            ("addend", true),
+            ("horner", true),
+            ("spring", true),
+            ("axpy", true),
+            ("last", true),
+        ] {
+            let dump = ssa_dump_for(SRC, name, target, true);
+            assert_eq!(
+                dump.contains("Fma {"),
+                is_fused,
+                "{target:?} {name}: {dump}"
+            );
+        }
+    }
 }
 
 /// A fused multiply-add writes its result over an operand dying at it, the

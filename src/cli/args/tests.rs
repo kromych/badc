@@ -1323,7 +1323,7 @@ fn f_family_reaches_the_front_end_and_the_emitter() {
     assert!(!cli.codegen.jump_tables);
     assert!(cli.codegen.conserve_stack);
     assert!(!cli.codegen.zero_init_in_bss);
-    assert!(!cli.codegen.sibling_calls);
+    assert_eq!(cli.codegen.sibling_calls, Some(false));
     assert_eq!(cli.codegen.omit_frame_pointer, None);
     assert!(cli.codegen.red_zone);
     assert_eq!(cli.front.char_signed, Some(true));
@@ -2525,6 +2525,13 @@ fn home_and_sysroot_take_both_spellings() {
 fn entry_and_subsystem_override_the_source_pragmas() {
     let cli = parse(&["--entry=start", "--subsystem=efi_application", "a.o"]);
     assert_eq!(cli.link.entry.as_deref(), Some("start"));
+    let cli = parse(&["-e", "efi_main", "--subsystem=efi_application", "a.o"]);
+    assert_eq!(cli.link.entry.as_deref(), Some("efi_main"));
+    assert!(
+        reject(&["a.o", "-e"])
+            .0
+            .contains("-e requires a symbol name")
+    );
     assert_eq!(cli.link.subsystem, Some(badc::Subsystem::EfiApplication));
     assert!(
         reject(&["--subsystem=nope", "a.o"])

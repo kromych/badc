@@ -13,6 +13,8 @@ mod control;
 #[cfg(feature = "linker")]
 mod derived_types;
 mod dummies;
+#[cfg(feature = "linker")]
+mod elementwise;
 mod entry;
 #[cfg(feature = "linker")]
 mod fold;

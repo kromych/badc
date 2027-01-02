@@ -22,10 +22,105 @@
 //! the product, which the fused operation replaces, becomes `Undef`: left
 //! unread, under `FENV_ACCESS` on it would still be performed and raise
 //! the flags of a rounding the expression no longer has.
+//!
+//! A sum that a loop carries, as `s += a[i] * b[i]` does, stays apart from
+//! its product. The product is ready early, so an iteration takes the latency
+//! of an addition, where it would take that of the fused operation.
 
+use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
-use crate::badc_codegen::ir::{BinOp, FunctionSsa, Inst, ValueId};
+use super::layout::{NaturalLoop, natural_loops};
+use crate::badc_codegen::ir::{BinOp, BlockId, FunctionSsa, Inst, LoadKind, ValueId};
+use crate::badc_codegen::ssa::licm::block_of;
+
+/// The most additions between two values of a carried sum, and the most
+/// instructions that its products are formed from, that are looked at.
+const MAX_ADDENDS: usize = 8;
+const MAX_FACTORS: usize = 64;
+
+/// Adds to `path` the additions that lead from `v` back to `phi`, if they do.
+fn adds_up_to(func: &FunctionSsa, v: ValueId, phi: ValueId, path: &mut Vec<ValueId>) -> bool {
+    match func.insts[v as usize] {
+        _ if v == phi => true,
+        Inst::Copy { value, .. } => adds_up_to(func, value, phi, path),
+        Inst::Binop {
+            op: BinOp::Fadd | BinOp::Fsub,
+            lhs,
+            rhs,
+        } if path.len() < MAX_ADDENDS => {
+            path.push(v);
+            let is_sum = adds_up_to(func, lhs, phi, path) || adds_up_to(func, rhs, phi, path);
+            if !is_sum {
+                path.pop();
+            }
+            is_sum
+        }
+        _ => false,
+    }
+}
+
+/// Whether `v` may depend on `phi`, of this iteration of `l` or an earlier one.
+fn may_depend_on(
+    func: &FunctionSsa,
+    l: &NaturalLoop,
+    block_of: &[BlockId],
+    v: ValueId,
+    phi: ValueId,
+) -> bool {
+    let mut seen = BTreeSet::from([v]);
+    let mut work = alloc::vec![v];
+    while let Some(v) = work.pop() {
+        if v == phi || seen.len() > MAX_FACTORS {
+            return true;
+        }
+        if l.contains(block_of[v as usize]) {
+            func.insts[v as usize].for_each_operand(|o| {
+                if (o as usize) < func.insts.len() && seen.insert(o) {
+                    work.push(o);
+                }
+            });
+        }
+    }
+    false
+}
+
+/// The additions of the sums that the loops of `func` carry. One whose product
+/// depends on the sum is no such one: the product is in the chain as well.
+fn carried_sums(func: &FunctionSsa) -> BTreeSet<ValueId> {
+    let mut sums = BTreeSet::new();
+    let block_of = block_of(func);
+    for l in natural_loops(func).iter() {
+        for phi in func.blocks[l.header as usize].inst_range.clone() {
+            let Inst::Phi {
+                incoming,
+                kind: LoadKind::F32 | LoadKind::F64,
+            } = &func.insts[phi as usize]
+            else {
+                continue;
+            };
+            for &(_, back) in incoming.iter().filter(|(b, _)| l.contains(*b)) {
+                let mut path = Vec::new();
+                if adds_up_to(func, back, phi, &mut path) {
+                    let is_apart = |&sum: &ValueId| {
+                        let mut products = Vec::new();
+                        func.insts[sum as usize].for_each_operand(|o| {
+                            let op = &func.insts[o as usize];
+                            if let Inst::Binop { lhs, rhs, .. } = *op
+                                && !path.contains(&o)
+                            {
+                                products.extend([lhs, rhs]);
+                            }
+                        });
+                        !(products.iter()).any(|&v| may_depend_on(func, l, &block_of, v, phi))
+                    };
+                    sums.extend(path.iter().copied().filter(is_apart));
+                }
+            }
+        }
+    }
+    sums
+}
 
 /// Return `(a, b)` when `idx` is a product of the requested precision the
 /// add or subtract may contract: `Binop(FmulContractible, a, b)`, or any
@@ -154,6 +249,10 @@ pub(crate) fn run(funcs: &mut [FunctionSsa], fast: bool) {
             if let Some((fma, product)) = match_fma(func, &counts, idx, fast) {
                 rewrites.push((idx, fma, product));
             }
+        }
+        if !rewrites.is_empty() {
+            let carried = carried_sums(func);
+            rewrites.retain(|(idx, ..)| !carried.contains(&(*idx as ValueId)));
         }
         for (idx, fma, product) in rewrites {
             func.insts[idx] = fma;

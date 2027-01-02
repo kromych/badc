@@ -588,17 +588,12 @@ fn parse_matcher(tokens: &[Token], edition: Edition) -> Result<Vec<MatcherItem>,
         }
         if tokens[i].kind == TokenKind::Dollar {
             let dspan = tokens[i].span;
-            if i + 1 >= tokens.len()
-                || !matches!(
-                    tokens[i + 1].kind,
-                    TokenKind::LParen | TokenKind::Ident(_) | TokenKind::Kw(_)
-                )
-            {
-                items.push(MatcherItem::Token(tokens[i].clone()));
-                i += 1;
+            i += 1;
+            // At the end of a group, it is a token like others.
+            if i >= tokens.len() {
+                items.push(MatcherItem::Token(tokens[i - 1].clone()));
                 continue;
             }
-            i += 1;
             if tokens[i].kind == TokenKind::LParen {
                 let (inner, next_i) = slice_balanced(tokens, i, Delim::Paren)?;
                 let sub_items = parse_matcher(inner, edition)?;
@@ -623,12 +618,14 @@ fn parse_matcher(tokens: &[Token], edition: Edition) -> Result<Vec<MatcherItem>,
             let name = match &tokens[i].kind {
                 TokenKind::Ident(s) => s.into(),
                 TokenKind::Kw(k) => String::from(k.as_str()),
-                _ => {
-                    return Err(RustError::new(
-                        Phase::Macro,
-                        tokens[i].span,
-                        "expected metavariable name after `$`",
-                    ));
+                kind => {
+                    let message = match kind.is_open_delim() {
+                        None if *kind != TokenKind::Dollar => {
+                            format!("expected identifier, found {}", tokens[i].description())
+                        }
+                        _ => format!("unexpected token: {}", kind.to_source_string()),
+                    };
+                    return Err(RustError::new(Phase::Macro, tokens[i].span, message));
                 }
             };
             i += 1;

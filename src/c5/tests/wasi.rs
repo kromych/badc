@@ -577,6 +577,7 @@ fn wasi_hosted_fixture_corpus_o0_and_o() {
         "param_home_width.c",
         "param_entry_conversion.c",
         // Wasm 2.0 lacks FP exception flags (`FE_INVALID`) and canonicalizes NaN payloads:
+        "conditional_operations_raise_no_exception.c",
         "float_relational_raises_invalid.c",
         "signaling_nan_float_copy_keeps_its_bits.c",
         // 1 MiB alloca / VLA exceeds the default 1 MiB wasm32 shadow stack:

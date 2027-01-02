@@ -477,6 +477,11 @@ an existing build, including [the Linux kernel's](linux-kernel.md). Its
 As in GNU ld, an input whose `.note.GNU-stack` is executable makes the stack
 executable, with a warning (`-Wexecstack`), unless `-z noexecstack` is given.
 
+For an ELF target, `--gc-sections` drops the input sections that nothing reaches
+from the entry, `-u`, the exported names, and the initialization tables.
+`-ffunction-sections` and `-fdata-sections` give each function and object a section
+of its own. Mach-O and PE links accept the option and keep everything.
+
 Inputs enter the link in command-line order, after the startup runtime.
 Constructors of one priority run in that order, and the
 first of two weak definitions wins. An ELF link takes archives as GNU ld does:
@@ -980,10 +985,31 @@ and leaves `NDEBUG`, which removes `assert`, to `-D`. `-O1`, `-O2`, `-O3`,
 `-Os`, `-Oz`, `-Ofast`, and `-Og` select the same single level; `-O0` turns it
 off.
 
+A vectorized loop gives the results of the scalar one, also for NaN and signed
+zeros, and accesses the same elements. An element that is stored on a condition,
+as in `if (y[i] > x[i]) x[i] = y[i];`, may be one that another thread writes
+where the condition is false (C17 5.1.2.4). x86-64 has masked stores for
+elements of 4 and 8 bytes. On aarch64, and for smaller elements on x86-64, such
+a loop is vectorized only where each iteration stores the element anyway, or
+where the array is a local one whose address does not leave the function. The
+largest and the smallest integer of an array (`if (a[i] > m) m = a[i];`) are
+found with vectors, and so is the number of elements of 1, 4, or 8 bytes that a
+comparison holds for (`c += a[i] > 3;`). The extremes of floating point are not,
+as the result depends on the order of the elements where there are zeros of both
+signs or a NaN. A loop may read every other element of an array, as
+`a[i] = b[2 * i];` does, of 4 or 8 bytes on x86-64; its vectors also read the
+elements between those, but none behind the last one that the loop reads.
+Square roots, absolute values, and the conversions of integers to
+floating-point numbers of their size have vectors too, on x86-64 those of signed
+32-bit integers only. A call of `abs` is a select under `-O`.
+
 Under `-O`, `a*b+c` becomes one fused multiply-add on both architectures, an
 instruction of the [baseline](#instruction-set-baseline). `-ffp-contract=`
 selects where: `on` (the default) within one expression, `off` nowhere,
-`fast` wherever the product has no other use.
+`fast` wherever the product has no other use. A sum that a loop carries from one
+iteration to the next, as `s += a[i] * b[i];` does, stays apart from the product
+in every mode: each iteration waits for the one ahead of it, and on many
+processors an addition takes less time than the fused operation.
 
 A call of a function of `<math.h>` with constant arguments, such as `pow` or
 `exp`, becomes its value under `-O`, the one nearest to the exact result. The

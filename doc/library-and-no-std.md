@@ -21,8 +21,8 @@ with `CompileOptions`. From a `Program`:
   running `main`; the `JitModule` it returns gives the address of each
   function and object the program defines with external linkage
   (`symbol`, `symbols`) and its machine code (`code`), and dropping it runs
-  the program's destructors and the `atexit` handlers registered on the
-  dropping thread, as `dlclose` does. A program without `main` is compiled
+  the program's destructors and the handlers that the program gave to `atexit`,
+  on any thread, as `dlclose` does. A program without `main` is compiled
   with `CompileOptions::with_no_entry_point(true)`;
 * `Vm::new(program).run()` runs it in the interpreter, and
   `with_pointer_tracking`, `with_trace`, `with_args`,

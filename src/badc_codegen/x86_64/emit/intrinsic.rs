@@ -2277,10 +2277,7 @@ fn encode_masked(
     let m = super::asm::Mnemonic::Avx512 { name, decor, width };
     let at = code.len();
     super::asm::encode(code, 8, m, None, ops).or_else(|e| fail(alloc::format!("x86 simd: {e}")))?;
-    code.describe(at, || {
-        let z = if zeroing { " {z}" } else { "" };
-        alloc::format!("{} {{%k1}}{z}", t::att(mnem, ops))
-    });
+    code.describe(at, || t::att(mnem, ops, decor));
     Ok(())
 }
 
@@ -3100,6 +3097,42 @@ pub(super) fn emit_vec_extract(
         emit_sign_extend(code, rd, rd, kind);
     }
     spill_dst_to_slot(code, dst, rd, frame);
+    Ok(())
+}
+
+/// `Inst::MaskedStore`: `vmaskmovps` or `vmaskmovpd`, branched around when no
+/// lane is stored, as an empty one costs as much as a full one and needs a
+/// microcode assist on a page that is not yet written.
+pub(super) fn emit_masked_store(
+    code: &mut CodeBuf,
+    (addr, disp, mask, value): (u32, i32, u32, u32),
+    (lane, bytes): (u8, u8),
+    alloc: &Allocation,
+    frame: Frame,
+) -> Emit {
+    let (test, store) = match lane {
+        4 => ("vtestps", "vmaskmovps"),
+        8 => ("vtestpd", "vmaskmovpd"),
+        _ => return fail("MaskedStore: no store of this lane"),
+    };
+    let w = VecWidth::of_bytes(bytes);
+    let [sa, sb] = [frame.fp_scratch[0], frame.fp_scratch[1]];
+    let base = materialize_int(code, place_of(alloc, addr), S0, frame);
+    let m = materialize_wide(code, w, place_of(alloc, mask), Reg(sa), frame);
+    let x = materialize_wide(code, w, place_of(alloc, value), Reg(sb), frame);
+    let (Some(base), Some(m), Some(x)) = (base, m, x) else {
+        return fail("MaskedStore: operand has no place");
+    };
+    let (m, x) = (wide_reg(bytes, m.0), wide_reg(bytes, x.0));
+    encode_wide(code, test, &[m, m])?;
+    let skip = jump_group(code, |c| emit_jcc_rel8(c, Cc::E, 0));
+    encode_wide(
+        code,
+        store,
+        &[x, m, WideSrc::Mem(base, disp).operand(bytes)],
+    )?;
+    let end = code.len();
+    patch_jump(code, skip, 1, end);
     Ok(())
 }
 

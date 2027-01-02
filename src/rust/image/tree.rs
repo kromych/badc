@@ -92,7 +92,7 @@ structs! {
     }
     Attr { path, args, is_unsafe, span, at, context }
     CallKind { abi, is_unsafe, is_variadic }
-    NativeLink { name, kind, is_verbatim }
+    NativeLink { name, kind, is_verbatim, folders }
     Token { kind, span, is_raw, is_joint, spelling, context }
     MacroImport { is_unclear, is_repeated, is_wider }
     MacroImports { known, missing }
@@ -247,6 +247,10 @@ impl Stored for AttrArgs {
                     w.text(name);
                 }
             }
+            Self::Macro(tokens) => {
+                w.out.push(4);
+                tokens.write(w);
+            }
         }
     }
     fn read(r: &mut Reader<'_>) -> Self {
@@ -257,6 +261,7 @@ impl Stored for AttrArgs {
                 let delim = Delim::read(r);
                 Self::Group(delim, Rc::read(r))
             }
+            4 => Self::Macro(Rc::read(r)),
             _ => Self::Traits((0..r.len()).map(|_| r.name_of(std_derive)).collect()),
         }
     }

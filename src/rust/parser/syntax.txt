@@ -1,4 +1,10 @@
 ok
+  #[cfg(false)] use std::{fmt, ::{io}}; #[cfg(false)] #[doc = nothing!(:)] fn f() {} #[doc = nothing!()..] #[cfg(false)] fn g() {}
+  macro_rules! a { ($) => { $ }; (($) a) => {}; } #[derive(Clone,)] struct S; #[derive()] struct T;
+  use {::std::fmt, ::core::{self as c}}; use ::{std::fs};
+  macro_rules! m { () => {} } m!(); m!{} m![]; struct S; impl S { m!(); m!{} }
+  macro_rules! t { () => { "a" } } macro_rules! u { () => { t!() } } #[doc = u!()] #[doc = concat!("a", "b")] fn f() {}
+  #[allow(clippy::r#mod)] fn f() {}
   #[inline] fn f() {} #[inline(always)] fn g() {} #[inline(never)] fn h() {}
   trait T { #[inline] fn f(); #[inline] fn g() {} }
   struct S { #[inline] x: u8 }
@@ -316,6 +322,9 @@ ok
   #[cfg(any())] mod m { #[cfg(any())] type A; }
   #[cfg(any())] mod m { #[cfg(any())] impl u8 { type A; const B: u8; fn f(); } }
   #[cfg(any())] mod m { impl ! { fn f() {} } }
+  #[cfg(false)] struct S { a: u8 +, b: u8 + } #[cfg(false)] struct T(u8 +); #[cfg(false)] fn f(a: u8 +) -> u8 + { let b: u8 + = 1; }
+  #[cfg(false)] fn f() { match a { 3..=5zz | ..=5zz | 'a'..='b'zz | 3..5zz => 1 } }
+  #[cfg(any(r#fn, windows))] fn f() {} #[cfg(false)] fn g() { a = 1..y; a += ..y; }
 error: "sysv64" is not a supported ABI for the current target
   62 extern "C-unwind" fn f() {} extern "system" fn g() {} extern "sysv64" fn h() {}
 error: Rust has no postfix increment operator
@@ -467,6 +476,9 @@ error: associated type defaults are unstable
 error: at least one trait is required for an object type
    9 fn f(x: ?Sized) {}
 error: attribute value must be a literal
+   * macro_rules! t { () => { "" } } #[doc = t!()..] fn f() {}
+   * macro_rules! t { () => { "" () } } #[doc = t!()] fn f() {}
+   * macro_rules! t { () => { "" } } #[doc = (t!())] fn f() {}
    * #[doc = 1 + 1] fn f() {}
 error: attributes on expressions are experimental
   21 fn main() { let _ = #[inline] || 1; }
@@ -676,6 +688,8 @@ error: expected identifier, found `*`
    * fn f(x: for<'a> *const u8) {}
    * #[cfg(any())] mod m { fn f(x: for<'a> *const u8) {} }
 error: expected identifier, found `,`
+   * #[derive(Clone, , Copy)] struct S;
+   * #[derive(, Clone)] struct S;
   18 struct S { a: u8,, b: u8 }
 error: expected identifier, found `..`
   67 struct S { a: u8, b: u8 } fn main() { let S { a, #[allow(unused)] .. } = S { a: 1, b: 2 }; }
@@ -903,6 +917,9 @@ error: macro expansion ignores `;` and any tokens following
 error: macros must contain at least one rule
    1 macro_rules! m {}
 error: malformed `allow` attribute input
+   * #[allow(clippy::_)] fn f() {}
+   * #[allow(clippy::mod)] fn f() {}
+   * #[allow(a::fn::b)] fn f() {}
    * #[allow("a")] fn f() {}
    * #[allow { unused }] fn f() {}
    * #[allow [unused]] fn f() {}
@@ -1174,3 +1191,56 @@ error: use of unstable library feature `test`
    3 #[bench] fn f() {}
 error: where clauses are not allowed after the type for type aliases
   20 type A<T> = Vec<T> where T: Copy;
+error: the crate root in paths can only be used in start position
+  25 #[cfg(false)] use std:: ::fmt;
+  11 use std:: ::ops::Deref;
+  11 use std::{::ops::Deref};
+  20 use std::{fmt, a::{::b}};
+error: macros that expand to items must be delimited with braces or followed by a semicolon
+  29 macro_rules! m { () => {} } m!() fn main() {}
+  29 macro_rules! m { () => {} } m![] struct S;
+  59 macro_rules! m { () => {} } struct S; trait T {} impl S { m!() }
+   * macro_rules! m { () => {} } macro_rules! n { () => { m!() } } n!();
+error: mismatched closing delimiter: `}`
+  44 #[cfg(false)] macro_rules! m { (a => { 1 } } fn main() {}
+   * #![cfg(false)] fn f() { ( }
+error: this file contains an unclosed delimiter
+   * #![cfg(false)] fn f() {
+error: cannot find macro `t` in this scope
+   * #[doc = t!()] fn f() {}
+error: expected identifier, found `:`
+  20 macro_rules! m { ($:expr) => {} }
+   * macro_rules! m { ($(($:expr)),*) => {} }
+error: expected identifier, found `1`
+  20 macro_rules! m { ($1:expr) => {} }
+error: unexpected token: [
+   * macro_rules! m { ($[a]) => {} }
+error: underscore literal suffix is not allowed
+  24 #[cfg(false)] fn f() { "a"_; }
+   * macro_rules! m { () => { 'a'_ } }
+   * macro_rules! m { ($t:tt) => {} } fn f() { m!(b"a"_) }
+error: expected `;`, found `+=`
+  29 #[cfg(false)] fn f() { 1..y += 2; }
+  37 #[cfg(false)] fn f() { let x = 1..y += 2; }
+error: expected `;`, found `=`
+  29 #[cfg(false)] fn f() { 1..y = 2; }
+  28 #[cfg(false)] fn f() { 1.. = 2; }
+error: malformed `cfg` attribute input: no list of predicates
+   1 #[cfg(any(fn, windows))] fn f() {}
+   1 #[cfg(not(_))] fn f() {}
+error: malformed `cfg` attribute input: `crate` is a keyword
+   1 #[cfg(not(crate))] fn f() {}
+error: expected a meta item, found keyword `fn`
+  12 #[cfg_attr(fn, inline)] fn f() {}
+error: type not allowed for shorthand `self` parameter
+  25 struct S; impl S { fn f(&self: u8) {} }
+  25 struct S; impl S { fn f(&'static mut self: &Self) {} }
+  30 #[cfg(false)] trait T { fn f(&self: Self, a: u8); }
+error: expected `;`, found reserved identifier `_`
+  37 #[cfg(false)] fn f() { loop { break _; } }
+  44 #[cfg(false)] fn f() { 'a: loop { break 'a _; } }
+  31 #[cfg(false)] fn f() { return _; }
+  35 #[cfg(false)] fn f() { let x = a.._; }
+  34 #[cfg(false)] fn f() { let x = .._; }
+error: inclusive range with no end
+  33 #[cfg(false)] fn f() { let x = a..=_; }

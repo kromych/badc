@@ -598,11 +598,12 @@ pub struct NativeOptions {
     /// the option, in place of their defaults, 256 bytes and 1000%.
     pub conserve_stack: bool,
     /// Whether a call whose result the function returns unchanged may
-    /// become a jump after the epilogue (`-foptimize-sibling-calls`;
-    /// `-fno-optimize-sibling-calls` clears it). Cleared, every call
+    /// become a jump after the epilogue (`-foptimize-sibling-calls`,
+    /// `-fno-optimize-sibling-calls`), `None` for the level's default: with
+    /// optimization, as in gcc and clang. Without the jump, every call
     /// returns into the frame that made it, which a frame-pointer unwinder
     /// walking the call chain relies on.
-    pub sibling_calls: bool,
+    pub sibling_calls: Option<bool>,
     /// `-fomit-frame-pointer` (`Some(true)`) or `-fno-omit-frame-pointer`
     /// (`Some(false)`); `None` omits it under `-O`. An x86-64 System V,
     /// Win64, or Linux AArch64 function whose body keeps the stack pointer
@@ -1107,7 +1108,7 @@ impl NativeOptions {
             data_sections: false,
             jump_tables: true,
             conserve_stack: false,
-            sibling_calls: true,
+            sibling_calls: None,
             omit_frame_pointer: None,
             red_zone: true,
             no_plt: false,
@@ -1215,6 +1216,15 @@ impl NativeOptions {
     /// [`Self::omit_frame_pointer`] says, else under `-O`.
     pub(crate) const fn omits_frame_pointer(&self) -> bool {
         match self.omit_frame_pointer {
+            Some(on) => on,
+            None => self.optimizes(),
+        }
+    }
+
+    /// Whether a tail call may be a jump: as [`Self::sibling_calls`] says,
+    /// else under `-O`.
+    pub(crate) const fn makes_sibling_calls(&self) -> bool {
+        match self.sibling_calls {
             Some(on) => on,
             None => self.optimizes(),
         }

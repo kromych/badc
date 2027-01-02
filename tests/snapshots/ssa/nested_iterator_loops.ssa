@@ -671,8 +671,8 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v74  BinopI { op=add, lhs=v73, rhs_imm=1 }            -> x6
     v75  BinopI { op=add, lhs=v74, rhs_imm=1 }            -> x6
     v76  FpCast { kind=IntToFp, value=v75 }               -> d3
-    v77  Undef                                            -> -
-    v78  Fma { a=v72, b=v76, c=v58, neg_product=false, neg_addend=false } -> d1
+    v77  Binop { op=fmul.c, lhs=v72, rhs=v76 }            -> d2
+    v78  Binop { op=fadd, lhs=v58, rhs=v77 }              -> d1
     v79  Imm(2)                                           -> -
     v80  Imm(1)                                           -> -
     v81  Imm(10)                                          -> -
@@ -688,8 +688,8 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v91  BinopI { op=add, lhs=v73, rhs_imm=2 }            -> x6
     v92  BinopI { op=add, lhs=v91, rhs_imm=1 }            -> x6
     v93  FpCast { kind=IntToFp, value=v92 }               -> d3
-    v94  Undef                                            -> -
-    v95  Fma { a=v90, b=v93, c=v78, neg_product=false, neg_addend=false } -> d1
+    v94  Binop { op=fmul.c, lhs=v90, rhs=v93 }            -> d2
+    v95  Binop { op=fadd, lhs=v78, rhs=v94 }              -> d1
     v96  Imm(3)                                           -> -
     v97  Imm(1)                                           -> -
     v98  Imm(15)                                          -> -
@@ -705,8 +705,8 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v108 BinopI { op=add, lhs=v73, rhs_imm=3 }            -> x6
     v109 BinopI { op=add, lhs=v108, rhs_imm=1 }           -> x6
     v110 FpCast { kind=IntToFp, value=v109 }              -> d3
-    v111 Undef                                            -> -
-    v112 Fma { a=v107, b=v110, c=v95, neg_product=false, neg_addend=false } -> d1
+    v111 Binop { op=fmul.c, lhs=v107, rhs=v110 }          -> d2
+    v112 Binop { op=fadd, lhs=v95, rhs=v111 }             -> d1
     v113 Imm(4)                                           -> -
     v114 Imm(1)                                           -> -
     v115 Imm(20)                                          -> -
@@ -722,8 +722,8 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v125 BinopI { op=add, lhs=v73, rhs_imm=4 }            -> x6
     v126 BinopI { op=add, lhs=v125, rhs_imm=1 }           -> x6
     v127 FpCast { kind=IntToFp, value=v126 }              -> d3
-    v128 Undef                                            -> -
-    v129 Fma { a=v124, b=v127, c=v112, neg_product=false, neg_addend=false } -> d1
+    v128 Binop { op=fmul.c, lhs=v124, rhs=v127 }          -> d2
+    v129 Binop { op=fadd, lhs=v112, rhs=v128 }            -> d1
     v130 Imm(5)                                           -> -
     v131 Imm(1)                                           -> -
     v132 Imm(25)                                          -> -
@@ -739,8 +739,8 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v142 BinopI { op=add, lhs=v73, rhs_imm=5 }            -> x6
     v143 BinopI { op=add, lhs=v142, rhs_imm=1 }           -> x6
     v144 FpCast { kind=IntToFp, value=v143 }              -> d3
-    v145 Undef                                            -> -
-    v146 Fma { a=v141, b=v144, c=v129, neg_product=false, neg_addend=false } -> d1
+    v145 Binop { op=fmul.c, lhs=v141, rhs=v144 }          -> d2
+    v146 Binop { op=fadd, lhs=v129, rhs=v145 }            -> d1
     v147 Imm(6)                                           -> -
     v148 Imm(1)                                           -> -
     v149 Imm(30)                                          -> -
@@ -756,8 +756,8 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v159 BinopI { op=add, lhs=v73, rhs_imm=6 }            -> x6
     v160 BinopI { op=add, lhs=v159, rhs_imm=1 }           -> x6
     v161 FpCast { kind=IntToFp, value=v160 }              -> d3
-    v162 Undef                                            -> -
-    v163 Fma { a=v158, b=v161, c=v146, neg_product=false, neg_addend=false } -> d1
+    v162 Binop { op=fmul.c, lhs=v158, rhs=v161 }          -> d2
+    v163 Binop { op=fadd, lhs=v146, rhs=v162 }            -> d1
     v164 Imm(7)                                           -> -
     v165 Imm(1)                                           -> -
     v166 Imm(35)                                          -> -
@@ -773,8 +773,8 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v176 BinopI { op=add, lhs=v73, rhs_imm=7 }            -> x6
     v177 BinopI { op=add, lhs=v176, rhs_imm=1 }           -> x6
     v178 FpCast { kind=IntToFp, value=v177 }              -> d3
-    v179 Undef                                            -> -
-    v180 Fma { a=v175, b=v178, c=v163, neg_product=false, neg_addend=false } -> d1
+    v179 Binop { op=fmul.c, lhs=v175, rhs=v178 }          -> d2
+    v180 Binop { op=fadd, lhs=v163, rhs=v179 }            -> d1
     v181 Imm(8)                                           -> -
     v182 Imm(1)                                           -> -
     v183 Imm(40)                                          -> -
@@ -790,8 +790,8 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v193 BinopI { op=add, lhs=v73, rhs_imm=8 }            -> x6
     v194 BinopI { op=add, lhs=v193, rhs_imm=1 }           -> x6
     v195 FpCast { kind=IntToFp, value=v194 }              -> d3
-    v196 Undef                                            -> -
-    v197 Fma { a=v192, b=v195, c=v180, neg_product=false, neg_addend=false } -> d1
+    v196 Binop { op=fmul.c, lhs=v192, rhs=v195 }          -> d2
+    v197 Binop { op=fadd, lhs=v180, rhs=v196 }            -> d1
     v198 Imm(9)                                           -> -
     v199 Imm(1)                                           -> -
     v200 Imm(45)                                          -> -
@@ -807,8 +807,8 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v210 BinopI { op=add, lhs=v73, rhs_imm=9 }            -> x6
     v211 BinopI { op=add, lhs=v210, rhs_imm=1 }           -> x6
     v212 FpCast { kind=IntToFp, value=v211 }              -> d3
-    v213 Undef                                            -> -
-    v214 Fma { a=v209, b=v212, c=v197, neg_product=false, neg_addend=false } -> d1
+    v213 Binop { op=fmul.c, lhs=v209, rhs=v212 }          -> d2
+    v214 Binop { op=fadd, lhs=v197, rhs=v213 }            -> d1
     v215 Imm(10)                                          -> -
     v216 Imm(1)                                           -> -
     v217 Imm(50)                                          -> -
@@ -824,8 +824,8 @@ fn ent_pc=10 n_params=0 variadic=false locals=0
     v227 BinopI { op=add, lhs=v73, rhs_imm=10 }           -> x0
     v228 BinopI { op=add, lhs=v227, rhs_imm=1 }           -> x0
     v229 FpCast { kind=IntToFp, value=v228 }              -> d3
-    v230 Undef                                            -> -
-    v231 Fma { a=v226, b=v229, c=v214, neg_product=false, neg_addend=false } -> d1
+    v230 Binop { op=fmul.c, lhs=v226, rhs=v229 }          -> d2
+    v231 Binop { op=fadd, lhs=v214, rhs=v230 }            -> d1
     v232 Imm(11)                                          -> -
     v233 Imm(0)                                           -> -
     v234 BinopI { op=add, lhs=v57, rhs_imm=1 }            -> x2

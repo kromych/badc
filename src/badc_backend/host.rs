@@ -286,6 +286,12 @@ pub trait Host {
         -1
     }
 
+    /// [`Host::time`] in nanoseconds, with the parts of a second that the
+    /// host can tell.
+    fn time_nanos(&mut self) -> i64 {
+        self.time().saturating_mul(1_000_000_000)
+    }
+
     /// The host's current directory, `None` where it has none.
     fn current_dir(&mut self) -> Option<String> {
         None
@@ -723,6 +729,11 @@ mod std_host {
         fn time(&mut self) -> i64 {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
             now.map_or(-1, |d| d.as_secs() as i64)
+        }
+
+        fn time_nanos(&mut self) -> i64 {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            now.map_or(-1_000_000_000, |d| d.as_nanos() as i64)
         }
 
         fn elapsed_micros(&mut self) -> i64 {

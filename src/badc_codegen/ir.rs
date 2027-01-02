@@ -683,6 +683,19 @@ pub enum Inst {
     },
     /// The constant vector of `bytes` bytes that repeats `bits`.
     VecConst { bits: VecBits, bytes: u8 },
+    /// The lanes of the vector `value` of `bytes` bytes, each `lane` bytes wide,
+    /// whose sign bit in `mask` is set, written to their places from
+    /// `addr + disp` on; the others are not accessed (C17 5.1.2.4), nor do
+    /// they fault. x86-64 only, for lanes of 4 and 8 bytes: `vmaskmovps`,
+    /// `vmaskmovpd`. Defines no value.
+    MaskedStore {
+        addr: ValueId,
+        disp: i32,
+        mask: ValueId,
+        value: ValueId,
+        lane: u8,
+        bytes: u8,
+    },
     /// `a` when `cond` is nonzero, else `b`, both computed, of an integer
     /// kind, `F32` or `F64`: `csel`, `fcsel` or `cmov`.
     Select {
@@ -944,6 +957,7 @@ impl Inst {
                 | Inst::AtomicStore { .. }
                 | Inst::Intrinsic { .. }
                 | Inst::Simd { .. }
+                | Inst::MaskedStore { .. }
                 | Inst::InlineAsm { .. }
                 | Inst::AllocaInit(_)
                 | Inst::LifetimeEnd(_)
@@ -1058,6 +1072,7 @@ impl Inst {
             Inst::VecSplat { .. } => "VecSplat",
             Inst::VecConst { .. } => "VecConst",
             Inst::VecExtract { .. } => "VecExtract",
+            Inst::MaskedStore { .. } => "MaskedStore",
             Inst::Select { .. } => "Select",
             Inst::InlineAsm { .. } => "InlineAsm",
             Inst::AllocaInit(_) => "AllocaInit",
@@ -1133,6 +1148,13 @@ impl Inst {
             Inst::VecExtract { vec, .. } => f(*vec),
             Inst::VecSplat { value, .. } => f(*value),
             Inst::VecConst { .. } => {}
+            Inst::MaskedStore {
+                addr, mask, value, ..
+            } => {
+                f(*addr);
+                f(*mask);
+                f(*value);
+            }
             Inst::Select { cond, a, b, .. } => {
                 f(*cond);
                 f(*a);
@@ -1278,6 +1300,13 @@ impl Inst {
             Inst::VecExtract { vec, .. } => f(vec),
             Inst::VecSplat { value, .. } => f(value),
             Inst::VecConst { .. } => {}
+            Inst::MaskedStore {
+                addr, mask, value, ..
+            } => {
+                f(addr);
+                f(mask);
+                f(value);
+            }
             Inst::Select { cond, a, b, .. } => {
                 f(cond);
                 f(a);
@@ -1426,6 +1455,15 @@ impl VecLane {
 
     pub(crate) fn is_float(self) -> bool {
         matches!(self, VecLane::F32 | VecLane::F64)
+    }
+
+    /// The lane of a comparison's result: -1 where it holds, and 0.
+    pub(crate) fn int_of_same_width(self) -> Self {
+        match self {
+            VecLane::F32 => VecLane::I32,
+            VecLane::F64 => VecLane::I64,
+            _ => self,
+        }
     }
 
     /// Narrower than the 64-bit scalar register width SSA integer ops run at.
@@ -3410,6 +3448,7 @@ impl crate::badc_codegen::layout::DataOffsets for Inst {
             | Inst::VecSplat { .. }
             | Inst::VecConst { .. }
             | Inst::VecExtract { .. }
+            | Inst::MaskedStore { .. }
             | Inst::Select { .. }
             | Inst::InlineAsm { .. }
             | Inst::AllocaInit { .. }

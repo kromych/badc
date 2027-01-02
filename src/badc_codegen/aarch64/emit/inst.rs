@@ -1142,8 +1142,10 @@ pub(super) fn flag_steps(
     func: &FunctionSsa,
     alloc: &Allocation,
     strict_align: bool,
+    post_index: &[Option<PostIndex>],
 ) -> Vec<Option<FlagStep>> {
-    super::ssa::emit_common::flag_steps::<A64Steps>(func, alloc, strict_align, &[])
+    let is_taken = |y: super::super::ir::ValueId| post_index[y as usize].is_some();
+    super::ssa::emit_common::flag_steps::<A64Steps>(func, alloc, strict_align, &[], is_taken)
 }
 
 /// The step or comparison [`flag_steps`] marked; `None` for any other

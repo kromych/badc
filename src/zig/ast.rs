@@ -421,6 +421,16 @@ pub struct Decl {
     pub span: Span,
 }
 
+impl Decl {
+    /// The declaration from its `const`, `var`, or `fn`.
+    pub fn from_keyword(&self) -> Span {
+        match &self.kind {
+            DeclKind::Var(v) => v.span,
+            DeclKind::Fn(f) => f.span,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum DeclKind {
     Var(VarDecl),

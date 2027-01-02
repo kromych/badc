@@ -174,7 +174,7 @@ impl Sema {
             return None;
         }
         let mut template = asm.template.value.clone().into_bytes();
-        if names.iter().any(Option::is_some) {
+        if !asm.basic {
             match rules::rewrite_named_operand_refs(&template, &names) {
                 Ok(t) => template = t,
                 Err(text) => {

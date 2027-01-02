@@ -516,6 +516,7 @@ pub(super) fn candidacy(
             // splice reproduces either by remapping the operands; on the flat
             // aggregate path a write is admissible only into the result slot.
             Inst::AtomicStore { .. }
+            | Inst::MaskedStore { .. }
             | Inst::AtomicRmw { .. }
             | Inst::AtomicCas { .. }
             | Inst::AtomicCas16 { .. } => {

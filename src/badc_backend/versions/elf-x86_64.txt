@@ -10,7 +10,8 @@
 #
 # `[soname]` opens a library; each line under it names a symbol the
 # bundled headers bind to it or the library exports under a public
-# glibc version, and the version the image requires. `data SIZE
+# glibc version, or libgcc_s for the unwinder, and the version the
+# image requires. `data SIZE
 # ALIGN` marks an object with the size and alignment a copy of it
 # takes. `-` is a symbol the reference library does not export, which
 # the floor rule cannot answer for: no requirement is recorded, so a
@@ -2636,24 +2637,34 @@ dlopen  -
 dlsym   -
 
 [libgcc_s.so.1]
-_Unwind_Backtrace               GCC_3.3
-_Unwind_DeleteException         GCC_3.0
-_Unwind_FindEnclosingFunction   GCC_3.3
-_Unwind_ForcedUnwind            GCC_3.0
-_Unwind_GetCFA                  GCC_3.3
-_Unwind_GetDataRelBase          GCC_3.0
-_Unwind_GetGR                   GCC_3.0
-_Unwind_GetIP                   GCC_3.0
-_Unwind_GetIPInfo               GCC_4.2.0
-_Unwind_GetLanguageSpecificData GCC_3.0
-_Unwind_GetRegionStart          GCC_3.0
-_Unwind_GetTextRelBase          GCC_3.0
-_Unwind_RaiseException          GCC_3.0
-_Unwind_Resume                  GCC_3.0
-_Unwind_Resume_or_Rethrow       GCC_3.3
-_Unwind_SetGR                   GCC_3.0
-_Unwind_SetIP                   GCC_3.0
-__clear_cache                   GCC_3.0
+_Unwind_Backtrace                 GCC_3.3
+_Unwind_DeleteException           GCC_3.0
+_Unwind_FindEnclosingFunction     GCC_3.3
+_Unwind_Find_FDE                  GCC_3.0
+_Unwind_ForcedUnwind              GCC_3.0
+_Unwind_GetCFA                    GCC_3.3
+_Unwind_GetDataRelBase            GCC_3.0
+_Unwind_GetGR                     GCC_3.0
+_Unwind_GetIP                     GCC_3.0
+_Unwind_GetIPInfo                 GCC_4.2.0
+_Unwind_GetLanguageSpecificData   GCC_3.0
+_Unwind_GetRegionStart            GCC_3.0
+_Unwind_GetTextRelBase            GCC_3.0
+_Unwind_RaiseException            GCC_3.0
+_Unwind_Resume                    GCC_3.0
+_Unwind_Resume_or_Rethrow         GCC_3.3
+_Unwind_SetGR                     GCC_3.0
+_Unwind_SetIP                     GCC_3.0
+__clear_cache                     GCC_3.0
+__deregister_frame                GCC_3.0
+__deregister_frame_info           GCC_3.0
+__deregister_frame_info_bases     GCC_3.0
+__register_frame                  GCC_3.0
+__register_frame_info             GCC_3.0
+__register_frame_info_bases       GCC_3.0
+__register_frame_info_table       GCC_3.0
+__register_frame_info_table_bases GCC_3.0
+__register_frame_table            GCC_3.0
 
 [libm.so.6]
 _LIB_VERSION           GLIBC_2.2.5 data 4 4

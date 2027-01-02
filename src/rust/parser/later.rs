@@ -132,8 +132,9 @@ impl<T: Deferred> LaterPart<T> {
 pub(super) struct Reach {
     /// Whether they can declare something with a meaning outside of a body.
     is_open: bool,
-    /// The names with which their paths begin, without the words that mean no crate.
-    roots: Vec<Text>,
+    /// The names with which their paths begin, without the words that mean no crate, and whether
+    /// each can be one of a crate even if it is that of a module.
+    roots: Vec<(Text, bool)>,
     /// The paths of the macros that they call.
     calls: Vec<Vec<String>>,
 }
@@ -217,15 +218,18 @@ impl Reach {
                 i += 2;
             }
             let is_path = i > first + 1 || kind(i) == Some(&TokenKind::ColonColon);
+            let is_call = kind(i) == Some(&TokenKind::Bang)
+                && kind(i + 1).is_some_and(|k| k.is_open_delim().is_some());
             if is_path {
-                reach.roots.extend(match &tokens[first].kind {
+                let root = match &tokens[first].kind {
                     TokenKind::Ident(name) => Some(name.clone()),
                     TokenKind::Kw(Kw::DollarCrate) => Some(krate.into()),
                     _ => None,
-                });
+                };
+                reach
+                    .roots
+                    .extend(root.map(|root| (root, is_absolute || is_call)));
             }
-            let is_call = kind(i) == Some(&TokenKind::Bang)
-                && kind(i + 1).is_some_and(|k| k.is_open_delim().is_some());
             if is_call && first > 0 && kind(first - 1) == Some(&TokenKind::Dollar) {
                 reach.is_open = true;
                 return reach;
@@ -397,10 +401,13 @@ impl Parser<'_> {
                     _ => return false,
                 }
             }
-            all.push(reach);
+            all.push((reach, at.unwrap_or(self.place.module)));
         }
-        let roots = all.iter().flat_map(|reach| &reach.roots);
-        roots.for_each(|root| self.env.note_root(root));
+        for (reach, at) in &all {
+            for (root, is_crate) in &reach.roots {
+                self.env.note_root(root, (!is_crate).then_some(*at));
+            }
+        }
         true
     }
 }

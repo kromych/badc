@@ -634,6 +634,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             storage,
             is_allocatable,
             is_pointer,
+            is_shared: false,
             is_block_scoped: false,
             dim_exprs: Vec::new(),
             char_len_expr: None,
@@ -641,6 +642,13 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         });
         self.local_map.insert(name, id);
         id
+    }
+
+    /// Records that other names can reach the storage of the variables `names`.
+    pub(super) fn mark_shared(&mut self, names: &BTreeSet<String>) {
+        for lid in names.iter().filter_map(|n| self.local_map.get(n)) {
+            self.locals[lid.0 as usize].is_shared = true;
+        }
     }
 
     pub(super) fn resolve_local_type(

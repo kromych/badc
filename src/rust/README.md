@@ -20,7 +20,18 @@ badc --rust-test util/src/lib.rs -o util-tests && ./util-tests
 `--extern-cfg`, and `--extern-env`. `--extern-deps` says which crates a
 dependency can name; without it, a crate can name all of them. `--extern-link`
 names a native library in the form of rustc's `-l`, which is linked if the
-program uses the crate.
+program uses the crate. `--extern-search` names a folder where the libraries of
+that crate are, before those of `-L`: two crates can have libraries of one name.
+
+With `-c`, `-S`, or `--ar`, a crate without `main` and without `#![no_main]` is a library, and
+its object has what other crates can use of it: the `pub` functions and statics that they can
+name, the `pub` methods of the types of which they can have a value, and the methods in the impls
+of traits. What has type parameters or `#[inline]` is left out, as rustc leaves it out, since each
+crate that uses it makes its own. A `const fn` is there like any other function. Their symbols are
+mangled like those of rustc (`_RNvC3geo4area` for `geo::area`), with the name of the crate but no
+hash of it: `--crate-name` tells two crates with the same name apart. A program has only what
+`main` and the functions with `#[no_mangle]` or `#[export_name]` need. So has a shared library,
+unless `--export-all` asks for the others.
 
 `scripts/badr_cargo.py`, which is also in the release archives of `badr` and `badx`, does
 that for the packages of Cargo: it asks Cargo for the crates of a target and for the
@@ -63,6 +74,7 @@ returns freed memory, which lowers the peak by a third for large programs.
 | Names | `sema/scope.rs`, `sema/collect.rs` | A table for each namespace of each module |
 | Check | `sema/typeck/` | The types of each body, checked once with its parameters left abstract |
 | Borrows | `sema/typeck/{flow,borrows}/` | Errors in the lifetimes and the borrows of each body of the crate that is compiled |
+| Roots | `sema/roots.rs`, `sema/mangling.rs` | What is made although nothing refers to it, and the symbols of what other crates can use of a library. The later stages go by the symbols (`LinkName`) |
 | Lowering | `sema/lower/` | HIR of each instance that the program needs |
 | Layouts | `types/{layout,enums,niche}.rs`, `sema/declare.rs` | Sizes and the places of fields and of the tags of enums, by the rules of rustc, computed when something asks for them |
 | Constants | `sema/interpret/`, `sema/constant.rs` | Values, computed when something asks for them |
@@ -246,6 +258,9 @@ At run time:
 - A value that leaves a scope is dropped if a destructor on the way panics. rustc loses it.
 - The elements of `vec![...]` need no room on the stack.
 - The place of an output of `asm!` is evaluated once, before the operands behind it.
+- The object of a library has its small `pub` functions with `-O`, too, where rustc leaves them to
+  the crates that call them. It has no private function that only a generic one or one with
+  `#[inline]` calls: there is no metadata by which another crate could use those.
 - Most futures are smaller, because variables whose values are not needed at the same time share
   memory.
 - With debug assertions, `ptr::read`, `ptr::write`, and `transmute` to an enum check their

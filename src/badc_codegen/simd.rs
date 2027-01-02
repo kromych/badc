@@ -65,7 +65,8 @@ pub fn arch(op: u32) -> &'static str {
 /// The op id of a row of `target` that computes `sem` in `form` over
 /// `bytes`-byte vectors, among the rows the unit's x86 extensions `x86`
 /// enable: x86-64 code assumes AVX2, and a 64-byte row needs AVX-512F, or
-/// AVX-512BW for byte and word lanes. `None` when the target has no such
+/// AVX-512BW for byte and word lanes. The shorter rows that are AVX-512 as
+/// well are left to those who name them. `None` when the target has no such
 /// row; a consumer then computes the operation another way.
 pub fn find(
     target: crate::badc_codegen::Target,
@@ -86,10 +87,15 @@ pub fn find(
     if !target.is_x86_64() {
         return None;
     }
-    let zmm = |o: &SimdOp| x86.avx512f() && (o.ret.lane_bytes() >= 4 || x86.avx512bw());
+    let enabled = |o: &SimdOp| {
+        if o.bytes < 64 {
+            return !crate::badc_codegen::x86_64::simd::is_avx512_name(o.mnem);
+        }
+        x86.avx512f() && (o.ret.lane_bytes() >= 4 || x86.avx512bw())
+    };
     let i = crate::badc_codegen::x86_simd::OPS
         .iter()
-        .position(|o| fits(o) && (o.bytes < 64 || zmm(o)))?;
+        .position(|o| fits(o) && enabled(o))?;
     Some(i as u32)
 }
 

@@ -2179,13 +2179,17 @@ fn record_src(src: super::super::ir::InstSrc, code_len: usize, ssa_line_rows: &m
 
 /// The row of `block`'s terminator at `code_len`: a `return`, a back edge
 /// or a branch maps to its own statement, though no instruction of the
-/// block does.
+/// block does. The jump of a tail call maps to the call `tail_call`.
 pub(crate) fn record_term_src(
+    func: &super::super::ir::FunctionSsa,
     block: &super::super::ir::Block,
+    tail_call: Option<usize>,
     code_len: usize,
     ssa_line_rows: &mut LineRows,
 ) {
-    record_src(block.term_src, code_len, ssa_line_rows);
+    let call = tail_call.and_then(|v| func.inst_src.get(v)).copied();
+    let src = call.filter(|s| s.line != 0).unwrap_or(block.term_src);
+    record_src(src, code_len, ssa_line_rows);
 }
 
 /// The row of `block`'s test placed apart from it: the branch's own
@@ -2218,7 +2222,11 @@ pub(crate) fn record_block_src(
     let sourced = |&v: &u32| func.inst_src.get(v as usize).is_some_and(|s| s.line != 0);
     match func.blocks[block as usize].inst_range.clone().find(sourced) {
         Some(v) => record_inst_src(func, v, code_len, ssa_line_rows),
-        None => record_term_src(&func.blocks[block as usize], code_len, ssa_line_rows),
+        None => record_src(
+            func.blocks[block as usize].term_src,
+            code_len,
+            ssa_line_rows,
+        ),
     }
 }
 
@@ -2668,6 +2676,8 @@ pub(crate) fn tests_decrement(func: &FunctionSsa, v: ValueId) -> bool {
 /// and [`tests_decrement`]. Nothing is emitted between the step and its
 /// comparison, and nothing after the step sets the flags. A low-word test takes
 /// the 32-bit form, which only a step whose upper half nothing reads may.
+/// A step of which `is_taken` holds is part of another instruction, which
+/// sets no flags.
 ///
 /// The step may also end the block ahead of the branch's, as in a loop with
 /// its test at the head, which stands behind the loop's body in the code. The
@@ -2679,6 +2689,7 @@ pub(crate) fn flag_steps<T: FlagStepTarget>(
     alloc: &Allocation,
     strict_align: bool,
     sole_entries: &[super::super::ir::BlockId],
+    is_taken: impl Fn(ValueId) -> bool,
 ) -> alloc::vec::Vec<Option<FlagStep<T::Cond>>> {
     use super::super::ir::{BinOp, Terminator};
     let mut out = alloc::vec![None; func.insts.len()];
@@ -2766,7 +2777,8 @@ pub(crate) fn flag_steps<T: FlagStepTarget>(
             (cond, None, low_word)
         };
         let Some((x, k)) = step(y) else { continue };
-        if !T::encodes(k) || !in_reg(y) || !in_reg(x) || (w32 && !alloc.high_dead(y)) {
+        if is_taken(y) || !T::encodes(k) || !in_reg(y) || !in_reg(x) || (w32 && !alloc.high_dead(y))
+        {
             continue;
         }
         out[y as usize] = Some(FlagStep::Sets { w32 });

@@ -302,22 +302,21 @@ Disassembly of section .text:
                	stp	x16, x17, [x0]
                	ldr	x16, [x1, #0x10]
                	str	x16, [x0, #0x10]
-               	mov	x0, #0x0                // =0
                	add	x1, sp, #0x120
-               	add	x2, x0, #0x1
-               	scvtf	d0, x2
-               	str	d0, [x1, x0, lsl #3]
-               	add	x3, x0, #0x2
-               	scvtf	d0, x3
-               	str	d0, [x1, x2, lsl #3]
-               	add	x2, x0, #0x3
-               	scvtf	d0, x2
-               	str	d0, [x1, x3, lsl #3]
-               	add	x0, x0, #0x4
-               	scvtf	d0, x0
-               	str	d0, [x1, x2, lsl #3]
-               	cmp	w0, #0x60
-               	b.lt	<addr>
+               	mov	x0, #0x0                // =0
+               	adrp	x16, <page>
+               	ldr	q0, [x16, #0x40]
+               	mov	x16, #0x2               // =2
+               	dup	v1.2d, x16
+               	mov	x16, #0x1               // =1
+               	dup	v2.2d, x16
+               	add	v3.2d, v0.2d, v2.2d
+               	scvtf	v3.2d, v3.2d
+               	str	q3, [x1, x0]
+               	add	v0.2d, v0.2d, v1.2d
+               	add	x0, x0, #0x10
+               	cmp	x0, #0x300
+               	b.ne	<addr>
                	add	x0, sp, #0x20
                	add	x1, sp, #0x120
                	add	x2, sp, #0x8

@@ -308,6 +308,7 @@ impl<'a> Parser<'a> {
             | TokenKind::StrLit(_)
             | TokenKind::RawStrLit(..)
             | TokenKind::ByteStrLit(_)
+            | TokenKind::InvalidLit(_)
             | TokenKind::Minus
             | TokenKind::Kw(Kw::True | Kw::False)
             | TokenKind::Lt

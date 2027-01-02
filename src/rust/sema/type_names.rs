@@ -129,14 +129,13 @@ impl Sema {
     }
 
     /// The arguments of an item with the parameters of `declared`, which come behind the first
-    /// `parents` of `args`, and what follows them. Last ones that are the defaults are left out.
-    fn arg_names(
+    /// `parents` of `args`. Last ones that are the defaults are left out.
+    pub(super) fn shown_args<'a>(
         &mut self,
         (declared, scope): (&GenericParams, &Rc<Scope>),
-        args: &[Arg],
+        args: &'a [Arg],
         parents: usize,
-        more: &[String],
-    ) -> Res<String> {
+    ) -> Res<&'a [Arg]> {
         let mut shown = declared.params.len().min(args.len() - parents);
         while let Some(last) = shown.checked_sub(1) {
             let mut lower = Lower::new(self, scope);
@@ -158,8 +157,20 @@ impl Sema {
             }
             shown = last;
         }
+        Ok(&args[parents..parents + shown])
+    }
+
+    /// The names of the `shown_args` and what follows them.
+    fn arg_names(
+        &mut self,
+        (declared, scope): (&GenericParams, &Rc<Scope>),
+        args: &[Arg],
+        parents: usize,
+        more: &[String],
+    ) -> Res<String> {
+        let shown = self.shown_args((declared, scope), args, parents)?;
         let mut list: Vec<String> = declared.lifetimes.iter().map(|_| "'_".into()).collect();
-        for arg in &args[parents..parents + shown] {
+        for arg in shown {
             list.push(match arg {
                 Arg::Ty(t) => self.complete_name(*t)?,
                 Arg::Const(c) => length(*c),
@@ -339,7 +350,7 @@ impl Sema {
         })
     }
 
-    fn item_path(&self, mod_id: usize, name: &str) -> String {
+    pub(super) fn item_path(&self, mod_id: usize, name: &str) -> String {
         let name = &*names::spelled(names::written(name));
         if self.is_library(self.crate_of(mod_id)) {
             let module = &self.modules[mod_id];

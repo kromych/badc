@@ -126,9 +126,10 @@ impl Sema {
         }
     }
 
-    /// The module that declares the function `def`.
-    pub(super) fn module_of_fn(&self, def: Def) -> Option<usize> {
+    /// The module that declares the function or static `def`.
+    pub(crate) fn module_of_item(&self, def: Def) -> Option<usize> {
         match def {
+            Def::Static(id) => self.constants.module_of_static(id),
             Def::Free(g) => Some(self.generic_fns[g.0 as usize].mod_id),
             Def::Extern(id) => Some(self.extern_decls[id.0 as usize].0),
             Def::Inherent(i, _) => Some(self.generic_impls[i].mod_id),
@@ -207,12 +208,17 @@ impl Sema {
         }
         let owner = def.owner?;
         let types = self.body_types(owner).ok()?;
+        if self.defs.searched.contains(&owner) {
+            return None;
+        }
+        self.defs.searched.push(owner);
         let found = self.with_body(owner, |s, decl| {
             let krate = Rc::clone(s.crate_of(decl.scope.mod_id));
             let mut cx = Cx::new(s, &decl.preds);
             cx.krate = Some(krate);
             super::borrows::check(&mut cx, &types, decl).map(|_| ())
         });
+        self.defs.searched.pop();
         found.ok()?;
         self.defs.closures.get(&id)?.held.clone()
     }

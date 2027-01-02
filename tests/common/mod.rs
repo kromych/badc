@@ -148,6 +148,48 @@ pub fn engine_runs(path: &std::path::Path) -> bool {
     true
 }
 
+/// Checks the lines of `cli_zig/clocks.zig`, which `system` ran: `real` shows the present, and the
+/// clocks go on in parts of a second. Those of a processor began with the process, and Windows
+/// counts them in ticks of its scheduler and does not tell their length.
+#[allow(dead_code)]
+pub fn check_zig_clocks(system: &str, text: &str) {
+    let now = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)).unwrap();
+    let lines: Vec<Vec<&str>> = text.lines().map(|l| l.split(' ').collect()).collect();
+    let names: Vec<&str> = lines.iter().map(|l| l[0]).collect();
+    let all = ["real", "awake", "boot", "cpu_process", "cpu_thread"];
+    assert_eq!(names, all, "{system}: {text}");
+    for line in &lines {
+        let number = |i: usize| -> i128 { line[i].parse().unwrap_or(-1) };
+        let (value, step, resolution) = (number(1), number(2), number(3));
+        let of_processor = line[0].starts_with("cpu");
+        let most = if of_processor || system.contains("wasi") || system.contains("interp") {
+            100_000_000
+        } else {
+            1_000_000
+        };
+        assert!((1..most).contains(&step), "{system}: {text}");
+        match line[0] {
+            "real" => {
+                let age = now.as_nanos() as i128 - value;
+                assert!(
+                    (0..60_000_000_000).contains(&age),
+                    "{system}: {age}: {text}"
+                );
+            }
+            _ if of_processor => assert!((0..60_000_000_000).contains(&value), "{system}: {text}"),
+            _ => assert!(value > 0, "{system}: {text}"),
+        }
+        if of_processor && system.contains("windows") {
+            assert_eq!(line[3], "ClockUnavailable", "{system}: {text}");
+        } else if of_processor && system.contains("wasi") {
+            // Node 22 gives the time of the thread's clock as its resolution.
+            assert!(resolution > 0, "{system}: {text}");
+        } else {
+            assert!((1..most).contains(&resolution), "{system}: {text}");
+        }
+    }
+}
+
 /// Aliases of weak, static, and strong definitions, a unit that replaces the
 /// weak ones, and one that prints what each name reaches.
 #[allow(dead_code)]

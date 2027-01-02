@@ -104,8 +104,7 @@ impl<'a> Link<'a> {
             };
             for e in &obj.pe_unwind {
                 let begin_sym = unwind_symbol(obj, e.begin.0)?;
-                if (begin_sym.input_section).is_some_and(|k| self.comdats.dropped.contains(&(i, k)))
-                {
+                if self.is_dropped(i, begin_sym) {
                     continue;
                 }
                 let begin = text(e.begin)?;

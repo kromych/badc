@@ -30,9 +30,11 @@ pub(super) const NAMES: &[&str] = &[
     "GetEnvironmentVariableW",
     "GetLastError",
     "GetModuleFileNameW",
+    "GetProcessTimes",
     "GetSystemInfo",
     "GetSystemTimeAsFileTime",
     "GetSystemTimePreciseAsFileTime",
+    "GetThreadTimes",
     "QueryPerformanceCounter",
     "QueryPerformanceFrequency",
     "ReadFile",
@@ -55,6 +57,8 @@ const ERROR_ENVVAR_NOT_FOUND: u32 = 203;
 const ERROR_MR_MID_NOT_FOUND: u32 = 317;
 const ERROR_TIMEOUT: u32 = 1460;
 const INFINITE: u32 = u32::MAX;
+/// The time from 1601 to 1970 in units of 100 ns.
+const UNITS_UNTIL_1970: i64 = 11_644_473_600 * 10_000_000;
 
 #[derive(Default)]
 pub(super) struct State {
@@ -249,9 +253,19 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
         }
         // Units of 100 ns since the year 1601.
         "GetSystemTimeAsFileTime" | "GetSystemTimePreciseAsFileTime" => {
-            let now = (host.time() + 11_644_473_600) * 10_000_000;
+            let now = host.time_nanos() / 100 + UNITS_UNTIL_1970;
             mem.write_checked(address(0)?, &now.to_le_bytes())?;
             Ok(0)
+        }
+        // The times of creation, of the exit, in the system, and in the
+        // program, which has all the time since the run began.
+        "GetProcessTimes" | "GetThreadTimes" => {
+            let worked = host.elapsed_micros() * 10;
+            let created = host.time_nanos() / 100 + UNITS_UNTIL_1970 - worked;
+            for (i, time) in [created, 0, 0, worked].into_iter().enumerate() {
+                mem.write_checked(address(i + 1)?, &time.to_le_bytes())?;
+            }
+            Ok(1)
         }
         // The strings `NAME=value`, each with a zero after it, and one more zero.
         "GetEnvironmentStringsW" => {

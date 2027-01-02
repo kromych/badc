@@ -92,16 +92,8 @@ impl Parser {
             // option, and its layout and annotations, of which badc has
             // one form, in text.
             "-fdiagnostics-color" | "-fno-diagnostics-color" => {
-                self.color = match (name, value) {
-                    ("-fno-diagnostics-color", "") | (_, "never") => Some(false),
-                    ("-fdiagnostics-color", "" | "always") => Some(true),
-                    (_, "auto") => None,
-                    _ => {
-                        return Err(ParseError::diag(format!(
-                            "badc: error: `{arg}` takes `always`, `never` or `auto`"
-                        )));
-                    }
-                };
+                self.color = super::color_choice(arg)
+                    .map_err(|e| ParseError::diag(format!("badc: error: {e}")))?;
                 None
             }
             "-fdiagnostics-format" if value != "text" => not_applied(

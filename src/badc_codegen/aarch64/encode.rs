@@ -3558,7 +3558,7 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
             entry,
             native.fixed_regs,
             native.optimizes(),
-            native.sibling_calls,
+            native.makes_sibling_calls(),
             &self.ret_tags,
             self.long_calls,
         )

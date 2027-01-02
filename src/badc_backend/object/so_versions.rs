@@ -14,9 +14,9 @@
 //! target's manifest, `src/badc_backend/versions/elf-<arch>.txt`, for a library the
 //! target describes with no file behind it. The manifest records the
 //! version at the pinned ABI floor for every name the bundled headers
-//! bind and every public export of libc.so.6, libm.so.6 and the dynamic
-//! linker, which a hosted link also resolves names no header binds against
-//! ([`c_library_export`]); `scripts/gen_elf_symbol_versions.py`
+//! bind, every public export of libc.so.6, libm.so.6, and the dynamic
+//! linker, and the unwinder of libgcc_s, which a hosted link also resolves
+//! names no header binds against ([`c_library_export`]); `scripts/gen_elf_symbol_versions.py`
 //! regenerates it. A name in neither is left unversioned.
 //!
 //! The floor picks among definitions of one interface. Where glibc
@@ -58,8 +58,8 @@ pub fn manifest_version(machine: Machine, soname: &str, symbol: &str) -> Option<
 }
 
 /// The library the target's C library exports `name` from, as the manifest
-/// lists every public export of libc.so.6, libm.so.6 and the dynamic
-/// linker, with a data object's size and alignment: libc.so.6 where two
+/// lists every public export of libc.so.6, libm.so.6, and the dynamic
+/// linker, and the unwinder of libgcc_s, with a data object's size and alignment: libc.so.6 where two
 /// libraries export it, the one the driver's implicit `-lc` names.
 pub fn c_library_export(
     machine: Machine,
@@ -307,7 +307,7 @@ mod tests {
     }
 
     /// The reverse: an entry no header binds is an export of libc.so.6,
-    /// libm.so.6 or the dynamic linker with a version, which a link reaches
+    /// libm.so.6, the dynamic linker, or libgcc_s with a version, which a link reaches
     /// through [`c_library_export`]; anything else is stale data.
     #[cfg(feature = "linker")]
     #[test]

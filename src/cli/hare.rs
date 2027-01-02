@@ -120,6 +120,7 @@ pub(crate) fn detect(raw: &[String]) -> Option<usize> {
 
 enum HareMode {
     Executable,
+    SharedLibrary,
     Object,
     Listing,
     CheckOnly,
@@ -142,6 +143,8 @@ struct HareCli {
     verify_ssa: bool,
     dump_ssa: bool,
     strict_const: bool,
+    track_pointers: bool,
+    trace: bool,
     warnings: WarningOptions,
     inputs: Vec<PathBuf>,
     prog_args: Vec<String>,
@@ -202,17 +205,22 @@ fn usage() -> &'static str {
        -l <name>        Link the named library into the executable\n\
        -c               Emit relocatable object file (.o)\n\
        -S               Emit assembly listing (.s)\n\
+       --shared         Link a shared library that exports the `export`ed functions\n\
        -o <path>        Output file path ('-' for stdout with -S)\n\
        -O / -O0 / -O2   Toggle SSA optimization\n\
        -g / -g0         Emit / disable DWARF debug info\n\
        --jit            Compile and execute in-process via native JIT\n\
        --interp, --vm   Execute in badc's SSA VM\n\
+       --track-pointers Report the use of freed memory (with --interp)\n\
+       --trace          Print each executed SSA instruction to stderr (with --interp)\n\
        --verify-ssa     Verify SSA invariants before and after optimization\n\
        --dump-ssa       Print lowered SSA IR to stderr\n\
        --strict-const   Reject mutations to const bindings and const slices\n\
        -W<name>, -Wno-<name>, -Werror=<name>, -w\n\
                         Control a diagnostic, as for C (badc --list-diagnostics)\n\
        -fsyntax-only    Parse and type-check only\n\
+       -fdiagnostics-color=<always|never|auto>\n\
+                        Color the diagnostics\n\
        -q               Accepted; the driver says nothing about its output files\n\
        -h, --help       Show this help\n"
 }
@@ -233,6 +241,8 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
         verify_ssa: false,
         dump_ssa: false,
         strict_const: false,
+        track_pointers: false,
+        trace: false,
         warnings: WarningOptions::default(),
         inputs: Vec::new(),
         prog_args: Vec::new(),
@@ -262,6 +272,9 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
             "-fsyntax-only" | "--check-only" => cli.mode = HareMode::CheckOnly,
             "--jit" => cli.mode = HareMode::Jit,
             "--interp" | "--vm" => cli.mode = HareMode::Vm,
+            "--shared" | "-shared" => cli.mode = HareMode::SharedLibrary,
+            "--track-pointers" => cli.track_pointers = true,
+            "--trace" => cli.trace = true,
             "-T" => cli.is_test = true,
             "-O" | "-O1" | "-O2" | "-O3" | "-Os" => cli.optimize = true,
             "-O0" => cli.optimize = false,
@@ -318,6 +331,9 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
             }
             s if s.starts_with("-l") && s.len() > 2 => cli.libs.push(String::from(&s[2..])),
             "-" => cli.inputs.push(PathBuf::from("-")),
+            s if s.starts_with("-fdiagnostics-color") || s == "-fno-diagnostics-color" => {
+                super::diag::set_color(super::args::color_choice(s)?);
+            }
             s if s.starts_with("-Wl,") => cli.link_args.push(String::from(s)),
             s if s == "-w" || s.starts_with("-W") => cli.warnings.read(s)?,
             s if s.starts_with('-') => {
@@ -332,6 +348,9 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
     }
     if cli.inputs.is_empty() {
         return Err(String::from("no Hare input files"));
+    }
+    if (cli.track_pointers || cli.trace) && !matches!(cli.mode, HareMode::Vm) {
+        return Err(String::from("--track-pointers / --trace require --interp"));
     }
     if matches!(cli.mode, HareMode::Executable)
         && cli
@@ -374,9 +393,10 @@ fn emit_or_link_native(cli: &HareCli, program: badc::Program) -> Result<(), Stri
     // An executable links through badc's C driver, as `--hare build` links a
     // program without Hare's runtime: the startup code and the target's C
     // library, which the runtime fallback and `@symbol` declarations call.
-    let links = matches!(cli.mode, HareMode::Executable);
+    let is_shared = matches!(cli.mode, HareMode::SharedLibrary);
+    let links = is_shared || matches!(cli.mode, HareMode::Executable);
     let listing = match cli.mode {
-        HareMode::Object | HareMode::Executable => false,
+        HareMode::Object | HareMode::Executable | HareMode::SharedLibrary => false,
         HareMode::Listing => true,
         _ => unreachable!(),
     };
@@ -390,6 +410,8 @@ fn emit_or_link_native(cli: &HareCli, program: badc::Program) -> Result<(), Stri
         &cli.warnings.config,
     );
     nopts.listing = listing;
+    nopts.pic |= is_shared;
+    nopts.pie &= !is_shared;
     let emitted = emit_native_reporting(program, cli.target, nopts, None)
         .map_err(|e| format!("codegen error: {e}"))?;
     if !emitted.ssa_dump.is_empty() {
@@ -403,6 +425,9 @@ fn emit_or_link_native(cli: &HareCli, program: badc::Program) -> Result<(), Stri
             HareMode::Executable if cli.target.is_windows() => PathBuf::from("a.exe"),
             HareMode::Executable if cli.target.is_wasm() => PathBuf::from("a.wasm"),
             HareMode::Executable => PathBuf::from("a.out"),
+            HareMode::SharedLibrary => {
+                first.with_extension(cli.target.binary_format().shared_lib_ext())
+            }
             _ => unreachable!(),
         }
     });
@@ -414,7 +439,9 @@ fn emit_or_link_native(cli: &HareCli, program: badc::Program) -> Result<(), Stri
                 .map_err(|e| format!("failed to write temp object '{}': {e}", tmp_obj.display()))?;
             let exe = std::env::current_exe()
                 .map_err(|e| format!("failed to locate badc binary: {e}"))?;
-            let args: Vec<String> = (cli.libs.iter().map(|l| format!("-l{l}")))
+            let shared = ["--shared", "--export-all"].map(String::from);
+            let args: Vec<String> = (shared.into_iter().filter(|_| is_shared))
+                .chain(cli.libs.iter().map(|l| format!("-l{l}")))
                 .chain(cli.link_args.iter().cloned())
                 .collect();
             hare_build::link_with_badc(&exe, cli.target, &[tmp_obj], &out_path, &args)
@@ -497,18 +524,14 @@ pub(crate) fn run(args: &[String]) -> i32 {
     opts.mod_path = cli.mod_path.clone();
     opts.strict_const = cli.strict_const;
     opts.diag = cli.warnings.config.clone();
-    if matches!(
-        cli.mode,
-        HareMode::Vm | HareMode::Jit | HareMode::Executable
-    ) {
-        opts.emit_native_init_funcs = true;
-    }
     // A run resolves the fallback's C calls through the host's C library, an
-    // executable through the target's.
-    opts.runtime_fallback = matches!(
+    // image through the target's.
+    let is_whole = matches!(
         cli.mode,
-        HareMode::Vm | HareMode::Jit | HareMode::Executable
+        HareMode::Vm | HareMode::Jit | HareMode::Executable | HareMode::SharedLibrary
     );
+    opts.emit_native_init_funcs = is_whole;
+    opts.runtime_fallback = is_whole;
 
     if matches!(cli.mode, HareMode::CheckOnly) {
         let (hir, td) = match parse_and_check(&refs, opts) {
@@ -557,7 +580,13 @@ pub(crate) fn run(args: &[String]) -> i32 {
     match cli.mode {
         HareMode::CheckOnly => unreachable!(),
         HareMode::Vm => {
-            let vm = Vm::new(out.program);
+            let mut vm = Vm::new(out.program);
+            if cli.track_pointers {
+                vm = vm.with_pointer_tracking();
+            }
+            if cli.trace {
+                vm = vm.with_trace();
+            }
             if cli.dump_ssa {
                 eprint!("{}", vm.ssa_dump());
             }
@@ -594,7 +623,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
                 }
             }
         }
-        HareMode::Object | HareMode::Listing | HareMode::Executable => {
+        HareMode::Object | HareMode::Listing | HareMode::Executable | HareMode::SharedLibrary => {
             match emit_or_link_native(&cli, out.program) {
                 Ok(()) => 0,
                 Err(e) => {

@@ -1846,3 +1846,115 @@ fn cli_hare_indexed_globals_link_as_position_independent_code() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A shared library exports the module's `export`ed functions, and a program that loads it runs
+/// the `@init` functions first.
+#[test]
+fn cli_hare_links_a_shared_library() {
+    let dir = temp_dir("shared");
+    let source = dir.join("counter.ha");
+    std::fs::write(
+        &source,
+        "let calls: int = 0;\n\
+         @init fn start() void = { calls = 10; };\n\
+         export fn square(x: int) int = { calls += 1; return x * x; };\n\
+         export fn count() int = calls;\n\
+         fn hidden(x: int) int = x + 1;\n",
+    )
+    .unwrap();
+    let hare = |args: &[&str]| {
+        let out = Command::new(badc_bin())
+            .args(["--hare", "-q"])
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.success(), text)
+    };
+    for (target, magic) in [
+        ("linux-x64", &b"\x7fELF"[..]),
+        ("linux-aarch64", b"\x7fELF"),
+        ("macos-aarch64", b"\xcf\xfa\xed\xfe"),
+        ("windows-x64", b"MZ"),
+        ("windows-aarch64", b"MZ"),
+    ] {
+        let target_arg = format!("--target={target}");
+        let (linked, text) = hare(&[&target_arg, "--shared", "counter.ha", "-o", target]);
+        assert!(linked, "{target}: {text}");
+        let image = std::fs::read(dir.join(target)).unwrap();
+        assert!(image.starts_with(magic), "{target}");
+        let has = |name: &[u8]| image.windows(name.len()).any(|w| w == name);
+        assert!(has(b"square\0") && has(b"count\0"), "{target}");
+    }
+    let (linked, text) = hare(&["--shared", "counter.ha"]);
+    assert!(linked, "{text}");
+    let suffix = std::env::consts::DLL_SUFFIX;
+    let library = dir.join(format!("counter{suffix}"));
+    assert!(library.exists(), "the default name ends in {suffix}");
+
+    if cfg!(unix) {
+        let program = dir.join("use.c");
+        std::fs::write(
+            &program,
+            "#include <dlfcn.h>\n\
+             int main(int n, char **args) {\n\
+             void *l = dlopen(args[1], RTLD_NOW);\n\
+             if (!l || dlsym(l, \"hidden\")) return 1;\n\
+             int (*square)(int) = (int (*)(int))dlsym(l, \"square\");\n\
+             int (*count)(void) = (int (*)(void))dlsym(l, \"count\");\n\
+             return square(7) == 49 && count() == 11 ? 42 : 2;\n}\n",
+        )
+        .unwrap();
+        let exe = dir.join("use");
+        let built = Command::new(badc_bin())
+            .arg("-q")
+            .arg(&program)
+            .arg("-o")
+            .arg(&exe)
+            .status()
+            .unwrap();
+        assert!(built.success());
+        let ran = Command::new(&exe).arg(&library).status().unwrap();
+        assert_eq!(ran.code(), Some(42));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_hare_takes_the_options_of_the_vm_and_of_the_colors() {
+    let dir = temp_dir("vm_options");
+    let freed =
+        "export fn main() void = {\n\tlet p: *int = alloc(42)!;\n\tfree(p);\n\t*p = 7;\n};\n";
+    std::fs::write(dir.join("freed.ha"), freed).unwrap();
+    std::fs::write(
+        dir.join("bad.ha"),
+        "export fn main() void = { let y: str = 1; };\n",
+    )
+    .unwrap();
+    let hare = |args: &[&str]| {
+        let out = Command::new(badc_bin())
+            .args(["--hare", "-q"])
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.success(), text)
+    };
+    let (passed, text) = hare(&["--interp", "--track-pointers", "freed.ha"]);
+    assert!(!passed && text.contains("use-after-free: write"), "{text}");
+    let (passed, text) = hare(&["--track-pointers", "freed.ha", "-o", "x"]);
+    assert!(!passed && text.contains("require --interp"), "{text}");
+    let (_, text) = hare(&["--interp", "--trace", "freed.ha"]);
+    assert!(text.contains("main b0 "), "{text}");
+
+    let error = |color: &str| hare(&[color, "-fsyntax-only", "bad.ha"]).1;
+    assert!(error("-fdiagnostics-color=always").contains("\x1b["));
+    assert!(error("-fdiagnostics-color").contains("\x1b["));
+    assert!(!error("-fdiagnostics-color=never").contains("\x1b["));
+    assert!(!error("-fno-diagnostics-color").contains("\x1b["));
+    let (passed, text) = hare(&["-fdiagnostics-color=some", "bad.ha"]);
+    assert!(!passed && text.contains("`always`, `never`"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

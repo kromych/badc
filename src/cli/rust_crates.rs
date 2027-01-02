@@ -192,6 +192,7 @@ impl<'a> Loader<'a> {
                     let (mut krate, own) = read?;
                     let links = self.links_of(Some(name));
                     krate.links = links.map_err(|list| fail(&crates, list))?;
+                    krate.link_folders = link_folders(self.cli, name);
                     imports.extend(own);
                     found.push(krate);
                 }
@@ -215,6 +216,7 @@ impl<'a> Loader<'a> {
                 .parse(&crates, &source, input, None, (&self.cfg, false))
                 .krate?;
             krate.links = self.links_of(None)?;
+            krate.link_folders = link_folders(self.cli, "");
             Ok(krate)
         });
         let own = own.map_err(|list| fail(&crates, list))?;
@@ -283,9 +285,12 @@ impl<'a> Loader<'a> {
         let count = order.iter().filter(is_parsed).count();
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
         let threads = self.cli.backend_threads.unwrap_or(threads).min(count);
-        let queue = Queue::new(&self.externs, &order, |number| {
-            matches!(externs[number], Extern::Text(_) | Extern::Same(_))
-        });
+        let is_ahead = |number: usize| matches!(externs[number], Extern::Text(_) | Extern::Same(_));
+        let same_as = |number: usize| match externs[number] {
+            Extern::Same(other) => Some(other),
+            _ => None,
+        };
+        let queue = Queue::new(&self.externs, &order, is_ahead, same_as);
         let work = || {
             if count == 0 {
                 return;
@@ -600,6 +605,10 @@ impl<'a> Loader<'a> {
         let parse = ParseEnv::new(parse, Some(&host));
         let mut krate = parse.parse(source);
         *lock(&self.expanded) += host.runners.counts.get();
+        let roots = match &krate {
+            Ok(krate) => krate.path_roots.clone(),
+            Err(_) => BTreeSet::new(),
+        };
         let macros = name.map(|name| crates.names.borrow().proc_macros(name));
         let macros = macros.unwrap_or_default();
         // Such a crate exports nothing else (Reference, `macro.proc.proc_macro.crate-type`).
@@ -613,7 +622,7 @@ impl<'a> Loader<'a> {
         Parsed {
             krate,
             inputs: host.inputs.take(),
-            roots: parse.path_roots(),
+            roots,
             macros,
         }
     }
@@ -685,6 +694,7 @@ struct Ingredients<'a> {
     cfg: CfgContext,
     env: Vec<(&'a str, &'a str)>,
     links: Vec<&'a str>,
+    link_folders: Vec<String>,
     /// The names that it has for others, with the numbers of those, and whether these are all.
     names: (BTreeMap<String, Option<usize>>, bool),
 }
@@ -709,9 +719,18 @@ impl<'a> Ingredients<'a> {
             cfg,
             env: env.map(|(_, k, v)| (k.as_str(), v.as_str())).collect(),
             links: links.map(|(_, library)| library.as_str()).collect(),
+            link_folders: link_folders(cli, name),
             names: (numbers.collect(), names.is_complete),
         }
     }
+}
+
+/// The folders that the options name for the libraries of the crate `owner`, or with "" of the one
+/// to compile.
+pub(super) fn link_folders(cli: &Cli, owner: &str) -> Vec<String> {
+    let folders = cli.front.rust.extern_searches.iter();
+    let folders = folders.filter(|(of, _)| of == owner);
+    folders.map(|(_, folder)| folder.clone()).collect()
 }
 
 /// The names that the options give the crate `owner`, or with "" the one to compile, for others.

@@ -13,14 +13,6 @@ Disassembly of section .text:
                	brk	#0x1
                	brk	#0x1
 
-<hides_library>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	mov	x0, #-0x5               // =-5
-               	bl	<addr>
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-
 <hides_with_variadic>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
@@ -176,15 +168,11 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #0x10]
                	add	x29, sp, #0x10
                	bl	<addr>
-               	cmp	w0, #0x5
-               	cset	x0, ne
-               	lsl	x20, x0, #6
-               	bl	<addr>
                	adrp	x16, <page>
                	ldr	d1, [x16]
                	fcmp	d0, d1
                	cset	x0, ne
-               	orr	x20, x20, x0, lsl #8
+               	lsl	x20, x0, #8
                	bl	<addr>
                	mov	x17, #0x138b            // =5003
                	cmp	x0, x17

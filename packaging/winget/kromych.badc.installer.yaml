@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+
+PackageIdentifier: kromych.badc
+PackageVersion: @VERSION@
+InstallerType: zip
+NestedInstallerType: portable
+Commands:
+@COMMANDS@
+Installers:
+- Architecture: x64
+  NestedInstallerFiles:
+@aliases-x86_64-pc-windows-msvc@
+  InstallerUrl: https://github.com/kromych/badc/releases/download/v@VERSION@/badx-v@VERSION@-x86_64-pc-windows-msvc.zip
+  InstallerSha256: @x86_64-pc-windows-msvc@
+- Architecture: arm64
+  NestedInstallerFiles:
+@aliases-aarch64-pc-windows-msvc@
+  InstallerUrl: https://github.com/kromych/badc/releases/download/v@VERSION@/badx-v@VERSION@-aarch64-pc-windows-msvc.zip
+  InstallerSha256: @aarch64-pc-windows-msvc@
+ManifestType: installer
+ManifestVersion: 1.28.0

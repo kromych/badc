@@ -157,7 +157,7 @@ pub fn compile(
             C5Error::Compile(list.map(|e| e.to_diagnostic(&errors.sources)).collect())
         })?;
     drop(sources);
-    let reach = rust::irgen::prune_unreachable(&mut hir, opts.freestanding);
+    let reach = rust::irgen::prune_unreachable(&mut hir);
     let lower = (&opts).into();
     Ok(rust::irgen::lower_to_program_consuming(
         &mut hir, target, lower, reach,

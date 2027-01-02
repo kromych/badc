@@ -1495,3 +1495,17 @@ fn main() {
 100 bytes
 [0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]
 [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]
+== a cast to a type that nothing tells
+fn main() { let a: u16 = 1u8 as _; let mut b = vec![1u8 as _]; b.push(2u64); let c = 1u8 as _; }
+-- errors
+1:* type annotations needed
+== the ranges of an arm with a guard
+const K: u8 = 7; fn f<const N: u8>(a: u8) { match a { N..=5 if a > 1 => {} _ => {} } }
+fn g(a: u8) { match a { K..=5 if a > 1 => {} _ => {} } }
+fn h(a: u8) { match (a, 2u8) { (_, a..=5) if a > 1 => {} _ => {} } }
+fn main() { match 3u8 { 9..=5 if true => {} _ => {} } }
+-- errors
+1:* constant parameters cannot be referenced in patterns
+2:* lower bound for range pattern must be less than or equal to upper bound
+3:* runtime values cannot be referenced in patterns
+4:* lower bound for range pattern must be less than or equal to upper bound

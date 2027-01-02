@@ -261,7 +261,8 @@ fn number(s: &str) -> Option<i128> {
 /// a field a relocation or the layout fills. Immediates compare at the
 /// operation's width.
 fn same_operand(l: &str, o: &str, bits: u32) -> bool {
-    if l == o {
+    // The two names of the top of the x87 stack.
+    if l == o || (l, o) == ("%st", "%st(0)") {
         return true;
     }
     let (l, o) = match (l.strip_prefix('*'), o.strip_prefix('*')) {
@@ -752,6 +753,25 @@ fn every_listed_instruction_is_the_one_the_object_holds() {
     }
 }
 
+/// The decorators of an EVEX instruction: a mask, zeroing, a broadcast, and a
+/// rounding control.
+#[test]
+fn an_evex_instruction_is_listed_with_its_decorators() {
+    let dir = TempDir::new("evex-decorators");
+    let insns = [
+        "vmovups %zmm1, %zmm2 {%k1} {z}",
+        "vmovups %zmm1, (%rax) {%k7}",
+        "vaddps (%rax){1to16}, %zmm1, %zmm2 {%k2}",
+        "vaddps {ru-sae}, %zmm1, %zmm2, %zmm3",
+        "vrndscaleps $0x1, {sae}, %zmm1, %zmm2",
+    ];
+    let src = format!("void f(void) {{ __asm__(\"{}\"); }}\n", insns.join("\\n"));
+    let text = listing(&dir, "evex", &src, &[]).replace('\t', " ");
+    for insn in insns {
+        assert!(text.contains(insn), "`{insn}` is not in:\n{text}");
+    }
+}
+
 /// The rows a listing holds, in order: (offset, length, text).
 fn rows(listing: &str) -> Vec<(u64, usize, String)> {
     let (rows, _) = parse_listing(listing);
@@ -873,7 +893,9 @@ fn alignment_fill_reads_as_no_ops() {
         .into_iter()
         .filter(|r| r.0 < label(&l, "b") && r.2 == "nop")
         .collect();
-    assert!(!fill.is_empty() && fill.iter().all(|r| r.1 == 1), "{l}");
+    // The longest no-ops that the processor manuals recommend, as few as fit.
+    let bytes: usize = fill.iter().map(|r| r.1).sum();
+    assert!(!fill.is_empty() && fill.len() <= bytes.div_ceil(9), "{l}");
     let src = "int h(int *p, int n) { int s = 0; for (int i = 0; i < n; i++) { if (p[i] > 3) s += p[i]; else s -= 2; } return s; }\n";
     let l = listing(
         &dir,
@@ -912,6 +934,23 @@ fn address_arguments_name_their_symbols() {
         "counter@GOTPCREL(%rip), %rdx\n",
     ] {
         assert!(l.contains(row), "no `{row}` in\n{l}");
+    }
+}
+
+/// With `-g`, a comment names the source line where the code of another line
+/// starts, once for each run of rows and again in the next function.
+#[test]
+fn debug_info_names_the_source_lines() {
+    let dir = TempDir::new("badc-listing-lines");
+    let src = "int g(int);\nint a(int x) {\n  int y = g(x);\n  return y + 1;\n}\nint c(int x) { return x * 3; }\n";
+    for target in ["linux-x64", "linux-aarch64", "windows-x64"] {
+        let l = listing_for(target, &dir, "lines", src, &["-g", "-O"]);
+        let marks: Vec<_> = l.lines().filter(|l| l.contains("lines.c:")).collect();
+        let lines: Vec<_> = marks.iter().filter_map(|m| m.rsplit(':').next()).collect();
+        assert_eq!(lines, ["3", "4", "6"], "{target}\n{l}");
+        let plain = listing_for(target, &dir, "lines", src, &["-O"]);
+        let code: Vec<_> = l.lines().filter(|l| !l.contains("lines.c:")).collect();
+        assert_eq!(code, plain.lines().collect::<Vec<_>>(), "{target}");
     }
 }
 

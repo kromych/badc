@@ -143,6 +143,8 @@ Multi-TU knobs:
                            Each function's instructions with
                            their offsets, bytes and text, block
                            labels and the symbols operands name.
+                           With -g, `# <file>:<line>` ahead of the
+                           instructions of each source line.
   --ar -o <lib>.a <inputs> Compile the sources and archive them with
                            the objects, with a symbol index.
   --ar <key> <lib>.a [file...]
@@ -229,7 +231,7 @@ Multi-TU knobs:
   --stack=<reserve>[,<commit>], --stack <reserve>[,<commit>]
                            Size a PE image's initial thread stack, as
                            link.exe's /STACK does (default 8 MiB).
-  --entry=<sym>            Enter the image at <sym>; overrides
+  --entry=<sym>, -e <sym>  Enter the image at <sym>; overrides
                            `#pragma entrypoint` and `main`.
   -Wl,<arg>[,<arg>...], -Xlinker <arg>
                            Pass arguments to the link: each option is
@@ -584,8 +586,9 @@ Compile knobs:
   -fno-optimize-sibling-calls
                            Keep every call a call: a call whose result
                            the function returns is not turned into a
-                           jump after the epilogue.
-                           -foptimize-sibling-calls restores the default.
+                           jump after the epilogue, which is the default
+                           without -O. -foptimize-sibling-calls makes the
+                           jumps at every level.
   -fcrash-report           A hosted executable reports a fatal signal
                            (an exception no handler takes, on Windows):
                            the signal and its address, the registers,
@@ -1070,7 +1073,10 @@ Rust options (the `rust` feature; `.rs` inputs are Rust sources):
                            The crate that it calls <name>.
   --extern-link <crate>:[<kind>[:<modifiers>]=]<library>
                            A native library to link if the program uses the
-                           crate. The kinds are static, dylib, and framework."
+                           crate. The kinds are static, dylib, and framework.
+  --extern-search <crate>:<folder>
+                           Where the libraries of that crate are, before the
+                           folders of -L."
     };
 }
 

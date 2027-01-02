@@ -106,7 +106,8 @@ impl Builder<'_, '_> {
         };
         let decl = self.cx.sema.fn_decl(self.cx.sema.def(def));
         let feature = decl.and_then(|f| f.unstable_in_constants.clone());
-        if let Some(feature) = feature.filter(|f| !self.has_feature(f)) {
+        let feature = feature.filter(|f| !span.allows_unstable() && !self.has_feature(f));
+        if let Some(feature) = feature {
             let cx = &mut *self.cx;
             let args = cx.infer.resolve_args(&mut cx.sema.tys, args);
             self.not_evaluated(span, |s| {

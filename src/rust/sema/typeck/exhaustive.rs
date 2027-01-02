@@ -208,6 +208,7 @@ fn constant(cx: &mut Cx<'_>, v: &Value, span: Span) -> Res<Constant> {
     let Some((def, args)) = known else {
         let msg = match v {
             Value::Local(_) => "runtime values cannot be referenced in patterns",
+            Value::ConstParam(_) => "constant parameters cannot be referenced in patterns",
             _ => "constant pattern cannot depend on generic parameters",
         };
         return Err(RustError::new(Phase::Sema, span, msg));
@@ -484,9 +485,14 @@ impl Check<'_, '_> {
             return;
         }
         let is_empty = arms.is_empty();
-        let arms = arms.iter().filter(|a| a.guard.is_none());
-        let pats: Res<Vec<Decon>> = arms.map(|a| self.decon(&a.pat)).collect();
+        // The ranges of an arm with a guard are checked, too, though it covers no value for sure.
+        let pats: Res<Vec<Decon>> = arms.iter().map(|a| self.decon(&a.pat)).collect();
         let missing = pats.and_then(|pats| {
+            let all = pats.into_iter().zip(arms);
+            let pats: Vec<Decon> = all
+                .filter(|(_, a)| a.guard.is_none())
+                .map(|(p, _)| p)
+                .collect();
             if pats.iter().any(Decon::matches_all) {
                 return Ok(Missing::default());
             }

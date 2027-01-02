@@ -5,9 +5,7 @@ pub mod env {
     use crate::path::{Path, PathBuf};
     use crate::vec;
 
-    #[unsafe(no_mangle)]
     pub static mut __badc_rs_argc: i32 = 0;
-    #[unsafe(no_mangle)]
     pub static mut __badc_rs_argv: *const *const u8 = crate::ptr::null();
 
     #[cfg(has_descriptors)]

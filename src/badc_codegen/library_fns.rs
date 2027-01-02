@@ -21,6 +21,7 @@ pub enum LibraryFn {
     Malloc,
     Calloc,
     Free,
+    Abs,
     Math(MathFn),
 }
 
@@ -48,7 +49,7 @@ macro_rules! library_fns {
 
 impl LibraryFn {
     pub const ALL: &'static [Self] = library_fns!(
-        Memcpy Memmove Memset Memcmp Bcmp Strlen Malloc Calloc Free;
+        Memcpy Memmove Memset Memcmp Bcmp Strlen Malloc Calloc Free Abs;
         "acos" "acosh" "asin" "asinh" "atan" "atan2" "atanh" "cbrt" "cos" "cosh" "erf" "erfc"
         "exp" "exp2" "expm1" "fabs" "log" "log10" "log1p" "log2" "pow" "sin" "sinh" "sqrt" "tan"
         "tanh" "tgamma"
@@ -65,6 +66,7 @@ impl LibraryFn {
             Self::Malloc => "malloc",
             Self::Calloc => "calloc",
             Self::Free => "free",
+            Self::Abs => "abs",
             Self::Math(f) => f.name,
         }
     }
@@ -80,7 +82,7 @@ impl LibraryFn {
         let (arity, width) = match self {
             Self::Memcpy | Self::Memmove | Self::Memset | Self::Memcmp | Self::Bcmp => (3, None),
             Self::Calloc => (2, None),
-            Self::Strlen | Self::Malloc | Self::Free => (1, None),
+            Self::Strlen | Self::Malloc | Self::Free | Self::Abs => (1, None),
             Self::Math(f) => (
                 if matches!(f.base, "atan2" | "pow") {
                     2
@@ -90,6 +92,9 @@ impl LibraryFn {
                 Some(if f.is_f32 { 4 } else { 8 }),
             ),
         };
+        if self == Self::Abs && call.arg_widths.bytes(0) != 4 {
+            return false;
+        }
         let result = call.ret_type_tag.filter(|&tag| is_floating_scalar(tag));
         call.args.len() == arity
             && call.fp_return == width.is_some()

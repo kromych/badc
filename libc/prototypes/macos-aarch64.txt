@@ -219,6 +219,7 @@ stdio.h y
 __stderrp	FILE**
 __stdinp	FILE**
 __stdoutp	FILE**
+asprintf	int (*)(char**, const char*, ...)
 clearerr	void (*)(FILE*)
 dprintf	int (*)(int, const char*, ...)
 fclose	int (*)(FILE*)
@@ -278,6 +279,7 @@ tmpnam	char* (*)(char*)
 typedef fpos_t	long long*
 typedef off_t	long long*
 ungetc	int (*)(int, FILE*)
+vasprintf	int (*)(char**, const char*, char*)
 vdprintf	int (*)(int, const char*, char*)
 vfprintf	int (*)(FILE*, const char*, char*)
 vfscanf	int (*)(FILE*, const char*, char*)

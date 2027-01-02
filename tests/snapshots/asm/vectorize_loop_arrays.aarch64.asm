@@ -416,27 +416,23 @@ Disassembly of section .text:
                	add	x24, x24, #0x1
                	cmp	w24, #0x7
                	b.lt	<addr>
-               	mov	x0, #0x0                // =0
                	add	x1, sp, #0x600
                	add	x2, sp, #0x740
-               	add	x3, x0, #0x1
-               	scvtf	d0, x3
-               	str	d0, [x1, x0, lsl #3]
-               	str	d0, [x2, x0, lsl #3]
-               	add	x4, x0, #0x2
-               	scvtf	d0, x4
-               	str	d0, [x1, x3, lsl #3]
-               	str	d0, [x2, x3, lsl #3]
-               	add	x3, x0, #0x3
-               	scvtf	d0, x3
-               	str	d0, [x1, x4, lsl #3]
-               	str	d0, [x2, x4, lsl #3]
-               	add	x0, x0, #0x4
-               	scvtf	d0, x0
-               	str	d0, [x1, x3, lsl #3]
-               	str	d0, [x2, x3, lsl #3]
-               	cmp	w0, #0x28
-               	b.lt	<addr>
+               	mov	x0, #0x0                // =0
+               	adrp	x16, <page>
+               	ldr	q0, [x16, #0x50]
+               	mov	x16, #0x2               // =2
+               	dup	v2.2d, x16
+               	mov	x16, #0x1               // =1
+               	dup	v3.2d, x16
+               	add	v1.2d, v0.2d, v3.2d
+               	scvtf	v1.2d, v1.2d
+               	str	q1, [x1, x0]
+               	str	q1, [x2, x0]
+               	add	v0.2d, v0.2d, v2.2d
+               	add	x0, x0, #0x10
+               	cmp	x0, #0x140
+               	b.ne	<addr>
                	add	x20, sp, #0x600
                	add	x0, x20, #0x8
                	fmov	d8, #0.50000000
@@ -493,7 +489,7 @@ Disassembly of section .text:
                	movi	v1.4s, #0x4
                	movi	v2.4s, #0x14
                	adrp	x16, <page>
-               	ldr	q3, [x16, #0x50]
+               	ldr	q3, [x16, #0x60]
                	sub	v4.4s, v0.4s, v2.4s
                	mul	v4.4s, v4.4s, v3.4s
                	str	q4, [x1, x0]

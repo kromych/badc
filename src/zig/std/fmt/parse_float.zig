@@ -285,7 +285,7 @@ const FloatStream = struct {
     }
 };
 
-const parse = struct {
+pub const parse = struct {
     const ParsedNumber = common.ParsedNumber;
 
     /// 8 digits loaded little-endian, in three multiplications.
@@ -509,7 +509,7 @@ const parse = struct {
 
 /// Exact when the mantissa and the power of ten are exact in `T`,
 /// or a power of ten moves into the mantissa ("disguised").
-const convert_fast = struct {
+pub const convert_fast = struct {
     const ParsedNumber = common.ParsedNumber;
 
     fn isFastPath(comptime T: type, n: ParsedNumber(T)) bool {
@@ -612,7 +612,7 @@ const convert_fast = struct {
 /// Lemire, "Number Parsing at a Gigabyte per Second", sections 5 and
 /// 6: `w * 10^q` from a 128-bit product with `5^q`, or null on a
 /// near-halfway product.
-const convert_eisel_lemire = struct {
+pub const convert_eisel_lemire = struct {
     const BiasedFp = common.BiasedFp;
 
     pub fn convertEiselLemire(comptime T: type, q: i64, w_: u64) ?BiasedFp(f64) {
@@ -1054,7 +1054,7 @@ const convert_eisel_lemire = struct {
 
 /// Nigel Tao's simple decimal conversion: exact, used when the other
 /// paths cannot round.
-const convert_slow = struct {
+pub const convert_slow = struct {
     const BiasedFp = common.BiasedFp;
     const Decimal = decimal.Decimal;
 
@@ -1133,7 +1133,7 @@ const convert_slow = struct {
 };
 
 /// `0xMMM.NNNpEEE`, rounded to nearest, ties to even.
-const convert_hex = struct {
+pub const convert_hex = struct {
     const ParsedNumber = common.ParsedNumber;
 
     pub fn convertHex(comptime T: type, n_: ParsedNumber(T)) T {

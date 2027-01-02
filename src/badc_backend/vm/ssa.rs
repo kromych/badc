@@ -2061,6 +2061,7 @@ pub(super) fn run_inst<H: Host>(
         Inst::VecSplat { .. } => "VecSplat",
         Inst::VecConst { .. } => "VecConst",
         Inst::VecExtract { .. } => "VecExtract",
+        Inst::MaskedStore { .. } => "MaskedStore",
         Inst::VecBinop {
             op,
             lane,

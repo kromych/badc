@@ -45,6 +45,9 @@ The generators:
   iterators     loops in loops, driven by the result of an inlined function, a
                 flag, or a counter with a constant start, left by `break` and
                 `continue`, with their values read afterwards
+  steps         pointers and counts that take a step beside a load or a store
+                through them, and are then tested, behind comparisons of other
+                values
   counts        loops that count up or down in every integer type and test the
                 count before or after the step against any bound, from starts
                 at the ends of the type as well, where the step wraps
@@ -1554,6 +1557,44 @@ def gen_iterators(rnd):
     src += "    for (int i = 0; i < 6; i++)\n        for (U h = 1; h < 40; h = h * 3 + 1) {\n"
     src += "".join(f'            printf("f{k}(%llu, %llu) = %llu\\n", ns[i], h, f{k}(ns[i], h));\n' for k in range(6))
     return Case({"main.c": src + "        }\n    return 0;\n}\n"}, ["-O1"] + SANITIZE)
+
+
+# --- steps ---------------------------------------------------------------------
+
+
+STEPS = """#include <stdio.h>
+typedef unsigned long long U;
+"""
+
+
+def gen_steps(rnd):
+    src, calls = STEPS, ""
+    types = ["U", "U", "long long", "int", "unsigned", "short", "unsigned short", "signed char", "unsigned char", "double", "float"]
+
+    def other(names):
+        return f"{rnd.choice(names)} {rnd.choice(['==', '!=', '<', '>', '<=', '>='])} {rnd.randrange(4)}"
+
+    for k in range(rnd.randrange(6, 11)):
+        t, at, body, names = rnd.choice(types), 8, "", ["x", "y"]
+        for j in range(rnd.randrange(2, 6)):
+            by = rnd.choice([1, 1, 1, 2, 3, -1, -1, -2])
+            by = by if 0 <= at + by <= 15 else -by
+            # The element that the step leaves, or else the one that it reaches.
+            spot, held, number = -by if rnd.random() < 0.8 else 0, f"e{j}", f"(U){rnd.choice(names)}"
+            access = rnd.choice([f"{t} {held} = q[{spot}];", f"{t} {held} = q[{spot}];", f"{t} {held} = 3; q[{spot}] = ({t})({number} & 63);", f"{t} {held} = 1; q[{spot}] = 0;"])
+            read = f"h = h * 31 + (U)(long long){held};"
+            ahead = rnd.choice([f"if ({other(names)}) return h + {j};", f"if ({other(names)}) return h + {j};", f"if ({other(names)}) h ^= {j + 9};", ""])
+            test = rnd.choice(["if (q)", "if (q)", "if (!q) h += 100; else", "if (q != 0)", "if (q == 0) return 7;", f"if (q && {other(names)})", "h += q ? 5 : 50;", f"if ({other(names)})"])
+            steps = f"q = q {'+' if by > 0 else '-'} {abs(by)};"
+            if rnd.random() < 0.3:
+                count = rnd.choice(names)
+                steps, test = f"{steps} {count} -= 1;", rnd.choice([f"if ({count})", f"if ({count} != 0)", f"if ({count} == 0)", test])
+            body += f"    {ahead}\n    {steps} {access}\n    {test} {{ {read} h ^= (U)(long long)q[0]; }}\n"
+            at += by
+        src += f"__attribute__((noinline)) static U f{k}({t} *q, {rnd.choice(['U', 'int', 'long long'])} x, {rnd.choice(['U', 'unsigned', 'long long'])} y, U h) {{\n{body}    return h + (U)(q != 0);\n}}\n"
+        calls += (f"        {{ {t} a[16]; for (int i = 0; i < 16; i++) a[i] = ({t})((i * 37 + {k}) & 127);\n"
+                  f"          printf(\"%llu \", f{k}(a + 8, n % 4, n / 4, {k})); U s = 0; for (int i = 0; i < 16; i++) s = s * 5 + (U)(long long)a[i]; printf(\"%llu\\n\", s); }}\n")
+    return Case({"main.c": f"{src}int main(void) {{\n    for (volatile int v = 0; v < 16; v++) {{\n        int n = v;\n{calls}    }}\n    return 0;\n}}\n"}, ["-O1"] + SANITIZE)
 
 
 # --- counts --------------------------------------------------------------------
@@ -3821,6 +3862,7 @@ GENERATORS = {
     "masks": gen_masks,
     "rotates": gen_rotates,
     "iterators": gen_iterators,
+    "steps": gen_steps,
     "counts": gen_counts,
     "pressure": gen_pressure,
     "pointers": gen_pointers,

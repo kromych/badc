@@ -68,6 +68,27 @@ __attribute__((noinline)) void reverse(char *d, const char *s, long n) {
         *d++ = *--p;
 }
 
+// A test of the pointer behind its step and an access, with a comparison of
+// another value ahead.
+__attribute__((noinline)) long first_two(long *p, long k) {
+    if (k != 1)
+        return -1;
+    long *q = p + 1;
+    long n = q[-1];
+    if (q)
+        return n + *q;
+    return 0;
+}
+
+__attribute__((noinline)) int put_back(int *p, int v) {
+    if (v < 3)
+        return -1;
+    *--p = v;
+    if (!p)
+        return 0;
+    return p[0] + p[1];
+}
+
 int main(void) {
     static unsigned char b[64];
     static unsigned short h[64];
@@ -110,6 +131,10 @@ int main(void) {
     if (z[0] != 0x8000 || z[11] != 0x800b) return 13;
     z[3] = 7;
     if (cut(z + 3) != z + 4 || z[3] != 0 || cut(z + 3) != z + 3) return 14;
+    long pair[2] = {40, 2};
+    if (first_two(pair, 1) != 42 || first_two(pair, 2) != -1) return 15;
+    int back[2] = {0, 30};
+    if (put_back(back + 1, 12) != 42 || put_back(back + 1, 2) != -1) return 16;
     char s[33] = "abcdefghijklmnopqrstuvwxyz012345", r[32];
     reverse(r, s, 32);
     for (int i = 0; i < 32; i++)

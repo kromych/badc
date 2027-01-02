@@ -2676,6 +2676,8 @@ pub(crate) fn tests_decrement(func: &FunctionSsa, v: ValueId) -> bool {
 /// and [`tests_decrement`]. Nothing is emitted between the step and its
 /// comparison, and nothing after the step sets the flags. A low-word test takes
 /// the 32-bit form, which only a step whose upper half nothing reads may.
+/// A step of which `is_taken` holds is part of another instruction, which
+/// sets no flags.
 ///
 /// The step may also end the block ahead of the branch's, as in a loop with
 /// its test at the head, which stands behind the loop's body in the code. The
@@ -2687,6 +2689,7 @@ pub(crate) fn flag_steps<T: FlagStepTarget>(
     alloc: &Allocation,
     strict_align: bool,
     sole_entries: &[super::super::ir::BlockId],
+    is_taken: impl Fn(ValueId) -> bool,
 ) -> alloc::vec::Vec<Option<FlagStep<T::Cond>>> {
     use super::super::ir::{BinOp, Terminator};
     let mut out = alloc::vec![None; func.insts.len()];
@@ -2774,7 +2777,8 @@ pub(crate) fn flag_steps<T: FlagStepTarget>(
             (cond, None, low_word)
         };
         let Some((x, k)) = step(y) else { continue };
-        if !T::encodes(k) || !in_reg(y) || !in_reg(x) || (w32 && !alloc.high_dead(y)) {
+        if is_taken(y) || !T::encodes(k) || !in_reg(y) || !in_reg(x) || (w32 && !alloc.high_dead(y))
+        {
             continue;
         }
         out[y as usize] = Some(FlagStep::Sets { w32 });

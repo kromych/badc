@@ -343,6 +343,7 @@ pub(crate) fn emit_function(
     let post_index = post_indexed(func, alloc);
     let mem_pairs =
         super::mem::memory_pairs(func, alloc, frame, abi, &plan, &lane_mem, &post_index);
+    let steps = flag_steps(func, alloc, abi.strict_align, &post_index);
     let mut em = FunctionEmitter {
         cx,
         fixups,
@@ -383,7 +384,7 @@ pub(crate) fn emit_function(
         lane_mem,
         post_index,
         mem_pairs,
-        flag_steps: flag_steps(func, alloc, abi.strict_align),
+        flag_steps: steps,
         block_offsets: alloc::vec![0; func.blocks.len()],
         branch_fixups: Vec::new(),
         far_cond: alloc::vec![false; func.blocks.len()],
@@ -1202,6 +1203,10 @@ impl FunctionEmitter<'_, '_> {
             || self.lane_mem[v as usize]
             || self.post_index[v as usize] == Some(PostIndex::Step)
         {
+            debug_assert!(
+                self.flag_steps[v as usize].is_none(),
+                "another instruction performs v{v}, whose flags a branch reads"
+            );
             return Ok(());
         }
         // An inline-asm block takes the mapping state itself.

@@ -2476,7 +2476,7 @@ pub(super) fn flag_steps(
     plan: &super::ssa::block_plan::BlockPlan,
 ) -> Vec<Option<FlagStep>> {
     let entries = plan.sole_entries(func);
-    super::ssa::emit_common::flag_steps::<X86Steps>(func, alloc, strict_align, &entries)
+    super::ssa::emit_common::flag_steps::<X86Steps>(func, alloc, strict_align, &entries, |_| false)
 }
 
 /// The step or comparison [`flag_steps`] marked; `None` for any other

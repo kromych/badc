@@ -11759,6 +11759,29 @@ fn a_pointer_stepped_in_a_loop_is_read_through_its_step() {
     m.finish();
 }
 
+/// A post-indexed access sets no flags, so the branch on a pointer that one
+/// steps tests the register.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
+#[test]
+fn a64_a_pointer_stepped_by_an_access_is_tested_itself() {
+    const SRC: &str = "long two(long *p, long k) {\n\
+    if (k != 1) return -1;\n\
+    long *q = p + 1;\n\
+    long n = q[-1];\n\
+    if (q) return n + *q;\n\
+    return 0;\n\
+}\n";
+    let ws = a64(SRC, "two");
+    // `ldr xN, [xM], #8`, and `cbz` or `cbnz` of xM behind it.
+    let step = ws.iter().position(|&w| w & 0xFFFF_FC00 == 0xF840_8400);
+    let step = step.unwrap_or_else(|| panic!("no post-indexed load: {ws:08x?}"));
+    let base = ws[step] >> 5 & 31;
+    assert!(
+        matches!(ws[step + 1], w if w & 0xFE00_001F == 0xB400_0000 | base),
+        "{ws:08x?}"
+    );
+}
+
 #[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_counted_loop_closes_on_its_decrement() {

@@ -4959,6 +4959,26 @@ fn an_error_at_the_end_of_input_names_the_last_line() {
     }
 }
 
+/// A block-scope static in the controlling expression of `_Generic`, or in an
+/// association that it does not select, is no object of the unit: the next one
+/// has its offset. That of a thread is not in the same storage.
+#[test]
+fn a_static_that_generic_drops_is_no_object() {
+    let src = "extern int x0; int f(int x) { static int kept = 3;\n\
+        return kept + _Generic(x, int: 1, long: ({ static long q = 5; static _Thread_local int t; q + t; }),\n\
+        default: ({ static long r[9] = {7}; r[x]; }))\n\
+        + _Generic(({ static int *s = &x0; *s; }), int: 2, default: 3); }\n\
+        static long tail[6] = {1, 2};\n\
+        int main(void) { return f(0) + (int)tail[0]; }\n";
+    let program = Compiler::new(src.to_string()).compile().expect("compiles");
+    let objects: Vec<&str> = (program.symbols.iter())
+        .filter(|s| s.class == crate::c5::token::Token::Glo as i64)
+        .filter(|s| s.defined_here && !s.is_thread_local)
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(objects, ["kept.0", "tail"]);
+}
+
 /// Input that ends inside any construct ends the parse with a diagnostic.
 /// Loops that skip tokens to a closing one did not ask for the end of
 /// input: a `_Generic` association's expression and the operand list of

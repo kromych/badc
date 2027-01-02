@@ -393,7 +393,8 @@ int main(void) {{
     return 0;
 }}
 """
-    return Case({"main.c": src})
+    # An object in a section of its own has no other at its offset.
+    return Case({"main.c": src}, flags=["-fdata-sections"])
 
 
 # --- layout ---------------------------------------------------------------
@@ -4052,7 +4053,7 @@ def check_run(case, cc, badc, cwd, target="", self_check=False, wasm_ref_inc=Non
     out_name = "out.wasm" if wasm else "out"
     for opt in ([], ["-O"]):
         level = "-O" if opt else "-O0"
-        built = run([badc, *BADC_FLAGS, *tflags, *opt, *contract, "main.c", "-o", out_name], cwd)
+        built = run([badc, *BADC_FLAGS, *tflags, *opt, *contract, *case.flags, "main.c", "-o", out_name], cwd)
         if built.returncode != 0:
             return "differ", f"badc {level}: " + first_error(built)
         got, failure = output_of(out_name if wasm else "./out", cwd, wasm=wasm)

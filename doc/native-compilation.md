@@ -991,7 +991,9 @@ largest and the smallest integer of an array (`if (a[i] > m) m = a[i];`) are
 found with vectors, and so is the number of elements of 1, 4, or 8 bytes that a
 comparison holds for (`c += a[i] > 3;`). The extremes of floating point are not,
 as the result depends on the order of the elements where there are zeros of both
-signs or a NaN.
+signs or a NaN. A loop may read every other element of an array, as
+`a[i] = b[2 * i];` does, of 4 or 8 bytes on x86-64; its vectors also read the
+elements between those, but none behind the last one that the loop reads.
 Square roots, absolute values, and the conversions of integers to
 floating-point numbers of their size have vectors too, on x86-64 those of signed
 32-bit integers only. A call of `abs` is a select under `-O`.

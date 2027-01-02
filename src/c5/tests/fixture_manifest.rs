@@ -2331,6 +2331,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("computed_goto_const_static_table.c", 0),
     row("computed_include_pp_number.c", 0).skip(ALL, "its computed `#include` resolves against its own directory, which a runner that passes the source as a string cannot offer"),
     row("conditional_constant_initializer.c", 0),
+    row("conditional_operations_raise_no_exception.c", 0),
     row("conditional_pointer_null_constant_type.c", 0),
     row("conditional_pointer_result_identity.c", 0),
     row("conditional_stores_at_page_ends.c", 0)
@@ -2605,6 +2606,8 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("va_copy.c", 0),
     row("vectorize_conditional_stores.c", 0),
     row("vectorize_elementwise.c", 0),
+    row("vectorize_every_other_element.c", 0)
+        .skip(WINDOWS, "the target has no `<sys/mman.h>`"),
     row("vectorize_extremes_and_counts.c", 0),
     row("vectorize_loop_arrays.c", 0),
     row("vectorize_loop_reduce_select.c", 0),

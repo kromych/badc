@@ -980,41 +980,43 @@ fn emit_vec_preheader(
             false,
         )
     };
-    let init_byte_off = if !has_mem || init_is_zero {
-        None
-    } else if elem_shift == 0 {
-        Some(plan.init)
-    } else {
-        Some(ec.b.push_inst(
+    let scaled = |b: &mut Builder<'_>, lhs: ValueId, rhs_imm: i64| match rhs_imm {
+        0 => lhs,
+        _ => b.push_inst(
             Inst::BinopI {
                 op: BinOp::Shl,
-                lhs: plan.init,
-                rhs_imm: elem_shift,
+                lhs,
+                rhs_imm,
             },
             false,
-        ))
+        ),
     };
+    let init_byte_off =
+        (has_mem && !init_is_zero).then(|| scaled(&mut ec.b, plan.init, elem_shift));
 
     let mut base_map: BTreeMap<BaseDispKey, ValueId> = BTreeMap::new();
     let mut acc_start_base: Vec<ValueId> = Vec::with_capacity(plan.accesses.len());
     for acc in &plan.accesses {
-        let key = (acc.base.canonical_key(), acc.disp);
+        let key = (acc.base.canonical_key(), acc.disp, acc.is_strided);
         if let Some(&sb) = base_map.get(&key) {
             acc_start_base.push(sb);
             continue;
         }
         let mut terms = acc.base.terms.clone();
         let mut need_ibo = init_byte_off;
+        let shift = elem_shift + i64::from(acc.is_strided);
         if let Some(word) = &acc.base.word {
             terms.push((word.value, word.shift, false));
             need_ibo = None;
         } else if !init_is_zero
             && let Some(pos) = terms.iter().position(|&(tv, sh, neg)| {
-                neg && sh == elem_shift as u8 && strip_copy_nsw(ec.b.func, tv) == plan.init
+                neg && sh == shift as u8 && strip_copy_nsw(ec.b.func, tv) == plan.init
             })
         {
             terms.swap_remove(pos);
             need_ibo = None;
+        } else if acc.is_strided && !init_is_zero {
+            need_ibo = Some(scaled(&mut ec.b, plan.init, shift));
         }
         // Emit positive terms before negative ones so `cur` starts from a base pointer.
         terms.sort_by_key(|&(_, _, neg)| neg);
@@ -1094,7 +1096,10 @@ fn emit_vec_preheader(
         for &(wi, oi) in &plan.runtime_checks {
             let [written, other] = [wi, oi].map(|i| {
                 let start = acc_start_base[i];
-                let end = ec.b.push_inst(binop(BinOp::Add, start, byte_end), false);
+                let mut end = ec.b.push_inst(binop(BinOp::Add, start, byte_end), false);
+                if plan.accesses[i].is_strided {
+                    end = ec.b.push_inst(binop(BinOp::Add, end, byte_end), false);
+                }
                 (start, end)
             });
             all_ok = Some(ec.also_apart(all_ok, written, other));
@@ -1189,7 +1194,7 @@ fn emit_vec_preheader(
                     e.insert((init_vec, step_vf));
                 }
             }
-            VecOp::Load { .. } => {}
+            VecOp::Load { .. } | VecOp::LoadEven { .. } => {}
             VecOp::Forward { src } => ec.prep_invariant(src, lane, bytes),
             VecOp::SignBiasShr { lhs, .. } => ec.prep_invariant(lhs, lane, bytes),
             VecOp::Convert {
@@ -1470,6 +1475,28 @@ fn emit_load(b: &mut Builder<'_>, (addr, disp): (ValueId, i32), bytes: u8, align
     b.push_inst(load, false)
 }
 
+fn emit_even(
+    b: &mut Builder<'_>,
+    plan: EvenPlan,
+    (lo, hi): (ValueId, ValueId),
+    lane: VecLane,
+) -> ValueId {
+    let mut simd = |op, imm, args| b.push_inst(Inst::SimdVal { op, imm, args }, false);
+    match plan {
+        EvenPlan::A64 { ext, uzp1 } => {
+            let turned = simd(ext, Some(lane.bytes()), vec![hi, hi]);
+            simd(uzp1, None, vec![lo, turned])
+        }
+        EvenPlan::X86 { shuffle, imm, perm } => {
+            let pairs = simd(shuffle, Some(imm), vec![lo, hi]);
+            match perm {
+                Some(perm) => simd(perm, Some(0xd8), vec![pairs]),
+                None => pairs,
+            }
+        }
+    }
+}
+
 fn emit_store(
     b: &mut Builder<'_>,
     (addr, disp): (ValueId, i32),
@@ -1506,15 +1533,14 @@ fn emit_groups(
         let Some(rhs) = byte_iv_phi else {
             return (lhs, apart);
         };
-        let addr = *body_addr_cache.entry(lhs).or_insert_with(|| {
-            ec.b.push_inst(
-                Inst::Binop {
-                    op: BinOp::Add,
-                    lhs,
-                    rhs,
-                },
-                false,
-            )
+        let is_strided = plan.accesses[idx].is_strided;
+        let addr = *(body_addr_cache.entry((lhs, is_strided))).or_insert_with(|| {
+            let op = BinOp::Add;
+            let addr = ec.b.push_inst(Inst::Binop { op, lhs, rhs }, false);
+            match is_strided {
+                true => ec.b.push_inst(Inst::Binop { op, lhs: addr, rhs }, false),
+                false => addr,
+            }
         });
         (addr, apart)
     };
@@ -1546,6 +1572,18 @@ fn emit_groups(
                 let at = (addr, apart + group);
                 let lv = emit_load(&mut ec.b, at, bytes, plan.accesses[mem_idx].align);
                 vec_val.insert(pc, lv);
+            }
+            VecOp::LoadEven {
+                mem_idx,
+                plan: even,
+            } => {
+                let (addr, apart) = address(ec, mem_idx);
+                let behind = apart + i32::from(bytes) - i32::from(lane.bytes());
+                let align = plan.accesses[mem_idx].align;
+                let [lo, hi] =
+                    [apart, behind].map(|at| emit_load(&mut ec.b, (addr, at), bytes, align));
+                let v = emit_even(&mut ec.b, even, (lo, hi), lane);
+                vec_val.insert(pc, v);
             }
             VecOp::Forward { src } => {
                 let sv = ec.resolve_vec(src, lane, bytes, vec_val);

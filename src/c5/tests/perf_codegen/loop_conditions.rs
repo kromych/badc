@@ -5,6 +5,9 @@ use crate::badc_codegen::ssa::reg_alloc::with_pool_size_override;
 
 const STORES: &str = include_str!("../../../../tests/fixtures/c/vectorize_conditional_stores.c");
 const ELEMENTWISE: &str = include_str!("../../../../tests/fixtures/c/vectorize_elementwise.c");
+const FLAGS: &str =
+    include_str!("../../../../tests/fixtures/c/conditional_operations_raise_no_exception.c");
+const STRIDED: &str = include_str!("../../../../tests/fixtures/c/vectorize_every_other_element.c");
 const EXTREMES: &str = include_str!("../../../../tests/fixtures/c/vectorize_extremes_and_counts.c");
 
 fn dump(src: &str, name: &str, target: Target) -> String {
@@ -258,5 +261,64 @@ fn elements_that_a_comparison_holds_for_are_counted_in_lanes() {
             let dump = dump(EXTREMES, name, target);
             assert!(!dump.contains("SimdVal {"), "{target:?} {name}: {dump}");
         }
+    }
+}
+
+/// Every other element comes from two vectors, the second of which ends at the
+/// last element that the loop reads. An index that may wrap, a store of every
+/// other element, and elements of 1 and 2 bytes on x86-64 stay scalar.
+#[test]
+fn every_other_element_comes_from_two_vectors() {
+    const SCALAR: &str = "void wraps(int *a, const int *b, unsigned n) {\n\
+    for (unsigned i = 0; i < n; i++) a[i] = b[2 * i]; }\n\
+void spread(int *restrict a, const int *restrict b, int n) {\n\
+    for (int i = 0; i < n; i++) a[2 * i] = b[i]; }\n\
+void inside(int *b, int n) { for (int i = 0; i < n; i++) b[i] = b[2 * i]; }\n";
+    let types = [
+        ("f64", Some("shufpd256"), "uzp1_2d"),
+        ("f32", Some("shufps256"), "uzp1_4s"),
+        ("i64", Some("shufpd256"), "uzp1_2d"),
+        ("i32", Some("shufps256"), "uzp1_4s"),
+        ("i16", None, "uzp1_8h"),
+        ("i8", None, "uzp1_16b"),
+    ];
+    for &target in super::super::ELF_TARGETS {
+        for (ty, x64, arm64) in types {
+            let op = if target.is_x86_64() { x64 } else { Some(arm64) };
+            // Vectors of two elements do not pay for the check of an overlap.
+            let is_short = !target.is_x86_64() && ty.ends_with("64");
+            let shapes = if is_short {
+                &["odd"][..]
+            } else {
+                &["even", "odd", "mixed"]
+            };
+            for shape in shapes {
+                let name = format!("{shape}_{ty}");
+                let dump = dump(STRIDED, &name, target);
+                match op {
+                    Some(op) => assert!(dump.contains(op), "{target:?} {name} {op}: {dump}"),
+                    None => assert!(!dump.contains("kind=V"), "{target:?} {name}: {dump}"),
+                }
+            }
+        }
+        for name in ["wraps", "spread", "inside"] {
+            let dump = dump(SCALAR, name, target);
+            assert!(!dump.contains("kind=V"), "{target:?} {name}: {dump}");
+        }
+    }
+}
+
+/// An operation on a condition raises no exception for the other elements, so
+/// its loop stays scalar under `FENV_ACCESS` (C17 7.6.1).
+#[test]
+fn a_loop_whose_exceptions_are_observed_stays_scalar() {
+    let without = FLAGS.replace("#pragma STDC FENV_ACCESS ON", "");
+    for &target in super::super::ELF_TARGETS {
+        for name in ["root_f64", "chosen_f64", "share_f32", "local_f32"] {
+            let dump = dump(FLAGS, name, target);
+            assert!(!dump.contains("kind=V"), "{target:?} {name}: {dump}");
+        }
+        let dump = dump(&without, "chosen_f64", target);
+        assert!(dump.contains("kind=V"), "{target:?}: {dump}");
     }
 }

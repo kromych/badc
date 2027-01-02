@@ -1640,6 +1640,7 @@ fn wasm64_wasi_corpus_parity() {
         "always_inline_frame_address.c",
         "param_home_width.c",
         "param_entry_conversion.c",
+        "conditional_operations_raise_no_exception.c",
         "float_relational_raises_invalid.c",
         "signaling_nan_float_copy_keeps_its_bits.c",
         "alloca_large.c",

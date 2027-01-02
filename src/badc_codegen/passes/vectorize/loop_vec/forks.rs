@@ -97,7 +97,10 @@ impl Forks {
 }
 
 fn is_same_element(a: &MemAccess, b: &MemAccess) -> bool {
-    a.lane == b.lane && a.disp == b.disp && a.base.canonical_key() == b.base.canonical_key()
+    a.lane == b.lane
+        && a.is_strided == b.is_strided
+        && a.disp == b.disp
+        && a.base.canonical_key() == b.base.canonical_key()
 }
 
 /// Whether each load of an arm reads an element that its iteration accesses

@@ -19,12 +19,12 @@ use super::super::narrow::is_cmp32;
 use super::super::unread_bytes::BytesRead;
 use super::Options;
 use super::target_ops::{
-    BinPlan, BlendPlan, ByteWidenAccPlan, CmpMaskPlan, CombinePlan, ConvertPlan, HorizIntRedPlan,
-    RedOp, UnaryPlan, canonical_binop, const_splat_imm, find_fp_by_scalar_elem, lower_binop,
-    lower_blend, lower_byte_widen_acc, lower_cmp_mask, lower_combine, lower_const_shift,
-    lower_convert, lower_extremum, lower_fabs, lower_fma, lower_horiz_int_reduce,
-    lower_int32_to_fp, lower_neg, lower_proven_narrow_shift, lower_unary, slp_widths, splat_cost,
-    vec_const_cost, vec_load_kind, vec_store_kind,
+    BinPlan, BlendPlan, ByteWidenAccPlan, CmpMaskPlan, CombinePlan, ConvertPlan, EvenPlan,
+    HorizIntRedPlan, RedOp, UnaryPlan, canonical_binop, const_splat_imm, find_fp_by_scalar_elem,
+    lower_binop, lower_blend, lower_byte_widen_acc, lower_cmp_mask, lower_combine,
+    lower_const_shift, lower_convert, lower_even, lower_extremum, lower_fabs, lower_fma,
+    lower_horiz_int_reduce, lower_int32_to_fp, lower_neg, lower_proven_narrow_shift, lower_unary,
+    slp_widths, splat_cost, vec_const_cost, vec_load_kind, vec_store_kind,
 };
 use crate::badc_codegen::ir::{
     BinOp, Block, BlockId, FpCastKind, FunctionSsa, IndexExt, Inst, InstSrc, LoadKind, NO_VALUE,
@@ -57,7 +57,7 @@ const MAX_ADDR_DEPTH: u32 = 8;
 const NO_BLOCK: BlockId = BlockId::MAX;
 
 type BaseKey = BaseExpr;
-type BaseDispKey = (BaseKey, i64);
+type BaseDispKey = (BaseKey, i64, bool);
 
 pub(crate) fn run_one(func: &mut FunctionSsa, opts: &Options, objects: &[(i64, i64)]) -> usize {
     if opts.strict_align || func.blocks.len() < 3 {
@@ -161,6 +161,8 @@ struct MemAccess {
     disp: i64,
     align: u8,
     lane: VecLane,
+    /// Whether the iterations load every other element.
+    is_strided: bool,
     /// The condition of the arm that the access is in.
     guard: Option<Guard>,
 }
@@ -295,6 +297,12 @@ enum VecOp {
     IvStep,
     Load {
         mem_idx: usize,
+    },
+    /// Every other element, from two vectors of which the second ends at the
+    /// last element that the scalar loop loads.
+    LoadEven {
+        mem_idx: usize,
+        plan: EvenPlan,
     },
     Forward {
         src: ValueId,
@@ -1415,7 +1423,7 @@ fn decompose_addr(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn extract_unit_stride_access(
+fn extract_access(
     func: &FunctionSsa,
     pc: ValueId,
     block: BlockId,
@@ -1495,8 +1503,11 @@ fn extract_unit_stride_access(
         _ => return None,
     };
 
+    let guard = cand.forks.guard_of(block);
+    let is_strided = aff.stride == 2 * i64::from(lane.bytes());
     if !is_f32_consistent(func, checked_val, lane)
-        || aff.stride != i64::from(lane.bytes())
+        || (!is_strided && aff.stride != i64::from(lane.bytes()))
+        || (is_strided && (is_store || guard.is_some() || aff.base.word.is_some()))
         || aff.base.is_empty()
     {
         return None;
@@ -1514,7 +1525,8 @@ fn extract_unit_stride_access(
         disp: aff.disp,
         align,
         lane,
-        guard: cand.forks.guard_of(block),
+        is_strided,
+        guard,
     })
 }
 
@@ -2029,9 +2041,7 @@ fn plan_loop(
                 body_insts.push(pc);
                 continue;
             }
-            if let Some(acc) =
-                extract_unit_stride_access(func, pc, b, cand, idom, dom, holder, &loop_inv)
-            {
+            if let Some(acc) = extract_access(func, pc, b, cand, idom, dom, holder, &loop_inv) {
                 if let Some(l) = mem_lane_opt {
                     if l.bytes() != acc.lane.bytes() {
                         return None;
@@ -2365,7 +2375,7 @@ fn check_memory_deps(
     let mut apart = i128::MAX;
     let spelled_out: Vec<Terms> = accesses.iter().map(MemAccess::spelled_out).collect();
     let mut checks: Vec<(usize, usize)> = Vec::new();
-    let mut seen_base_pairs: BTreeSet<(BaseKey, i64, BaseKey, i64)> = BTreeSet::new();
+    let mut seen_base_pairs = BTreeSet::new();
 
     for i in 0..accesses.len() {
         for j in (i + 1)..accesses.len() {
@@ -2373,6 +2383,10 @@ fn check_memory_deps(
             let b = &accesses[j];
             if !a.is_store && !b.is_store {
                 continue;
+            }
+            let is_strided = a.is_strided || b.is_strided;
+            if is_strided && spelled_out[i] == spelled_out[j] {
+                return None;
             }
             if spelled_out[i] == spelled_out[j] {
                 let d = i128::from(a.distance_to(b));
@@ -2387,6 +2401,7 @@ fn check_memory_deps(
             }
             match sweep_bases_rel(func, a, b, alias) {
                 SweepRel::Disjoint => continue,
+                SweepRel::SameObjectDiff(_) if is_strided => return None,
                 SweepRel::SameObjectDiff(d) => {
                     if d != 0 && d.abs() < w_bytes {
                         return None;
@@ -2400,13 +2415,14 @@ fn check_memory_deps(
             }
 
             let (wi, oi) = if a.is_store { (i, j) } else { (j, i) };
-            let kw = &base_keys[wi];
-            let ko = &base_keys[oi];
-            let pair_key = if (kw, accesses[wi].disp) <= (ko, accesses[oi].disp) {
-                (kw.clone(), accesses[wi].disp, ko.clone(), accesses[oi].disp)
-            } else {
-                (ko.clone(), accesses[oi].disp, kw.clone(), accesses[wi].disp)
+            let span = |i: usize| {
+                (
+                    base_keys[i].clone(),
+                    accesses[i].disp,
+                    accesses[i].is_strided,
+                )
             };
+            let pair_key = (span(wi).min(span(oi)), span(wi).max(span(oi)));
             if seen_base_pairs.insert(pair_key) {
                 if checks.len() >= MAX_RUNTIME_CHECKS {
                     return None;
@@ -2885,14 +2901,26 @@ fn build_vec_ops(
                 cost.scalar_cost += 1;
                 cost.vec_body_cost += 1;
             } else if demanded_lane.contains_key(&pc) {
+                let (op, op_cost) = if acc.is_strided {
+                    let plan = lower_even(opts.target, opts.x86_features, acc.lane, main_bytes)?;
+                    (
+                        VecOp::LoadEven {
+                            mem_idx: midx,
+                            plan,
+                        },
+                        plan.cost(),
+                    )
+                } else {
+                    (VecOp::Load { mem_idx: midx }, 1)
+                };
                 ops.push(ScheduledOp {
                     pc,
                     lane: acc.lane,
                     bytes: main_bytes,
-                    op: VecOp::Load { mem_idx: midx },
+                    op,
                 });
                 cost.scalar_cost += 1;
-                cost.vec_body_cost += 1;
+                cost.vec_body_cost += op_cost;
             }
             continue;
         }

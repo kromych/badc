@@ -3,7 +3,7 @@
 use alloc::vec;
 
 use crate::badc_codegen::ir::{BinOp, Inst, LoadKind, StoreKind, ValueId, VecLane};
-use crate::badc_codegen::simd::{self, AcrossOp, Addend, Cvt, FOp, Form, Sem};
+use crate::badc_codegen::simd::{self, AcrossOp, Addend, Cvt, FOp, Form, PermOp, Sem};
 use crate::badc_codegen::{Target, X86Features};
 
 pub(crate) fn vec_load_kind(bytes: u8) -> Option<LoadKind> {
@@ -349,6 +349,61 @@ pub(crate) fn vec_const_cost(target: Target, lane: VecLane, imm: i64) -> i32 {
         return 1;
     }
     if target.is_x86_64() { 3 } else { 2 }
+}
+
+/// The elements 0, 2, 4, ... of two vectors, the second of which starts an
+/// element ahead of where the first one ends.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum EvenPlan {
+    /// `uzp1` of the first and of the second turned by an element.
+    A64 { ext: u32, uzp1: u32 },
+    /// A shuffle in each half, and a permutation that puts the pairs in order.
+    X86 {
+        shuffle: u32,
+        imm: u8,
+        perm: Option<u32>,
+    },
+}
+
+impl EvenPlan {
+    pub fn cost(self) -> i32 {
+        match self {
+            EvenPlan::A64 { .. } => 4,
+            EvenPlan::X86 { perm, .. } => 3 + i32::from(perm.is_some()),
+        }
+    }
+}
+
+pub(crate) fn lower_even(
+    target: Target,
+    x86: X86Features,
+    lane: VecLane,
+    bytes: u8,
+) -> Option<EvenPlan> {
+    let find = |sem, form, bytes| simd::find(target, x86, sem, form, bytes);
+    let w = lane.bytes();
+    if target.is_aarch64() {
+        return Some(EvenPlan::A64 {
+            ext: find(Sem::Ext(16), Form::VvI, bytes)?,
+            uzp1: find(Sem::Perm(PermOp::Uzp, w, false, bytes), Form::Vv, bytes)?,
+        });
+    }
+    let (sem, imm) = match w {
+        4 => (Sem::ShufPs, 0xd8),
+        8 => (Sem::ShufPd, if bytes == 32 { 0xa } else { 2 }),
+        _ => return None,
+    };
+    if !target.is_x86_64() || bytes > 32 {
+        return None;
+    }
+    Some(EvenPlan::X86 {
+        shuffle: find(sem, Form::VvI, bytes)?,
+        imm,
+        perm: match bytes {
+            32 => Some(find(Sem::Perm4x64, Form::VI, bytes)?),
+            _ => None,
+        },
+    })
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -16,6 +16,7 @@ says nothing, badc follows C17. It records:
 - [Implementation-defined choices](#implementation-defined-choices)
   - [Types and sizes](#types-and-sizes)
   - [`long double`](#long-double)
+  - [Accesses to volatile objects](#accesses-to-volatile-objects)
   - [Floating-point contraction](#floating-point-contraction)
   - [`_Atomic` objects](#_atomic-objects)
   - [Standard predefined macros](#standard-predefined-macros)
@@ -131,6 +132,13 @@ On `wasm32-wasi` and `wasm64-wasi`, the bundled C library formats the full
 `printf("%.30Lf", 1.0L / 3)` prints `0.333333333333333333333333333333`.
 `strtold` and `wcstold` round decimal and hexadecimal input directly to
 binary128, including subnormal values.
+
+### Accesses to volatile objects
+
+A read or a write of an object through a volatile lvalue is an access (C17
+6.7.3p7), and badc performs each as the program does. A vectorized loop over one
+member of an array of structures may also read the member between two that it
+needs, even if that one is volatile, as with gcc and clang, and drops the value.
 
 ### Floating-point contraction
 

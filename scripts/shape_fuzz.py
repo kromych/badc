@@ -215,6 +215,7 @@ class Case:
         self.assembly = assembly
 
 
+MATH_LIBRARY = ["-lm"] if os.name == "posix" else []
 # Undefined behavior traps, which needs no sanitizer runtime on the host.
 SANITIZE = ["-fsanitize=undefined", "-fsanitize-undefined-trap-on-error"]
 
@@ -3583,7 +3584,7 @@ def element_test(rnd, arrays):
 def element_body(rnd, arrays):
     """The body of a loop over `arrays`, and the variable that it changes, if any, with its type and start."""
     (a, ty), (b, other) = arrays[:2]
-    shape = rnd.randrange(13)
+    shape = rnd.randrange(15)
     value = lambda: element_operand(rnd, ty, arrays, a)
     test = element_test(rnd, arrays)
     if shape < 4:
@@ -3615,9 +3616,14 @@ def element_body(rnd, arrays):
         count = "unsigned" if "[" in step else count
         return rnd.choice([f"m += {test};", f"if ({test}) m++;", f"if ({test}) m += {step};", f"m -= {test};",
                            f"m += {test} ? {step} : 0;"]), (count, str(rnd.randrange(100)))
-    if shape == 10:
-        stride = rnd.choice(["2 * i", "2 * i + 1", "i * 2"])
-        return f"{a}[i] = ({ty}){b}[{stride}];", None
+    if shape in (10, 13, 14):
+        x = f"{b}[{rnd.choice(['2 * i', '2 * i + 1', 'i * 2'])}]"
+        op = "+" if ty in FLOATING else "^"
+        if other != ty or rnd.random() < 0.4:
+            return f"{a}[i] = ({ty}){x};", None
+        if ty not in FLOATING and rnd.random() < 0.3:
+            return f"m ^= {x};", (ty, "k")
+        return f"{a}[i] = {x} {op} {rnd.choice([f'{b}[2 * i + 1]', f'{b}[2 * i]', f'{a}[i]', f'{b}[i]', 'k'])};", None
     if shape == 11 and ty in FLOATING:
         root, size = ("sqrtf", "fabsf") if ty == "float" else ("sqrt", "fabs")
         x = f"{rnd.choice([a, b]) if other == ty else a}[i]"
@@ -3682,6 +3688,9 @@ def gen_elements(rnd):
                     placed.append(f"({t} *)(page[{at}] - 2048 + {rnd.randrange(4)} * {size})")
             shift = f"{room} - " if end == 0 and not is_strided and not is_local and bound == "n" else ""
             heads = ", ".join(f"{a} + {shift}n" if shift else a for a, _ in arrays)
+            if end == 0 and is_strided and bound == "n":
+                # The last element that the loop reads is the last of the page.
+                heads = f"a + {room} - n, b + {room} - (n ? 2 * n - {int('+ 1]' not in body)} : 0), c"
             filled = "".join(f"            fill_{name}({a}, {room}, {int(is_small)});\n" for (a, _), name in zip(arrays, names))
             if is_small and end == 1:
                 continue
@@ -3947,7 +3956,7 @@ def check_run(case, cc, badc, cwd, target="", self_check=False, wasm_ref_inc=Non
         if want is None:
             return "skip", "reference: " + failure
     elif not self_check:
-        built = run([cc, "-w", *case.ref_flags, ref_src, "-o", "ref"], cwd)
+        built = run([cc, "-w", *case.ref_flags, ref_src, "-o", "ref", *MATH_LIBRARY], cwd)
         if built.returncode != 0:
             return "skip", "reference: " + first_error(built)
         want, failure = output_of("./ref", cwd)

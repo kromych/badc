@@ -21,11 +21,12 @@ use crate::badc_codegen::target::Target;
 use crate::hash::HashSet;
 
 /// The place of some code, and the edition of that code. What a macro makes is at the place of
-/// the invocation and has the edition of the macro.
+/// the invocation and has the edition of the macro, and it can use unstable items of the library
+/// if the macro has the attribute `allow_internal_unstable`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Hash)]
 pub struct Span {
     start: u32,
-    /// The length, and the edition in the bits from `EDITION_SHIFT` on.
+    /// The length, `ALLOWS_UNSTABLE`, and the edition in the bits from `EDITION_SHIFT` on.
     rest: u32,
 }
 
@@ -36,7 +37,8 @@ impl core::fmt::Debug for Span {
 }
 
 const EDITION_SHIFT: u32 = 30;
-const MAX_LEN: u32 = (1 << EDITION_SHIFT) - 1;
+const ALLOWS_UNSTABLE: u32 = 1 << (EDITION_SHIFT - 1);
+const MAX_LEN: u32 = ALLOWS_UNSTABLE - 1;
 
 impl Span {
     pub const DUMMY: Span = Span { start: 0, rest: 0 };
@@ -50,11 +52,11 @@ impl Span {
 
     /// The place from `start` to `end`, with the edition of `self`.
     pub(crate) fn with(self, start: u32, end: u32) -> Self {
-        let edition = self.rest & !MAX_LEN;
+        let marks = self.rest & !MAX_LEN;
         let len = end.saturating_sub(start).min(MAX_LEN);
         Self {
             start,
-            rest: edition | len,
+            rest: marks | len,
         }
     }
 
@@ -79,7 +81,39 @@ impl Span {
     pub fn in_edition(self, edition: Edition) -> Self {
         let number = Edition::ALL.len() as u32 - 1 - edition as u32;
         Self {
-            rest: self.rest & MAX_LEN | number << EDITION_SHIFT,
+            rest: self.rest & (MAX_LEN | ALLOWS_UNSTABLE) | number << EDITION_SHIFT,
+            ..self
+        }
+    }
+
+    /// `ALLOWS_UNSTABLE` and the edition as a number.
+    pub(super) fn marks(self) -> u8 {
+        (self.rest >> ALLOWS_UNSTABLE.trailing_zeros()) as u8
+    }
+
+    /// The same place with the `marks` of another.
+    pub(super) fn with_marks(self, marks: u8) -> Self {
+        let marks = u32::from(marks) << ALLOWS_UNSTABLE.trailing_zeros();
+        Self {
+            rest: self.rest & MAX_LEN | marks,
+            ..self
+        }
+    }
+
+    pub fn allows_unstable(self) -> bool {
+        self.rest & ALLOWS_UNSTABLE != 0
+    }
+
+    /// The same place of code that a macro makes, which can use the features `allowed`.
+    // TODO: an item that needs another feature is an error.
+    pub fn allowing(self, allowed: &[String]) -> Self {
+        let mark = if allowed.is_empty() {
+            0
+        } else {
+            ALLOWS_UNSTABLE
+        };
+        Self {
+            rest: self.rest & !ALLOWS_UNSTABLE | mark,
             ..self
         }
     }

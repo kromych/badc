@@ -210,9 +210,12 @@ impl Checker<'_> {
         self.span.edition() < first
     }
 
-    /// The feature that the crate must turn on to use the function, and has not. It can use
+    /// The feature that the crate must turn on to use the function here, and has not. It can use
     /// its own functions.
     fn missing_feature(&self, def: Def) -> Option<Rc<str>> {
+        if self.span.allows_unstable() {
+            return None;
+        }
         let krate = self.krate.as_ref()?;
         let feature = self.sema.fn_decl(def)?.unstable.as_ref()?;
         let owner = self.sema.crate_of(self.sema.module_of_item(def)?);

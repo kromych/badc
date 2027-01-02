@@ -271,6 +271,8 @@ enum Part {
 struct Seen {
     modules: Vec<(usize, u32)>,
     import: Option<u32>,
+    /// Whether the path can name unstable items.
+    allows_unstable: bool,
     /// Why the first name of the path that cannot be used where the path is cannot, and what of
     /// the path the message is about.
     private: Option<(String, Part)>,
@@ -279,6 +281,14 @@ struct Seen {
 }
 
 impl Seen {
+    fn of(import: &Import) -> Self {
+        Self {
+            import: import.seen.import,
+            allows_unstable: import.seen.allows_unstable,
+            ..Self::default()
+        }
+    }
+
     fn add(&mut self, m: usize, names: &Names) {
         if self.import.is_some() {
             self.modules.push((m, names.version));
@@ -539,17 +549,18 @@ impl Sema {
                 Binds::Glob => ImportKind::Glob,
                 Binds::Nothing => ImportKind::Nothing,
             };
-            let import = Some(self.imports.len() as u32);
+            let seen = Seen {
+                import: Some(self.imports.len() as u32),
+                allows_unstable: path.place(0).allows_unstable(),
+                ..Seen::default()
+            };
             self.imports.push(Import {
                 into: m,
                 path,
                 kind,
                 reach,
                 within,
-                seen: Seen {
-                    import,
-                    ..Seen::default()
-                },
+                seen,
             });
         }
     }
@@ -735,10 +746,7 @@ impl Sema {
         let index = match is_open {
             true => first,
             false => {
-                let seen = &mut Seen {
-                    import: i.seen.import,
-                    ..Seen::default()
-                };
+                let seen = &mut Seen::of(i);
                 let found = self.lookup::<TypeName>(path, i.into, seen);
                 let is_type = matches!(found, Some(Err(Unusable::Ambiguous)));
                 let is_value = || {
@@ -887,10 +895,7 @@ impl Sema {
     /// What limits the use of the item that the import finds, if it finds one, if the import can
     /// be used in other places, too.
     fn wider_than<T: Space>(&self, i: &Import) -> Option<Option<Reach>> {
-        let seen = &mut Seen {
-            import: i.seen.import,
-            ..Seen::default()
-        };
+        let seen = &mut Seen::of(i);
         let (_, reach) = self.find::<T>(i.path.names(), i.into, seen)?;
         let is_limited = matches!(reach, Reach::Module(_)) && !self.is_within(i.reach, reach);
         Some(is_limited.then_some(reach))
@@ -941,10 +946,7 @@ impl Sema {
 
     /// How far the lookup of an import gets, unless it finds something that can be used.
     fn failure<T: Space>(&self, i: &Import) -> Option<Seen> {
-        let mut seen = Seen {
-            import: i.seen.import,
-            ..Seen::default()
-        };
+        let mut seen = Seen::of(i);
         let found = self.lookup::<T>(i.path.names(), i.into, &mut seen);
         (found.is_none() || seen.private.is_some()).then_some(seen)
     }
@@ -1058,7 +1060,8 @@ impl Sema {
                 widest
             }
         };
-        if seen.private.is_none() && !self.reaches(found.reach, from) {
+        let is_free = seen.allows_unstable && matches!(found.reach, Reach::Feature(..));
+        if seen.private.is_none() && !is_free && !self.reaches(found.reach, from) {
             seen.private = Some(match found.reach {
                 Reach::Feature(_, name) => (unstable::use_of(self.tys.name(name)), Part::All),
                 _ => {
@@ -1200,7 +1203,10 @@ impl Sema {
         from: usize,
         span: Span,
     ) -> Result<Option<T>, RustError> {
-        let seen = &mut Seen::default();
+        let seen = &mut Seen {
+            allows_unstable: span.allows_unstable(),
+            ..Seen::default()
+        };
         let (message, part) = match (self.lookup(path, from, seen), seen.private.take()) {
             (None, _) => return Ok(None),
             // An item of the place where a `macro` item is declared can be private.

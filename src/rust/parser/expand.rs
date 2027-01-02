@@ -323,7 +323,7 @@ impl<'a> Parser<'a> {
         self.check_depth(&mac.function, site.span)?;
         let host = self.env.host.ok_or_else(|| fail("not available"))?;
         let own = CallSite {
-            span: site.span.in_edition(mac.edition),
+            span: site.span.in_edition(mac.edition).allowing(&mac.allowed),
             ..site
         };
         let mut exchange = Exchange::new(self, own);

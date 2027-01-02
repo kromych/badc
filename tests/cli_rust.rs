@@ -1658,6 +1658,40 @@ fn a_crate_can_be_given_twice() {
     assert!(ran.success());
 }
 
+/// What a macro makes can use the unstable items that the macro allows, in each crate.
+#[test]
+fn a_macro_allows_unstable_items_in_other_crates() {
+    let dir = TempDir::new("badc-cli-rust-allowed");
+    let rules = "#![feature(allow_internal_unstable)]
+        #[macro_export]
+        #[allow_internal_unstable(structural_match)]
+        macro_rules! one {
+            () => {
+                pub struct One;
+                impl PartialEq for One {
+                    fn eq(&self, _: &Self) -> bool { true }
+                }
+                impl ::std::marker::StructuralPartialEq for One {}
+                pub const ONE: One = One;
+            };
+        }";
+    let main = "fn main() { assert!(matches!(user::One, user::ONE)); }";
+    for (name, text) in [("rules", rules), ("user", "rules::one! {}"), ("main", main)] {
+        std::fs::write(dir.join(format!("{name}.rs")), text).unwrap();
+    }
+    let mut command = badc();
+    command
+        .current_dir(&dir)
+        .args(["-q", "main.rs", "-o", "main.exe"]);
+    command.args(["--extern", "rules=rules.rs", "--extern", "user=user.rs"]);
+    // The second time, the crates can be from the cache.
+    for _ in 0..2 {
+        let built = command.output().unwrap();
+        let text = String::from_utf8_lossy(&built.stderr);
+        assert!(built.status.success(), "{text}");
+    }
+}
+
 /// A library that an option names for a crate is linked if the program uses the crate, and
 /// nothing looks for it otherwise. An attribute with the name of the library gets that of the
 /// option.

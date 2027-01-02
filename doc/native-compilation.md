@@ -477,6 +477,11 @@ an existing build, including [the Linux kernel's](linux-kernel.md). Its
 As in GNU ld, an input whose `.note.GNU-stack` is executable makes the stack
 executable, with a warning (`-Wexecstack`), unless `-z noexecstack` is given.
 
+For an ELF target, `--gc-sections` drops the input sections that nothing reaches
+from the entry, `-u`, the exported names, and the initialization tables.
+`-ffunction-sections` and `-fdata-sections` give each function and object a section
+of its own. Mach-O and PE links accept the option and keep everything.
+
 Inputs enter the link in command-line order, after the startup runtime.
 Constructors of one priority run in that order, and the
 first of two weak definitions wins. An ELF link takes archives as GNU ld does:

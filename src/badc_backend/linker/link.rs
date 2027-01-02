@@ -62,6 +62,7 @@ use crate::badc_codegen::elf_reloc_types::{
 };
 
 mod debug;
+mod garbage;
 mod guard_cf;
 mod layout;
 mod patch;
@@ -1039,7 +1040,8 @@ fn group_named_bytes(
         SectionFamily::Text => NativeSymSection::Text,
         _ => NativeSymSection::Data,
     };
-    let order = groups.order(objs, fam);
+    let mut order = groups.order(objs, fam);
+    order.retain(|&(i, s)| !comdats.holds(i, s));
     let any = !order.is_empty();
     let write = matches!(fam, SectionFamily::RelRo | SectionFamily::Data);
     let widest = named_group_aligns(&order, groups);
@@ -1164,9 +1166,12 @@ fn displaced_fdes(
     else {
         return Vec::new();
     };
+    let of_field: HashMap<u64, usize> = (relocs.iter())
+        .filter(|r| r.offset >= s.offset && r.offset < s.offset + s.size)
+        .map(|r| (r.offset, r.sym_idx))
+        .collect();
     let names_gone = |field: u64| {
-        let r = relocs.iter().find(|r| r.offset == field);
-        let sym = r.and_then(|r| obj.symbols.get(r.sym_idx));
+        let sym = (of_field.get(&field)).and_then(|&i| obj.symbols.get(i));
         sym.is_some_and(|sym| {
             sym.section == NativeSymSection::Text && super::comdat::in_spans(&gone, sym.value)
         })
@@ -1194,8 +1199,10 @@ fn group_named_zerofill(
     maps: &mut [BlobMap],
     extents: &mut Vec<NamedExtent>,
     groups: &SectionGroups,
+    comdats: &super::comdat::CoffSelection,
 ) {
-    let order = groups.order(objs, SectionFamily::Bss);
+    let mut order = groups.order(objs, SectionFamily::Bss);
+    order.retain(|&(i, s)| !comdats.holds(i, s));
     let any = !order.is_empty();
     let widest = named_group_aligns(&order, groups);
     let mut prev: Option<&str> = None;
@@ -1398,6 +1405,9 @@ pub struct LinkOptions {
     /// `-rpath`: where the loader looks for the libraries of an image, in
     /// order: `LC_RPATH` commands or `DT_RUNPATH`.
     pub rpath: Vec<String>,
+    /// `--gc-sections` on an ELF image: the names whose sections stay, beside
+    /// those the image exports, with every section they reach.
+    pub gc_roots: Option<Vec<String>>,
 }
 
 /// [`link_native_objects_with_shared_libs`] under `opts`.
@@ -1438,6 +1448,9 @@ pub fn link_native_objects_with<'a>(
     let mut link = Link::new(objs, opts, shared_libs)?;
     link.warnings
         .extend(super::import_routes::bound_definitions(objs));
+    if let Some(names) = opts.gc_roots.as_ref().filter(|_| link.init_fini) {
+        link.collect_garbage(names);
+    }
     link.lay_out_tls()?;
     link.lay_out_sections();
     if let Some(s) = &slot_reads {
@@ -1934,6 +1947,11 @@ impl<'a> Link<'a> {
         })
     }
 
+    /// Whether the section that defines `sym` is not in the image.
+    fn is_dropped(&self, unit: usize, sym: &NativeSymbol) -> bool {
+        (sym.input_section).is_some_and(|k| self.comdats.dropped.contains(&(unit, k)))
+    }
+
     /// The merged offset of `sym`, placed through its own section, so a
     /// label at a section's end or in an empty one names that section.
     fn symbol_offset(&self, unit: usize, sym: &NativeSymbol) -> Option<u64> {
@@ -1996,6 +2014,7 @@ impl<'a> Link<'a> {
                 if sym.kind == STT_FILE {
                     file = Some(row(&sym.name, SymbolPlace::Abs(0), 0, 0, STT_FILE, 0));
                 } else if sym.kind != STT_SECTION
+                    && !self.is_dropped(i, sym)
                     && let Some(place) = self.unit_place(i, sym)
                 {
                     locals.extend(file.take());

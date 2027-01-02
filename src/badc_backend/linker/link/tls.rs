@@ -121,6 +121,12 @@ impl<'a> Link<'a> {
                 };
                 let table = (obj.symbols.iter())
                     .filter(|s| global(s) && s.binding == if strong { 1 } else { 2 })
+                    .filter(|s| {
+                        !self
+                            .comdats
+                            .dropped
+                            .contains(&(i, s.input_section.unwrap_or(u32::MAX)))
+                    })
                     .map(|s| (s.name.as_str(), s.value, s.size, s.visibility));
                 let note_only = (obj.tls_symbols.iter())
                     .filter(|(n, _, _)| {
@@ -562,7 +568,11 @@ impl<'a> Link<'a> {
                     ),
                 ));
             }
+            let gone = self.comdats.displaced(i, SectionFamily::Text);
             for (text_off, target) in &obj.elf_tpoff_fixups {
+                if super::super::comdat::in_spans(&gone, *text_off) {
+                    continue;
+                }
                 let merged_offset = match target {
                     ElfTpoffTarget::Local(off) => self.unit_tls_offset(i, *off),
                     ElfTpoffTarget::Extern(name) => {

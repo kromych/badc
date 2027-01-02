@@ -297,6 +297,7 @@ fn unsupported_type_names_the_type_symbol_and_object() {
         size: 0x40,
         align: 4,
         literals: None,
+        retain: false,
     }];
     let origin = RelocOrigin::in_input("image.o", &sections, SectionFamily::Text);
     // R_AARCH64_MOVW_PREL_G0 has no patcher in the native path.
@@ -323,6 +324,7 @@ fn a_named_section_with_read_only_and_relocated_parts_is_one_region() {
         size,
         align: 8,
         literals: None,
+        retain: false,
     };
     let sym = |name: &str, section| NativeSymbol {
         name: name.to_string(),
@@ -372,6 +374,7 @@ fn a_section_symbol_is_named_by_its_section_in_a_diagnostic() {
         size,
         align: 8,
         literals: None,
+        retain: false,
     };
     let sections = alloc::vec![
         sec(".text", SectionFamily::Text, 0, 0x40),
@@ -1195,6 +1198,7 @@ fn unit_unwind_tables_form_one_terminated_table() {
             size: 12,
             align: 8,
             literals: None,
+            retain: false,
         }],
         ..blank_object(NativeMachine::X86_64)
     };
@@ -1242,6 +1246,7 @@ fn a_displaced_groups_fde_leaves_the_frame_table() {
         size,
         align: 8,
         literals: None,
+        retain: false,
     };
     let symbol = |name: &str| NativeSymbol {
         name: name.to_string(),

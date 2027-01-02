@@ -59,10 +59,7 @@ impl<'a> Link<'a> {
                 if sym.name.is_empty() {
                     continue;
                 }
-                if sym
-                    .input_section
-                    .is_some_and(|k| self.comdats.dropped.contains(&(i, k)))
-                {
+                if self.is_dropped(i, sym) {
                     continue;
                 }
                 // A `_Thread_local` definition reaches the merged image
@@ -152,14 +149,16 @@ impl<'a> Link<'a> {
     pub(super) fn collect_prologue_anchors(&mut self) {
         for (i, obj) in self.objs.iter().enumerate() {
             let map = &self.text_map[i];
-            for &(entry, post) in &obj.prologue_ends {
+            let gone = self.comdats.displaced(i, SectionFamily::Text);
+            let live = |entry: u64| !super::super::comdat::in_spans(&gone, entry);
+            for &(entry, post) in obj.prologue_ends.iter().filter(|e| live(e.0)) {
                 self.prologue_ends.insert(map.at(entry), map.at(post));
             }
-            for &(entry, frame, exit) in &obj.early_returns {
+            for &(entry, frame, exit) in obj.early_returns.iter().filter(|e| live(e.0)) {
                 self.early_returns
                     .insert(map.at(entry), (map.at(frame), map.at(exit)));
             }
-            for (entry, steps) in &obj.unwind {
+            for (entry, steps) in obj.unwind.iter().filter(|e| live(e.0)) {
                 self.unwind.insert(map.at(*entry), steps.clone());
             }
             for &(row, target, handler) in &obj.seh_rows {
@@ -184,6 +183,7 @@ impl<'a> Link<'a> {
                     || sym.kind != 2
                     || !matches!(sym.section, NativeSymSection::Text)
                     || sym.name.is_empty()
+                    || self.is_dropped(i, sym)
                 {
                     continue;
                 }

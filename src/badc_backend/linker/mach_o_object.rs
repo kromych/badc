@@ -1127,6 +1127,7 @@ fn concat_families(bytes: &[u8], sects: &mut [Sect]) -> Result<FamilyBlobs, C5Er
             size: s.size,
             align: 1 << s.align,
             literals: crate::badc_codegen::mach_o_name::literal_size(s.kind()),
+            retain: false,
         });
     }
     Ok(blobs)

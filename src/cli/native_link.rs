@@ -1992,8 +1992,8 @@ fn emit_link_warnings(cli: &Cli, warnings: impl IntoIterator<Item = (badc::diag:
 
 /// Merge the selected objects, lower the PLT, and write the image.
 fn emit_image(cli: &Cli, image: ImageInputs, stats: &mut LinkStats) {
-    // TODO(#2824): `cli.gc_sections()` asks for section GC, which the
-    // merge into per-object streams does not perform.
+    // TODO(#2824): a Mach-O and a PE link keep the sections that
+    // `cli.gc_sections()` asks to drop.
     // A shared library may reference symbols the host executable
     // supplies at load time, as the format's linker allows it.
     let opts = badc::LinkOptions {
@@ -2007,6 +2007,14 @@ fn emit_image(cli: &Cli, image: ImageInputs, stats: &mut LinkStats) {
         guard_cf: cli.link.pe.guard_cf,
         dead_strip_dylibs: cli.link.dead_strip_dylibs,
         rpath: cli.link.rpath.clone(),
+        gc_roots: cli.gc_sections().then(|| {
+            let entry = image.entry.unwrap_or("main");
+            let named = cli.link.required.iter().map(String::as_str);
+            named
+                .chain([entry, "__c5_exit"])
+                .map(String::from)
+                .collect()
+        }),
     };
     let mut merged = match badc::link_native_objects_with(image.objs, image.shared_libs, &opts) {
         Ok(m) => m,

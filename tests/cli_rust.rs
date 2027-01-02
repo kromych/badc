@@ -1772,6 +1772,32 @@ fn the_library_of_a_crate_is_linked_if_the_program_uses_the_crate() {
     assert_eq!(run(own, &["--extern-link", ":plain"]).trim(), "41");
 }
 
+/// A native library can refer to what only code that the program does not reach needs: rustc links
+/// an ELF program with `--gc-sections`.
+#[test]
+fn an_elf_program_leaves_unreached_code_of_a_library_out() {
+    let dir = TempDir::new("badc-cli-rust-gc-sections");
+    let asm = dir.join("n.s");
+    let text = "\t.section .text.used,\"ax\"\n\t.globl used\nused:\tret\n\
+                \t.section .text.unused,\"ax\"\n\t.globl unused\nunused:\tcall nosuch\n\tret\n";
+    std::fs::write(&asm, text).unwrap();
+    let main = dir.join("main.rs");
+    let text = "unsafe extern \"C\" { safe fn used(); }\nfn main() { used(); }\n";
+    std::fs::write(&main, text).unwrap();
+    for (option, is_linked) in [("-O", true), ("--no-gc-sections", false)] {
+        let mut built = badc();
+        built.args(["--target=linux-x64", option]);
+        built.args([&main, &asm]).arg("-o").arg(dir.join("main"));
+        let built = built.output().unwrap();
+        let text = String::from_utf8_lossy(&built.stderr);
+        assert_eq!(built.status.success(), is_linked, "{text}");
+        assert!(
+            is_linked || text.contains("undefined reference to `nosuch`"),
+            "{text}"
+        );
+    }
+}
+
 #[test]
 fn rust_cross_crate_macro_export_dollar_crate_and_include() {
     let dir = TempDir::new("badc-cli-rust-xmacro");

@@ -231,7 +231,12 @@ impl<'a> Link<'a> {
                     ),
                 ));
             }
-            let value = self.unit_tls_offset(unit_idx, sym.value.wrapping_add(reloc.addend as u64));
+            let value = match self.is_dropped(unit_idx, sym) {
+                true => 0,
+                false => {
+                    self.unit_tls_offset(unit_idx, sym.value.wrapping_add(reloc.addend as u64))
+                }
+            };
             if width == 4 && value > u32::MAX as u64 {
                 let site = origin.at(machine, reloc.rtype, origin.symbol_name(sym), reloc.offset);
                 return Err(site.truncated(value as i64));
@@ -258,6 +263,7 @@ impl<'a> Link<'a> {
         // A string-folded target consumes the addend in its lookup.
         let mut addend_applied = false;
         let (merged_value, in_text, resolvable) = match sym.section {
+            _ if self.is_dropped(unit_idx, sym) => (0, false, false),
             NativeSymSection::Text => (self.symbol_offset(unit_idx, sym).unwrap_or(0), true, true),
             NativeSymSection::RoData | NativeSymSection::RelRo | NativeSymSection::Data => {
                 (self.symbol_offset(unit_idx, sym).unwrap_or(0), false, true)

@@ -20,7 +20,12 @@ use super::rust_crates::Loader;
 use super::rust_library;
 
 /// Dispatch a CLI invocation containing one or more Rust sources.
-pub(crate) fn run_rust(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
+pub(crate) fn run_rust(mut cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
+    // rustc links an ELF program so: a native library can refer to what only code that the
+    // program does not reach needs.
+    if cli.target.binary_format() == badc::BinaryFormat::Elf && cli.link.script_path.is_none() {
+        cli.link.gc_sections.get_or_insert(true);
+    }
     let mut rust_sources: Vec<String> = Vec::new();
     let mut remaining_sources: Vec<String> = Vec::new();
     let mut remap: Vec<Option<usize>> = Vec::with_capacity(inputs.sources.len());

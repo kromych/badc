@@ -1088,6 +1088,8 @@ pub struct InputSection {
     /// The size of each mergeable constant (`SHF_MERGE`, a Mach-O literal
     /// section type): 1 for NUL-terminated strings, else 4, 8, or 16.
     pub literals: Option<u8>,
+    /// `SHF_GNU_RETAIN`: `--gc-sections` keeps the section.
+    pub retain: bool,
 }
 
 /// link.exe's `/EXPORT:name=target`: `name` exports `target`, a definition

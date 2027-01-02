@@ -11,6 +11,7 @@ use super::{
     String, ToString, Vec, classify_section, elf_machine, format, grouped_by_name, init_table,
     is_init_fini, link_err, read_struct, section_slice, strtab_str,
 };
+use crate::badc_backend::object::elf_abi::SHF_GNU_RETAIN;
 
 /// The names a `.note.badc` body lists as data a unit reaches through a
 /// symbol (record 12). A body that does not parse lists none.
@@ -634,6 +635,7 @@ fn input_section_records(
                 size: shdrs[sh_i].sh_size,
                 align: shdrs[sh_i].sh_addralign.max(1),
                 literals: elf_literals(&shdrs[sh_i]),
+                retain: shdrs[sh_i].sh_flags & SHF_GNU_RETAIN != 0,
             });
         }
     }
@@ -651,6 +653,7 @@ fn input_section_records(
             size: shdrs[sh_i].sh_size,
             align: shdrs[sh_i].sh_addralign.max(1),
             literals: None,
+            retain: shdrs[sh_i].sh_flags & SHF_GNU_RETAIN != 0,
         });
     }
     Ok((sections, record_of))

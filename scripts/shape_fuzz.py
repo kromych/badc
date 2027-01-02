@@ -129,6 +129,11 @@ The generators:
                 assembles and links, and the two programs print the same. A
                 statement `badc` refuses as unsupported skips the program.
                 ELF hosts only.
+  sections      functions, tables, and objects in sections of their own, of
+                which those that nothing reaches refer to names that no unit
+                defines: `badc --gc-sections` links the units of each
+                compiler and the program prints what the reference's does.
+                ELF hosts only.
 
 A mismatch saves the program under `--keep` and fails the run. The reference
 is `--cc`, else the first of `clang`, `gcc`, `cc` on PATH. `calls` links every
@@ -205,7 +210,8 @@ def setup_wasm_ref(badc, cc, target, root):
 class Case:
     """One generated program: its files and how the reference builds it."""
 
-    def __init__(self, files, ref_flags=(), calls=False, mutated=False, assembly=False, flags=(), strict_align=False):
+    def __init__(self, files, ref_flags=(), calls=False, mutated=False, assembly=False, flags=(), strict_align=False,
+                 sections=False):
         self.files = files
         self.strict_align = strict_align
         self.ref_flags = list(ref_flags)
@@ -213,6 +219,7 @@ class Case:
         self.calls = calls
         self.mutated = mutated
         self.assembly = assembly
+        self.sections = sections
 
 
 MATH_LIBRARY = ["-lm"] if os.name == "posix" else []
@@ -3725,7 +3732,74 @@ SPLICED = (
 # The generators that rewrite another's program.
 DERIVED = ("mutated", "assembly")
 # A callee and a caller, each a unit of its own.
-TWO_UNITS = ("calls", "vector_calls")
+TWO_UNITS = ("calls", "vector_calls", "sections")
+
+
+# --- sections ----------------------------------------------------------------
+
+def gen_sections(rnd):
+    """A graph of functions and objects over two units. An edge goes to a node with a higher
+    number, so that every call ends."""
+    count = rnd.randint(6, 14)
+    kinds = [rnd.choice(["function", "function", "function", "object", "table", "thread"]) for _ in range(count)]
+    functions = [i for i, kind in enumerate(kinds) if kind == "function"] or [0]
+    kinds[functions[0]] = "function"
+    edges = {i: rnd.sample(range(i + 1, count), min(count - i - 1, rnd.randint(0, 3))) for i in range(count)}
+    for i, kind in enumerate(kinds):
+        if kind in ("object", "thread"):
+            edges[i] = []
+        elif kind == "table":
+            edges[i] = [j for j in functions if j > i][:3]
+    starts = rnd.sample(functions, rnd.randint(1, min(3, len(functions))))
+    constructed = starts.pop() if len(starts) > 1 else None
+    bounded = rnd.choice([None, *(i for i, kind in enumerate(kinds) if kind == "object")])
+    reached, todo = set(), [*starts, *([constructed] if constructed is not None else [])]
+    todo += [bounded] if bounded is not None else []
+    while todo:
+        i = todo.pop()
+        if i not in reached:
+            reached.add(i)
+            todo += edges[i]
+    declared = {
+        "function": "U n{i}(U x);", "object": "extern U n{i}[4];", "table": "extern U (*const n{i}[])(U);",
+        "thread": "extern _Thread_local U n{i};",
+    }
+    head = "typedef unsigned long long U;\nU absent(U x);\nextern U absent_object;\nextern U total;\n"
+    head += "".join(declared[kind].format(i=i) + "\n" for i, kind in enumerate(kinds))
+    units = ["#include <stdio.h>\n#include \"nodes.h\"\nU total;\n", "#include \"nodes.h\"\n"]
+    for i, kind in enumerate(kinds):
+        lost = i not in reached and rnd.random() < 0.7
+        unit = rnd.randrange(2)
+        text = ""
+        if kind == "object":
+            section = '__attribute__((section("bounded"))) ' if i == bounded else ""
+            text = f"{section}U n{i}[4] = {{ {', '.join(str(rnd.randint(1, 99)) for _ in range(4))} }};\n"
+        elif kind == "thread":
+            text = f"_Thread_local U n{i}{rnd.choice(['', f' = {rnd.randint(1, 99)}'])};\n"
+        elif kind == "table":
+            entries = [f"n{j}" for j in edges[i]] + (["absent"] if lost else [])
+            text = f"U (*const n{i}[])(U) = {{ {', '.join([*entries, '0'])} }};\n"
+        else:
+            body = [f"x = x * {rnd.randrange(3, 99, 2)} + {i};"]
+            for j in edges[i]:
+                body.append({
+                    "function": f"x += n{j}(x);", "object": f"x ^= n{j}[x % 4];", "thread": f"n{j} += x; x ^= n{j};",
+                    "table": f"for (int k = 0; n{j}[k]; k++) x += n{j}[k](x);",
+                }[kinds[j]])
+            if lost:
+                body.append(rnd.choice(["x += absent(x);", "x += absent_object;"]))
+            text = f"U n{i}(U x) {{ {' '.join(body)} return x; }}\n"
+        units[unit] += text
+    if constructed is not None:
+        units[1] += f"__attribute__((constructor)) static void construct(void) {{ total = n{constructed}(5); }}\n"
+    if bounded is not None:
+        units[0] += "extern U __start_bounded[], __stop_bounded[];\n"
+    units[0] += "int main(void) {\n"
+    if bounded is not None:
+        units[0] += "    for (U *p = __start_bounded; p < __stop_bounded; p++) total = total * 31 + *p;\n"
+    units[0] += "".join(f"    total += n{i}({rnd.randint(0, 99)});\n" for i in starts)
+    units[0] += "    printf(\"%llu\\n\", total);\n}\n"
+    return Case({"nodes.h": head, "main.c": units[0], "other.c": units[1]}, sections=True)
 
 
 # --- orders ------------------------------------------------------------------
@@ -3898,6 +3972,7 @@ GENERATORS = {
     "tables": gen_tables,
     "mutated": gen_mutated,
     "assembly": gen_assembly,
+    "sections": gen_sections,
 }
 
 
@@ -4186,6 +4261,31 @@ def check_assembly(case, cc, badc, cwd):
     return "ok", ""
 
 
+def check_sections(case, cc, badc, cwd):
+    """The two units by each compiler, linked by `badc --gc-sections`."""
+    apart = ["-w", "-ffunction-sections", "-fdata-sections"]
+    for compiler, flags in (("ref", [cc, "-O1", "-fPIE"]), ("badc", [badc, "-q"]), ("badc-O", [badc, "-q", "-O"])):
+        for unit in ("main", "other"):
+            built = run([*flags, *apart, "-c", f"{unit}.c", "-o", f"{unit}-{compiler}.o"], cwd)
+            if built.returncode != 0:
+                return ("skip" if compiler == "ref" else "differ"), f"{compiler}: " + first_error(built)
+    linked = run([cc, "-Wl,--gc-sections", "main-ref.o", "other-ref.o", "-o", "ref"], cwd)
+    if linked.returncode != 0:
+        return "skip", "reference: " + first_error(linked)
+    want, failure = output_of("./ref", cwd)
+    if want is None:
+        return "skip", "reference: " + failure
+    for one, other in itertools.product(("ref", "badc", "badc-O"), repeat=2):
+        pair = f"main by {one}, other by {other}"
+        built = run([badc, "-q", "--gc-sections", f"main-{one}.o", f"other-{other}.o", "-o", "out"], cwd)
+        if built.returncode != 0:
+            return "differ", f"{pair}: " + first_error(built)
+        got, failure = output_of("./out", cwd)
+        if got != want:
+            return "differ", f"{pair}: " + (failure or first_difference(want, got))
+    return "ok", ""
+
+
 def reference_compiler(named):
     for cc in [named] if named else ["clang", "gcc", "cc"]:
         if shutil.which(cc):
@@ -4215,8 +4315,8 @@ def fuzz(args):
     wasm_ref_inc = setup_wasm_ref(badc, cc, target, wasm_ref_root) if wasm_ref_root else None
     try:
       for name in names:
-        if name == "assembly" and (wasm or not sys.platform.startswith("linux")):
-            print("shape_fuzz: assembly: not run, target is not native ELF")
+        if name in ("assembly", "sections") and (wasm or not sys.platform.startswith("linux")):
+            print(f"shape_fuzz: {name}: not run, target is not native ELF")
             continue
         if name == "vector_calls" and wasm:
             print("shape_fuzz: vector_calls: not run, no convention for all of its vectors")
@@ -4230,6 +4330,8 @@ def fuzz(args):
                         f.write(text)
                 if case.mutated:
                     verdict, detail = check_ends(case, cc, badc, cwd, target=target)
+                elif case.sections:
+                    verdict, detail = check_sections(case, cc, badc, cwd)
                 elif case.assembly:
                     verdict, detail = check_assembly(case, cc, badc, cwd)
                 elif case.calls:

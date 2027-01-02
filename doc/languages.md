@@ -98,6 +98,8 @@ Each frontend adds options of its own:
   `--extern-deps` what a build tool says of it. `--extern-link` names a native library that is
   linked if the program uses the crate. `--edition` and `--cfg` are for the crate itself; the
   target features and `--rust-panic` are for all crates.
+  A program for Linux is linked with `--gc-sections`, as by rustc; `--no-gc-sections` keeps what
+  nothing reaches.
   `--rust-test` builds a runner for the `#[test]` functions,
   `--rust-panic=<unwind|abort>` says what a panic does, and
   `--rust-debug-assertions` and `--rust-no-debug-assertions` set

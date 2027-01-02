@@ -8,6 +8,7 @@ use crate::{Program, StdHost, Target, Vm};
 use super::*;
 
 mod frame_slots;
+mod std_sort;
 
 /// The interpreter of `prog`, which checks that an address has the alignment that an access
 /// through it states.

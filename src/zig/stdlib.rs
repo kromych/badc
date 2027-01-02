@@ -322,6 +322,7 @@ pub const BUNDLED_STD_FILES: &[(&str, &str, &str)] = std_files![
     "process/Environ.zig",
     "process/Preopens.zig",
     "Random.zig",
+    "sort.zig",
     "start.zig",
     "Target.zig",
     "testing.zig",

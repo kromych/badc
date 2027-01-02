@@ -2296,6 +2296,125 @@ def formats(rnd: random.Random) -> Program:
     return Program(FORMATS, [item for item, _ in pairs], [call for _, call in pairs], bundled=True)
 
 
+SORTS = """\
+const sort = std.sort;
+var compared: usize = 0;
+/// Whether there were more comparisons than an O(n log n) sort needs, with those of its checks.
+fn slow(len: usize) bool {
+    return !@inComptime() and compared > 6 * len * (1 + std.math.log2_int(usize, len + 1));
+}
+fn Item(comptime K: type, comptime padding: usize) type {
+    return struct {
+        key: K,
+        padding: [padding]u8 = @splat(3),
+        place: u16,
+        const Self = @This();
+        const Key = K;
+        fn less(down: bool, a: Self, b: Self) bool {
+            if (!@inComptime()) compared += 1;
+            return if (down) b.key < a.key else a.key < b.key;
+        }
+        fn order(key: K, item: Self) std.math.Order { return std.math.order(key, item.key); }
+        fn below(key: K, item: Self) bool { return item.key < key; }
+        fn of(n: u32) K { return if (@typeInfo(K) == .float) @as(K, @floatFromInt(n)) / 4 else if (K == i32) @as(i32, @intCast(n)) - 90 else @truncate(n); }
+    };
+}
+fn Turns(comptime T: type) type {
+    return struct {
+        items: []T,
+        pub fn lessThan(s: @This(), a: usize, b: usize) bool { return T.less(false, s.items[a], s.items[b]); }
+        pub fn swap(s: @This(), a: usize, b: usize) void { std.mem.swap(T, &s.items[a], &s.items[b]); }
+    };
+}
+fn fill(comptime T: type, items: []T, kind: u8, range: u32) void {
+    var x: u32 = range *% 77 +% kind;
+    const len: u32 = @intCast(items.len);
+    for (items, 0..) |*item, place| {
+        x = x *% 1664525 +% 1013904223;
+        const i: u32 = @intCast(place);
+        const n = switch (kind) {
+            0 => i, 1 => len - i, 2 => @min(i, len - i), 3 => i % range, 4 => range,
+            5 => if (x >> 28 == 0) (x >> 8) % range else i, 6 => if (x >> 30 == 0) (x >> 8) % range else range / 2,
+            7 => (i % 32) * 9 + i / 32, else => (x >> 8) % range,
+        };
+        item.* = .{ .key = T.of(n), .place = @intCast(i) };
+    }
+}
+const Sum = struct {
+    n: u64 = 1,
+    fn add(s: *Sum, x: anytype) void {
+        const n: u64 = switch (@typeInfo(@TypeOf(x))) {
+            .float => @intFromFloat(x * 4), .bool => @intFromBool(x), .optional => if (x) |y| return s.add(y) else 99999,
+            .int => |i| if (i.signedness == .signed) @abs(x) * 2 + @intFromBool(x < 0) else @truncate(x), else => x,
+        };
+        s.n = (s.n ^ n) *% 0x9e3779b97f4a7c15;
+        s.n ^= s.n >> 29;
+    }
+};
+/// The keys in their order, and the places of the items that are not equal to a neighbor, or all.
+fn result(comptime T: type, items: []const T, all: bool) u64 {
+    var sum: Sum = .{};
+    for (items, 0..) |item, i| {
+        sum.add(item.key);
+        const same = (i > 0 and items[i - 1].key == item.key) or (i + 1 < items.len and items[i + 1].key == item.key);
+        if (all or !same) sum.add(item.place);
+        for (item.padding) |byte| if (byte != 3) sum.add(byte);
+    }
+    return sum.n;
+}"""
+
+
+class Sorts:
+    """Sorts of generated items, then searches in them."""
+
+    def __init__(self, rnd: random.Random):
+        self.rnd = rnd
+
+    def function(self, i: int) -> str:
+        r = self.rnd
+        item = f"Item({r.choice(['u8', 'u16', 'i32', 'u64', 'u128', 'f32', 'f64'])}, {r.choice([0, 0, 1, 13, 90, 500, 2000])})"
+        body = [f"fill(T, items, {r.randrange(9)}, {r.choice([1, 2, 3, 7, 30, 60, 255, 4000])});"]
+        for _ in range(r.randint(1, 3)):
+            down = r.choice(["false", "false", "true"])
+            how = r.choice(["mem.sort", "mem.sort", "sort.block", "sort.insertion", "mem.sortUnstable", "sort.pdq", "sort.heap",
+                            "sort.pdqContext", "sort.heapContext", "sort.insertionContext", "mem.sortUnstableContext"])
+            if "Context" in how:
+                body.append(f"{{ const a = items.len / {r.choice([2, 3, 9, 1000])}; const b = items.len - a / 2; std.{how}(a, b, Turns(T){{ .items = items }}); "
+                            f"sum.add(result(T, items[a..b], {str('insertion' in how).lower()})); fill(T, items, {r.randrange(9)}, 20); }}")
+                continue
+            stable = how in ("mem.sort", "sort.block", "sort.insertion")
+            if "insertion" not in how:
+                body.append("if (!@inComptime()) compared = 0;")
+            body.append(f"std.{how}(T, items, {down}, T.less); {'' if 'insertion' in how else 'sum.add(slow(len)); '}sum.add(result(T, items, {str(stable).lower()})); "
+                        f"sum.add(sort.isSorted(T, items, {r.choice(['false', 'true'])}, T.less));")
+            if not stable:  # The places of equal items are those of the implementation.
+                body.append("for (items, 0..) |*item, i| item.place = @intCast(i);")
+        for _ in range(r.randint(1, 4)):
+            how = r.choice(["argMin", "argMax", "min", "max"])
+            value = f"sort.{how}(T, items, {r.choice(['false', 'true'])}, T.less)"
+            body.append(f"sum.add({value});" if "arg" in how else f"if ({value}) |x| {{ sum.add(x.key); sum.add(x.place); }}")
+        body.append("std.mem.sort(T, items, false, T.less);")
+        for _ in range(r.randint(1, 4)):
+            how, key = r.choice(["binarySearch", "lowerBound", "upperBound", "equalRange", "partitionPoint"]), f"T.of({r.randrange(200)})"
+            value = f"sort.{how}(T, items, {key}, {'T.below' if how == 'partitionPoint' else 'T.order'})"
+            body.append(f"{{ const range = {value}; sum.add(range[0]); sum.add(range[1]); }}" if how == "equalRange" else f"sum.add({value});")
+        return (f"fn t{i}(comptime len: usize) u64 {{ @setEvalBranchQuota(10_000_000); const T = {item}; "
+                f"var all: [len]T = undefined; const items: []T = &all; var sum: Sum = .{{}}; {' '.join(body)} return sum.n; }}")
+
+    def call(self, i: int) -> str:
+        r = self.rnd
+        run = r.choice([0, 1, 2, 3, 15, 16, 17, 18, 24, 25, 33, 64, 100, 129, 200, 300, 450])
+        known = f'print(.{{ @as([:0]const u8, "{i} comptime"), comptime t{i}({r.choice([0, 1, 5, 17, 40, 70])}) }});'
+        return f'print(.{{ @as([:0]const u8, "{i} run"), t{i}({run}) }});' + (known if r.random() < 0.3 else "")
+
+
+@topic("sorts")
+def sorts(rnd: random.Random) -> Program:
+    """The bundled `std.sort` and the sorts of `std.mem` with items of several sizes in several
+    orders, and the searches in what they sorted."""
+    return Program(SORTS, [Sorts(rnd).function(i) for i in range(25)], [Sorts(rnd).call(i) for i in range(25)], bundled=True)
+
+
 def self_test() -> None:
     """Without a compiler: each topic gives the same program for the same seed, and the parts of
     the tool that read messages and leave out statements."""

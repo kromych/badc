@@ -6,20 +6,18 @@ const math = std.math;
 const meta = std.meta;
 const lang = std.lang;
 
-pub fn sort(comptime T: type, items: []T, context: anytype, comptime lessThan: fn (@TypeOf(context), lhs: T, rhs: T) bool) void {
-    var i: usize = 1;
-    while (i < items.len) : (i += 1) {
-        const key = items[i];
-        var j: usize = i;
-        while (j > 0 and lessThan(context, key, items[j - 1])) : (j -= 1) {
-            items[j] = items[j - 1];
-        }
-        items[j] = key;
-    }
+/// Sorts in O(n log n), and keeps the order of equal elements.
+pub fn sort(comptime T: type, items: []T, context: anytype, comptime lessThanFn: fn (@TypeOf(context), lhs: T, rhs: T) bool) void {
+    std.sort.block(T, items, context, lessThanFn);
 }
 
-pub fn sortUnstable(comptime T: type, items: []T, context: anytype, comptime lessThan: fn (@TypeOf(context), lhs: T, rhs: T) bool) void {
-    sort(T, items, context, lessThan);
+/// Sorts in O(n log n) without regard to the order of equal elements.
+pub fn sortUnstable(comptime T: type, items: []T, context: anytype, comptime lessThanFn: fn (@TypeOf(context), lhs: T, rhs: T) bool) void {
+    std.sort.pdq(T, items, context, lessThanFn);
+}
+
+pub fn sortUnstableContext(a: usize, b: usize, context: anytype) void {
+    std.sort.pdqContext(a, b, context);
 }
 
 pub const Alignment = enum(math.Log2Int(usize)) {
@@ -220,6 +218,10 @@ pub fn order(comptime T: type, lhs: []const T, rhs: []const T) math.Order {
     if (lhs.len < rhs.len) return .lt;
     if (lhs.len > rhs.len) return .gt;
     return .eq;
+}
+
+pub fn lessThan(comptime T: type, lhs: []const T, rhs: []const T) bool {
+    return order(T, lhs, rhs) == .lt;
 }
 
 pub fn orderZ(comptime T: type, lhs: [*:0]const T, rhs: [*:0]const T) math.Order {
@@ -608,6 +610,14 @@ pub fn reverse(comptime T: type, items: []T) void {
         lo += 1;
         hi -= 1;
     }
+}
+
+/// Moves the first `amount` elements behind the others.
+pub fn rotate(comptime T: type, items: []T, amount: usize) void {
+    if (amount == 0 or amount == items.len) return;
+    reverse(T, items[0..amount]);
+    reverse(T, items[amount..]);
+    reverse(T, items);
 }
 
 pub inline fn readInt(comptime T: type, bytes: *const [@divExact(@typeInfo(T).int.bits, 8)]u8, endian: lang.Endian) T {

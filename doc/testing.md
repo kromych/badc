@@ -395,6 +395,31 @@ that was taken out though std has what it lacks without a feature. `KNOWN` in th
 has what fails for another reason than an error of badc. The script needs the components
 `rust-src` and `rust-docs`, and takes about six minutes. Run it when the library changes.
 
+### The bootstrap of rustc
+
+```sh
+python3 scripts/rustc_bootstrap.py --badc target/release/badc --llvm-config <path of llvm-config>
+```
+
+`scripts/rustc_bootstrap.py` compiles rustc 1.100.1 from its release archive with badc and
+uses the result as the stage 0 compiler of rustc's own build, `x.py`. A second build starts
+from the official rustc. Stages 2 and 3 of both must be the same bytes, and stage 3 the same as
+stage 2. In this last comparison the script leaves out one thing. The crate `cc` puts a hash of
+an object's directory before its name in a library, and the directory has the number of the stage.
+
+It then runs rustc's tests in `tests/ui` with two compilers: stage 2 of the second build, and
+the rustc that badc has compiled. Both are made of the same sources and have the same LLVM and
+the same standard library, so each test whose result differs is an error of badc. The script
+names these tests and fails. `x.py` tests a stage 0 compiler differently from one that it has
+built, for example in the paths that it replaces in the output. So the tests that fail run again
+with stage 2 of both builds in its place.
+
+The steps are stages that `--stages` selects, and a run goes on after the last one that
+passed. With another badc, only the stages that depend on it run again. The script needs the
+toolchain 1.100.1 of rustup, and an LLVM from version 21 with its shared library, such as
+Homebrew's `llvm@21`. With eight jobs on an Apple M1 Ultra, a whole run took 50 minutes,
+5 GiB of memory, and 17 GB of disk space. `--jobs` and `--gib` limit it further.
+
 ### Zig programs
 
 ```sh

@@ -94,7 +94,8 @@ pub(crate) fn link_image_with_prebuilt(
     let cfg = CompileCfg::new(cli, reloc_opts.clone(), &sources, stdin_src.as_deref());
     let mut embedded = EmbeddedSources {
         cli,
-        own_build: badc::RuntimeAbi::serves(&reloc_opts),
+        // The functions of a `--guard-cf` image are aligned, which the runtime's build does not do.
+        own_build: badc::RuntimeAbi::serves(&reloc_opts) && !cli.link.pe.guard_cf,
         reloc_opts,
         set: None,
         pool_slot: None,

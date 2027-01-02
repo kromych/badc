@@ -101,12 +101,20 @@ def man_page(help_text: str, version: str, date: str) -> str:
     links = [name for name in DRIVERS if name != "badx"]
     out = [
         f'.TH BADX 1 "{date}" "badc {version}" "User Commands"',
-        ".SH NAME", f"badx, {', '.join(links)} \\- compilers for C, C3, Fortran, Hare, Modula\\-2, Rust, and Zig",
+        ".SH NAME", f"badx, {', '.join(links)} \\- "
+        "compilers for C, C3, Fortran, Hare, Modula\\-2, Rust, and Zig, with an assembler and a linker",
         ".SH SYNOPSIS", ".nf", *(roff(line[7:]) for line in usage.splitlines()), ".fi",
         ".SH DESCRIPTION",
         roff("The name of each input selects its language. The packages install one compiler for all languages, "
              "`badx`; the other names are links to it and take the same options and inputs. The release archives "
              "with these names hold compilers for C and at most one other language."),
+        ".PP",
+        roff("Each of the commands also builds from assembly, alone or together with sources in other languages, "
+             "objects, and archives, for all targets but WebAssembly. A `.s` file is assembled as it is, and a `.S` "
+             "file is preprocessed first; `-x assembler` and `-x assembler-with-cpp` select the same for files with "
+             "other names and for the standard input. The syntax is that of GNU as: on x86-64 AT&T's, or Intel's "
+             "after `.intel_syntax noprefix`. With `-S`, the output is a listing to read, and not a source that can "
+             "be assembled."),
     ]
     for heading, options in blocks:
         if not options:
@@ -127,7 +135,8 @@ def man_page(help_text: str, version: str, date: str) -> str:
         ".TP", "\\fBHAREPATH\\fR", roff("The directories with Hare's modules, as for `hare`."),
         ".SH FILES", ".TP", "\\fI<prefix>/share/badc/examples\\fR", "Programs in each language.",
         ".SH EXAMPLES", ".nf", roff("badx -O hello.rs -o hello && ./hello"), roff("badx --jit hello.zig"),
-        roff("badx -O --target=windows-x64 hello.c -o hello.exe"), ".fi",
+        roff("badx -O --target=windows-x64 hello.c -o hello.exe"), roff("badx main.c sum.S -o sum"),
+        roff("badx --target=linux-aarch64 --freestanding --entry=_start start.s -o start"), ".fi",
         ".SH SEE ALSO", "https://badc.dev/",
     ]
     return "\n".join(out) + "\n"

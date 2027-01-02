@@ -381,6 +381,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
 
             // Unsupported native-only instructions
             Inst::Fma { .. } => return Err(self.unsupported("fused multiply-add")),
+            Inst::MaskedStore { .. } => return Err(self.unsupported("masked store")),
             Inst::SegLoad { .. } | Inst::SegStore { .. } => {
                 return Err(self.unsupported("segment-override memory access"));
             }

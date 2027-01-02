@@ -463,6 +463,17 @@ fn fmt_inst(inst: &Inst) -> String {
             "VecExtract {{ vec=v{vec}, off={off}, kind={}, bytes={bytes} }}",
             fmt_load_kind(*kind)
         ),
+        MaskedStore {
+            addr,
+            disp,
+            mask,
+            value,
+            lane,
+            bytes,
+        } => format!(
+            "MaskedStore {{ addr=v{addr}, disp={disp}, mask=v{mask}, value=v{value}, \
+             lane={lane}, bytes={bytes} }}"
+        ),
         Select { cond, a, b, kind } => format!(
             "Select {{ cond=v{cond}, a=v{a}, b=v{b}, kind={} }}",
             fmt_load_kind(*kind)

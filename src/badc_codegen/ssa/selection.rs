@@ -245,6 +245,7 @@ fn preserves_flags(inst: &Inst, is_x86: bool, strict: bool) -> bool {
         | Inst::AtomicCas16 { .. }
         | Inst::AtomicLoad { .. }
         | Inst::AtomicStore { .. }
+        | Inst::MaskedStore { .. }
         | Inst::Intrinsic { .. }
         | Inst::Simd { .. }
         | Inst::SimdVal { .. }
@@ -832,6 +833,7 @@ fn plan_sign_narrow(
             | Inst::Store { .. }
             | Inst::StoreLocal { .. }
             | Inst::StoreIndexed { .. }
+            | Inst::MaskedStore { .. }
             | Inst::SegLoad { .. }
             | Inst::SegStore { .. }
             | Inst::SimdVal { .. }

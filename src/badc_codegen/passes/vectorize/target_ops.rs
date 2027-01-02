@@ -406,6 +406,23 @@ pub(crate) struct CmpMaskPlan {
     pub xor_sign_bias: bool,
 }
 
+impl CmpMaskPlan {
+    /// The plan that sets the lanes which this one clears.
+    pub(crate) fn complement(self) -> Self {
+        match self.imm {
+            // Bit 2 of a `cmpps` predicate negates it.
+            Some(predicate) => Self {
+                imm: Some(predicate ^ 4),
+                ..self
+            },
+            None => Self {
+                invert: !self.invert,
+                ..self
+            },
+        }
+    }
+}
+
 pub(crate) fn lower_cmp_mask(
     target: Target,
     x86: X86Features,

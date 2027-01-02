@@ -251,46 +251,32 @@ impl<'a> EmitCtx<'a> {
             .expect("vector operand materialized")
     }
 
-    fn prep_cmp_mask(
-        &mut self,
-        cmp_lane: VecLane,
-        bytes: u8,
-        cmp_plan: CmpMaskPlan,
-        cmp_lhs: ValueId,
-        cmp_rhs: ValueId,
-        cmp_rhs_imm: Option<i64>,
-    ) {
-        self.prep_invariant(cmp_lhs, cmp_lane, bytes);
-        if cmp_rhs != NO_VALUE {
-            self.prep_invariant(cmp_rhs, cmp_lane, bytes);
-        } else if let Some(imm) = cmp_rhs_imm {
-            self.const_vec(bytes, cmp_lane.store_kind(), imm);
+    fn prep_cmp_mask(&mut self, cmp: LaneCmp, bytes: u8) {
+        self.prep_invariant(cmp.lhs, cmp.lane, bytes);
+        self.prep_invariant(cmp.rhs, cmp.lane, bytes);
+        if let Some(imm) = cmp.rhs_imm {
+            self.const_vec(bytes, cmp.lane.store_kind(), imm);
         }
-        if cmp_plan.invert {
+        if cmp.plan.invert {
             self.const_vec(bytes, StoreKind::I32, -1);
         }
-        if cmp_plan.xor_sign_bias {
-            let sb = 1i64 << (8 * u32::from(cmp_lane.bytes()) - 1);
-            self.const_vec(bytes, cmp_lane.store_kind(), sb);
+        if cmp.plan.xor_sign_bias {
+            let sb = 1i64 << (8 * u32::from(cmp.lane.bytes()) - 1);
+            self.const_vec(bytes, cmp.lane.store_kind(), sb);
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn emit_cmp_mask(
         &mut self,
-        cmp_lane: VecLane,
+        cmp: LaneCmp,
         bytes: u8,
-        cmp_plan: CmpMaskPlan,
-        cmp_lhs: ValueId,
-        cmp_rhs: ValueId,
-        cmp_rhs_imm: Option<i64>,
         vec_val: &BTreeMap<ValueId, ValueId>,
     ) -> ValueId {
-        let mut cl = self.resolve_vec(cmp_lhs, cmp_lane, bytes, vec_val);
-        let mut cr = if cmp_rhs != NO_VALUE {
-            self.resolve_vec(cmp_rhs, cmp_lane, bytes, vec_val)
-        } else {
-            self.const_cache[&(cmp_lane.bytes(), bytes, cmp_rhs_imm.expect("cmp_rhs_imm"))]
+        let (cmp_lane, cmp_plan) = (cmp.lane, cmp.plan);
+        let mut cl = self.resolve_vec(cmp.lhs, cmp_lane, bytes, vec_val);
+        let mut cr = match cmp.rhs_imm {
+            Some(imm) => self.const_cache[&(cmp_lane.bytes(), bytes, imm)],
+            None => self.resolve_vec(cmp.rhs, cmp_lane, bytes, vec_val),
         };
         if cmp_plan.xor_sign_bias {
             let sb = 1i64 << (8 * u32::from(cmp_lane.bytes()) - 1);
@@ -1140,16 +1126,12 @@ fn emit_vec_preheader(
                 ec.prep_invariant(src, VecLane::I32, src_bytes);
             }
             VecOp::SelectCmp {
-                cmp_lane,
-                cmp_plan,
-                cmp_lhs,
-                cmp_rhs,
-                cmp_rhs_imm,
+                cmp,
                 v_true,
                 v_false,
                 ..
             } => {
-                ec.prep_cmp_mask(cmp_lane, bytes, cmp_plan, cmp_lhs, cmp_rhs, cmp_rhs_imm);
+                ec.prep_cmp_mask(cmp, bytes);
                 ec.prep_invariant(v_true, lane, bytes);
                 ec.prep_invariant(v_false, lane, bytes);
             }
@@ -1183,6 +1165,13 @@ fn emit_vec_preheader(
                 }
             }
             VecOp::Store { val, .. } => ec.prep_invariant(val, lane, bytes),
+            VecOp::CondStore { val, cmp, form, .. } => {
+                ec.prep_invariant(val, lane, bytes);
+                if let CondStoreForm::Blend { old: Some(old), .. } = form {
+                    ec.prep_invariant(old, lane, bytes);
+                }
+                ec.prep_cmp_mask(cmp, bytes);
+            }
         }
     }
 
@@ -1201,8 +1190,7 @@ fn emit_vec_preheader(
                         ec.prep_invariant(feed, VecLane::I8, red.bytes);
                     }
                     ByteWidenSource::CondCount { .. } => {
-                        let (cplan, clhs, crhs, cimm) = red.cond_cmp.expect("cond_cmp present");
-                        ec.prep_cmp_mask(VecLane::I8, red.bytes, cplan, clhs, crhs, cimm);
+                        ec.prep_cmp_mask(red.cond_cmp.expect("cond_cmp present"), red.bytes);
                         ec.const_vec(red.bytes, StoreKind::I8, 1);
                     }
                 }
@@ -1392,6 +1380,37 @@ fn addressed_from(
     from
 }
 
+fn emit_load(b: &mut Builder<'_>, (addr, disp): (ValueId, i32), bytes: u8, align: u8) -> ValueId {
+    let load = Inst::Load {
+        addr,
+        disp,
+        kind: vec_load_kind(bytes).expect("vec load kind"),
+        volatile: false,
+        align,
+        pc_rel: false,
+    };
+    b.push_inst(load, false)
+}
+
+fn emit_store(
+    b: &mut Builder<'_>,
+    (addr, disp): (ValueId, i32),
+    value: ValueId,
+    bytes: u8,
+    align: u8,
+) {
+    let store = Inst::Store {
+        addr,
+        disp,
+        value,
+        kind: vec_store_kind(bytes).expect("vec store kind"),
+        volatile: false,
+        align,
+        pc_rel: false,
+    };
+    b.push_inst(store, false);
+}
+
 fn emit_groups(
     ec: &mut EmitCtx<'_>,
     opts: &Options,
@@ -1446,17 +1465,8 @@ fn emit_groups(
                     continue;
                 }
                 let (addr, apart) = address(ec, mem_idx);
-                let lv = ec.b.push_inst(
-                    Inst::Load {
-                        addr,
-                        disp: apart + group,
-                        kind: vec_load_kind(bytes).expect("vec load kind"),
-                        volatile: false,
-                        align: plan.accesses[mem_idx].align,
-                        pc_rel: false,
-                    },
-                    false,
-                );
+                let at = (addr, apart + group);
+                let lv = emit_load(&mut ec.b, at, bytes, plan.accesses[mem_idx].align);
                 vec_val.insert(pc, lv);
             }
             VecOp::Forward { src } => {
@@ -1525,24 +1535,12 @@ fn emit_groups(
                 vec_val.insert(pc, res);
             }
             VecOp::SelectCmp {
-                cmp_lane,
-                cmp_plan,
+                cmp,
                 blend_plan,
-                cmp_lhs,
-                cmp_rhs,
-                cmp_rhs_imm,
                 v_true,
                 v_false,
             } => {
-                let mask = ec.emit_cmp_mask(
-                    cmp_lane,
-                    bytes,
-                    cmp_plan,
-                    cmp_lhs,
-                    cmp_rhs,
-                    cmp_rhs_imm,
-                    vec_val,
-                );
+                let mask = ec.emit_cmp_mask(cmp, bytes, vec_val);
                 let vt = ec.resolve_vec(v_true, lane, bytes, vec_val);
                 let vf_v = ec.resolve_vec(v_false, lane, bytes, vec_val);
                 let blended = ec.b.push_inst(blend_plan.emit(mask, vt, vf_v), false);
@@ -1598,18 +1596,41 @@ fn emit_groups(
             VecOp::Store { mem_idx, val } => {
                 let (addr, apart) = address(ec, mem_idx);
                 let vv = ec.resolve_vec(val, lane, bytes, vec_val);
-                ec.b.push_inst(
-                    Inst::Store {
-                        addr,
-                        disp: apart + group,
-                        value: vv,
-                        kind: vec_store_kind(bytes).expect("vec store kind"),
-                        volatile: false,
-                        align: plan.accesses[mem_idx].align,
-                        pc_rel: false,
-                    },
-                    false,
-                );
+                let at = (addr, apart + group);
+                emit_store(&mut ec.b, at, vv, bytes, plan.accesses[mem_idx].align);
+            }
+            VecOp::CondStore {
+                mem_idx,
+                val,
+                cmp,
+                form,
+            } => {
+                let align = plan.accesses[mem_idx].align;
+                let mask = ec.emit_cmp_mask(cmp, bytes, vec_val);
+                let value = ec.resolve_vec(val, lane, bytes, vec_val);
+                let (addr, apart) = address(ec, mem_idx);
+                let at = (addr, apart + group);
+                match form {
+                    CondStoreForm::Blend { plan: blend, old } => {
+                        let old = match old {
+                            Some(old) => ec.resolve_vec(old, lane, bytes, vec_val),
+                            None => emit_load(&mut ec.b, at, bytes, align),
+                        };
+                        let all = ec.b.push_inst(blend.emit(mask, value, old), false);
+                        emit_store(&mut ec.b, at, all, bytes, align);
+                    }
+                    CondStoreForm::Masked => {
+                        let store = Inst::MaskedStore {
+                            addr: at.0,
+                            disp: at.1,
+                            mask,
+                            value,
+                            lane: lane.bytes(),
+                            bytes,
+                        };
+                        ec.b.push_inst(store, false);
+                    }
+                }
             }
         }
     }
@@ -1658,16 +1679,8 @@ fn emit_vec_body_tail(
                         ec.resolve_vec(feed, VecLane::I8, red.bytes, &vec_val)
                     }
                     ByteWidenSource::CondCount { .. } => {
-                        let (cplan, clhs, crhs, cimm) = red.cond_cmp.expect("cond_cmp present");
-                        let mask = ec.emit_cmp_mask(
-                            VecLane::I8,
-                            red.bytes,
-                            cplan,
-                            clhs,
-                            crhs,
-                            cimm,
-                            &vec_val,
-                        );
+                        let cmp = red.cond_cmp.expect("cond_cmp present");
+                        let mask = ec.emit_cmp_mask(cmp, red.bytes, &vec_val);
                         let ones_b = ec.const_cache[&(1, red.bytes, 1)];
                         ec.b.push_inst(
                             Inst::VecBinop {

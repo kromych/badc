@@ -594,6 +594,17 @@ pub(super) fn emit_inst(
         Inst::VecSplat { value, kind, bytes } => {
             emit_vec_splat(code, (*value, *kind, *bytes), dst, alloc, frame)
         }
+        Inst::MaskedStore {
+            addr,
+            disp,
+            mask,
+            value,
+            lane,
+            bytes,
+        } => {
+            let at = (*addr, *disp, *mask, *value);
+            emit_masked_store(code, at, (*lane, *bytes), alloc, frame)
+        }
         Inst::VecConst { bits, bytes } => {
             (out.literals).extend(emit_vec_const(code, (*bits, *bytes), dst, frame)?);
             Ok(())

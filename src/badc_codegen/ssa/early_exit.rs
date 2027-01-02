@@ -204,6 +204,7 @@ fn pure(func: &FunctionSsa, inst: &Inst) -> bool {
         | Inst::AtomicCas16 { .. }
         | Inst::AtomicLoad { .. }
         | Inst::AtomicStore { .. }
+        | Inst::MaskedStore { .. }
         | Inst::Intrinsic { .. }
         | Inst::Simd { .. }
         | Inst::InlineAsm { .. }

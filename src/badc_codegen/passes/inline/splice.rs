@@ -193,7 +193,8 @@ pub(super) fn needs_param_agg_copy(c: &FunctionSsa) -> bool {
         Inst::AtomicRmw { .. }
         | Inst::AtomicCas { .. }
         | Inst::AtomicCas16 { .. }
-        | Inst::AtomicStore { .. } => true,
+        | Inst::AtomicStore { .. }
+        | Inst::MaskedStore { .. } => true,
         Inst::AtomicLoad { .. }
         | Inst::ParamPart { .. }
         | Inst::RetPart { .. }

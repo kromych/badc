@@ -867,6 +867,7 @@ pub(crate) fn inst_has_value(inst: &Inst) -> bool {
             | Inst::Mzero { .. }
             | Inst::Mcpy { .. }
             | Inst::AtomicStore { .. }
+            | Inst::MaskedStore { .. }
             | Inst::AllocaInit(_)
             | Inst::LifetimeEnd(_)
             | Inst::InlineAsm { .. }
@@ -1495,6 +1496,7 @@ fn inst_effect_class(inst: &Inst, direct_param_ref: bool) -> EffectClass {
         | Inst::Mzero { .. }
         | Inst::Mcpy { .. }
         | Inst::AtomicStore { .. }
+        | Inst::MaskedStore { .. }
         | Inst::AllocaInit(_)
         | Inst::LifetimeEnd(_)
         | Inst::InlineAsm { .. }
@@ -1631,6 +1633,7 @@ fn inst_writes_mem_or_traps(inst: &Inst) -> bool {
         | Inst::CallExt { .. }
         | Inst::AtomicLoad { .. }
         | Inst::AtomicStore { .. }
+        | Inst::MaskedStore { .. }
         | Inst::AtomicRmw { .. }
         | Inst::AtomicCas { .. }
         | Inst::AtomicCas16 { .. }

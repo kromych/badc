@@ -26,6 +26,8 @@ mod bulk_copy;
 mod countdown;
 #[cfg(feature = "optimizer")]
 mod jam;
+#[cfg(feature = "optimizer")]
+mod loop_conditions;
 #[cfg(all(badc_x86_64, feature = "optimizer"))]
 mod x64_vec_addr;
 

@@ -2332,6 +2332,8 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("conditional_constant_initializer.c", 0),
     row("conditional_pointer_null_constant_type.c", 0),
     row("conditional_pointer_result_identity.c", 0),
+    row("conditional_stores_at_page_ends.c", 0)
+        .skip(WINDOWS, "the target has no `<sys/mman.h>`"),
     row("conditional_void_pointer.c", 0),
     row("const_cond_array_bound.c", 0),
     row("const_expr_arithmetic.c", 0),
@@ -2600,6 +2602,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     no_status("use_after_free.c", NO_ONE_STATUS),
     row("utf16_utf32_string_literals.c", 0),
     row("va_copy.c", 0),
+    row("vectorize_conditional_stores.c", 0),
     row("vectorize_loop_arrays.c", 0),
     row("vectorize_loop_reduce_select.c", 0),
     row("vectorize_loop_reuse.c", 0),

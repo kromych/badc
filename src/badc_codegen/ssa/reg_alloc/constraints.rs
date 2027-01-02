@@ -202,6 +202,13 @@ pub(crate) fn operand_files(
             f(*addr, Int);
             f(*value, Either { fp: false });
         }
+        Inst::MaskedStore {
+            addr, mask, value, ..
+        } => {
+            f(*addr, Int);
+            f(*mask, Either { fp: false });
+            f(*value, Either { fp: false });
+        }
         Inst::AtomicCas {
             addr,
             expected,

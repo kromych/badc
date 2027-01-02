@@ -3103,6 +3103,42 @@ pub(super) fn emit_vec_extract(
     Ok(())
 }
 
+/// `Inst::MaskedStore`: `vmaskmovps` or `vmaskmovpd`, branched around when no
+/// lane is stored, as an empty one costs as much as a full one and needs a
+/// microcode assist on a page that is not yet written.
+pub(super) fn emit_masked_store(
+    code: &mut CodeBuf,
+    (addr, disp, mask, value): (u32, i32, u32, u32),
+    (lane, bytes): (u8, u8),
+    alloc: &Allocation,
+    frame: Frame,
+) -> Emit {
+    let (test, store) = match lane {
+        4 => ("vtestps", "vmaskmovps"),
+        8 => ("vtestpd", "vmaskmovpd"),
+        _ => return fail("MaskedStore: no store of this lane"),
+    };
+    let w = VecWidth::of_bytes(bytes);
+    let [sa, sb] = [frame.fp_scratch[0], frame.fp_scratch[1]];
+    let base = materialize_int(code, place_of(alloc, addr), S0, frame);
+    let m = materialize_wide(code, w, place_of(alloc, mask), Reg(sa), frame);
+    let x = materialize_wide(code, w, place_of(alloc, value), Reg(sb), frame);
+    let (Some(base), Some(m), Some(x)) = (base, m, x) else {
+        return fail("MaskedStore: operand has no place");
+    };
+    let (m, x) = (wide_reg(bytes, m.0), wide_reg(bytes, x.0));
+    encode_wide(code, test, &[m, m])?;
+    let skip = jump_group(code, |c| emit_jcc_rel8(c, Cc::E, 0));
+    encode_wide(
+        code,
+        store,
+        &[x, m, WideSrc::Mem(base, disp).operand(bytes)],
+    )?;
+    let end = code.len();
+    patch_jump(code, skip, 1, end);
+    Ok(())
+}
+
 /// `Inst::VecConst`: `vpxor` for zero and `vpcmpeqd` for all ones, else the
 /// load of a literal: of the 4 or 8 bytes that fill the vector or are its low
 /// ones ahead of zeros, or of the 16 that it repeats. An 8-byte vector's

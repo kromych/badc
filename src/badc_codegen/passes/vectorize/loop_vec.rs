@@ -34,12 +34,14 @@ use crate::badc_codegen::simd::{Addend, FOp, Form, Sem};
 
 mod countdown;
 mod emit;
+mod forks;
 mod limits;
 mod pointers;
 #[cfg(test)]
 mod tests;
 
 use emit::apply_plan;
+use forks::{Forks, Guard};
 use limits::{End, First, Limit, Order};
 
 const MAX_LOOPS_PER_FUNC: usize = 16;
@@ -154,6 +156,8 @@ struct MemAccess {
     disp: i64,
     align: u8,
     lane: VecLane,
+    /// The condition of the arm that the access is in.
+    guard: Option<Guard>,
 }
 
 fn shifted(terms: &Terms, by: u8) -> impl Iterator<Item = (ValueId, u8, bool)> + '_ {
@@ -222,6 +226,35 @@ struct HeaderReduction {
     phi_kind: LoadKind,
 }
 
+/// A comparison of the lanes of two vectors, or of one with a constant.
+#[derive(Clone, Copy, Debug)]
+struct LaneCmp {
+    lane: VecLane,
+    plan: CmpMaskPlan,
+    lhs: ValueId,
+    rhs: ValueId,
+    rhs_imm: Option<i64>,
+}
+
+type SplatConsts = BTreeSet<(VecLane, i64)>;
+type Splats = BTreeSet<(ValueId, VecLane, u8)>;
+
+impl LaneCmp {
+    /// Hand the operands that are the same in each iteration to `note`.
+    fn note_splats(
+        &self,
+        note: &impl Fn(ValueId, VecLane, u8, &mut SplatConsts, &mut Splats),
+        bytes: u8,
+        consts: &mut SplatConsts,
+        splats: &mut Splats,
+    ) {
+        for u in [self.lhs, self.rhs] {
+            note(u, self.lane, bytes, consts, splats);
+        }
+        consts.extend(self.rhs_imm.map(|imm| (self.lane, imm)));
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct PlannedReduction {
     phi: ValueId,
@@ -232,7 +265,7 @@ struct PlannedReduction {
     kind: ReductionKind,
     int_vec_op: Option<BinPlan>,
     byte_widen_plan: Option<ByteWidenAccPlan>,
-    cond_cmp: Option<(CmpMaskPlan, ValueId, ValueId, Option<i64>)>,
+    cond_cmp: Option<LaneCmp>,
     horiz_plan: Option<HorizIntRedPlan>,
 }
 
@@ -281,12 +314,8 @@ enum VecOp {
         src: ValueId,
     },
     SelectCmp {
-        cmp_lane: VecLane,
-        cmp_plan: CmpMaskPlan,
+        cmp: LaneCmp,
         blend_plan: BlendPlan,
-        cmp_lhs: ValueId,
-        cmp_rhs: ValueId,
-        cmp_rhs_imm: Option<i64>,
         v_true: ValueId,
         v_false: ValueId,
     },
@@ -294,6 +323,24 @@ enum VecOp {
         mem_idx: usize,
         val: ValueId,
     },
+    CondStore {
+        mem_idx: usize,
+        val: ValueId,
+        cmp: LaneCmp,
+        form: CondStoreForm,
+    },
+}
+
+/// What a store on a condition does with the lanes that do not have it.
+#[derive(Clone, Copy, Debug)]
+enum CondStoreForm {
+    /// They are stored as they were, which is `old`, or else loaded.
+    Blend {
+        plan: BlendPlan,
+        old: Option<ValueId>,
+    },
+    /// They are not stored.
+    Masked,
 }
 
 struct LoopPlan {
@@ -356,11 +403,17 @@ struct LoopCandidate {
     const_trip: Option<u64>,
     limits: Vec<Limit>,
     header_reds: Vec<HeaderReduction>,
+    forks: Forks,
 }
 
 impl LoopCandidate {
     fn contains_block(&self, b: BlockId) -> bool {
         b == self.header || self.body_blocks.contains(&b)
+    }
+
+    /// The instruction `v`, as a select if it is a phi where two arms meet.
+    fn inst<'f>(&'f self, func: &'f FunctionSsa, v: ValueId) -> &'f Inst {
+        self.forks.pick(v).unwrap_or(&func.insts[v as usize])
     }
 }
 
@@ -547,9 +600,10 @@ fn analyze_loop_shape(
     let (mut cand, enter, latch) =
         analyze_loop_header(func, header, body, preds, idom, dom, holder)?;
     let in_loop = |b: BlockId| body.binary_search(&b).is_ok();
+    let is_inside = |b: BlockId| b != header && in_loop(b);
     let body_blocks = &mut cand.body_blocks;
     let mut cur = enter;
-    let mut prev = header;
+    let mut prev = vec![header];
     while cur != header {
         if !in_loop(cur)
             || cur == 0
@@ -558,10 +612,17 @@ fn analyze_loop_shape(
         {
             return None;
         }
-        if preds[cur as usize] != [prev] {
+        let entries = &preds[cur as usize];
+        if entries.len() != prev.len() || prev.iter().any(|b| !entries.contains(b)) {
             return None;
         }
         body_blocks.push(cur);
+        if let Some((arms, join, ends)) = cand.forks.add(func, preds, cur, &is_inside) {
+            body_blocks.extend(arms);
+            prev = ends.to_vec();
+            cur = join;
+            continue;
+        }
         let next = match func.blocks[cur as usize].terminator {
             Terminator::Jmp(t) => t,
             ref term if matches!(cand.bound, BoundVal::Countdown(_)) => {
@@ -577,10 +638,10 @@ fn analyze_loop_shape(
                 next
             }
         };
-        prev = cur;
+        prev = vec![cur];
         cur = next;
     }
-    if prev != latch || body_blocks.len() + 1 != body.len() {
+    if prev != [latch] || body_blocks.len() + 1 != body.len() {
         return None;
     }
 
@@ -753,6 +814,7 @@ fn analyze_loop_header(
             const_trip,
             limits: limit.into_iter().collect(),
             header_reds,
+            forks: Forks::default(),
         },
         enter,
         latch,
@@ -1438,7 +1500,15 @@ fn extract_unit_stride_access(
         disp: aff.disp,
         align,
         lane,
+        guard: cand.forks.guard_of(block),
     })
+}
+
+fn stored_value(func: &FunctionSsa, store: ValueId) -> Option<ValueId> {
+    match func.insts[store as usize] {
+        Inst::Store { value, .. } | Inst::StoreIndexed { value, .. } => Some(value),
+        _ => None,
+    }
 }
 
 fn is_pure_body_helper(inst: &Inst) -> bool {
@@ -1703,7 +1773,7 @@ fn analyze_reduction(
     let mut core = hr.back;
     let mut back_ext: Option<LoadKind> = None;
     for _ in 0..3 {
-        match func.insts[core as usize] {
+        match *cand.inst(func, core) {
             Inst::Copy { value, .. } => core = value,
             Inst::Extend { value, kind, .. } if hr.phi_kind == LoadKind::I64 => {
                 back_ext = Some(kind);
@@ -1715,7 +1785,7 @@ fn analyze_reduction(
 
     if hr.phi_kind == LoadKind::I64
         && main_lane_hint == Some(VecLane::I8)
-        && let Inst::Select { cond, a, b, .. } = func.insts[core as usize]
+        && let Inst::Select { cond, a, b, .. } = *cand.inst(func, core)
         && ((a == hr.phi) ^ (b == hr.phi))
     {
         let (step_raw, count_when_zero) = if a == hr.phi { (b, true) } else { (a, false) };
@@ -2006,6 +2076,10 @@ fn plan_loop(
             {
                 continue;
             }
+            if cand.forks.pick(pc).is_some() {
+                body_insts.push(pc);
+                continue;
+            }
             if let Some(acc) =
                 extract_unit_stride_access(func, pc, b, cand, idom, dom, holder, &loop_inv)
             {
@@ -2033,8 +2107,9 @@ fn plan_loop(
                     volatile: false,
                     pc_rel: false,
                     ..
-                } if loop_inv.contains(&addr)
-                    || is_available_at_pre(addr, cand.pre, idom, dom, holder) =>
+                } if cand.forks.guard_of(b).is_none()
+                    && (loop_inv.contains(&addr)
+                        || is_available_at_pre(addr, cand.pre, idom, dom, holder)) =>
                 {
                     Some((Base::Address(addr), disp, kind))
                 }
@@ -2075,6 +2150,10 @@ fn plan_loop(
             }
             body_insts.push(pc);
         }
+    }
+
+    if !forks::loads_are_safe(&accesses) {
+        return None;
     }
 
     // The loads read once, ahead of the vector loop, if no store of the loop
@@ -2202,7 +2281,7 @@ fn plan_loop(
                             cond,
                             count_when_zero,
                         } => {
-                            let Some((_, cplan, clhs, crhs, cimm)) = parse_cmp_mask(
+                            let cmp = parse_cmp_mask(
                                 func,
                                 opts,
                                 cand,
@@ -2210,11 +2289,12 @@ fn plan_loop(
                                 count_when_zero,
                                 VecLane::I8,
                                 bytes,
-                            ) else {
+                            );
+                            if cmp.is_none() {
                                 reds_ok = false;
                                 break;
-                            };
-                            Some((cplan, clhs, crhs, cimm))
+                            }
+                            cmp
                         }
                     };
                     planned_reds.push(PlannedReduction {
@@ -2259,6 +2339,7 @@ fn plan_loop(
             vf,
             &body_insts,
             &accesses,
+            alias,
             &base_keys,
             &mem_by_inst,
             &planned_reds,
@@ -2483,12 +2564,8 @@ fn matches_iv_step(func: &FunctionSsa, v: ValueId, lane: VecLane, cand: &LoopCan
 }
 
 struct SelectParsed {
-    cmp_lane: VecLane,
-    cmp_plan: CmpMaskPlan,
+    cmp: LaneCmp,
     blend_plan: BlendPlan,
-    lhs: ValueId,
-    rhs: ValueId,
-    rhs_imm: Option<i64>,
     v_true: ValueId,
     v_false: ValueId,
 }
@@ -2502,7 +2579,7 @@ fn parse_cmp_mask(
     invert_cond: bool,
     dst_lane: VecLane,
     dst_bytes: u8,
-) -> Option<(VecLane, CmpMaskPlan, ValueId, ValueId, Option<i64>)> {
+) -> Option<LaneCmp> {
     let (cur_c, peeled_inv) = peel_bool_cond(func, cond)?;
     let inverted = peeled_inv ^ invert_cond;
 
@@ -2515,16 +2592,13 @@ fn parse_cmp_mask(
         }
         _ => (BinOp::Ne, cur_c, NO_VALUE, Some(0)),
     };
-    if inverted {
-        if is_int_comparison_op(cmp_op) {
-            cmp_op = invert_int_cmp(cmp_op)?;
-        } else {
-            return None;
-        }
+    let is_fp = is_fp_comparison_op(cmp_op);
+    if inverted && !is_fp {
+        cmp_op = invert_int_cmp(cmp_op)?;
     }
 
     let cmp_is_32 = is_cmp32(&func.cmp32, cur_c);
-    let cmp_lane = if is_fp_comparison_op(cmp_op) {
+    let cmp_lane = if is_fp {
         let is_f32 = func.is_f32(lhs);
         if rhs != NO_VALUE && func.is_f32(rhs) != is_f32 {
             return None;
@@ -2564,7 +2638,7 @@ fn parse_cmp_mask(
         }
     }
 
-    let cmp_plan = lower_cmp_mask(
+    let mut plan = lower_cmp_mask(
         opts.target,
         opts.x86_features,
         cmp_lane,
@@ -2572,7 +2646,16 @@ fn parse_cmp_mask(
         cmp_op,
         unsigned_narrow,
     )?;
-    Some((cmp_lane, cmp_plan, lhs, rhs, rhs_imm))
+    if inverted && is_fp {
+        plan = plan.complement();
+    }
+    Some(LaneCmp {
+        lane: cmp_lane,
+        plan,
+        lhs,
+        rhs,
+        rhs_imm,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2595,15 +2678,10 @@ fn parse_select_cmp(
     if inverted {
         core::mem::swap(&mut v_true, &mut v_false);
     }
-    let (cmp_lane, cmp_plan, lhs, rhs, rhs_imm) =
-        parse_cmp_mask(func, opts, cand, cur_c, false, dst_lane, dst_bytes)?;
+    let cmp = parse_cmp_mask(func, opts, cand, cur_c, false, dst_lane, dst_bytes)?;
     Some(SelectParsed {
-        cmp_lane,
-        cmp_plan,
+        cmp,
         blend_plan,
-        lhs,
-        rhs,
-        rhs_imm,
         v_true,
         v_false,
     })
@@ -2619,6 +2697,7 @@ fn build_vec_ops(
     vf: u8,
     body_insts: &[ValueId],
     accesses: &[MemAccess],
+    alias: &Alias<'_>,
     base_keys: &[BaseKey],
     mem_by_inst: &BTreeMap<ValueId, usize>,
     reductions: &[PlannedReduction],
@@ -2673,10 +2752,11 @@ fn build_vec_ops(
         if let Some(&midx) = mem_by_inst.get(&pc) {
             let acc = &accesses[midx];
             if acc.is_store {
-                let val = match func.insts[pc as usize] {
-                    Inst::Store { value, .. } | Inst::StoreIndexed { value, .. } => value,
-                    _ => return None,
-                };
+                let val = stored_value(func, pc)?;
+                if forks::is_replaced(accesses, midx) {
+                    cost.scalar_cost += 1;
+                    continue;
+                }
                 note_splat(
                     val,
                     main_lane,
@@ -2684,11 +2764,44 @@ fn build_vec_ops(
                     &mut cost.pre_consts,
                     &mut cost.pre_splats,
                 );
+                let op = match acc.guard {
+                    None => VecOp::Store { mem_idx: midx, val },
+                    Some(Guard { cond, when }) => {
+                        let (lane, bytes) = (main_lane, main_bytes);
+                        let cmp = parse_cmp_mask(func, opts, cand, cond, !when, lane, bytes)?;
+                        cmp.note_splats(
+                            &note_splat,
+                            bytes,
+                            &mut cost.pre_consts,
+                            &mut cost.pre_splats,
+                        );
+                        let is_read = |v| demanded_lane.contains_key(&v);
+                        let form =
+                            forks::cond_store(func, opts, alias, accesses, midx, bytes, &is_read)?;
+                        if let CondStoreForm::Blend { old: Some(old), .. } = form {
+                            note_splat(
+                                old,
+                                lane,
+                                bytes,
+                                &mut cost.pre_consts,
+                                &mut cost.pre_splats,
+                            );
+                        }
+                        cost.scalar_cost += 2;
+                        cost.vec_body_cost += 1 + form.cost();
+                        VecOp::CondStore {
+                            mem_idx: midx,
+                            val,
+                            cmp,
+                            form,
+                        }
+                    }
+                };
                 ops.push(ScheduledOp {
                     pc,
                     lane: main_lane,
                     bytes: main_bytes,
-                    op: VecOp::Store { mem_idx: midx, val },
+                    op,
                 });
                 cost.scalar_cost += 1;
                 cost.vec_body_cost += 1;
@@ -2723,7 +2836,7 @@ fn build_vec_ops(
             continue;
         }
 
-        match func.insts[pc as usize] {
+        match *cand.inst(func, pc) {
             Inst::Imm(_) => {}
             Inst::Copy { value, .. } => {
                 note_splat(
@@ -2791,24 +2904,12 @@ fn build_vec_ops(
                 ..
             } => {
                 let sp = parse_select_cmp(func, opts, cand, cond, vt, vf_val, l, vf)?;
-                note_splat(
-                    sp.lhs,
-                    sp.cmp_lane,
+                sp.cmp.note_splats(
+                    &note_splat,
                     b_bytes,
                     &mut cost.pre_consts,
                     &mut cost.pre_splats,
                 );
-                if sp.rhs != NO_VALUE {
-                    note_splat(
-                        sp.rhs,
-                        sp.cmp_lane,
-                        b_bytes,
-                        &mut cost.pre_consts,
-                        &mut cost.pre_splats,
-                    );
-                } else if let Some(imm) = sp.rhs_imm {
-                    cost.pre_consts.insert((sp.cmp_lane, imm));
-                }
                 note_splat(
                     sp.v_true,
                     l,
@@ -2831,12 +2932,8 @@ fn build_vec_ops(
                     lane: l,
                     bytes: b_bytes,
                     op: VecOp::SelectCmp {
-                        cmp_lane: sp.cmp_lane,
-                        cmp_plan: sp.cmp_plan,
+                        cmp: sp.cmp,
                         blend_plan: sp.blend_plan,
-                        cmp_lhs: sp.lhs,
-                        cmp_rhs: sp.rhs,
-                        cmp_rhs_imm: sp.rhs_imm,
                         v_true: sp.v_true,
                         v_false: sp.v_false,
                     },
@@ -3216,12 +3313,16 @@ fn demand_lanes(
 
     for acc in accesses {
         if acc.is_store {
-            let val = match func.insts[acc.inst as usize] {
-                Inst::Store { value, .. } | Inst::StoreIndexed { value, .. } => value,
-                _ => return None,
-            };
+            let val = stored_value(func, acc.inst)?;
             if !demand(val, main_lane, &mut work) {
                 return None;
+            }
+            if let Some(Guard { cond, when }) = acc.guard {
+                let bytes = vf * main_lane.bytes();
+                let cmp = parse_cmp_mask(func, opts, cand, cond, !when, main_lane, bytes)?;
+                if !demand(cmp.lhs, cmp.lane, &mut work) || !demand(cmp.rhs, cmp.lane, &mut work) {
+                    return None;
+                }
             }
         }
     }
@@ -3239,9 +3340,9 @@ fn demand_lanes(
                     }
                 }
                 ByteWidenSource::CondCount { .. } => {
-                    let (_, clhs, crhs, _) = red.cond_cmp.expect("cond_cmp present");
-                    if !demand(clhs, VecLane::I8, &mut work)
-                        || (crhs != NO_VALUE && !demand(crhs, VecLane::I8, &mut work))
+                    let cmp = red.cond_cmp.expect("cond_cmp present");
+                    if !demand(cmp.lhs, cmp.lane, &mut work)
+                        || !demand(cmp.rhs, cmp.lane, &mut work)
                     {
                         return None;
                     }
@@ -3264,7 +3365,7 @@ fn demand_lanes(
         if mem_by_inst.contains_key(&v) || matches_iv_step(func, v, l, cand) {
             continue;
         }
-        match func.insts[v as usize] {
+        match *cand.inst(func, v) {
             Inst::Imm(_) => {}
             Inst::Copy { value, .. } => {
                 if !demand(value, l, &mut work) {
@@ -3295,8 +3396,8 @@ fn demand_lanes(
                 ..
             } => {
                 let sp = parse_select_cmp(func, opts, cand, cond, vt, vf_val, l, vf)?;
-                if !demand(sp.lhs, sp.cmp_lane, &mut work)
-                    || (sp.rhs != NO_VALUE && !demand(sp.rhs, sp.cmp_lane, &mut work))
+                if !demand(sp.cmp.lhs, sp.cmp.lane, &mut work)
+                    || !demand(sp.cmp.rhs, sp.cmp.lane, &mut work)
                     || !demand(sp.v_true, l, &mut work)
                     || !demand(sp.v_false, l, &mut work)
                 {
@@ -3341,8 +3442,8 @@ fn splat_or_const(
     u: ValueId,
     l: VecLane,
     b_bytes: u8,
-    pre_consts: &mut BTreeSet<(VecLane, i64)>,
-    pre_splats: &mut BTreeSet<(ValueId, VecLane, u8)>,
+    pre_consts: &mut SplatConsts,
+    pre_splats: &mut Splats,
 ) {
     if u != NO_VALUE && !demanded_lane.contains_key(&u) {
         if let Some((_, c)) = const_splat_imm(&func.insts[u as usize], l) {
@@ -3361,8 +3462,8 @@ struct LoopCost {
     vec_body_cost: i32,
     has_heavy_fp_feed: bool,
     fp_vec_arith_ops: usize,
-    pre_splats: BTreeSet<(ValueId, VecLane, u8)>,
-    pre_consts: BTreeSet<(VecLane, i64)>,
+    pre_splats: Splats,
+    pre_consts: SplatConsts,
     pre_fp_scalars: BTreeSet<ValueId>,
     seen_iv_steps: BTreeSet<(VecLane, u8)>,
 }
@@ -3417,25 +3518,8 @@ fn vector_loop_pays(
                         vec_body_cost += bwp.cost();
                     }
                     ByteWidenSource::CondCount { .. } => {
-                        let (_, clhs, crhs, cimm) = red.cond_cmp.expect("cond_cmp present");
-                        note_splat(
-                            clhs,
-                            VecLane::I8,
-                            red.bytes,
-                            &mut pre_consts,
-                            &mut pre_splats,
-                        );
-                        if crhs != NO_VALUE {
-                            note_splat(
-                                crhs,
-                                VecLane::I8,
-                                red.bytes,
-                                &mut pre_consts,
-                                &mut pre_splats,
-                            );
-                        } else if let Some(imm) = cimm {
-                            pre_consts.insert((VecLane::I8, imm));
-                        }
+                        let cmp = red.cond_cmp.expect("cond_cmp present");
+                        cmp.note_splats(&note_splat, red.bytes, &mut pre_consts, &mut pre_splats);
                         pre_consts.insert((VecLane::I8, 1));
                         scalar_cost += 2;
                         vec_body_cost += 2 + bwp.cost();

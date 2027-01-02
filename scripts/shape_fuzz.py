@@ -100,6 +100,12 @@ The generators:
   orders        `(x > y) - (x < y)` of numbers of each type, tested, switched on,
                 and used in sorts and searches, and `memcmp` of up to 40 bytes
                 of which one differs, or one before or behind them
+  elements      loops that take one step for each element of up to three arrays:
+                stores on a condition, selects, the greatest and the least
+                element, counts and sums on a condition, conversions, roots, and
+                absolute values, for every type and count of elements, with
+                arrays that overlap, that end at a page no access may touch, or
+                that are local, and with NaN and both zeros
   positions     objects with a few elements and the positions of a walk over them,
                 read at offsets that vary, by elements and by bytes; loops with
                 small counts, `continue`, and checks that end in `longjmp`, in one
@@ -3484,6 +3490,169 @@ def gen_tables(rnd):
     return Case({"main.c": src}, ["-O1"] + SANITIZE)
 
 
+# --- elements ----------------------------------------------------------------
+
+ELEMENTS_HEAD = """#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+typedef unsigned long long U;
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/mman.h>
+#endif
+enum { PAGE = 65536 };
+static U seed = 1, h = 14695981039346656037u;
+static U next(void) { seed = seed * 6364136223846793005u + 1442695040888963407u; return seed >> 33; }
+static void add(U x) { h = (h ^ x) * 1099511628211u; }
+/* The last of two pages that programs may access, in front of one that they may not. */
+static char *ending(void) {
+#if defined(__unix__) || defined(__APPLE__)
+    char *p = mmap(0, 4 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (p != MAP_FAILED && !mprotect(p + 2 * PAGE, 2 * PAGE, PROT_NONE)) return p + 2 * PAGE;
+#endif
+    return (char *)malloc(2 * PAGE) + 2 * PAGE;
+}
+"""
+ELEMENT_TYPES = ["signed char", "unsigned char", "short", "unsigned short", "int", "unsigned", "long long", "U",
+                 "float", "double", "int", "unsigned", "float", "double", "long long"]
+FLOATING = ("float", "double")
+MOST_ELEMENTS = 70
+
+
+def element_operand(rnd, ty, arrays, apart_from):
+    """An operand of a comparison of numbers of `ty`, or a number to store. The array `apart_from` is a rare one."""
+    same = [f"{a}[i]" for a, other in arrays if other == ty and (a != apart_from or rnd.random() < 0.1)]
+    number = rnd.choice(ORDERED[ty] + ["3", "5"]) if ty in FLOATING else rnd.choice(["0", "1", "3", "7", "100"])
+    k = "k" if ty == arrays[0][1] else f"({ty})k" if arrays[0][1] not in FLOATING else f"({ty})1"
+    return rnd.choice([*same, *same, *same, k, f"({ty})({number})"])
+
+
+def element_test(rnd, arrays):
+    ty = rnd.choice([t for _, t in arrays])
+    first = rnd.choice([a for a, other in arrays if other == ty])
+    order = rnd.choice(["<", ">", "<", ">", "<=", ">=", "==", "!="])
+    test = f"{first}[i] {order} {element_operand(rnd, ty, arrays, first)}"
+    return f"!({test})" if rnd.random() < 0.15 else test
+
+
+def element_body(rnd, arrays):
+    """The body of a loop over `arrays`, and the variable that it changes, if any, with its type and start."""
+    (a, ty), (b, other) = arrays[:2]
+    shape = rnd.randrange(13)
+    value = lambda: element_operand(rnd, ty, arrays, a)
+    test = element_test(rnd, arrays)
+    if shape < 4:
+        text = f"if ({test}) {a}[i] = {value()};"
+        extra = rnd.randrange(8)
+        if extra == 0:
+            text += f" else {a}[i] = {value()};"
+        elif extra == 1:
+            text = f"{a}[i] = {value()}; {text}"
+        elif extra == 2:
+            text += f" else {{ {b}[i] = ({other}){rnd.randrange(9)}; }}"
+        elif extra == 3:
+            text = f"if ({test}) {{ {a}[i] = {value()}; {b}[i] = ({other}){rnd.randrange(9)}; }}"
+        elif extra == 4:
+            text += f" {b}[i] = {element_operand(rnd, other, arrays, b)};"
+        return text, None
+    if shape < 6:
+        chosen = f"{test} ? {value()} : {value()}"
+        return rnd.choice([f"{a}[i] = {chosen};", f"{ty} v = {value()}; if ({test}) v = {value()}; {a}[i] = v;"]), None
+    if shape < 8:
+        order = rnd.choice("<>") + rnd.choice(["", "", "="])
+        start = rnd.choice(["k", "k", f"({ty})({rnd.choice(ORDERED[ty])})"])
+        x = f"{a}[i]"
+        return rnd.choice([f"if ({x} {order} m) m = {x};", f"m = {x} {order} m ? {x} : m;", f"m = m {order} {x} ? m : {x};",
+                           f"{x} {order} m ? m = {x} : 0;"]), (ty, start)
+    if shape < 10:
+        count = rnd.choice(["int", "unsigned", "long long", "U", "unsigned char", "short"])
+        step = rnd.choice(["1", "1", "3", f"(unsigned){a}[i]" if ty not in FLOATING else "2"])
+        count = "unsigned" if "[" in step else count
+        return rnd.choice([f"m += {test};", f"if ({test}) m++;", f"if ({test}) m += {step};", f"m -= {test};",
+                           f"m += {test} ? {step} : 0;"]), (count, str(rnd.randrange(100)))
+    if shape == 10:
+        stride = rnd.choice(["2 * i", "2 * i + 1", "i * 2"])
+        return f"{a}[i] = ({ty}){b}[{stride}];", None
+    if shape == 11 and ty in FLOATING:
+        root, size = ("sqrtf", "fabsf") if ty == "float" else ("sqrt", "fabs")
+        x = f"{rnd.choice([a, b]) if other == ty else a}[i]"
+        return f"{a}[i] = {rnd.choice([f'{root}({x})', f'{size}({x})', f'{root}({size}({x}))', f'{x} < 0 ? -{x} : {x}', f'-{x}'])};", None
+    if shape == 11 and ty in ("int", "long long"):
+        size = "abs" if ty == "int" else "llabs"
+        x = f"{rnd.choice([a, b]) if other == ty else a}[i] / 2"
+        return f"{a}[i] = {rnd.choice([f'{size}({x})', f'{x} < 0 ? -({x}) : {x}'])};", None
+    return f"{a}[i] = ({ty}){b}[i];", None
+
+
+def gen_elements(rnd):
+    """Each function is called for every count of elements up to a few vectors. Its arrays are parts of one object, where they
+    may overlap, or end at a page without access. A conversion of a floating-point number to an integer is defined for the
+    numbers of a small type alone, so the arrays of such a program hold those."""
+    text, calls = ELEMENTS_HEAD, []
+    for ty in dict.fromkeys(ELEMENT_TYPES):
+        name = ty.replace(" ", "_")
+        numbers = ", ".join(ORDERED[ty])
+        show = "if (x != x) { add(7); continue; } " if ty in FLOATING else ""
+        text += (f"static const {ty} s_{name}[] = {{ {numbers} }};\n"
+                 f"static void fill_{name}({ty} *p, int n, int small) {{\n"
+                 f"    for (int i = 0; i < n; i++) p[i] = small || next() % 3 ? ({ty})(next() % 12) : s_{name}[next() % {len(ORDERED[ty])}];\n}}\n"
+                 f"static void add_{name}(const {ty} *p, int n) {{\n"
+                 f"    for (int i = 0; i < n; i++) {{ {ty} x = p[i]; {show}U u = 0; memcpy(&u, &x, sizeof x); add(u); }}\n}}\n")
+    for f in range(rnd.randrange(3, 7)):
+        ty = rnd.choice(ELEMENT_TYPES)
+        types = [ty, ty if rnd.random() < 0.6 else rnd.choice(ELEMENT_TYPES), ty if rnd.random() < 0.6 else rnd.choice(ELEMENT_TYPES)]
+        arrays = list(zip("abc", types))
+        body, variable = element_body(rnd, arrays)
+        names = [t.replace(" ", "_") for t in types]
+        is_strided = "2" in body and ("2 * i" in body or "i * 2" in body)
+        is_small = ty not in FLOATING and types[1] in FLOATING and f"({ty})b[" in body
+        result, start = variable or ("int", "0")
+        counter = rnd.choice(["int", "int", "unsigned", "long", "size_t"])
+        bound = rnd.choice(["n", "n", "n", "n", str(rnd.randrange(1, 34 if is_strided else 40))])
+        restrict = rnd.choice(["", "", "restrict "])
+        loop = f"for ({counter} i = 0; i < ({counter}){bound}; i++) {{ {body} }}"
+        if rnd.random() < 0.15:
+            loop = f"{{ {counter} i = 0; while (i < ({counter}){bound}) {{ {body} i++; }} }}"
+        heads = ", ".join(f"{t} *{restrict}{a}" for a, t in arrays)
+        text += f"__attribute__((noinline)) static {result} f{f}(int n, {heads}, {ty} k) {{\n    {result} m = {start};\n    (void)k; (void)c;\n"
+        is_local = not is_strided and rnd.random() < 0.3
+        if is_local:
+            text += (f"    {ty} v[{MOST_ELEMENTS}];\n    memcpy(v, a, sizeof v);\n"
+                     f"    {{ {ty} *{rnd.choice(['', 'const '])}a = v;\n    {loop} }}\n    memcpy(a, v, sizeof v);\n")
+        else:
+            text += f"    {loop}\n"
+        text += "    return m;\n}\n"
+        # The arrays: `room` elements each, at an offset that lets them overlap where that is defined, or at the end of a page.
+        room = MOST_ELEMENTS
+        most = 33 if is_strided else 67
+        for end in rnd.sample([0, 1, 2], 2):
+            placed = []
+            for at, (a, t) in enumerate(arrays):
+                size = f"(int)sizeof({t})"
+                if end == 0:
+                    placed.append(f"({t} *)(page[{at}] - {room} * {size})")
+                elif end == 1 and not is_local and not restrict and t == ty:
+                    placed.append(f"({t} *)(page[0] - 4096 + {rnd.choice([0, 0, 1, 2, 3, 4, 5, 8, 9])} * 8)")
+                else:
+                    placed.append(f"({t} *)(page[{at}] - 2048 + {rnd.randrange(4)} * {size})")
+            shift = f"{room} - " if end == 0 and not is_strided and not is_local and bound == "n" else ""
+            heads = ", ".join(f"{a} + {shift}n" if shift else a for a, _ in arrays)
+            filled = "".join(f"            fill_{name}({a}, {room}, {int(is_small)});\n" for (a, _), name in zip(arrays, names))
+            if is_small and end == 1:
+                continue
+            added = "".join(f"            add_{name}({a}, {room});\n" for (a, _), name in zip(arrays, names))
+            pointers = "".join(f"            {t} *{a} = {where};\n" for (a, t), where in zip(arrays, placed))
+            calls.append(f"    for (int n = 0; n < {most}; n++)\n        for (int j = 0; j < 2; j++) {{\n{pointers}{filled}"
+                         f"            {ty} k; fill_{names[0]}(&k, 1, {int(is_small)});\n"
+                         f"            {result} m = f{f}(n, {heads}, k);\n"
+                         f"            add_{result.replace(' ', '_')}(&m, 1);\n{added}        }}\n"
+                         f"    printf(\"f{f} %llx\\n\", h);\n")
+    body = "".join(calls)
+    text += f"int main(void) {{\n    char *page[3] = {{ ending(), ending(), ending() }};\n{body}    return 0;\n}}\n"
+    # `0.0f > k ? k : 0.0f` is -0.0 for a `k` of -0.0 with the optimizer of Apple clang 21.
+    return Case({"main.c": text}, ["-O0", "-fno-strict-aliasing", "-ffp-contract=off"])
+
+
 # --- mutated -----------------------------------------------------------------
 
 TOKEN = re.compile(
@@ -3668,6 +3837,7 @@ GENERATORS = {
     "arms": gen_arms,
     "repeats": gen_repeats,
     "orders": gen_orders,
+    "elements": gen_elements,
     "positions": gen_positions,
     "truths": gen_truths,
     "tables": gen_tables,

@@ -1546,6 +1546,7 @@ pub(super) fn is_wide_code(func: &FunctionSsa, alloc: &Allocation, v: u32) -> bo
             crate::badc_codegen::simd::get(*op).bytes >= 32
         }
         Inst::InlineAsm { asm, .. } => asm.has_wide_operand(),
+        Inst::MaskedStore { bytes, .. } => *bytes >= 32,
         _ => false,
     };
     (alloc.width(v) >= VecWidth::V256 || is_wide_op())

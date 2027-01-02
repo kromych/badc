@@ -501,9 +501,9 @@ fn may_write_slot(func: &FunctionSsa, inst: &Inst, off: i64, exposed: bool) -> b
         Inst::Store { addr, .. } => exposed || names_slot(*addr),
         Inst::StoreIndexed { base, .. } => exposed || names_slot(*base),
         Inst::Mcpy { dst, .. } | Inst::Mzero { dst, .. } => exposed || names_slot(*dst),
-        Inst::AtomicRmw { addr, .. } | Inst::AtomicStore { addr, .. } => {
-            exposed || names_slot(*addr)
-        }
+        Inst::AtomicRmw { addr, .. }
+        | Inst::AtomicStore { addr, .. }
+        | Inst::MaskedStore { addr, .. } => exposed || names_slot(*addr),
         Inst::AtomicCas { addr, .. } => exposed || names_slot(*addr),
         Inst::AtomicCas16 { addr, expected, .. } => {
             exposed || names_slot(*addr) || names_slot(*expected)
@@ -681,6 +681,7 @@ pub(crate) fn asm_operand_form(func: &FunctionSsa, arg: u32) -> alloc::string::S
                 | Inst::AtomicLoad { .. },
             ) => "an atomic result",
             Some(Inst::AtomicStore { .. }) => "an atomic store",
+            Some(Inst::MaskedStore { .. }) => "a masked store",
             Some(Inst::Mcpy { .. }) => "a block copy",
             Some(Inst::Mzero { .. }) => "a block zero fill",
             Some(Inst::InlineAsm { .. } | Inst::AsmOut { .. }) => "an asm statement",

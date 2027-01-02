@@ -593,7 +593,7 @@ def gen_alignment(rnd):
         return f"s += __builtin_add_overflow(({ty})i1, ({ty})3, &{place});"
 
     body, calls = "", ""
-    offset = 0
+    sizes = []
     for f in range(rnd.randint(2, 3)):
         params, args, roots, setup = [], [], [], ""
         for n in range(rnd.randint(2, 4)):
@@ -607,6 +607,7 @@ def gen_alignment(rnd):
             args.append(f"q{n}")
             place = f"_Alignof({spelled}) * {rnd.choice([1, 3, 5])}"
             setup += f"  {spelled} *q{n} = ({spelled} *)(room + offset + {place}); offset += (sizeof *q{n} + {place} + 15) & ~15;\n"
+            sizes.append(f"sizeof({spelled}) + {place} + 15")
             whole = ty.places(f"q{n}[0]") if isinstance(ty, PlacedType) else []
             setup += "".join(f"  {place} = store + {rnd.randrange(3)};\n" for place, t in whole if t == "*")
             roots.append((at, ty))
@@ -621,8 +622,9 @@ def gen_alignment(rnd):
         calls += f'  printf("f{f} %llx\\n", s);\n }}\n'
     src += body + (
         "static int store[8] = {1, 2, 3, 4, 5, 6, 7, 8};\n"
-        "int main(void) {\n unsigned char *room = malloc(1 << 16); int offset = 0;\n"
-        " for (int i = 0; i < 1 << 16; i++) room[i] = (unsigned char)(i * 37 + 11);\n"
+        f"int main(void) {{\n int size = {' + '.join(sizes)};\n"
+        " unsigned char *room = malloc(size); int offset = 0;\n"
+        " for (int i = 0; i < size; i++) room[i] = (unsigned char)(i * 37 + 11);\n"
         f"{calls} for (int i = 0; i < 8; i++) s = s * 31 + (unsigned)store[i];\n"
         ' for (int i = 0; i < offset; i++) if (i % 16 == 0) s ^= 1;\n printf("%llx\\n", s);\n free(room);\n return 0;\n}\n'
     )

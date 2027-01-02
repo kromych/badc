@@ -1573,6 +1573,16 @@ impl MacroNames {
         }
     }
 
+    /// Whether the first name of a path in `at` is that of a module, and not of a crate.
+    pub(super) fn is_inner_module(&self, at: ModId, name: &str) -> bool {
+        let mut search = Search::new(MacroKind::Bang);
+        match self.lexical_child(at, name, &mut search) {
+            Some(Scope::Module(m)) => self.module(m).parent.is_some(),
+            Some(Scope::Std(path)) => path.len() > 1,
+            None => false,
+        }
+    }
+
     fn lexical_child(&self, at: ModId, name: &str, search: &mut Search) -> Option<Scope> {
         let mut scopes = self.scopes_from(at);
         scopes.find_map(|m| self.child_scope(m, name, at, search))

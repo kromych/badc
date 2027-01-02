@@ -332,7 +332,8 @@ pub struct Crate {
     pub attrs: Vec<Attr>,
     pub items: Vec<Item>,
     /// The names with which its paths begin, also those that macros make. Those of other crates
-    /// are among them, and so are those of modules and types.
+    /// are among them, and so are those of types. What a macro of another crate calls `$crate`
+    /// has the segment that `names::crate_root` makes.
     pub path_roots: BTreeSet<String>,
     /// A crate of procedural macros, which run on this machine. A program has nothing of it.
     pub is_for_host: bool,

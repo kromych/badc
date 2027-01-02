@@ -46,6 +46,7 @@ use super::image::{Image, Key, Library};
 use super::limit::RecursionLimit;
 use super::links::NativeLinks;
 use super::lints::AllowedLints;
+use super::names;
 use super::span::{Edition, Origin, SourceMap, Span};
 use super::types::*;
 use super::{CrateGraph, MacroImports};
@@ -621,7 +622,10 @@ impl Sema {
         let mut named: HashMap<usize, Vec<usize>> = HashMap::default();
         for (root, krate) in crates {
             let names = krate.path_roots.iter();
-            let used = names.filter_map(|n| self.resolve_extern_crate(*root, n));
+            let used = names.filter_map(|n| {
+                let name = names::crate_key(n).unwrap_or(n);
+                self.resolve_extern_crate(*root, name)
+            });
             let known = self.extern_names.get(root).filter(|n| n.is_complete);
             let known = known.into_iter().flat_map(|n| n.roots.values().copied());
             named.insert(*root, used.chain(known).chain(library).collect());

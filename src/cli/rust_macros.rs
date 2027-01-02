@@ -252,12 +252,9 @@ impl<'a> ProcMacros<'a> {
     ) {
         let mut crates = lock(&self.crates);
         let known = crate_names(self.cli, name);
-        let names = roots.iter().filter_map(|root| match known.known.get(root) {
-            Some(target) => Some(target),
-            None => (!known.is_complete).then_some(root),
-        });
-        let names = names.filter(|used| usable.contains(&***used) && crates.contains_key(*used));
-        let uses = names.cloned().collect();
+        let names = roots.iter().filter_map(|root| known.crate_of(root));
+        let names = names.filter(|used| usable.contains(used) && crates.contains_key(*used));
+        let uses = names.map(String::from).collect();
         let origins = Origins { inputs, uses };
         crates.insert(name.into(), Parsed { origins, roots });
     }

@@ -213,6 +213,7 @@ impl CrateGraph {
     /// of the program, so that what a program has once can be in one of them, such as a
     /// panic handler.
     fn drop_unused(&mut self) {
+        let any = CrateNames::default();
         let mut is_used = vec![false; self.crates.len()];
         is_used[0] = true;
         let mut open = vec![0];
@@ -220,11 +221,13 @@ impl CrateGraph {
             let own = self.extern_crates.iter().filter(|c| *c.1 == next);
             let own = own.map(|c| Some(c.0.clone()));
             let own: Vec<_> = own.chain((next == 0).then_some(None)).collect();
+            let names = own.iter().filter_map(|name| self.crate_names.get(name));
+            let mut names: Vec<&CrateNames> = names.collect();
+            if names.is_empty() {
+                names.push(&any);
+            }
             for first in &self.crates[next].path_roots {
-                let known = own.iter().filter_map(|name| self.crate_names.get(name));
-                let known = known.filter_map(|names| names.known.get(first));
-                // A macro of another crate can name one that this crate does not know.
-                for name in known.chain([first]) {
+                for name in names.iter().filter_map(|names| names.crate_of(first)) {
                     if let Some(&crate_) = self.extern_crates.get(name)
                         && !core::mem::replace(&mut is_used[crate_], true)
                     {
@@ -257,6 +260,16 @@ pub struct CrateNames {
     pub known: BTreeMap<String, String>,
     /// There are no others. Otherwise each name in `extern_crates` is one, too.
     pub is_complete: bool,
+}
+
+impl CrateNames {
+    /// The crate for which the first name `root` of a path can stand, with `Crate::path_roots`.
+    pub fn crate_of<'n>(&'n self, root: &'n str) -> Option<&'n str> {
+        let known = || self.known.get(root).map(String::as_str);
+        // A macro of another crate can name one that this crate does not know.
+        let named = names::crate_key(root).or_else(known);
+        named.or((!self.is_complete).then_some(root))
+    }
 }
 
 /// Parses `source` as a crate without dependencies.

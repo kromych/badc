@@ -605,6 +605,10 @@ impl<'a> Loader<'a> {
         let parse = ParseEnv::new(parse, Some(&host));
         let mut krate = parse.parse(source);
         *lock(&self.expanded) += host.runners.counts.get();
+        let roots = match &krate {
+            Ok(krate) => krate.path_roots.clone(),
+            Err(_) => BTreeSet::new(),
+        };
         let macros = name.map(|name| crates.names.borrow().proc_macros(name));
         let macros = macros.unwrap_or_default();
         // Such a crate exports nothing else (Reference, `macro.proc.proc_macro.crate-type`).
@@ -618,7 +622,7 @@ impl<'a> Loader<'a> {
         Parsed {
             krate,
             inputs: host.inputs.take(),
-            roots: parse.path_roots(),
+            roots,
             macros,
         }
     }

@@ -134,6 +134,7 @@ impl Parser<'_> {
         }
         let context = self.cur().context;
         let (path, _) = self.parse_simple_path()?;
+        self.note_macro(&path);
         let args = if self.eat(&TokenKind::Eq) {
             self.parse_attr_value(&path)?
         } else if self.cur().kind.is_open_delim().is_some() {

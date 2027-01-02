@@ -152,7 +152,9 @@ pub struct CrateEnv {
     macro_sites: RefCell<BTreeMap<MacroId, TextScope>>,
     /// The number of locals that have a name of their own in the syntax tree.
     aliases: Cell<u32>,
-    path_roots: RefCell<BTreeSet<String>>,
+    /// The first names of its paths with the modules in which they stand. None is for a name that
+    /// can be one of a crate whatever modules there are.
+    path_roots: RefCell<BTreeMap<String, BTreeSet<Option<ModId>>>>,
     /// The unstable features that the crate turns on.
     features: RefCell<BTreeSet<String>>,
     errors: RefCell<Vec<RustError>>,
@@ -219,35 +221,64 @@ impl CrateEnv {
         self.streams.get()
     }
 
-    /// Notes the first name of a path.
-    fn note_root(&self, name: &str) {
+    /// Notes the first name of a path in the module `at`, or of one that begins with a crate.
+    fn note_root(&self, name: &str, at: Option<ModId>) {
         if name == names::LIBRARY {
             return;
         }
-        let name = names::crate_key(name).unwrap_or(name);
+        let at = at.filter(|_| names::crate_key(name).is_none());
         let mut roots = self.path_roots.borrow_mut();
-        if !roots.contains(name) {
-            roots.insert(name.into());
+        match roots.get_mut(name) {
+            Some(places) => {
+                places.insert(at);
+            }
+            None => {
+                roots.insert(name.into(), BTreeSet::from([at]));
+            }
         }
     }
 
-    /// Notes the first names of the paths that `tree` imports.
-    fn note_imports(&self, tree: &UseTree) {
+    /// The module to which the first name of a path is relative that has `root` before it.
+    fn start_of(&self, root: &str, at: Option<ModId>) -> Option<ModId> {
+        match root {
+            "" => None,
+            names::ROOT => Some(self.root),
+            _ => at,
+        }
+    }
+
+    /// Notes the first names of the paths that `tree` imports. As with rustc, an import uses the
+    /// crate that its first name can mean, even if that is a module as well.
+    fn note_imports(&self, tree: &UseTree, at: Option<ModId>) {
         match tree {
             UseTree::Path { prefix, rest } if ["", names::ROOT].contains(&&*prefix.text) => {
-                self.note_imports(rest);
+                self.note_imports(rest, self.start_of(&prefix.text, at));
             }
             UseTree::Path { prefix: name, .. } | UseTree::Name { name, .. } => {
-                self.note_root(&name.text);
+                self.note_root(&name.text, at);
             }
-            UseTree::Group(list) => list.iter().for_each(|t| self.note_imports(t)),
+            UseTree::Group(list) => list.iter().for_each(|t| self.note_imports(t, at)),
             UseTree::Glob => {}
         }
     }
 
-    /// See `Crate::path_roots`.
-    pub fn path_roots(&self) -> BTreeSet<String> {
-        self.path_roots.borrow().clone()
+    /// Notes the first name of the path of a macro, for which the same holds.
+    fn note_macro(&self, path: &[String]) {
+        if let [root, _, ..] = path
+            && !["", names::ROOT].contains(&&**root)
+        {
+            self.note_root(root, None);
+        }
+    }
+
+    /// See `Crate::path_roots`. All modules are known.
+    fn path_roots(&self) -> BTreeSet<String> {
+        let (roots, names) = (self.path_roots.borrow(), self.names.borrow());
+        let roots = roots.iter().filter(|(name, places)| {
+            let mut places = places.iter();
+            places.any(|at| at.is_none_or(|at| !names.is_inner_module(at, name)))
+        });
+        roots.map(|(name, _)| name.clone()).collect()
     }
 
     /// Notes which part of the library the crate with the attributes `attrs` has. In the edition
@@ -858,6 +889,13 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// Notes the crate that the path of a macro can use.
+    fn note_macro(&self, path: &[String]) {
+        if !self.is_dry() {
+            self.env.note_macro(path);
+        }
+    }
+
     pub(crate) fn parse_simple_path(&mut self) -> Result<(Vec<String>, Span), RustError> {
         let start = self.cur().span;
         // The path that a substituted type consists of.
@@ -877,7 +915,8 @@ impl<'a> Parser<'a> {
         if let [root, next, ..] = &segs[..] {
             let has_root = root.is_empty() || root == names::ROOT;
             if !self.is_dry() {
-                self.env.note_root(if has_root { next } else { root });
+                let at = self.env.start_of(root, Some(self.place.module));
+                self.env.note_root(if has_root { next } else { root }, at);
             }
         }
         if is_type {

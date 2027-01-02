@@ -174,6 +174,7 @@ impl<'a> Parser<'a> {
         path: Vec<String>,
         mut site: CallSite,
     ) -> Result<MacroCall, RustError> {
+        self.note_macro(&path);
         self.expect(&TokenKind::Bang)?;
         let (delim, args, end) = self.parse_delim_group()?;
         site.span = site.span.merge(end);
@@ -432,6 +433,7 @@ impl<'a> Parser<'a> {
             }
             let mut sub = self.sub_parser_slice(part);
             let (path, span) = sub.parse_simple_path()?;
+            sub.note_macro(&path);
             if !sub.at_eof() {
                 let message = "traits in `#[derive(...)]` don't accept arguments";
                 return Err(RustError::new(Phase::Parse, sub.cur().span, message));
@@ -639,6 +641,7 @@ impl<'a> Parser<'a> {
             let mut sub = self.sub_parser_slice(part);
             let context = sub.cur().context;
             let (segs, span) = sub.parse_simple_path()?;
+            sub.note_macro(&segs);
             match self.resolve_macro(&segs, MacroKind::Derive) {
                 Some(mac @ (MacroRef::Proc(_) | MacroRef::Rules(_))) => {
                     macros.push((mac, CallSite { span, context }));

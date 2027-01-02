@@ -7957,6 +7957,63 @@ def crates(rnd: random.Random) -> Program:
     return Crates("".join(parts))
 
 
+LOADED = """\
+#![allow(warnings)]
+extern "C" fn early() {{ unsafe {{ std::env::set_var("LOADED_{0}", "") }} }}
+#[used]
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+#[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
+static EARLY: extern "C" fn() = early;
+#[macro_export] macro_rules! m{0} {{ () => {{ $crate::value() }}; }}
+"""
+
+# Each has items and a value, with the name of a crate. An import and a macro use the crate even if
+# a module has the name as well, other paths do not.
+MENTIONS = [
+    ("", "{0}::value()"),
+    ("mod {0} {{ pub fn value() -> u32 {{ 1 }} }}", "::{0}::value()"),
+    ("use {0} as _;", "2u32"),
+    ("extern crate {0};", "{0}::value()"),
+    ("fn u{0}() -> u32 {{ {0}::value() }}", "3u32"),
+    ("mod n{0} {{ mod {0} {{}} pub mod inner {{ pub fn f() -> u32 {{ {0}::value() }} }} }}", "n{0}::inner::f()"),
+    ("use {0}::value as w{0};", "w{0}()"),
+    ("", "{0}::m{0}!()"),
+    ("use {0} as o{0};", "o{0}::value()"),
+    ("mod {0} {{ pub fn value() -> u32 {{ 4 }} }}", "{0}::value()"),
+    ("mod g{0} {{ pub mod {0} {{ pub fn value() -> u32 {{ 5 }} }} }} use g{0}::*;", "{0}::value()"),
+    ("mod {0} {{ pub fn v{0}() -> u32 {{ 6 }} }} pub use {0}::*;", "v{0}()"),
+    ("mod {0} {{ pub fn value() -> u32 {{ 7 }} }} pub use {0}::value as v{0};", "v{0}()"),
+    ("mod {0} {{ pub fn value() -> u32 {{ 7 }} }} pub use self::{0}::value as v{0};", "v{0}()"),
+    ("mod {0} {{ macro_rules! z {{ () => {{ 7u32 }}; }} pub(crate) use z; }}", "{0}::z!()"),
+    ("", "{{ mod {0} {{ pub fn value() -> u32 {{ 8 }} }} {0}::value() }}"),
+    ("", "{{ let {0} = 9u32; {0} }}"),
+    ("fn {0}() -> u32 {{ 10 }}", "{0}()"),
+    ("#[cfg(any())] use {0} as _;", "11u32"),
+    ("macro_rules! q{0} {{ () => {{ {0}::value() }}; }}", "12u32"),
+]
+
+
+@topic("loaded")
+def loaded(rnd: random.Random) -> Program:
+    """crates that run a function at the start of the program, and others that use them or only have
+    something with their name: which of them are a part of the program"""
+    names, parts, has_lists = [], [], rnd.random() < 0.6
+    for name in [*(f"c{i}" for i in range(rnd.randrange(1, 6))), "main"]:
+        some = [(n, *rnd.choice(MENTIONS)) for n in names if rnd.random() < 0.6]
+        items = [items.format(n) for n, items, _ in some]
+        value = " ^ ".join([f"{len(names) + 20}", *(f"{value.format(n)}.rotate_left({i + 1})" for i, (n, _, value) in enumerate(some))])
+        known = f" edition={rnd.choice(['2018', '2021', '2024'])}" + (f" deps={','.join(names)}" if has_lists else "")
+        text = [f"//# {name}.rs" + (f" extern{known}" if name != "main" else ""), "#![allow(warnings)]" if name == "main" else LOADED.format(name).rstrip()]
+        text += [*items, f"pub fn value() -> u32 {{ {value} }}"]
+        if name == "main":
+            text += ["fn main() {", 'println!("{}", value());',
+                     f'for i in 0..{len(names)} {{ if std::env::var_os(format!("LOADED_c{{i}}")).is_some() {{ println!("c{{i}}"); }} }}', "}"]
+        parts.append("\n".join(text))
+        names.append(name)
+    return Crates("\n".join(parts) + "\n")
+
+
 def seeds_of(args: argparse.Namespace) -> list[tuple[str, int]]:
     names = args.topics or list(TOPICS)
     return [(name, seed) for name in names for seed in range(args.start, args.start + args.count)]

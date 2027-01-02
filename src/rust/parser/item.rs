@@ -1090,7 +1090,7 @@ impl<'a> Parser<'a> {
                     let message = "an `extern crate` loading macros must be at the crate root";
                     return Err(RustError::new(Phase::Parse, start, message));
                 }
-                self.env.note_root(&decl.name);
+                self.env.note_root(&decl.name, None);
             }
             return Ok(Some((
                 ItemKind::ExternCrate(Box::new(decl)),
@@ -2490,7 +2490,7 @@ impl<'a> Parser<'a> {
             }
         }
         if !self.is_dry() {
-            self.env.note_imports(&tree);
+            self.env.note_imports(&tree, None);
         }
         Ok(tree)
     }

@@ -4,6 +4,7 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use super::table::{Mnem, Opnd};
 pub(crate) use crate::badc_codegen::listing::{Operand, Text};
@@ -139,8 +140,10 @@ pub(crate) fn concrete(c: super::asm::Concrete) -> String {
     }
 }
 
-/// `name` with AT&T-order assembler operands `ops`.
-pub(crate) fn att(name: &str, ops: &[super::asm::Concrete]) -> String {
+/// `name` with AT&T-order assembler operands `ops` and the decorators of an
+/// EVEX form: the mask on the destination, a broadcast on the memory operand,
+/// and a rounding control as an operand behind the immediates.
+pub(crate) fn att(name: &str, ops: &[super::asm::Concrete], decor: super::simd::Decor) -> String {
     use super::asm::Concrete;
     // A compare's predicate immediate reads as the mnemonic it names.
     let (v, rest) = match name.strip_prefix('v') {
@@ -153,21 +156,35 @@ pub(crate) fn att(name: &str, ops: &[super::asm::Concrete]) -> String {
         && (0..if v.is_empty() { 8 } else { 32 }).contains(&p)
     {
         let predicate = super::asm::predicate_name(p as usize);
-        return att(&format!("{v}cmp{predicate}{kind}"), &ops[1..]);
+        return att(&format!("{v}cmp{predicate}{kind}"), &ops[1..], decor);
     }
     // A far or near indirect branch's operand takes AT&T's `*`.
     let indirect = ["call", "jmp", "lcall", "ljmp"]
         .iter()
         .any(|b| name.starts_with(b));
-    let mut s = String::from(name);
-    for (k, o) in ops.iter().enumerate() {
-        s.push_str(if k == 0 { " " } else { ", " });
-        if indirect && !matches!(o, Concrete::Imm(_)) {
-            s.push('*');
-        }
-        s.push_str(&concrete(*o));
+    let is_imm = |o: &Concrete| matches!(o, Concrete::Imm(_));
+    let mut words: Vec<String> = Vec::with_capacity(ops.len() + 1);
+    for o in ops {
+        let star = if indirect && !is_imm(o) { "*" } else { "" };
+        let lanes = match o {
+            Concrete::Reg { .. } | Concrete::HighReg(_) | Concrete::Imm(_) => String::new(),
+            _ if decor.bcast == 0 => String::new(),
+            _ => format!("{{1to{}}}", decor.bcast),
+        };
+        words.push(format!("{star}{}{lanes}", concrete(*o)));
     }
-    s
+    if let Some(to) = words.last_mut()
+        && decor.mask != 0
+    {
+        *to += &format!(" {{%k{}}}", decor.mask);
+        *to += if decor.zeroing { " {z}" } else { "" };
+    }
+    if let Some(rc) = decor.rc {
+        let at = ops.iter().take_while(|o| is_imm(o)).count();
+        words.insert(at, format!("{{{}}}", rc.name()));
+    }
+    let space = if words.is_empty() { "" } else { " " };
+    format!("{name}{space}{}", words.join(", "))
 }
 
 /// A data directive over `bytes` in `width`-byte little-endian units:
@@ -472,12 +489,16 @@ pub(crate) fn asm_text(
     let rip = ops
         .iter()
         .find(|o| matches!(o, super::asm::Concrete::RipRel { .. }));
+    let decor = match m {
+        super::asm::Mnemonic::Avx512 { decor, .. } => decor,
+        _ => Default::default(),
+    };
     match (catalog_form, rip.zip(field)) {
         (Some((mnem, w, ops)), _) => catalog(mnem, w, &ops, field.map(Slot::Disp)),
         // The RIP-relative displacement reads as the field the relocation
         // or the layout fills.
         (None, Some((&rip, field))) => {
-            let mut text = att(name, ops);
+            let mut text = att(name, ops, decor);
             let disp = concrete(rip);
             match text.find(&disp) {
                 Some(at) => {
@@ -490,7 +511,7 @@ pub(crate) fn asm_text(
                 None => Text::from(text),
             }
         }
-        (None, None) => Text::from(att(name, ops)),
+        (None, None) => Text::from(att(name, ops, decor)),
     }
 }
 

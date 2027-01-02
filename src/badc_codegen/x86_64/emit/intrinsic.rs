@@ -2277,10 +2277,7 @@ fn encode_masked(
     let m = super::asm::Mnemonic::Avx512 { name, decor, width };
     let at = code.len();
     super::asm::encode(code, 8, m, None, ops).or_else(|e| fail(alloc::format!("x86 simd: {e}")))?;
-    code.describe(at, || {
-        let z = if zeroing { " {z}" } else { "" };
-        alloc::format!("{} {{%k1}}{z}", t::att(mnem, ops))
-    });
+    code.describe(at, || t::att(mnem, ops, decor));
     Ok(())
 }
 

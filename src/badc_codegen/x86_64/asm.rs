@@ -2456,14 +2456,8 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
 /// The rounding control a stand-alone `{...}` operand names.
 fn rounding_control(group: &str) -> Option<super::simd::Rc> {
     use super::simd::Rc;
-    Some(match group {
-        "rn-sae" => Rc::Round(0),
-        "rd-sae" => Rc::Round(1),
-        "ru-sae" => Rc::Round(2),
-        "rz-sae" => Rc::Round(3),
-        "sae" => Rc::Sae,
-        _ => return None,
-    })
+    let controls = (0..4).map(Rc::Round).chain([Rc::Sae]);
+    controls.into_iter().find(|rc| rc.name() == group)
 }
 
 /// Strip the `{...}` decorator groups from an operand token, recording them in

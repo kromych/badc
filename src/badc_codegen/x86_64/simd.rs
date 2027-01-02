@@ -466,6 +466,16 @@ pub enum Rc {
     Sae,
 }
 
+impl Rc {
+    /// The name that an operand gives it, in braces.
+    pub fn name(self) -> &'static str {
+        match self {
+            Rc::Round(mode) => ["rn-sae", "rd-sae", "ru-sae", "rz-sae"][usize::from(mode & 3)],
+            Rc::Sae => "sae",
+        }
+    }
+}
+
 /// The EVEX decorators: the opmask register (0: none), `{z}`, the element
 /// count a `{1toN}` broadcast names (0: none), and a rounding control.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

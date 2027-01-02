@@ -261,7 +261,8 @@ fn number(s: &str) -> Option<i128> {
 /// a field a relocation or the layout fills. Immediates compare at the
 /// operation's width.
 fn same_operand(l: &str, o: &str, bits: u32) -> bool {
-    if l == o {
+    // The two names of the top of the x87 stack.
+    if l == o || (l, o) == ("%st", "%st(0)") {
         return true;
     }
     let (l, o) = match (l.strip_prefix('*'), o.strip_prefix('*')) {
@@ -749,6 +750,25 @@ fn every_listed_instruction_is_the_one_the_object_holds() {
             issues.len(),
             &issues[..issues.len().min(20)]
         );
+    }
+}
+
+/// The decorators of an EVEX instruction: a mask, zeroing, a broadcast, and a
+/// rounding control.
+#[test]
+fn an_evex_instruction_is_listed_with_its_decorators() {
+    let dir = TempDir::new("evex-decorators");
+    let insns = [
+        "vmovups %zmm1, %zmm2 {%k1} {z}",
+        "vmovups %zmm1, (%rax) {%k7}",
+        "vaddps (%rax){1to16}, %zmm1, %zmm2 {%k2}",
+        "vaddps {ru-sae}, %zmm1, %zmm2, %zmm3",
+        "vrndscaleps $0x1, {sae}, %zmm1, %zmm2",
+    ];
+    let src = format!("void f(void) {{ __asm__(\"{}\"); }}\n", insns.join("\\n"));
+    let text = listing(&dir, "evex", &src, &[]).replace('\t', " ");
+    for insn in insns {
+        assert!(text.contains(insn), "`{insn}` is not in:\n{text}");
     }
 }
 

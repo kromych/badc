@@ -1991,6 +1991,35 @@ export fn zig_dot(a: Point, b: Point) i64 {
     }
 }
 
+/// The jump that the last call becomes with `-O` has the line of the call. Of a call that is
+/// replaced with the body of a function, that is the line in the caller.
+#[test]
+fn zig_tail_calls_have_their_own_lines() {
+    let dir = TempDir::new("badc-cli-zig-tail");
+    let source = dir.join("a.zig");
+    let text = "extern fn puts(s: [*:0]const u8) c_int;
+fn show(s: [*:0]const u8) void {
+    _ = puts(s);
+}
+export fn f() void {
+    show(\"x\");
+    show(\"y\");
+}
+";
+    std::fs::write(&source, text).unwrap();
+    for target in ["linux-x64", "linux-aarch64", "windows-x64"] {
+        let out = badc()
+            .args(["-q", "-O", "-g", "-S", "-o", "-", "--target", target])
+            .arg(&source)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let lines = text.lines().filter_map(|l| l.split_once("a.zig:"));
+        let lines: Vec<_> = lines.map(|(_, line)| line).collect();
+        assert_eq!(lines, ["6", "7"], "{target}: {text}");
+    }
+}
+
 /// A build has one root source; `-c -o` does not merge C and Zig inputs;
 /// `@embedFile` reads the file beside the module that embeds it, named by a
 /// literal or by a comptime-known value, and a missing one is an error; a diagnostic in the bundled `std` shows its

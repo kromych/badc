@@ -2179,13 +2179,17 @@ fn record_src(src: super::super::ir::InstSrc, code_len: usize, ssa_line_rows: &m
 
 /// The row of `block`'s terminator at `code_len`: a `return`, a back edge
 /// or a branch maps to its own statement, though no instruction of the
-/// block does.
+/// block does. The jump of a tail call maps to the call `tail_call`.
 pub(crate) fn record_term_src(
+    func: &super::super::ir::FunctionSsa,
     block: &super::super::ir::Block,
+    tail_call: Option<usize>,
     code_len: usize,
     ssa_line_rows: &mut LineRows,
 ) {
-    record_src(block.term_src, code_len, ssa_line_rows);
+    let call = tail_call.and_then(|v| func.inst_src.get(v)).copied();
+    let src = call.filter(|s| s.line != 0).unwrap_or(block.term_src);
+    record_src(src, code_len, ssa_line_rows);
 }
 
 /// The row of `block`'s test placed apart from it: the branch's own
@@ -2218,7 +2222,11 @@ pub(crate) fn record_block_src(
     let sourced = |&v: &u32| func.inst_src.get(v as usize).is_some_and(|s| s.line != 0);
     match func.blocks[block as usize].inst_range.clone().find(sourced) {
         Some(v) => record_inst_src(func, v, code_len, ssa_line_rows),
-        None => record_term_src(&func.blocks[block as usize], code_len, ssa_line_rows),
+        None => record_src(
+            func.blocks[block as usize].term_src,
+            code_len,
+            ssa_line_rows,
+        ),
     }
 }
 

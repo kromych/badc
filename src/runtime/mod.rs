@@ -179,7 +179,7 @@ pub struct RuntimeAbi {
     jump_tables: bool,
     unwind_tables: bool,
     omit_frame_pointer: Option<bool>,
-    sibling_calls: bool,
+    sibling_calls: Option<bool>,
     zero_init_in_bss: bool,
     bss_segregate: bool,
     no_plt: bool,

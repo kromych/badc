@@ -16467,7 +16467,7 @@ fn x64_a_returned_call_to_another_unit_is_a_sibling_call() {
         .unwrap_or_else(|e| panic!("compile: {e}"));
         let opts = NativeOptions {
             output_kind: OutputKind::Relocatable,
-            sibling_calls,
+            sibling_calls: Some(sibling_calls),
             ..NativeOptions::new().with_optimize()
         };
         emit_native_with_options(&prog, crate::Target::LinuxX64, opts)

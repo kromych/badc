@@ -1031,6 +1031,34 @@ fn two_units_including_the_sdk_windows_h_link_and_run() {
     }
 }
 
+/// The level decides, as in gcc and clang, whether a call in tail position is
+/// a jump, and `-foptimize-sibling-calls` or its opposite does at any level.
+#[test]
+fn a_tail_call_is_a_call_without_optimization() {
+    let dir = tempdir("tail-call-level");
+    let source = "long scale(long);\nlong via(long x) { return scale(x); }\n";
+    let src = write_source(&dir, "a.c", source);
+    let (keep, jump) = ("-fno-optimize-sibling-calls", "-foptimize-sibling-calls");
+    for (target, call, tail) in [
+        ("linux-x64", "callq\tscale", "jmp\tscale"),
+        ("linux-aarch64", "bl\tscale", "b\tscale"),
+    ] {
+        for (flags, want) in [
+            (&["-O0"][..], call),
+            (&["-O0", jump], tail),
+            (&["-O"], tail),
+            (&["-O", keep], call),
+        ] {
+            let mut cmd = Command::new(badc());
+            cmd.args(flags).args(["-S", "-o", "-", "--target", target]);
+            let out = cmd.arg(&src).output().expect("run badc");
+            let text = String::from_utf8_lossy(&out.stdout);
+            let found = text.lines().any(|l| l.ends_with(&format!(" {want}")));
+            assert!(found, "{target} {flags:?}:\n{text}");
+        }
+    }
+}
+
 /// A call to another unit's function whose result the caller returns is a
 /// sibling call at -O where the target takes one: the callee returns
 /// straight to the caller's caller, with the arguments the caller set.

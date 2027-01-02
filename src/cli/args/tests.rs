@@ -1323,7 +1323,7 @@ fn f_family_reaches_the_front_end_and_the_emitter() {
     assert!(!cli.codegen.jump_tables);
     assert!(cli.codegen.conserve_stack);
     assert!(!cli.codegen.zero_init_in_bss);
-    assert!(!cli.codegen.sibling_calls);
+    assert_eq!(cli.codegen.sibling_calls, Some(false));
     assert_eq!(cli.codegen.omit_frame_pointer, None);
     assert!(cli.codegen.red_zone);
     assert_eq!(cli.front.char_signed, Some(true));

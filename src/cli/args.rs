@@ -310,7 +310,8 @@ pub(crate) struct Codegen {
     pub(crate) jump_tables: bool,
     pub(crate) conserve_stack: bool,
     pub(crate) zero_init_in_bss: bool,
-    pub(crate) sibling_calls: bool,
+    /// `-foptimize-sibling-calls` / `-fno-optimize-sibling-calls`.
+    pub(crate) sibling_calls: Option<bool>,
     /// `-fomit-frame-pointer` / `-fno-omit-frame-pointer`, `None` for the
     /// default ([`badc::NativeOptions::omit_frame_pointer`]).
     pub(crate) omit_frame_pointer: Option<bool>,
@@ -369,7 +370,7 @@ impl Default for Codegen {
             jump_tables: true,
             conserve_stack: false,
             zero_init_in_bss: true,
-            sibling_calls: true,
+            sibling_calls: None,
             omit_frame_pointer: None,
             red_zone: true,
             no_plt: false,

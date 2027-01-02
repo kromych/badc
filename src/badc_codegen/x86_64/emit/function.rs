@@ -1417,7 +1417,9 @@ impl FnEmit<'_, '_> {
         tail_call: Option<TailCall<'_>>,
     ) -> Emit {
         super::ssa::emit_common::record_term_src(
+            self.fcx.func,
             block,
+            tail_call.as_ref().map(|t| t.pc),
             self.out.cx.code.len(),
             self.out.cx.ssa_line_rows,
         );

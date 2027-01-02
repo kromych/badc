@@ -2669,7 +2669,7 @@ impl super::ssa::emit_common::LowerTarget for X64Lower<'_> {
             entry,
             native.fixed_regs,
             native.optimizes(),
-            (native.sibling_calls, native.red_zone),
+            (native.makes_sibling_calls(), native.red_zone),
             native.branch_padding(),
         )
     }

@@ -586,8 +586,9 @@ Compile knobs:
   -fno-optimize-sibling-calls
                            Keep every call a call: a call whose result
                            the function returns is not turned into a
-                           jump after the epilogue.
-                           -foptimize-sibling-calls restores the default.
+                           jump after the epilogue, which is the default
+                           without -O. -foptimize-sibling-calls makes the
+                           jumps at every level.
   -fcrash-report           A hosted executable reports a fatal signal
                            (an exception no handler takes, on Windows):
                            the signal and its address, the registers,

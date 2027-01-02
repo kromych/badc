@@ -599,7 +599,7 @@ impl Sema {
             method_places: self.method_places,
             location_ty,
             tracked: self.track_caller_fns,
-            native_links: self.native_links.into_all(),
+            native_links: self.native_links.into_all(self.has_std),
         })
     }
 

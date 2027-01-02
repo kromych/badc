@@ -54,6 +54,7 @@ pub struct NativeLinks {
     /// The names in the attributes of each of these crates.
     named: BTreeMap<usize, BTreeSet<String>>,
     found: Vec<Arc<NativeLink>>,
+    of_std: Vec<Arc<NativeLink>>,
 }
 
 impl NativeLinks {
@@ -61,6 +62,13 @@ impl NativeLinks {
         if !links.is_empty() {
             self.given.insert(krate, links);
         }
+    }
+
+    /// The library that an attribute in `std` names by `link`.
+    pub fn of_std(&mut self, link: NativeLink) -> Arc<NativeLink> {
+        let link = Arc::new(link);
+        self.of_std.push(Arc::clone(&link));
+        link
     }
 
     /// The library that an attribute in a crate names by `link`.
@@ -82,7 +90,11 @@ impl NativeLinks {
         link
     }
 
-    pub fn into_all(mut self) -> Vec<Arc<NativeLink>> {
+    /// The libraries for the link. Those of `std` are among them if the program has that crate.
+    pub fn into_all(mut self, has_std: bool) -> Vec<Arc<NativeLink>> {
+        for link in core::mem::take(&mut self.of_std).iter().filter(|_| has_std) {
+            self.add(NativeLink::clone(link));
+        }
         for (krate, given) in core::mem::take(&mut self.given) {
             let names = self.named.remove(&krate).unwrap_or_default();
             for link in given.iter().filter_map(|link| link.unnamed(&names)) {

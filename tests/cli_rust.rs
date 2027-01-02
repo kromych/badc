@@ -3336,6 +3336,18 @@ pub extern "C" fn _start() -> ! {
                 "expected ELF object for {target} ({tag})"
             );
         }
+        // The library of the crate `std`, which the program has not, is not looked for.
+        let image = dir.join(format!("boot_{target}"));
+        let linked = badc()
+            .args(["-q", "--freestanding", "--entry=_start"])
+            .arg(format!("--target={target}"))
+            .arg(&fs_src)
+            .arg("-o")
+            .arg(&image)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&linked.stderr);
+        assert!(linked.status.success(), "{target}: {text}");
     }
 }
 

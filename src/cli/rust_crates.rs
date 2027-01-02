@@ -283,9 +283,12 @@ impl<'a> Loader<'a> {
         let count = order.iter().filter(is_parsed).count();
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
         let threads = self.cli.backend_threads.unwrap_or(threads).min(count);
-        let queue = Queue::new(&self.externs, &order, |number| {
-            matches!(externs[number], Extern::Text(_) | Extern::Same(_))
-        });
+        let is_ahead = |number: usize| matches!(externs[number], Extern::Text(_) | Extern::Same(_));
+        let same_as = |number: usize| match externs[number] {
+            Extern::Same(other) => Some(other),
+            _ => None,
+        };
+        let queue = Queue::new(&self.externs, &order, is_ahead, same_as);
         let work = || {
             if count == 0 {
                 return;

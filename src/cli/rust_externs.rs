@@ -150,11 +150,13 @@ struct State {
 }
 
 impl Queue {
-    /// `is_parsed` tells which crates are parsed.
+    /// `is_parsed` tells which crates are parsed, and `same_as` which earlier crate of the order
+    /// one is the same as. Its users need that one.
     pub(super) fn new(
         externs: &Externs,
         order: &[usize],
         is_parsed: impl Fn(usize) -> bool,
+        same_as: impl Fn(usize) -> Option<usize>,
     ) -> Self {
         let count = externs.uses.len();
         let (mut users, mut waits) = (vec![Vec::new(); count], vec![0; count]);
@@ -162,8 +164,12 @@ impl Queue {
         for (place, &i) in order.iter().enumerate() {
             places[i] = place;
             if is_parsed(i) {
-                let used = externs.uses[i].iter().filter(|&&used| is_parsed(used));
-                used.clone().for_each(|&used| users[used].push(i));
+                let used = externs.uses[i]
+                    .iter()
+                    .copied()
+                    .filter(|&used| is_parsed(used));
+                let used = used.chain(same_as(i));
+                used.clone().for_each(|used| users[used].push(i));
                 waits[i] = used.count();
             }
         }
@@ -295,7 +301,7 @@ mod tests {
         let uses: [&[usize]; 6] = [&[], &[], &[1], &[0], &[2], &[3, 4]];
         let crates = crates(&uses, &[]);
         let order = crates.order();
-        let queue = Queue::new(&crates, &order, |_| true);
+        let queue = Queue::new(&crates, &order, |_| true, |_| None);
         let next = || queue.next().expect("a crate that is ready");
         // 1 has the longest way to a crate that nothing uses.
         let (one, zero) = (next(), next());
@@ -316,7 +322,7 @@ mod tests {
         assert!(queue.next().is_none());
 
         // 0 comes before 3, which has errors, and 4 behind it.
-        let queue = Queue::new(&crates, &order, |i| i != 1);
+        let queue = Queue::new(&crates, &order, |i| i != 1, |_| None);
         let next = || queue.next().expect("a crate that is ready");
         let (zero, two) = (next(), next());
         assert_eq!([zero.number, two.number], [0, 2]);
@@ -329,9 +335,23 @@ mod tests {
     }
 
     #[test]
+    fn a_crate_that_is_the_same_as_another_one_waits_for_it() {
+        let crates = crates(&[&[], &[], &[1]], &[]);
+        let same_as = |i| (i == 1).then_some(0);
+        let queue = Queue::new(&crates, &crates.order(), |_| true, same_as);
+        for number in 0..3 {
+            let turn = queue.next().expect("a crate that is ready");
+            assert_eq!(turn.number, number);
+            assert!(super::lock(&queue.state).ready.is_empty());
+            turn.end(true);
+        }
+        assert!(queue.next().is_none());
+    }
+
+    #[test]
     fn a_thread_that_panics_leaves_none_waiting() {
         let crates = crates(&[&[], &[0]], &[]);
-        let queue = Queue::new(&crates, &crates.order(), |_| true);
+        let queue = Queue::new(&crates, &crates.order(), |_| true, |_| None);
         std::thread::scope(|scope| {
             let first = queue.next();
             let waits = scope.spawn(|| queue.next().is_none());

@@ -1623,6 +1623,41 @@ fn a_crate_with_another_key_keeps_its_name() {
     );
 }
 
+/// Cargo lists a crate twice if its builds differ in what badc does not ask for. A user of the
+/// second one is parsed after the first.
+#[test]
+fn a_crate_can_be_given_twice() {
+    let dir = TempDir::new("badc-cli-rust-crate-twice");
+    for (name, text) in [
+        ("leaf", "pub fn one() -> i32 { 1 }"),
+        ("mid", "pub fn two() -> i32 { leaf::one() + 1 }"),
+        ("top", "pub fn three() -> i32 { mid::two() + 1 }"),
+        (
+            "main",
+            "fn main() { assert!(top::three() + leaf::one() == 4); }",
+        ),
+    ] {
+        std::fs::write(dir.join(format!("{name}.rs")), text).unwrap();
+    }
+    let mut command = badc();
+    command
+        .current_dir(&dir)
+        .args(["-q", "main.rs", "-o", "main.exe"]);
+    for file in ["leaf=leaf.rs", "leaf_2=leaf.rs", "mid=mid.rs", "top=top.rs"] {
+        command.args(["--extern", file]);
+    }
+    command.args(["--extern-crate-name", "leaf_2:leaf"]);
+    command.args(["--extern-dep", "mid:leaf=leaf_2"]);
+    for uses in ["leaf:", "leaf_2:", "mid:", "top:mid", ":top,leaf"] {
+        command.args(["--extern-deps", uses]);
+    }
+    let built = command.output().unwrap();
+    let text = String::from_utf8_lossy(&built.stderr);
+    assert!(built.status.success(), "{text}");
+    let ran = Command::new(dir.join("main.exe")).status().unwrap();
+    assert!(ran.success());
+}
+
 /// A library that an option names for a crate is linked if the program uses the crate, and
 /// nothing looks for it otherwise. An attribute with the name of the library gets that of the
 /// option.

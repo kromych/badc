@@ -873,7 +873,9 @@ fn alignment_fill_reads_as_no_ops() {
         .into_iter()
         .filter(|r| r.0 < label(&l, "b") && r.2 == "nop")
         .collect();
-    assert!(!fill.is_empty() && fill.iter().all(|r| r.1 == 1), "{l}");
+    // The longest no-ops that the processor manuals recommend, as few as fit.
+    let bytes: usize = fill.iter().map(|r| r.1).sum();
+    assert!(!fill.is_empty() && fill.len() <= bytes.div_ceil(9), "{l}");
     let src = "int h(int *p, int n) { int s = 0; for (int i = 0; i < n; i++) { if (p[i] > 3) s += p[i]; else s -= 2; } return s; }\n";
     let l = listing(
         &dir,

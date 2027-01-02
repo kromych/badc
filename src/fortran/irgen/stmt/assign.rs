@@ -9,7 +9,7 @@ use crate::fortran::hir::*;
 use crate::fortran::sema::default_const_for_type;
 use crate::fortran::types::*;
 
-use super::super::expr::{RVal, VecSubMatch};
+use super::super::expr::{Elements, RVal, VecSubMatch};
 use super::super::runtime::ensure_str_copy;
 use super::super::{load_store_for_scalar, load_store_for_scalar_on};
 use super::{FuncIrGen, LocalRep};
@@ -90,7 +90,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         if lhs.ty.is_array() {
             // Check F2003 auto-reallocation when LHS is an ALLOCATABLE array (local, global, or field).
             if self.is_expr_allocatable(lhs) && rhs.ty.is_array() {
-                self.maybe_auto_alloc_lhs(lhs, rhs);
+                let (slot, value, is_in_place) = self.eval_reallocated(lhs, rhs, true);
+                self.commit_reallocated_desc(slot, value, &lhs.ty, is_in_place);
                 return;
             }
             if self.is_expr_allocatable(lhs)
@@ -118,6 +119,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 self.lower_vector_lhs_assign(&vm, lhs.ty.base, rhs);
                 return;
             }
+            if rhs.ty.is_array() {
+                self.assign_elements(lhs, rhs, None);
+                return;
+            }
             let RVal::Array {
                 desc_ptr: lhs_desc,
                 owned_buf: lhs_own,
@@ -127,51 +132,14 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             };
             let rank = lhs.ty.rank();
             let lbase = lhs.ty.base;
-            if rhs.ty.is_scalar() {
-                let rval_raw = self.eval_expr(rhs);
-                let rval_raw = self.coerce_rval_base(rval_raw, rhs.ty.base, lbase);
-                let (rval, rval_clean) = self.snapshot_scalar_rval(rval_raw);
-                let l_esz = self.load_desc_elem_size(lhs_desc);
-                self.emit_array_foreach(lhs_desc, rank, |this, lptr| {
-                    this.store_rval_to_ptr(lptr, &rval, lbase, Some(l_esz));
-                });
-                self.cleanup_scalar_snap(rval_clean);
-            } else {
-                // Evaluate RHS into a descriptor (temporaries are already in fresh buffers;
-                // if RHS might alias LHS, copy through a temporary buffer first!).
-                let RVal::Array {
-                    desc_ptr: rhs_desc,
-                    owned_buf: rhs_own,
-                } = self.eval_expr(rhs)
-                else {
-                    if let Some(ob) = lhs_own {
-                        self.emit_free_array_temp(lhs_desc, ob, &lhs.ty);
-                    }
-                    return;
-                };
-                let rbase = rhs.ty.base;
-                let l_esz = self.load_desc_elem_size(lhs_desc);
-                let r_esz = self.load_desc_elem_size(rhs_desc);
-                // A right side that is not a fresh temporary is copied first: the right side is
-                // evaluated before the assignment, so `A(2:N) = A(1:N-1)` may overlap.
-                let (src_desc, temp_buf) = if rhs_own.is_none() {
-                    let (td, tb) = self.clone_array_to_temp(rhs_desc, rank, rbase);
-                    (td, Some(tb))
-                } else {
-                    (rhs_desc, None)
-                };
-                self.emit_array_zip2(lhs_desc, src_desc, rank, |this, lptr, rptr| {
-                    let rv = this.load_rval_from_ptr(rptr, rbase, Some(r_esz));
-                    let rv = this.coerce_rval_base(rv, rbase, lbase);
-                    this.store_rval_to_ptr(lptr, &rv, lbase, Some(l_esz));
-                });
-                if let Some(tb) = temp_buf {
-                    self.emit_free_array_temp(src_desc, tb, &rhs.ty);
-                }
-                if let Some(ob) = rhs_own {
-                    self.emit_free_array_temp(rhs_desc, ob, &rhs.ty);
-                }
-            }
+            let rval_raw = self.eval_expr(rhs);
+            let rval_raw = self.coerce_rval_base(rval_raw, rhs.ty.base, lbase);
+            let (rval, rval_clean) = self.snapshot_scalar_rval(rval_raw);
+            let l_esz = self.load_desc_elem_size(lhs_desc);
+            self.emit_array_foreach(lhs_desc, rank, |this, lptr| {
+                this.store_rval_to_ptr(lptr, &rval, lbase, Some(l_esz));
+            });
+            self.cleanup_scalar_snap(rval_clean);
             if let Some(ob) = lhs_own {
                 self.emit_free_array_temp(lhs_desc, ob, &lhs.ty);
             }
@@ -419,111 +387,126 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.emit_free_array_temp(src_desc, tmp_buf, &rhs.ty);
     }
 
-    pub(super) fn build_reallocated_desc(
+    /// The array `rhs` with the bounds that the allocatable `lhs` gets from it (F2018
+    /// 10.2.1.3). Returns the descriptors of `lhs` and of the value, and whether the value is in
+    /// the storage of `lhs` if that has the shape; `may_reuse` permits this.
+    pub(super) fn eval_reallocated(
         &mut self,
         lhs: &HirExpr,
-        lhs_desc: ValueId,
-        rdesc: ValueId,
-        rbase: BaseType,
-        rhs_is_call: bool,
-    ) -> ValueId {
+        rhs: &HirExpr,
+        may_reuse: bool,
+    ) -> (ValueId, ValueId, bool) {
         let rank = lhs.ty.rank();
-        let lbase = lhs.ty.base;
-        let r_esz = self.load_desc_elem_size(rdesc);
-        let esz_v = if matches!(lbase, BaseType::Character(CharLen::Deferred)) {
-            r_esz
-        } else if matches!(
-            lbase,
-            BaseType::Character(CharLen::Dynamic | CharLen::Assumed)
-        ) {
-            match &lhs.kind {
+        let base = lhs.ty.base;
+        let rhs = Self::unwrap_outer_assign_cast(rhs, base);
+        let is_deferred = matches!(base, BaseType::Character(CharLen::Deferred));
+        let ops = self.eval_operands(rhs, None, Some(lhs), is_deferred);
+        let is_in_place = may_reuse && !ops.reads_assigned;
+        let lhs_desc = self.eval_slot_addr(lhs);
+        let size = match base {
+            BaseType::Character(CharLen::Deferred) => self.expression_size(rhs, &ops),
+            BaseType::Character(CharLen::Dynamic | CharLen::Assumed) => match &lhs.kind {
                 HirExprKind::Local(lid) => self.eval_local_char_len(*lid),
                 _ => self.load_desc_elem_size(lhs_desc),
-            }
-        } else if let BaseType::Character(CharLen::Const(n)) = lbase {
-            self.b.imm(n as i64)
-        } else {
-            self.b.imm(self.elem_size_bytes(lbase))
+            },
+            _ => self.b.imm(self.elem_size_bytes(base)),
         };
+        // An expression and a function result have the lower bounds 1.
+        let shape = ops.shape().unwrap_or(lhs_desc);
+        let has_bounds = !self.is_elementwise(rhs, rank, is_deferred)
+            && !matches!(rhs.kind, HirExprKind::Call { .. });
 
-        // ISO F2003 7.2.1.3: preserve lower bounds only when allocated with matching shape
-        // and (for deferred-length character) matching character length.
+        // The old bounds stay if the shape and the deferred length are the same.
         let old_base = self.b.load(lhs_desc, LoadKind::I64);
         let mut same_shape = self.b.binop_imm(BinOp::Ne, old_base, 0);
-        if matches!(lbase, BaseType::Character(CharLen::Deferred)) {
-            let old_esz = self.load_desc_elem_size(lhs_desc);
-            let eq_len = self.b.binop(BinOp::Eq, old_esz, esz_v);
-            same_shape = self.b.binop(BinOp::And, same_shape, eq_len);
+        if is_deferred {
+            let old_size = self.load_desc_elem_size(lhs_desc);
+            let same_size = self.b.binop(BinOp::Eq, old_size, size);
+            same_shape = self.b.binop(BinOp::And, same_shape, same_size);
         }
-        let mut rhs_los = Vec::with_capacity(rank);
-        let mut rhs_exs = Vec::with_capacity(rank);
-        let mut old_los = Vec::with_capacity(rank);
+        let mut bytes = size;
+        let mut lowers = Vec::with_capacity(rank);
+        let mut extents = Vec::with_capacity(rank);
         for d in 0..rank {
-            let rlo = if rhs_is_call {
-                self.b.imm(1)
+            let lower = if has_bounds {
+                self.desc_load_i64(shape, desc_dim_lower_off(d))
             } else {
-                self.desc_load_i64(rdesc, desc_dim_lower_off(d))
+                self.b.imm(1)
             };
-            let rex = self.desc_load_i64(rdesc, desc_dim_extent_off(d));
-            let olo = self.desc_load_i64(lhs_desc, desc_dim_lower_off(d));
-            let oex = self.desc_load_i64(lhs_desc, desc_dim_extent_off(d));
-            let eq = self.b.binop(BinOp::Eq, oex, rex);
-            same_shape = self.b.binop(BinOp::And, same_shape, eq);
-            rhs_los.push(rlo);
-            rhs_exs.push(rex);
-            old_los.push(olo);
+            let extent = self.desc_load_i64(shape, desc_dim_extent_off(d));
+            let old_lower = self.desc_load_i64(lhs_desc, desc_dim_lower_off(d));
+            let old_extent = self.desc_load_i64(lhs_desc, desc_dim_extent_off(d));
+            let same_extent = self.b.binop(BinOp::Eq, old_extent, extent);
+            same_shape = self.b.binop(BinOp::And, same_shape, same_extent);
+            bytes = self.b.binop(BinOp::Mul, bytes, extent);
+            lowers.push((self.b.alloc_synthetic_local(), old_lower, lower));
+            extents.push(extent);
         }
-        let lo_slots: Vec<i64> = (0..rank).map(|_| self.b.alloc_synthetic_local()).collect();
+        let buffer_slot = self.b.alloc_synthetic_local();
+        let has_allocatable = self.m.hir.types.type_has_allocatable(&lhs.ty);
+        let allocate = |this: &mut Self| {
+            let buffer = if has_allocatable {
+                this.emit_calloc(bytes)
+            } else {
+                this.emit_malloc(bytes)
+            };
+            this.b.store_local(buffer_slot, buffer, StoreKind::I64);
+        };
         let keep_bb = self.b.new_block();
         let take_bb = self.b.new_block();
         let build_bb = self.b.new_block();
         self.b.branch_nonzero(same_shape, keep_bb, take_bb);
         self.b.switch_to(keep_bb);
-        for d in 0..rank {
-            self.b.store_local(lo_slots[d], old_los[d], StoreKind::I64);
+        for &(slot, old_lower, _) in &lowers {
+            self.b.store_local(slot, old_lower, StoreKind::I64);
+        }
+        if is_in_place {
+            self.b.store_local(buffer_slot, old_base, StoreKind::I64);
+        } else {
+            allocate(self);
         }
         self.b.jmp(build_bb);
         self.b.switch_to(take_bb);
-        for d in 0..rank {
-            self.b.store_local(lo_slots[d], rhs_los[d], StoreKind::I64);
+        for &(slot, _, lower) in &lowers {
+            self.b.store_local(slot, lower, StoreKind::I64);
         }
+        allocate(self);
         self.b.jmp(build_bb);
         self.b.switch_to(build_bb);
 
-        // The new descriptor and the copy of the right side precede freeing the
-        // old buffer, so `a = a(2:4)` and `a = a + 1` read it before it is freed.
-        let dsz = desc_size_bytes(rank) as i64;
-        let new_slot = self.b.alloc_synthetic_struct(dsz, 8);
-        let new_desc = self.b.local_addr(new_slot);
-        let dims: Vec<(ValueId, ValueId)> = (0..rank)
-            .map(|d| (self.b.load_local(lo_slots[d], LoadKind::I64), rhs_exs[d]))
+        let desc_slot = (self.b).alloc_synthetic_struct(desc_size_bytes(rank) as i64, 8);
+        let desc = self.b.local_addr(desc_slot);
+        let dims: Vec<(ValueId, ValueId)> = (lowers.iter().zip(extents))
+            .map(|(&(slot, ..), extent)| (self.b.load_local(slot, LoadKind::I64), extent))
             .collect();
-        let total_elems = self.init_contiguous_desc(new_desc, None, esz_v, &dims);
-        let nbytes = self.b.binop(BinOp::Mul, total_elems, esz_v);
-        let new_buf = if self.m.hir.types.type_has_allocatable(&lhs.ty) {
-            self.emit_calloc(nbytes)
-        } else {
-            self.emit_malloc(nbytes)
-        };
-        self.b.store(new_desc, new_buf, StoreKind::I64);
-
-        self.emit_array_zip2(new_desc, rdesc, rank, |this, lptr, rptr| {
-            let rv = this.load_rval_from_ptr(rptr, rbase, Some(r_esz));
-            let rv = this.coerce_rval_base(rv, rbase, lbase);
-            this.store_rval_to_ptr(lptr, &rv, lbase, Some(esz_v));
-        });
-        new_desc
+        let buffer = self.b.load_local(buffer_slot, LoadKind::I64);
+        self.init_contiguous_desc(desc, Some(buffer), size, &dims);
+        let assigned = (!is_in_place).then_some(lhs_desc);
+        self.fill_elements(Elements { desc, base, size }, rhs, &ops, assigned, None);
+        self.free_operands(ops);
+        (lhs_desc, desc, is_in_place)
     }
 
+    /// Gives the allocatable at `lhs_desc` the value at `new_desc` from `eval_reallocated`.
     pub(super) fn commit_reallocated_desc(
         &mut self,
         lhs_desc: ValueId,
         new_desc: ValueId,
         lhs_ty: &FType,
+        is_in_place: bool,
     ) {
         let rank = lhs_ty.rank();
         let dsz = desc_size_bytes(rank) as i64;
         let old_base = self.b.load(lhs_desc, LoadKind::I64);
+        if is_in_place {
+            let new_base = self.b.load(new_desc, LoadKind::I64);
+            let is_new = self.b.binop(BinOp::Ne, old_base, new_base);
+            self.emit_if_present(Some(is_new), |this| {
+                this.emit_dealloc_slot_and_free(lhs_desc, lhs_ty, false);
+                this.b.mcpy(lhs_desc, new_desc, dsz, 8);
+            });
+            return;
+        }
         let old_esz = self.load_desc_elem_size(lhs_desc);
         let new_esz = self.load_desc_elem_size(new_desc);
         let mut same_shape = self.b.binop_imm(BinOp::Ne, old_base, 0);
@@ -571,29 +554,6 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 target_base,
             } if *target_base == lhs_base => inner.as_ref(),
             _ => rhs,
-        }
-    }
-
-    pub(super) fn maybe_auto_alloc_lhs(&mut self, lhs: &HirExpr, rhs: &HirExpr) {
-        let eff_rhs = Self::unwrap_outer_assign_cast(rhs, lhs.ty.base);
-        let RVal::Array {
-            desc_ptr: rdesc,
-            owned_buf: rown,
-        } = self.eval_expr(eff_rhs)
-        else {
-            return;
-        };
-        let lhs_desc = self.eval_slot_addr(lhs);
-        let new_desc = self.build_reallocated_desc(
-            lhs,
-            lhs_desc,
-            rdesc,
-            eff_rhs.ty.base,
-            matches!(eff_rhs.kind, HirExprKind::Call { .. }),
-        );
-        self.commit_reallocated_desc(lhs_desc, new_desc, &lhs.ty);
-        if let Some(ob) = rown {
-            self.emit_free_array_temp(rdesc, ob, &eff_rhs.ty);
         }
     }
 

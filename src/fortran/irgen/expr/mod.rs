@@ -2,6 +2,8 @@
 
 mod array;
 mod call;
+mod elementwise;
+mod storage;
 
 use alloc::vec::Vec;
 
@@ -23,6 +25,7 @@ use super::stmt::{FuncIrGen, LocalRep};
 
 pub(crate) use self::array::VecSubMatch;
 pub(crate) use self::call::{CallArgBuf, call_direct};
+pub(crate) use self::elementwise::{Elements, Mask, is_elemental_intrinsic};
 
 /// Lowered runtime value produced by [`FuncIrGen::eval_expr`].
 #[derive(Debug, Clone)]
@@ -1163,6 +1166,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
 
     /// Evaluate any HIR expression into an [`RVal`].
     pub(crate) fn eval_expr(&mut self, expr: &HirExpr) -> RVal {
+        if self.is_elementwise(expr, expr.ty.rank(), true) {
+            return self.eval_elementwise(expr, None);
+        }
         match &expr.kind {
             HirExprKind::Const(cv) => self.eval_const_rval(cv, &expr.ty),
             HirExprKind::Local(lid) => self.eval_local_rval(*lid),
@@ -1195,16 +1201,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 target_base,
             } => self.eval_cast(inner, *target_base),
             HirExprKind::Unary { op, expr: inner } => {
-                if inner.ty.is_array() {
-                    return self.eval_array_unary(op, inner, &expr.ty);
-                }
                 let rv = self.eval_expr(inner);
                 self.eval_scalar_unary(op, rv, inner.ty.base)
             }
             HirExprKind::Binary { op, lhs, rhs } => {
-                if lhs.ty.is_array() || rhs.ty.is_array() {
-                    return self.eval_array_binary(op, lhs, rhs, &expr.ty, None);
-                }
                 self.eval_scalar_binary(op, lhs, rhs, expr.ty.base)
             }
             HirExprKind::ComplexCtor { re, im } => self.eval_complex_ctor(re, im, expr.ty.base),
@@ -1579,37 +1579,6 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
     }
 
     fn eval_cast(&mut self, inner: &HirExpr, target_base: BaseType) -> RVal {
-        if inner.ty.is_array() {
-            let RVal::Array {
-                desc_ptr: sdesc,
-                owned_buf: sown,
-            } = self.eval_expr(inner)
-            else {
-                return RVal::Scalar(self.b.imm(0));
-            };
-            let rank = inner.ty.rank();
-            let (ddesc, dbuf) = self.alloc_temp_array_like(sdesc, rank, target_base, false);
-            let ibase = inner.ty.base;
-            let tbase = target_base;
-            let s_esz = ibase
-                .is_character()
-                .then(|| self.load_desc_elem_size(sdesc));
-            let d_esz = tbase
-                .is_character()
-                .then(|| self.load_desc_elem_size(ddesc));
-            self.emit_array_zip2(ddesc, sdesc, rank, |this, dp, sp| {
-                let rv = this.load_rval_from_ptr(sp, ibase, s_esz);
-                let cv = this.coerce_rval_base(rv, ibase, tbase);
-                this.store_rval_to_ptr(dp, &cv, tbase, d_esz);
-            });
-            if let Some(ob) = sown {
-                self.emit_free(ob);
-            }
-            return RVal::Array {
-                desc_ptr: ddesc,
-                owned_buf: Some(dbuf),
-            };
-        }
         let rv = self.eval_expr(inner);
         self.coerce_rval_base(rv, inner.ty.base, target_base)
     }

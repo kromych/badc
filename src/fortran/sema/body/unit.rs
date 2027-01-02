@@ -20,7 +20,7 @@ use super::super::{
     decls_have_generic_name, default_const_for_type, default_init_bytes_for_type,
     eval_data_vals_const, external_link_name, filter_assignment_members, filter_operator_members,
     finalize_parameter_const, finalize_pending_f77_param, populate_derived_type, record_f77_param,
-    resolve_entity_char_len, resolve_procedure_decl_sig, validate_bind_c_name,
+    resolve_entity_char_len, resolve_procedure_decl_sig, shared_names, validate_bind_c_name,
     validate_decl_storage_type, validate_storage_assoc_var,
 };
 use super::expr::{is_null_intrinsic, remap_hir_expr_locals, resize_char_expr};
@@ -248,6 +248,14 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
 
         // 14. The internal subprograms, with the host's capture table.
         self.analyze_internal_procs(internal_jobs);
+
+        let mut shared = shared_names(decls);
+        shared.append(&mut st.attr_target);
+        shared.append(&mut st.attr_volatile);
+        self.mark_shared(&shared);
+        for (member, _) in self.equiv_groups.iter().flat_map(|g| &g.members) {
+            self.locals[member.0 as usize].is_shared = true;
+        }
 
         // 15. Commit completed HIR procedure into `self.ctx.procs`.
         let entry = self.hir_entry(st.proc_span);

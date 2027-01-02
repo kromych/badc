@@ -312,6 +312,7 @@ impl SemaCtx {
                 ty: v.ty.clone(),
                 is_allocatable: v.is_allocatable,
                 is_pointer: v.is_pointer,
+                is_shared: v.is_shared,
                 init_bytes: None,
                 common_alias,
             });

@@ -748,6 +748,7 @@ pub(super) fn alloc_static_local_global(
         ty: ty.clone(),
         is_allocatable,
         is_pointer,
+        is_shared: false,
         init_bytes: None,
         common_alias: None,
     });

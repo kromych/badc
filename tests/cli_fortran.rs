@@ -1553,6 +1553,80 @@ end program fortn
     }
 }
 
+/// An array expression has the old values of the assigned variable if another name of it comes
+/// from a module file: a pointer to a TARGET, or the same variable renamed by another module.
+#[test]
+fn array_assignments_through_names_from_module_files() {
+    let dir = TempDir::new("badc-cli-f90-overlap");
+    let sources = [
+        (
+            "arrays.f90",
+            "module arrays
+  implicit none
+  integer, target :: t(4) = [1, 2, 3, 4]
+  integer :: v(4) = [1, 2, 3, 4], w(4) = [5, 6, 7, 8]
+end module
+",
+        ),
+        (
+            "renamed.f90",
+            "module renamed
+  use arrays, only: u => v
+end module
+",
+        ),
+        (
+            "main.f90",
+            "program main
+  use arrays
+  use renamed
+  implicit none
+  integer, pointer :: p(:)
+  p => t(2:4)
+  p = t(1:3) * 2
+  u(2:4) = v(1:3) + u(2:4)
+  w = w + v
+  print '(12i3)', t, v, w
+end program
+",
+        ),
+    ];
+    for (name, text) in sources {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    for name in ["arrays", "renamed"] {
+        let status = badc(&dir)
+            .arg("-c")
+            .arg(dir.join(format!("{name}.f90")))
+            .status()
+            .unwrap();
+        assert!(status.success(), "{name}");
+    }
+    let interface = std::fs::read_to_string(dir.join("arrays.mod")).unwrap();
+    let is_own = |name: &str| {
+        let line = interface.lines().find(|l| l.starts_with(name)).unwrap();
+        line.ends_with(" OWN")
+    };
+    assert!(is_own("VAR v ") && is_own("VAR w ") && !is_own("VAR t "));
+    for level in ["-O0", "-O"] {
+        let exe = exe_path(&dir, "main");
+        let out = (badc(&dir).arg(level).arg(dir.join("main.f90")))
+            .args([dir.join("arrays.o"), dir.join("renamed.o")])
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let out = Command::new(&exe).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            text.trim_end(),
+            "  1  2  4  6  1  3  5  7  6  9 12 15",
+            "{level}"
+        );
+    }
+}
+
 /// A constant format is checked at compile time (F2018 13.3), so a program links the run-time
 /// check of a format only with a format given at run time, for output or for input.
 #[test]

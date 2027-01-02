@@ -70,6 +70,14 @@ It is the opt-in `fortran` Cargo feature, part of neither `default` nor `full`
    - Pass-by-reference default with `VALUE` pass-by-value; hidden trailing
      `i64` character lengths; copy-in/copy-out for non-contiguous array
      sections passed to explicit/assumed-size dummies.
+   - One loop nest for an array expression of elementwise operations, intrinsics,
+     and elemental functions, which stores each element in the assigned variable.
+     An allocatable one keeps its storage if it has the shape. The value goes to a
+     temporary array first if a store could change what the loop reads later
+     (F2018 10.2.1.3): other elements of the variable, pointers and targets, the
+     members of `EQUIVALENCE` and `COMMON`, and what an elemental function can read
+     by another name. A `.mod` file has the word `OWN` with a variable that no other
+     name reaches.
    - `COMPLEX(4)` / `COMPLEX(8)` returned via host-ABI `AggDesc` HFA/SSE
      registers, except `COMPLEX(8)` on Windows x64, which takes a hidden
      out-pointer; `CHARACTER` functions

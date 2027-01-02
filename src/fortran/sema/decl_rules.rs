@@ -1022,6 +1022,23 @@ pub(crate) fn collect_attr_decls(decls: &[DeclStmt]) -> AttrDeclMap {
     out
 }
 
+/// The names to which `decls` give the TARGET or the VOLATILE attribute.
+pub(crate) fn shared_names(decls: &[DeclStmt]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for d in decls {
+        match d {
+            DeclStmt::TypeDecl {
+                attrs, entities, ..
+            } if (attrs.iter()).any(|a| matches!(a, AttrSpec::Target | AttrSpec::Volatile)) => {
+                out.extend(entities.iter().map(|e| e.name.clone()));
+            }
+            DeclStmt::Target { items, .. } => out.extend(items.iter().map(|(n, _)| n.clone())),
+            _ => {}
+        }
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_implicit_rules(
     ctx: &mut SemaCtx,

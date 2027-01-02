@@ -22,7 +22,7 @@ use super::super::{
     external_link_name, filter_assignment_members, filter_operator_members,
     finalize_parameter_const, finalize_pending_f77_param, init_bytes_or_default, is_null_ast_expr,
     populate_derived_type, record_f77_param, resolve_entity_char_len, resolve_procedure_decl_sig,
-    validate_bind_c_name, validate_decl_storage_type,
+    shared_names, validate_bind_c_name, validate_decl_storage_type,
 };
 use super::expr::{expr_has_paren_in_designator, is_moldless_null_intrinsic, is_null_intrinsic};
 use super::init::{collect_body_data, collect_data_target_names};
@@ -217,6 +217,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             .retain(|n| bs.saved_const_non_var_names.contains(n));
 
         self.block_data_stmts(&mut bs, decls, body);
+        self.mark_shared(&shared_names(decls));
         bs.scoped_allocatables
             .retain(|lid| matches!(self.locals[lid.0 as usize].storage, LocalStorage::Stack));
 

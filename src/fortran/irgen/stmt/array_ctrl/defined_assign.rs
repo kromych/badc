@@ -5,8 +5,9 @@ use crate::fortran::types::*;
 
 use super::{
     BinOp, ForallSpace, FuncIrGen, LoadKind, RVal, StoreKind, ValueId, VecSubMatch,
-    emit_forall_space_action, emit_scatter_loop, is_null_intrinsic_expr,
+    emit_forall_space_action, emit_scatter_loop,
 };
+use crate::fortran::irgen::expr::is_null_intrinsic_expr;
 
 /// A two-argument defined assignment inside FORALL: the procedure, its operands, and how
 /// their dummies are passed.

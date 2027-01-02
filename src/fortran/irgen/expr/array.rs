@@ -5,7 +5,6 @@ use alloc::vec::Vec;
 
 use crate::badc_codegen::ir::{BinOp, LoadKind, StoreKind, ValueId};
 
-use crate::fortran::ast::{BinaryOp, UnaryOp};
 use crate::fortran::hir::*;
 use crate::fortran::types::*;
 
@@ -617,13 +616,13 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
     }
 
-    /// Column-major N-dimensional lockstep loop over `N` conforming array descriptors
-    /// (`d = rank-1` outermost, `d = 0` innermost).
-    pub(crate) fn emit_array_zip_n<const N: usize>(
+    /// Column-major N-dimensional lockstep loop over conforming array descriptors
+    /// (`d = rank-1` outermost, `d = 0` innermost) with the extents of the first.
+    pub(super) fn emit_array_zip(
         &mut self,
-        descs: [ValueId; N],
+        descs: &[ValueId],
         rank: usize,
-        mut body: impl FnMut(&mut Self, [ValueId; N]),
+        body: impl FnMut(&mut Self, &[ValueId]),
     ) {
         if rank == 0 {
             return;
@@ -644,7 +643,17 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             })
             .collect();
         let stride_refs: Vec<&[ValueId]> = per_desc_strides.iter().map(Vec::as_slice).collect();
-        self.emit_nd_strided_loop(&extents, &bases, &stride_refs, |this, ptrs| {
+        self.emit_nd_strided_loop(&extents, &bases, &stride_refs, body);
+    }
+
+    /// `emit_array_zip` with a `body` that may take space on the stack.
+    pub(crate) fn emit_array_zip_n<const N: usize>(
+        &mut self,
+        descs: [ValueId; N],
+        rank: usize,
+        mut body: impl FnMut(&mut Self, [ValueId; N]),
+    ) {
+        self.emit_array_zip(&descs, rank, |this, ptrs| {
             let sp = this.save_alloca_stack();
             let arr: [ValueId; N] = core::array::from_fn(|k| ptrs[k]);
             body(this, arr);
@@ -694,231 +703,6 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.emit_array_zip_n([desc_a, desc_b, desc_c], rank, |this, [pa, pb, pc]| {
             body(this, pa, pb, pc)
         });
-    }
-
-    pub(super) fn eval_array_unary(
-        &mut self,
-        op: &UnaryOp,
-        inner: &HirExpr,
-        res_ty: &FType,
-    ) -> RVal {
-        let RVal::Array {
-            desc_ptr: sdesc,
-            owned_buf: sown,
-        } = self.eval_expr(inner)
-        else {
-            return RVal::Scalar(self.b.imm(0));
-        };
-        let rank = res_ty.rank();
-        let (ddesc, dbuf) = self.alloc_temp_array_like(sdesc, rank, res_ty.base, false);
-        let ibase = inner.ty.base;
-        let rbase = res_ty.base;
-        self.emit_array_zip2(ddesc, sdesc, rank, |this, dp, sp| {
-            let rv = this.load_rval_from_ptr(sp, ibase, None);
-            let out = this.eval_scalar_unary(op, rv, ibase);
-            this.store_rval_to_ptr(dp, &out, rbase, None);
-        });
-        if let Some(ob) = sown {
-            self.emit_free(ob);
-        }
-        RVal::Array {
-            desc_ptr: ddesc,
-            owned_buf: Some(dbuf),
-        }
-    }
-
-    pub(crate) fn eval_array_binary(
-        &mut self,
-        op: &BinaryOp,
-        lhs: &HirExpr,
-        rhs: &HirExpr,
-        res_ty: &FType,
-        mask: Option<(ValueId, LoadKind)>,
-    ) -> RVal {
-        let rank = res_ty.rank();
-        let lbase = lhs.ty.base;
-        let rbase = rhs.ty.base;
-        let res_base = res_ty.base;
-        let need_zero = mask.is_some();
-
-        match (lhs.ty.is_array(), rhs.ty.is_array()) {
-            (true, true) => {
-                let RVal::Array {
-                    desc_ptr: ldesc,
-                    owned_buf: lown,
-                } = self.eval_where_expr(lhs, mask)
-                else {
-                    return RVal::Scalar(self.b.imm(0));
-                };
-                let RVal::Array {
-                    desc_ptr: rdesc,
-                    owned_buf: rown,
-                } = self.eval_where_expr(rhs, mask)
-                else {
-                    if let Some(ob) = lown {
-                        self.emit_free(ob);
-                    }
-                    return RVal::Scalar(self.b.imm(0));
-                };
-                let lesz = self.load_desc_elem_size(ldesc);
-                let resz = self.load_desc_elem_size(rdesc);
-                let (ddesc, dbuf) = if matches!(op, BinaryOp::Concat) {
-                    let out_esz = self.b.binop(BinOp::Add, lesz, resz);
-                    self.alloc_temp_array_like_esz(ldesc, rank, out_esz, need_zero)
-                } else {
-                    self.alloc_temp_array_like(ldesc, rank, res_base, need_zero)
-                };
-                let out_esz = self.load_desc_elem_size(ddesc);
-                if let Some((mdesc, mlk)) = mask {
-                    self.emit_array_zip_n(
-                        [ddesc, mdesc, ldesc, rdesc],
-                        rank,
-                        |this, [dp, mp, lp, rp]| {
-                            let mv = this.b.load(mp, mlk);
-                            this.emit_if_present(Some(mv), |t2| {
-                                let lv = t2.load_rval_from_ptr(lp, lbase, Some(lesz));
-                                let rv = t2.load_rval_from_ptr(rp, rbase, Some(resz));
-                                let out =
-                                    t2.apply_scalar_binary(op, lv, lbase, rv, rbase, res_base);
-                                t2.store_rval_to_ptr(dp, &out, res_base, Some(out_esz));
-                            });
-                        },
-                    );
-                } else {
-                    self.emit_array_zip3(ddesc, ldesc, rdesc, rank, |this, dp, lp, rp| {
-                        let lv = this.load_rval_from_ptr(lp, lbase, Some(lesz));
-                        let rv = this.load_rval_from_ptr(rp, rbase, Some(resz));
-                        let out = this.apply_scalar_binary(op, lv, lbase, rv, rbase, res_base);
-                        this.store_rval_to_ptr(dp, &out, res_base, Some(out_esz));
-                    });
-                }
-                if let Some(ob) = lown {
-                    self.emit_free(ob);
-                }
-                if let Some(ob) = rown {
-                    self.emit_free(ob);
-                }
-                RVal::Array {
-                    desc_ptr: ddesc,
-                    owned_buf: Some(dbuf),
-                }
-            }
-            (true, false) => {
-                let RVal::Array {
-                    desc_ptr: ldesc,
-                    owned_buf: lown,
-                } = self.eval_where_expr(lhs, mask)
-                else {
-                    return RVal::Scalar(self.b.imm(0));
-                };
-                let rv_scalar = self.eval_expr(rhs);
-                let lesz = self.load_desc_elem_size(ldesc);
-                let (ddesc, dbuf) = if matches!(op, BinaryOp::Concat)
-                    && let RVal::Char { len: rlen, .. } = rv_scalar
-                {
-                    let out_esz = self.b.binop(BinOp::Add, lesz, rlen);
-                    self.alloc_temp_array_like_esz(ldesc, rank, out_esz, need_zero)
-                } else {
-                    self.alloc_temp_array_like(ldesc, rank, res_base, need_zero)
-                };
-                let out_esz = self.load_desc_elem_size(ddesc);
-                if let Some((mdesc, mlk)) = mask {
-                    self.emit_array_zip_n([ddesc, mdesc, ldesc], rank, |this, [dp, mp, lp]| {
-                        let mv = this.b.load(mp, mlk);
-                        this.emit_if_present(Some(mv), |t2| {
-                            let lv = t2.load_rval_from_ptr(lp, lbase, Some(lesz));
-                            let out = t2.apply_scalar_binary(
-                                op,
-                                lv,
-                                lbase,
-                                rv_scalar.clone(),
-                                rbase,
-                                res_base,
-                            );
-                            t2.store_rval_to_ptr(dp, &out, res_base, Some(out_esz));
-                        });
-                    });
-                } else {
-                    self.emit_array_zip2(ddesc, ldesc, rank, |this, dp, lp| {
-                        let lv = this.load_rval_from_ptr(lp, lbase, Some(lesz));
-                        let out = this.apply_scalar_binary(
-                            op,
-                            lv,
-                            lbase,
-                            rv_scalar.clone(),
-                            rbase,
-                            res_base,
-                        );
-                        this.store_rval_to_ptr(dp, &out, res_base, Some(out_esz));
-                    });
-                }
-                if let Some(ob) = lown {
-                    self.emit_free(ob);
-                }
-                RVal::Array {
-                    desc_ptr: ddesc,
-                    owned_buf: Some(dbuf),
-                }
-            }
-            (false, true) => {
-                let lv_scalar = self.eval_expr(lhs);
-                let RVal::Array {
-                    desc_ptr: rdesc,
-                    owned_buf: rown,
-                } = self.eval_where_expr(rhs, mask)
-                else {
-                    return RVal::Scalar(self.b.imm(0));
-                };
-                let resz = self.load_desc_elem_size(rdesc);
-                let (ddesc, dbuf) = if matches!(op, BinaryOp::Concat)
-                    && let RVal::Char { len: llen, .. } = lv_scalar
-                {
-                    let out_esz = self.b.binop(BinOp::Add, llen, resz);
-                    self.alloc_temp_array_like_esz(rdesc, rank, out_esz, need_zero)
-                } else {
-                    self.alloc_temp_array_like(rdesc, rank, res_base, need_zero)
-                };
-                let out_esz = self.load_desc_elem_size(ddesc);
-                if let Some((mdesc, mlk)) = mask {
-                    self.emit_array_zip_n([ddesc, mdesc, rdesc], rank, |this, [dp, mp, rp]| {
-                        let mv = this.b.load(mp, mlk);
-                        this.emit_if_present(Some(mv), |t2| {
-                            let rv = t2.load_rval_from_ptr(rp, rbase, Some(resz));
-                            let out = t2.apply_scalar_binary(
-                                op,
-                                lv_scalar.clone(),
-                                lbase,
-                                rv,
-                                rbase,
-                                res_base,
-                            );
-                            t2.store_rval_to_ptr(dp, &out, res_base, Some(out_esz));
-                        });
-                    });
-                } else {
-                    self.emit_array_zip2(ddesc, rdesc, rank, |this, dp, rp| {
-                        let rv = this.load_rval_from_ptr(rp, rbase, Some(resz));
-                        let out = this.apply_scalar_binary(
-                            op,
-                            lv_scalar.clone(),
-                            lbase,
-                            rv,
-                            rbase,
-                            res_base,
-                        );
-                        this.store_rval_to_ptr(dp, &out, res_base, Some(out_esz));
-                    });
-                }
-                if let Some(ob) = rown {
-                    self.emit_free(ob);
-                }
-                RVal::Array {
-                    desc_ptr: ddesc,
-                    owned_buf: Some(dbuf),
-                }
-            }
-            (false, false) => self.eval_scalar_binary(op, lhs, rhs, res_base),
-        }
     }
 
     pub(super) fn eval_triplet_section(

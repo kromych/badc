@@ -44,7 +44,7 @@ The scripts used most:
 | `snapshots.py` | regenerates `tests/snapshots/`; `--check` fails on any difference |
 | `coverage.py` | line and function coverage of `src/` under the test suite |
 | `csmith_fuzz.py`, `c_reduce.py` | differential fuzzing with csmith, and reduction of a failing case |
-| `shape_fuzz.py`, `rust_fuzz.py`, `zig_fuzz.py` | random programs in C, Rust, and Zig, by the constructs that they are about, compared with a reference compiler |
+| `shape_fuzz.py`, `rust_fuzz.py`, `zig_fuzz.py`, `fortran_fuzz.py` | random programs in C, Rust, Zig, and Fortran, by the constructs that they are about, compared with a reference compiler |
 | `badr_cargo.py` | builds and tests the packages of a Cargo project with the Rust frontend |
 | `rust_fixpoint.py` | builds badc with its own Rust frontend until the result reproduces itself, and runs badc's tests with it |
 | `rustc_bootstrap.py` | compiles rustc with badc, bootstraps rustc from the result and from the official rustc, and compares the stages and the results of rustc's UI tests |

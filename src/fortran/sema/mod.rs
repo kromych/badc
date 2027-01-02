@@ -46,7 +46,7 @@ pub(crate) use self::decl_rules::{
     collect_interface_members, collect_typed_decl_names, decls_have_generic_name,
     external_link_name, filter_assignment_members, filter_operator_members, is_null_ast_expr,
     operator_sig_valid, populate_derived_type, resolve_entity_char_len, resolve_procedure_decl_sig,
-    validate_bind_c_name, validate_decl_storage_type, validate_storage_assoc_var,
+    shared_names, validate_bind_c_name, validate_decl_storage_type, validate_storage_assoc_var,
 };
 pub(crate) use self::module_spec::{compute_use_clear_mask, visit_use_imports};
 
@@ -120,6 +120,8 @@ pub struct ModuleVarSig {
     pub ty: FType,
     pub is_allocatable: bool,
     pub is_pointer: bool,
+    /// As `HirLocal::is_shared`.
+    pub is_shared: bool,
     pub global_id: Option<GlobalId>,
     pub common_alias: Option<(Option<String>, u64)>,
 }

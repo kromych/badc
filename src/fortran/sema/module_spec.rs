@@ -183,6 +183,7 @@ pub(super) fn analyze_module_spec<'a>(
 
     // Collect and resolve module-level EQUIVALENCE groups after all module variables are declared.
     st.resolve_equivalences(ctx);
+    st.mark_shared(ctx, &shared_names(&m.decls));
 
     // Materialize implicitly-typed module variables referenced by module-level DATA statements.
     st.materialize_data_vars(ctx);
@@ -1172,6 +1173,7 @@ impl<'m> ModuleSpec<'m> {
                 ty: ftype.clone(),
                 is_allocatable: eff_alloc,
                 is_pointer: eff_ptr,
+                is_shared: false,
                 init_bytes,
                 common_alias: None,
             });
@@ -1183,6 +1185,7 @@ impl<'m> ModuleSpec<'m> {
                     ty: ftype,
                     is_allocatable: eff_alloc,
                     is_pointer: eff_ptr,
+                    is_shared: false,
                     global_id: Some(gid),
                     common_alias: None,
                 },
@@ -1467,6 +1470,7 @@ impl<'m> ModuleSpec<'m> {
                     ty: ftype.clone(),
                     is_allocatable: false,
                     is_pointer: true,
+                    is_shared: false,
                     init_bytes: Some(alloc::vec![0u8; 8]),
                     common_alias: None,
                 });
@@ -1478,6 +1482,7 @@ impl<'m> ModuleSpec<'m> {
                         ty: ftype,
                         is_allocatable: false,
                         is_pointer: true,
+                        is_shared: false,
                         global_id: Some(gid),
                         common_alias: None,
                     },
@@ -1861,7 +1866,22 @@ impl<'m> ModuleSpec<'m> {
     fn resolve_equivalences(&mut self, ctx: &mut SemaCtx) {
         self.materialize_equiv_vars(ctx);
         let parsed_groups = self.parse_equiv_groups(ctx);
+        let members = parsed_groups.iter().flatten().map(|(name, _)| name.clone());
+        let members: BTreeSet<String> = members.collect();
+        self.mark_shared(ctx, &members);
         self.apply_equiv_components(ctx, parsed_groups);
+    }
+
+    /// Records that other names can reach the storage of the variables `names`.
+    fn mark_shared(&mut self, ctx: &mut SemaCtx, names: &BTreeSet<String>) {
+        for name in names {
+            if let Some(var) = self.iface.vars.get_mut(name)
+                && let Some(gid) = var.global_id
+            {
+                var.is_shared = true;
+                ctx.globals[gid.0 as usize].is_shared = true;
+            }
+        }
     }
 
     fn materialize_equiv_vars(&mut self, ctx: &mut SemaCtx) {
@@ -3339,6 +3359,7 @@ fn materialize_implicit_module_var(
         ty: ftype.clone(),
         is_allocatable: eff_alloc,
         is_pointer: eff_ptr,
+        is_shared: false,
         init_bytes,
         common_alias: None,
     });
@@ -3350,6 +3371,7 @@ fn materialize_implicit_module_var(
             ty: ftype,
             is_allocatable: eff_alloc,
             is_pointer: eff_ptr,
+            is_shared: false,
             global_id: Some(gid),
             common_alias: None,
         },

@@ -449,6 +449,20 @@ A difference that badc has on purpose is in the tool's list, with its issue.
 The lanes of the local gate have no official Zig, so they run the tool's
 self-test alone.
 
+### Fortran programs
+
+```sh
+python3 scripts/fortran_fuzz.py --gfortran gfortran --badc target/release/badc --count 50 --keep cases
+```
+
+`scripts/fortran_fuzz.py` has the generators of Fortran programs, by topics; `--help`
+lists them. A program is a list of subroutines, each of which sets its variables, changes
+them, and prints them, and what it prints with gfortran and with badc at `-O0` and at `-O`
+has to be the same. gfortran 16 stores some array expressions before it has read all of
+their operands, so its program copies them first. The options are those of
+`scripts/zig_fuzz.py`, with `--gfortran` (by default `BADC_GFORTRAN_REFERENCE`, else
+`gfortran`) for the reference. The local gate runs the tool's self-test alone.
+
 ### Reducing a case
 
 ```sh

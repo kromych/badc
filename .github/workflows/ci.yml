@@ -367,7 +367,7 @@ jobs:
         if: matrix.part == 'cli'
         shell: bash
         run: |
-          python scripts/cargo_test.py --locked --features full --verbose --bins --examples --test '*'
+          python scripts/cargo_test.py --locked --features full --verbose --except-lib
           python scripts/cargo_test.py --locked --features full --verbose --doc
       - name: cargo build --no-default-features --lib
         if: matrix.part == 'unit'

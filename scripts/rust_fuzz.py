@@ -243,6 +243,9 @@ class Check:
                     else:
                         what = f"rustc rejects this, and badc does not: {why[i]}"
                     alone = program.of(sorted({i, *(n for n in kept if n < i)}))
+                    # Another item can be the cause of the message on this line.
+                    if i not in program.unsound and self.agree_on_last(alone):
+                        continue
                     return Difference(f"{what}\n  {program.items[i][:600]}", alone)
             accepted = program.of(kept)
             if not accepted.calls:
@@ -261,6 +264,12 @@ class Check:
                 return self.difference(accepted.of(left))
         return found
 
+    def agree_on_last(self, program: Parts) -> bool:
+        """Whether both compilers accept the last item of the program, or both reject it."""
+        last = len(program.items) - 1
+        theirs, ours = (self.accepted(program, c)[0] for c in (self.reference, self.ours))
+        return (last in theirs) == (last in ours)
+
     def compare_crates(self, program: Crates, folder: Path) -> Difference | None:
         """The object and the messages depend neither on the number of threads nor on the cache,
         and the program prints what the reference's prints."""
@@ -270,14 +279,30 @@ class Check:
                 edits[name] = text
             else:
                 (folder / name).write_text(text)
-        options = [f"--edition={program.edition}"]
+        options, given = [f"--edition={program.edition}"], {}
+
+        def give(name: str, file: str, known: dict[str, str]) -> None:
+            options.extend(["--extern", f"{name}={file}"])
+            options.extend(["--extern-edition", f"{name}:{known.get('edition', '2024')}"])
+            for flag in filter(None, known.get("cfg", "").split(",")):
+                options.extend(["--extern-cfg", f"{name}:{flag}"])
+            if "env" in known:
+                options.extend(["--extern-env", f"{name}:V={known['env']}"])
+            second = known.get("second")
+            if "deps" in known:
+                deps = [n for n in known["deps"].split(",") if n != second]
+                options.extend(["--extern-deps", f"{name}:{','.join(deps)}"])
+            if second:
+                options.extend(["--extern-dep", f"{name}:{second}={second}_2"])
+
         for name, file, known in program.externs():
-            options += ["--extern", f"{name}={file}"]
-            options += ["--extern-edition", f"{name}:{known.get('edition', '2024')}"]
-            options += [w for f in known.get("cfg", "").split(",") if f
-                        for w in ("--extern-cfg", f"{name}:{f}")]
-            options += ["--extern-env", f"{name}:V={known['env']}"] if "env" in known else []
-            options += ["--extern-deps", f"{name}:{known['deps']}"] if "deps" in known else []
+            second = known.get("second")
+            if second and f"{second}_2" not in given:
+                given[f"{second}_2"] = given[second]
+                give(f"{second}_2", *given[second])
+                options.extend(["--extern-crate-name", f"{second}_2:{second}"])
+            given[name] = (file, known)
+            give(name, file, known)
 
         def ours(cache: str, *more: str) -> tuple[int, str, bytes]:
             command = [self.compilers.badc, *options, *more, "-q", "main.rs"]
@@ -7676,7 +7701,8 @@ class Package:
             f"{{ let t = {inner()}; t.rotate_left({rnd.randrange(32)}) }}",
             f"[{inner()}, {inner()}].iter().map(|&n: &u32| n / 3).sum::<u32>()",
             f"if cfg!(flag{self.i}) {{ {inner()} }} else {{ {inner()} }}",
-            f'(stringify!({inner()}).len() as u32)', f'(concat!("a", {rnd.randrange(999)}).len() as u32)',
+            # rustc breaks a longer text into lines.
+            f'(stringify!({self.value(0)}).len() as u32)', f'(concat!("a", {rnd.randrange(999)}).len() as u32)',
             f'option_env!("V").map_or({self.number()}, |v| v.len() as u32)',
             "(module_path!().len() as u32)", "line!()",
             f"match {inner()} {{ 0..=9 => {inner()}, n => n >> 1 }}",
@@ -7792,6 +7818,8 @@ def crates(rnd: random.Random) -> Program:
         words += [f"cfg={','.join(p.flags)}"] if p.flags else []
         words += [f"env={p.env}"] if p.env else []
         words += [f"deps={','.join(u.name for u in p.uses)}"] if has_lists else []
+        # Cargo can list a crate twice. This one uses the second of them.
+        words += [f"second={rnd.choice(p.uses).name}"] if has_lists and p.uses and rnd.random() < 0.3 else []
         for name, text in p.files.items():
             parts.append(f"//# {' '.join(words) if name == f'{p.name}.rs' else name}\n{text}")
             files[name] = text
@@ -8852,6 +8880,89 @@ fn main() {{
     }}
 }}
 """)
+
+
+MISTAKES = """#![allow(unused, clippy::all)]
+macro_rules! nothing { ($($t:tt)*) => {}; }
+macro_rules! text { () => { "a" }; }
+macro_rules! function { ($n:ident) => { fn $n() {} }; }"""
+# Items to put a mistake in. N is the number of the item.
+RIGHT = [
+    "use std::ops::Deref as DN;",
+    "use std::{fmt as fN, ops::{Add as aN, Sub as bN}};",
+    "use ::core::{self as cN, cell::Cell as CN};",
+    "pub(crate) use std::collections::*;",
+    "nothing!(1 | 2);",
+    "nothing![a b];",
+    "nothing! { a => b }",
+    "function!(gN);",
+    "struct SN; impl SN { nothing!(a); fn f() {} }",
+    "trait TN { nothing! { a } fn f(); }",
+    "macro_rules! mN { ($a:expr, $($b:ident),*) => { 1 }; (b) => { [2] } }",
+    "macro_rules! mN { () => { fn gN() {} } } mN!();",
+    "#[allow(clippy::foo, unused)] fn gN() {}",
+    "#[doc = text!()] fn gN() {}",
+    '#[doc = "a"] #[inline(never)] #[must_use] fn gN() -> u8 { 1 }',
+    "#[derive(Clone, Copy, PartialEq)] struct SN { a: u8, b: [u8; 2] }",
+    "#[derive(Debug)] enum EN { A, B(u8, i8), C { d: u8 } }",
+    '#[cfg(any(unix, windows, not(target_os = "none")))] fn gN() {}',
+    "#[repr(C, align(8))] struct SN(u8);",
+    "pub(in crate) const CN: u8 = 1 + 2 * 3;",
+    "static SN: &[(u8, &str)] = &[(1, \"a\"), (2, \"b\")];",
+    "type AN<'a, T> = Option<&'a mut [T]>;",
+    "fn gN<'a, T: Clone + 'a, const M: usize>(a: &'a [T; M]) -> &'a T where T: Copy { &a[0] }",
+    "trait TN: Clone { type A: Copy; const B: u8 = 1; fn f(&self) -> Self::A; }",
+    "struct SN<T>(T); impl<T> Drop for SN<T> { fn drop(&mut self) {} }",
+    "fn gN(a: u8) -> u8 { match a { 0 | 1 => 2, 3..=5 if a > 4 => { 6 } _ => a } }",
+    "fn gN(a: Option<u8>) -> u8 { let Some(b) = a else { return 0 }; if let Some(c) = a { b + c } else { b } }",
+    "fn gN() { 'a: loop { while true { break 'a; } } for i in 0..3 { let _ = i as u8; } }",
+    "fn gN() -> u8 { let f = |a: u8, b| -> u8 { a + b }; let (x, mut y) = (1, 2); y += x; f(x, y) }",
+    "fn gN(a: &[u8]) -> usize { a.iter().map(|b| *b as usize).sum::<usize>() + a[..1].len() }",
+    "unsafe fn gN(a: *const u8) -> u8 { unsafe { *a } }",
+    'extern "C" fn gN(a: u8) -> u8 { !a }',
+    "mod nN { pub fn f() -> u8 { super::hN() } } fn hN() -> u8 { self::nN::f(); 1 }",
+]
+MISTAKEN = re.compile(r"""'\w+\b(?!')|"[^"]*"|\w+|::|=>|->|\.\.=?|&&|\|\||[-+*/%&|^=!<>]=|.""")
+SLIPS = [
+    "::", ",", ";", ":", "=", "=>", "->", "|", "&", "!", "#", "$", ".", "..", "?", "<", ">", "+", "-", "*", "@", "'a", "1",
+    '"a"', "a", "_", "mod", "fn", "self", "super", "crate", "pub", "mut", "ref", "where", "as", "in", "if", "let", "const",
+]
+
+
+@topic("mistakes")
+def mistakes(rnd: random.Random) -> Program:
+    """items with one token too many, one too few, or a wrong one, also where `cfg` removes the
+    item, which the compilers have to reject alike"""
+
+    def item(n: int) -> str:
+        text = re.sub(r"(?<=[A-Za-z])N\b", str(n), rnd.choice(RIGHT))
+        tokens = MISTAKEN.findall(text)
+        places = [i for i, token in enumerate(tokens) if token not in " ([{"]
+        i = rnd.choice(places)
+        shape = rnd.randrange(5)
+        if tokens[i] in ")]}":
+            # The rest of the file is no part of the item.
+            tokens[i] = rnd.choice(")]}") if shape == 0 else f"{rnd.choice(SLIPS)} {tokens[i]}"
+        elif shape == 0:
+            tokens[i] = ""
+        elif shape == 1:
+            tokens[i] = f"{tokens[i]} {tokens[i]}"
+        elif shape == 2:
+            tokens[i] = f" {rnd.choice(SLIPS)} {tokens[i]}"
+        elif shape == 3:
+            tokens[i] = f" {rnd.choice(SLIPS)} "
+        else:
+            k = rnd.choice(places)
+            if tokens[k] not in ")]}":
+                tokens[i], tokens[k] = tokens[k], tokens[i]
+        if re.search(r"& *(mut +)?self *:", "".join(tokens)):
+            # rustc drops a `:` without a type here, except in the input of a macro.
+            return item(n)
+        # rustc checks the names of lints before `cfg` removes the item.
+        is_removed = "allow" not in text and rnd.random() < 0.25
+        return "#[cfg(false)] " * is_removed + "".join(tokens)
+
+    return Parts(MISTAKES, [item(n) for n in range(12)], is_strict=True)
 
 
 def described() -> str:

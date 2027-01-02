@@ -156,6 +156,56 @@ fn two_sources_compile_separately_then_link() {
     assert_eq!(out.status.code(), Some(42), "exit code mismatch");
 }
 
+/// `--ld -shared` leaves a reference to the program that loads the object,
+/// as a plugin makes it to its host; `-z defs` refuses it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_plugin_of_the_ld_persona_binds_to_the_program_that_loads_it() {
+    let dir = tempdir("ld-plugin");
+    write_source(
+        &dir,
+        "plugin.c",
+        "extern int base;\nint twice(int);\nint (*const by_pointer)(int) = twice;\n\
+         int plugin(int x) { return twice(x) + by_pointer(x) + base; }\n",
+    );
+    write_source(
+        &dir,
+        "host.c",
+        "#include <dlfcn.h>\nint base = 7;\nint twice(int x) { return 2 * x; }\n\
+         int main(int n, char **args) {\n\
+             void *l = dlopen(args[1], RTLD_NOW);\n\
+             int (*f)(int) = l ? (int (*)(int))dlsym(l, \"plugin\") : 0;\n\
+             return f ? f(5) : 1;\n\
+         }\n",
+    );
+    let badc = |args: &[&str]| {
+        let mut cmd = Command::new(badc());
+        cmd.args(args).current_dir(&dir).output().expect("run badc")
+    };
+    for args in [
+        &["-fPIC", "-c", "plugin.c", "-o", "plugin.o"][..],
+        &["--ld", "-shared", "plugin.o", "-o", "plugin.so"],
+        &["--ld", "-shared", "-z", "undefs", "plugin.o", "-o", "u.so"],
+        &["--export-all", "--export-data", "host.c", "-o", "host"],
+    ] {
+        let out = badc(args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+    for plugin in ["plugin.so", "u.so"] {
+        let out = Command::new(dir.join("host"))
+            .arg(dir.join(plugin))
+            .output();
+        assert_eq!(
+            out.expect("run the host").status.code(),
+            Some(27),
+            "{plugin}"
+        );
+    }
+    let out = badc(&["--ld", "-shared", "-z", "defs", "plugin.o", "-o", "d.so"]);
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("undefined reference to `twice'"), "{error}");
+}
+
 /// A reference whose asm label names a definition of its own unit binds to
 /// it, as gas binds a name within its file: a static one though another
 /// object defines the name as external, and on ELF a weak one (dyld refuses

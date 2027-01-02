@@ -250,8 +250,8 @@ impl<'a> LdsLinker<'a> {
     }
 
     /// Whether a dynamically linked image's branch reaches an undefined
-    /// weak symbol, which it may import through a PLT entry.
-    pub(super) fn calls_undefined_weak(&self) -> bool {
+    /// symbol it may import through a PLT entry.
+    pub(super) fn calls_undefined(&self) -> bool {
         self.dynamically_linked()
             && (self.objects.iter().enumerate()).any(|(oi, o)| {
                 (o.sections.iter().enumerate())
@@ -260,7 +260,8 @@ impl<'a> LdsLinker<'a> {
                     .any(|r| {
                         branch(self.machine, r.rtype)
                             && (r.sym as usize) < o.symbols.len()
-                            && self.undefweak_dynamic(oi, r.sym as usize)
+                            && (self.undefweak_dynamic(oi, r.sym as usize)
+                                || self.left_to_loader(oi, r.sym as usize))
                     })
             })
     }

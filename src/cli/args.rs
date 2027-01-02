@@ -773,12 +773,6 @@ impl Cli {
         }
     }
 
-    /// The first link option the link does not implement, by name, with
-    /// what stands in its way: a `-T` link's engine or the image writer
-    /// of the link without one. The `-z` keywords take the answers of the
-    /// table the `--ld` persona shares ([`badc::ZKeyword::in_script_link`],
-    /// [`badc::ZKeyword::in_hosted_link`]). The image without -T keeps
-    /// every local symbol of its inputs (`--discard-none`).
     /// Whether a reference no input defines becomes a load-time import
     /// rather than a link error: in an ELF shared library unless `-z defs`;
     /// in a Mach-O image under an `-undefined` other
@@ -802,6 +796,12 @@ impl Cli {
         self.link.gc_sections.unwrap_or(self.target.is_wasm())
     }
 
+    /// The first link option the link does not implement, by name, with
+    /// what stands in its way: a `-T` link's engine or the image writer
+    /// of the link without one. The `-z` keywords take the answers of the
+    /// table the `--ld` persona shares ([`badc::ZKeyword::in_script_link`],
+    /// [`badc::ZKeyword::in_hosted_link`]). The image without -T keeps
+    /// every local symbol of its inputs (`--discard-none`).
     pub(crate) fn link_refusal(&self, script: bool) -> Option<(String, &'static str)> {
         let link = &self.link;
         let elf = self.target.binary_format() == badc::BinaryFormat::Elf;
@@ -812,7 +812,7 @@ impl Cli {
             || (link.z.iter()).any(|kw| !wasm || !matches!(kw, badc::ZKeyword::StackSize(_)));
         let z_refusal = link.z.refusal(|kw| {
             if script {
-                kw.in_script_link()
+                kw.in_script_link(shared)
             } else {
                 kw.in_hosted_link(shared, !shared && self.exec_form().placed())
             }

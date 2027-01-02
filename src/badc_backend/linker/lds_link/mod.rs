@@ -271,6 +271,9 @@ pub struct LdsOptions {
     /// Shared libraries named on the command line, in order. Each takes
     /// a `DT_NEEDED` and satisfies references its exports name.
     pub shared_libs: Vec<SharedInput>,
+    /// `-z defs` / `--no-undefined`: a shared object's reference that
+    /// nothing defines is an error, and not left to the loader.
+    pub no_undefined: bool,
     /// `-rpath`: the library search path recorded in the image.
     pub rpath: Vec<String>,
     /// `--enable-new-dtags`: record the search path as `DT_RUNPATH`.
@@ -338,6 +341,7 @@ impl Default for LdsOptions {
             interp: None,
             export_dynamic: false,
             shared_libs: Vec::new(),
+            no_undefined: false,
             rpath: Vec::new(),
             new_dtags: false,
             fix_cortex_a53_843419: false,
@@ -353,7 +357,7 @@ impl LdsOptions {
     /// ([`ZKeyword::in_script_link`]); the first one it refuses comes
     /// back with the reason.
     pub fn take_z_keywords(&mut self, z: &ZKeywords) -> Result<(), (ZKeyword, &'static str)> {
-        if let Some(refused) = z.refusal(ZKeyword::in_script_link) {
+        if let Some(refused) = z.refusal(|kw| kw.in_script_link(self.shared)) {
             return Err(refused);
         }
         for kw in z.iter() {
@@ -371,6 +375,7 @@ impl LdsOptions {
                     }
                 }
                 ZKeyword::Muldefs => self.allow_multiple_definition = true,
+                ZKeyword::Defs(on) => self.no_undefined = on,
                 _ => {}
             }
         }

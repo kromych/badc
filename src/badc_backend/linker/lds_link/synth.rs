@@ -84,9 +84,8 @@ impl<'a> LdsLinker<'a> {
                 (sec.size, sec.addralign) = (size, align);
             }
         }
-        let plt = !self.opts.shared_libs.is_empty()
-            || self.calls_preemptible()
-            || self.calls_undefined_weak();
+        let plt =
+            !self.opts.shared_libs.is_empty() || self.calls_preemptible() || self.calls_undefined();
         if plt {
             let idx = self.push_synth_section(SYNTH_PLT, SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR);
             let synth = self.synth_obj;

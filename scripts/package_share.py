@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Make badc-share-<tag>.tar.gz, the files of a release's packages that do not depend on the processor.
 
-    python3 scripts/package_share.py --tag v0.7.0 --badx ./badx --out out
+    python3 scripts/package_share.py --tag v0.7.1 --badx ./badx --out out
     python3 scripts/package_share.py --self-test
 
 `man1/` has the manual page, made from what `badx --help` prints, and `examples/` the small program

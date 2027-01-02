@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Make the packages of a release from its archives and the templates in packaging/.
 
-    gh release download v0.7.0 --pattern 'badx-*' --pattern SHA256SUMS --dir assets
-    python3 scripts/packages.py --tag v0.7.0 --assets assets --out out
-    python3 scripts/packages.py --tag v0.7.0 --assets assets --out out recipes
+    gh release download v0.7.1 --pattern 'badx-*' --pattern SHA256SUMS --dir assets
+    python3 scripts/packages.py --tag v0.7.1 --assets assets --out out
+    python3 scripts/packages.py --tag v0.7.1 --assets assets --out out recipes
     python3 scripts/packages.py --self-test
 
 Each run makes badc-share-<tag>.tar.gz, with the manual page and the examples (package_share.py), for
@@ -221,7 +221,7 @@ def self_test() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("kinds", nargs="*", metavar="recipes|deb|rpm", help="default: all three")
-    parser.add_argument("--tag", help="the tag of the release, as v0.7.0")
+    parser.add_argument("--tag", help="the tag of the release, as v0.7.1")
     parser.add_argument("--assets", type=Path, help="the folder with SHA256SUMS and the archives of badx")
     parser.add_argument("--out", type=Path, default=Path("out/packages"))
     parser.add_argument("--self-test", action="store_true")

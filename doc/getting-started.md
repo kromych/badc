@@ -20,7 +20,7 @@ builds need. `badc --help` describes the rest.
 Each [release](https://github.com/kromych/badc/releases/latest) packages
 [one archive per driver](languages.md) for Linux x86-64, Linux ARM64, macOS
 ARM64, Windows x64, and Windows ARM64. The archive name gives the driver,
-tag, and Rust target triple, for example `badz-v0.7.0-aarch64-apple-darwin.tar.gz`.
+tag, and Rust target triple, for example `badz-v0.7.1-aarch64-apple-darwin.tar.gz`.
 Each archive holds the executable, `README.md`, and `LICENSE`; those of `badr` and
 `badx` also have `badr_cargo.py`, which [builds Cargo packages](../src/rust/README.md#use).
 The all-language driver is called `badx` starting in 0.6.1 and `badc-x` in 0.6.0. The

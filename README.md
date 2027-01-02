@@ -31,11 +31,11 @@ and x86-64, and Windows on ARM64 and x86-64, and WebAssembly modules,
 freestanding or for WASI, with 32-bit or 64-bit memory.
 
 CI runs about 120 jobs and 10,200 tests on every change to the code generator or
-the back end, and the tests of the changed parts on any other. The tests run a second time with the register allocator held to two
-registers per bank. Each test program must give the same result in the
-interpreter and natively. The SSA and the x86-64 and ARM64 assembly of every
-test fixture are kept as snapshots, so each change shows its effect on the code
-as a diff.
+the back end, and the tests of the changed parts on any other. The tests run a
+second time with the register allocator held to two registers per bank. Each test
+program must give the same result in the interpreter and natively. The SSA and the
+x86-64 and ARM64 assembly of every test fixture are kept as snapshots, so each
+change shows its effect on the code as a diff.
 
 Development goes along with [fuzzing](./doc/testing.md#fuzzing): a change to a
 frontend or to the optimizer is tested with random programs of the constructs

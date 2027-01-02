@@ -43,8 +43,8 @@ makes only the others, on Linux or macOS. `scripts/package_share.py`, which it u
 the examples give the commands that build them, and the script runs each:
 
 ```sh
-gh release download v0.7.0 --pattern 'badx-*' --pattern SHA256SUMS --dir assets
-python3 scripts/packages.py --tag v0.7.0 --assets assets --out out recipes
+gh release download v0.7.1 --pattern 'badx-*' --pattern SHA256SUMS --dir assets
+python3 scripts/packages.py --tag v0.7.1 --assets assets --out out recipes
 ```
 
 `.github/workflows/packages.yml` makes all of them, installs them in containers of
@@ -55,7 +55,7 @@ language. WinGet's manifests are installed only by the checks of its registry.
 release that exists, start it by hand:
 
 ```sh
-gh workflow run packages.yml -f tag=v0.7.0 -f publish=false
+gh workflow run packages.yml -f tag=v0.7.1 -f publish=false
 ```
 
 ## Registries

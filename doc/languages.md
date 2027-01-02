@@ -44,7 +44,7 @@ cargo build --release --features "full modula2 hare c3 zig fortran rust"
 ```
 
 A library user names the features it needs, as in
-`badc = { version = "0.7.0", features = ["full", "modula2"] }`.
+`badc = { version = "0.7.1", features = ["full", "modula2"] }`.
 
 ## Running
 

@@ -1,24 +1,24 @@
-# Release priorities after 0.6.1
+# Release priorities after 0.7.0
 
 The milestones group the open issues by release. This page names what each
 release is for and what remains to be tested and shipped.
 
-## 0.7.0
-
-* **Rust.** The seventh language. The [Rust frontend](../src/rust/README.md)
-  checks types, lifetimes, and borrows, brings its own `core`, `alloc`, and
-  `std`, and has the driver `badr`. Before the release, badc compiled by
-  itself reaches a fixed point and passes its tests on the five native targets
-  ([rust_fixpoint.py](../scripts/rust_fixpoint.py)).
-* **Targets.** [CorgOS and UEFI](native-compilation.md), for all languages
-  that can do without a C library.
-* **Correctness.** Every open issue of critical or high severity is fixed.
-  Keep the [five-platform release gate](testing.md#the-local-gate).
-
 ## 0.7.1
 
-[Milestone 0.7.1](https://github.com/kromych/badc/milestone/19) holds the
-issues that 0.7.0 leaves open.
+* **Packages.** The release workflow makes [packages](packages.md) for apt, dnf,
+  Homebrew, Chocolatey, and WinGet from the archives of a release, installs each of
+  them, and publishes them where the repository has an account.
+* **Compiler Explorer.** What it shows of a compilation is right for every
+  language: `-S` names the source lines, an inlined body keeps its lines, and the
+  object of a Rust library has the functions that other crates can use.
+* **Loops.** More of them become vector loops under `-O`.
+* **Build and tests.** CI tests the parts that a change concerns. A change to the
+  code generator or the back end still runs every test.
+
+## 0.7.2
+
+[Milestone 0.7.2](https://github.com/kromych/badc/milestone/20) holds the
+issues that 0.7.1 leaves open.
 
 * **Generated code.** Prioritize [integer live-range splitting](https://github.com/kromych/badc/issues/364)
   and [shared scratch-register rules](https://github.com/kromych/badc/issues/2287).
@@ -27,11 +27,10 @@ issues that 0.7.0 leaves open.
   cache](https://github.com/kromych/badc/issues/3675), vector functions on every
   instruction set that the processor has, the lints, and the unstable features
   that the frontend's [README](../src/rust/README.md) lists as missing.
-* **Build and tests.** Review the packaging and build costs of the compiler
-  crates. Pilot change-based test selection alongside the full gate and record
-  missed failures as well as time saved. Defer promoting prebuilt release
-  archives until the release workflow can check the tested commit against
-  the tag and verify the signed archives and checksums before publication.
+* **Build and tests.** Record what the selection of tests in CI misses, as well as
+  the time that it saves. Defer promoting prebuilt release archives until the
+  release workflow can check the tested commit against the tag and verify the signed
+  archives and checksums before publication.
 
 ## Later
 

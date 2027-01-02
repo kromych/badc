@@ -224,7 +224,8 @@ pub(crate) fn lower_fma(
 pub(crate) enum UnaryPlan {
     SimdRow(u32),
     ZeroSub,
-    SignXor(i64, StoreKind, VecLane),
+    /// An `xor` of the sign, or an `and` of the other bits.
+    Sign(BinOp, i64, StoreKind, VecLane),
 }
 
 impl UnaryPlan {
@@ -232,7 +233,7 @@ impl UnaryPlan {
         match self {
             UnaryPlan::SimdRow(_) => 1,
             UnaryPlan::ZeroSub => 2,
-            UnaryPlan::SignXor(..) => {
+            UnaryPlan::Sign(..) => {
                 if target.is_x86_64() {
                     4
                 } else {
@@ -246,7 +247,7 @@ impl UnaryPlan {
         match self {
             UnaryPlan::SimdRow(_) => None,
             UnaryPlan::ZeroSub => Some((lane.store_kind(), 0)),
-            UnaryPlan::SignXor(imm, sk, _) => Some((sk, imm)),
+            UnaryPlan::Sign(_, imm, sk, _) => Some((sk, imm)),
         }
     }
 
@@ -264,8 +265,8 @@ impl UnaryPlan {
                 lhs: aux.expect("zero vec"),
                 rhs: src,
             },
-            UnaryPlan::SignXor(_, _, vl) => Inst::VecBinop {
-                op: BinOp::Xor,
+            UnaryPlan::Sign(op, _, _, vl) => Inst::VecBinop {
+                op,
                 lane: vl,
                 bytes,
                 lhs: src,
@@ -290,16 +291,7 @@ pub(crate) fn lower_neg(
         if let Some(row) = simd::find(target, x86, Sem::FNeg(w), Form::V, bytes) {
             return Some(UnaryPlan::SimdRow(row));
         }
-        let x86_opt = target.is_x86_64().then_some(x86);
-        let (imm, sk, vl) = match lane {
-            VecLane::F64 => (i64::MIN, StoreKind::I64, VecLane::I64),
-            VecLane::F32 => (-0x8000_0000i64, StoreKind::I32, VecLane::I32),
-            _ => return None,
-        };
-        if vl.binop_in_one_instruction(BinOp::Xor, x86_opt, bytes) {
-            return Some(UnaryPlan::SignXor(imm, sk, vl));
-        }
-        return None;
+        return sign_op(target, x86, lane, bytes, BinOp::Xor);
     }
     if let Some(row) = simd::find(target, x86, Sem::Neg(w), Form::V, bytes) {
         return Some(UnaryPlan::SimdRow(row));
@@ -309,6 +301,24 @@ pub(crate) fn lower_neg(
         return Some(UnaryPlan::ZeroSub);
     }
     None
+}
+
+/// `op` of each number with its sign bit, or for an `and`, with the others.
+fn sign_op(
+    target: Target,
+    x86: X86Features,
+    lane: VecLane,
+    bytes: u8,
+    op: BinOp,
+) -> Option<UnaryPlan> {
+    let (sign, sk, vl) = match lane {
+        VecLane::F64 => (i64::MIN, StoreKind::I64, VecLane::I64),
+        VecLane::F32 => (-0x8000_0000i64, StoreKind::I32, VecLane::I32),
+        _ => return None,
+    };
+    let imm = if op == BinOp::And { !sign } else { sign };
+    let x86_opt = target.is_x86_64().then_some(x86);
+    (vl.binop_in_one_instruction(op, x86_opt, bytes)).then_some(UnaryPlan::Sign(op, imm, sk, vl))
 }
 
 pub(crate) fn splat_cost(target: Target, lane: VecLane) -> i32 {
@@ -342,16 +352,16 @@ pub(crate) fn vec_const_cost(target: Target, lane: VecLane, imm: i64) -> i32 {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Int32ToFpPlan {
+pub(crate) enum ConvertPlan {
     SingleRow(u32),
     A64SshllScvtf { sshll_2s: u32, scvtf_2d: u32 },
 }
 
-impl Int32ToFpPlan {
+impl ConvertPlan {
     pub(crate) fn cost(self) -> i32 {
         match self {
-            Int32ToFpPlan::SingleRow(_) => 1,
-            Int32ToFpPlan::A64SshllScvtf { .. } => 2,
+            ConvertPlan::SingleRow(_) => 1,
+            ConvertPlan::A64SshllScvtf { .. } => 2,
         }
     }
 }
@@ -361,15 +371,15 @@ pub(crate) fn lower_int32_to_fp(
     x86: X86Features,
     dst_lane: VecLane,
     dst_bytes: u8,
-) -> Option<Int32ToFpPlan> {
+) -> Option<ConvertPlan> {
     match (dst_lane, dst_bytes) {
         (VecLane::F32, 16) => {
             let row = simd::find(target, x86, Sem::Convert(Cvt::IntToSingle), Form::V, 16)?;
-            Some(Int32ToFpPlan::SingleRow(row))
+            Some(ConvertPlan::SingleRow(row))
         }
         (VecLane::F32, 32) if target.is_x86_64() => {
             let row = simd::find(target, x86, Sem::Convert(Cvt::IntToSingle), Form::V, 32)?;
-            Some(Int32ToFpPlan::SingleRow(row))
+            Some(ConvertPlan::SingleRow(row))
         }
         (VecLane::F64, 16 | 32) if target.is_x86_64() || (target.is_wasm() && dst_bytes == 16) => {
             let row = simd::find(
@@ -379,7 +389,7 @@ pub(crate) fn lower_int32_to_fp(
                 Form::V,
                 dst_bytes,
             )?;
-            Some(Int32ToFpPlan::SingleRow(row))
+            Some(ConvertPlan::SingleRow(row))
         }
         (VecLane::F64, 16) if target.is_aarch64() => {
             let sshll_2s = simd::find(target, x86, Sem::Extend(4, 8, true, false), Form::Shift, 8)?;
@@ -390,10 +400,36 @@ pub(crate) fn lower_int32_to_fp(
                 Form::V,
                 16,
             )?;
-            Some(Int32ToFpPlan::A64SshllScvtf { sshll_2s, scvtf_2d })
+            Some(ConvertPlan::A64SshllScvtf { sshll_2s, scvtf_2d })
         }
         _ => None,
     }
+}
+
+/// The conversion of each lane to one of the same width.
+pub(crate) fn lower_convert(
+    target: Target,
+    x86: X86Features,
+    cvt: Cvt,
+    bytes: u8,
+) -> Option<ConvertPlan> {
+    lower_unary(target, x86, Sem::Convert(cvt), bytes).map(ConvertPlan::SingleRow)
+}
+
+pub(crate) fn lower_unary(target: Target, x86: X86Features, sem: Sem, bytes: u8) -> Option<u32> {
+    simd::find(target, x86, sem, Form::V, bytes)
+}
+
+pub(crate) fn lower_fabs(
+    target: Target,
+    x86: X86Features,
+    lane: VecLane,
+    bytes: u8,
+) -> Option<UnaryPlan> {
+    if let Some(row) = lower_unary(target, x86, Sem::FAbs(lane.bytes()), bytes) {
+        return Some(UnaryPlan::SimdRow(row));
+    }
+    sign_op(target, x86, lane, bytes, BinOp::And)
 }
 
 /// Lane-mask comparison plan producing all-1s in truthy lanes and all-0s otherwise.
@@ -407,6 +443,13 @@ pub(crate) struct CmpMaskPlan {
 }
 
 impl CmpMaskPlan {
+    /// Whether a signed comparison with zero holds for the numbers below it
+    /// and not for those above it, or the other way around.
+    pub(crate) fn takes_negative(&self) -> Option<bool> {
+        let is_signed = matches!(simd::get(self.row).sem, Sem::CmpGt(_) | Sem::CmpGe(_));
+        (is_signed && !self.xor_sign_bias).then_some(self.swap ^ self.invert)
+    }
+
     /// The plan that sets the lanes which this one clears.
     pub(crate) fn complement(self) -> Self {
         match self.imm {
@@ -798,4 +841,23 @@ pub(crate) fn lower_byte_widen_acc(
         });
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The x86-64 baseline converts signed integers alone, and `vcvtudq2ps` is
+    /// an AVX-512 instruction at every length.
+    #[test]
+    fn a_conversion_of_the_baseline_is_not_an_avx512_one() {
+        let has = |target, cvt, bytes| {
+            lower_convert(target, X86Features::default(), cvt, bytes).is_some()
+        };
+        for bytes in [16, 32] {
+            assert!(has(Target::LinuxX64, Cvt::IntToSingle, bytes));
+            assert!(!has(Target::LinuxX64, Cvt::UIntToSingle, bytes));
+        }
+        assert!(has(Target::LinuxAarch64, Cvt::UIntToSingle, 16));
+    }
 }

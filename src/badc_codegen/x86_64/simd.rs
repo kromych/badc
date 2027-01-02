@@ -476,6 +476,11 @@ pub struct Decor {
     pub rc: Option<Rc>,
 }
 
+/// Whether AVX-512 alone has an instruction `name`, at any vector length.
+pub(crate) fn is_avx512_name(name: &str) -> bool {
+    by_name(name).is_none() && !evex_forms(name).is_empty()
+}
+
 /// The AT&T name of `name`, which only AVX-512 has, stating its memory
 /// operand's width of `bytes`, as [`evex_mnemonic`] reads it back.
 pub(crate) fn evex_width_named(name: &str, bytes: u32) -> Option<String> {
@@ -486,8 +491,7 @@ pub(crate) fn evex_width_named(name: &str, bytes: u32) -> Option<String> {
         _ => return None,
     };
     let named = format!("{name}{letter}");
-    let evex_only = by_name(name).is_none() && !evex_forms(name).is_empty();
-    (evex_only && evex_forms(&named).is_empty()).then_some(named)
+    (is_avx512_name(name) && evex_forms(&named).is_empty()).then_some(named)
 }
 
 /// The AVX-512 catalog's spelling of `name`, and the memory width an AT&T

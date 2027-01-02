@@ -988,8 +988,13 @@ elements of 4 and 8 bytes. On aarch64, and for smaller elements on x86-64, such
 a loop is vectorized only where each iteration stores the element anyway, or
 where the array is a local one whose address does not leave the function. The
 largest and the smallest integer of an array (`if (a[i] > m) m = a[i];`) are
-found with vectors. Those of floating point are not, as the result depends on
-the order of the elements where there are zeros of both signs or a NaN.
+found with vectors, and so is the number of elements of 1, 4, or 8 bytes that a
+comparison holds for (`c += a[i] > 3;`). The extremes of floating point are not,
+as the result depends on the order of the elements where there are zeros of both
+signs or a NaN.
+Square roots, absolute values, and the conversions of integers to
+floating-point numbers of their size have vectors too, on x86-64 those of signed
+32-bit integers only. A call of `abs` is a select under `-O`.
 
 Under `-O`, `a*b+c` becomes one fused multiply-add on both architectures, an
 instruction of the [baseline](#instruction-set-baseline). `-ffp-contract=`

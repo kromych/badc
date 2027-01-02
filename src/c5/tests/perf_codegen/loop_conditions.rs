@@ -175,3 +175,88 @@ fn the_largest_integer_of_an_array_is_a_reduction() {
         }
     }
 }
+
+/// The conversions that round once, the roots, and the absolute values have
+/// vectors where the target has the instruction. `None` is a scalar loop: the
+/// baseline of x86-64 converts neither unsigned nor 64-bit integers, and one
+/// instruction truncates to an `int` and to an `unsigned`.
+#[test]
+fn conversions_roots_and_absolute_values_have_vectors() {
+    let expected = [
+        ("f32_of_i32", Some("cvtdq2ps256"), Some("scvtf_4s")),
+        ("f32_of_u32", None, Some("ucvtf_4s")),
+        ("f64_of_i64", None, Some("scvtf_2d")),
+        ("f64_of_u64", None, Some("ucvtf_2d")),
+        ("i64_of_f64", None, Some("fcvtzs_2d")),
+        ("scaled_i32", Some("cvtdq2ps256"), Some("scvtf_4s")),
+        ("i32_of_f32", None, None),
+        ("u32_of_f32", None, None),
+        ("root_f64", Some("sqrtpd256"), Some("fsqrt_2d")),
+        ("root_f32", Some("sqrtps256"), Some("fsqrt_4s")),
+        (
+            "size_f64",
+            Some("op=And, lane=I64, bytes=32"),
+            Some("fabs_2d"),
+        ),
+        (
+            "size_f32",
+            Some("op=And, lane=I32, bytes=32"),
+            Some("fabs_4s"),
+        ),
+        ("negated_f64", Some("cmppd256"), Some("fcmgt_2d")),
+        ("size_i32", Some("pabsd256"), Some("neon_abs_4s")),
+        ("size_i16", Some("pabsw256"), Some("neon_abs_8h")),
+        ("size_i8", Some("pabsb256"), Some("neon_abs_16b")),
+        ("size_i64", Some("pcmpgtq256"), Some("neon_abs_2d")),
+    ];
+    for &target in super::super::ELF_TARGETS {
+        for (name, x64, arm64) in expected {
+            let dump = dump(ELEMENTWISE, name, target);
+            match if target.is_x86_64() { x64 } else { arm64 } {
+                Some(op) => assert!(dump.contains(op), "{target:?} {name} {op}: {dump}"),
+                None => assert!(!dump.contains("kind=V"), "{target:?} {name}: {dump}"),
+            }
+        }
+    }
+}
+
+/// The number of elements with a property is counted in lanes of 32 and 64
+/// bits: a lane where the comparison holds is -1, which the count loses. A loop
+/// that compares with the count itself stays scalar, and so does one whose
+/// count may need more bits than a lane has.
+#[test]
+fn elements_that_a_comparison_holds_for_are_counted_in_lanes() {
+    let types = [
+        ("i32", "pcmpgtd256", "cmgt_4s", "cmge_4s", "I32"),
+        ("u32", "pcmpgtd256", "cmhi_4s", "cmhs_4s", "I32"),
+        ("i64", "pcmpgtq256", "cmgt_2d", "cmge_2d", "I64"),
+        ("f32", "cmpps256", "fcmgt_4s", "fcmge_4s", "I32"),
+        ("f64", "cmppd256", "fcmgt_2d", "fcmge_2d", "I64"),
+    ];
+    for &target in super::super::ELF_TARGETS {
+        for (name, x64, above, upto, lane) in types {
+            let subtract = format!("VecBinop {{ op=Sub, lane={lane}");
+            for (counter, arm64) in [("above", above), ("upto", upto)] {
+                let compare = if target.is_x86_64() { x64 } else { arm64 };
+                for kind in ["", "_long"] {
+                    let name = format!("{counter}{kind}_{name}");
+                    let dump = dump(EXTREMES, &name, target);
+                    for op in [compare, &subtract] {
+                        assert!(dump.contains(op), "{target:?} {name} {op}: {dump}");
+                    }
+                }
+                let name = format!("{counter}_int_{name}");
+                let dump = dump(EXTREMES, &name, target);
+                assert!(dump.contains(&subtract), "{target:?} {name}: {dump}");
+            }
+        }
+        for name in ["zeros_f32", "zeros_f64", "nonzeros_i32", "low_count"] {
+            let dump = dump(EXTREMES, name, target);
+            assert!(dump.contains("SimdVal {"), "{target:?} {name}: {dump}");
+        }
+        for name in ["below_start_i32", "wide_count"] {
+            let dump = dump(EXTREMES, name, target);
+            assert!(!dump.contains("SimdVal {"), "{target:?} {name}: {dump}");
+        }
+    }
+}

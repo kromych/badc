@@ -1457,6 +1457,15 @@ impl VecLane {
         matches!(self, VecLane::F32 | VecLane::F64)
     }
 
+    /// The lane of a comparison's result: -1 where it holds, and 0.
+    pub(crate) fn int_of_same_width(self) -> Self {
+        match self {
+            VecLane::F32 => VecLane::I32,
+            VecLane::F64 => VecLane::I64,
+            _ => self,
+        }
+    }
+
     /// Narrower than the 64-bit scalar register width SSA integer ops run at.
     pub(crate) fn is_narrow_int(self) -> bool {
         matches!(self, VecLane::I8 | VecLane::I16 | VecLane::I32)

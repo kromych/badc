@@ -6543,7 +6543,7 @@ fn x64_negation_does_not_fuse_a_comparison_into_the_branch() {
 fn short_branch_choosing_values_is_a_select() {
     const SRC: &str = "long count_below(const int *p, int n, int k) {\n\
     long c = 0;\n\
-    for (int i = 0; i < n; i++) { if (p[i] < k) c++; }\n\
+    for (int i = 0; i < n; i++) { if (p[c] < k) c++; }\n\
     return c;\n}\n\
 long diamond(long x, long y) { long r; if (x < y) r = y - x; else r = x - y; return r; }\n\
 void minmax(long a, long b, long *lo, long *hi) {\n\

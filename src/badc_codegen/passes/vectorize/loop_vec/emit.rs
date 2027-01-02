@@ -1192,9 +1192,12 @@ fn emit_vec_preheader(
             VecOp::Load { .. } => {}
             VecOp::Forward { src } => ec.prep_invariant(src, lane, bytes),
             VecOp::SignBiasShr { lhs, .. } => ec.prep_invariant(lhs, lane, bytes),
-            VecOp::Int32ToFp { src_bytes, src, .. } => {
-                ec.prep_invariant(src, VecLane::I32, src_bytes);
-            }
+            VecOp::Convert {
+                src_lane,
+                src_bytes,
+                src,
+                ..
+            } => ec.prep_invariant(src, src_lane, src_bytes),
             VecOp::SelectCmp {
                 cmp,
                 v_true,
@@ -1265,6 +1268,10 @@ fn emit_vec_preheader(
                 }
                 let iv = ec.const_vec(red.bytes, StoreKind::I64, 0);
                 red_vec_inits.push(iv);
+            }
+            ReductionKind::Count { .. } => {
+                ec.prep_cmp_mask(red.cond_cmp.expect("cond_cmp present"), red.bytes);
+                red_vec_inits.push(ec.const_vec(red.bytes, red.lane.store_kind(), 0));
             }
             ReductionKind::OrderedFpFma { a, b: fb, .. } => {
                 ec.prep_invariant(a, red.lane, red.bytes);
@@ -1362,7 +1369,9 @@ fn emit_vec_body_ops(
     let mut red_body_phis: Vec<ValueId> = Vec::with_capacity(plan.reductions.len());
     for (ri, red) in plan.reductions.iter().enumerate() {
         let (pkind, is_f32) = match red.kind {
-            ReductionKind::IntAssoc { .. } | ReductionKind::ByteWiden { .. } => {
+            ReductionKind::IntAssoc { .. }
+            | ReductionKind::ByteWiden { .. }
+            | ReductionKind::Count { .. } => {
                 (vec_load_kind(red.bytes).expect("vec phi kind"), false)
             }
             ReductionKind::OrderedFpFma { .. } | ReductionKind::OrderedFpAddSub { .. } => {
@@ -1567,14 +1576,15 @@ fn emit_groups(
                 );
                 vec_val.insert(pc, bias);
             }
-            VecOp::Int32ToFp {
+            VecOp::Convert {
+                src_lane,
                 src_bytes,
                 plan: cplan,
                 src,
             } => {
-                let sv = ec.resolve_vec(src, VecLane::I32, src_bytes, vec_val);
+                let sv = ec.resolve_vec(src, src_lane, src_bytes, vec_val);
                 let res = match cplan {
-                    Int32ToFpPlan::SingleRow(row) => ec.b.push_inst(
+                    ConvertPlan::SingleRow(row) => ec.b.push_inst(
                         Inst::SimdVal {
                             op: row,
                             imm: None,
@@ -1582,7 +1592,7 @@ fn emit_groups(
                         },
                         false,
                     ),
-                    Int32ToFpPlan::A64SshllScvtf { sshll_2s, scvtf_2d } => {
+                    ConvertPlan::A64SshllScvtf { sshll_2s, scvtf_2d } => {
                         let wide = ec.b.push_inst(
                             Inst::SimdVal {
                                 op: sshll_2s,
@@ -1807,6 +1817,13 @@ fn emit_vec_body_tail(
                         )
                     }
                 }
+            }
+            ReductionKind::Count { .. } => {
+                // A lane where the comparison holds is -1.
+                let cmp = red.cond_cmp.expect("cond_cmp present");
+                let mask = ec.emit_cmp_mask(cmp, red.bytes, &vec_val);
+                let sub = red.int_vec_op.expect("int_vec_op present");
+                emit_combine(&mut ec.b, sub, (red.lane, red.bytes), cur_acc, mask)
             }
             ReductionKind::OrderedFpFma {
                 a,
@@ -2043,10 +2060,13 @@ fn finish_vec_loop(
                 };
                 red_exit_scalars.push(merged);
             }
-            ReductionKind::ByteWiden { ext_kind, .. } => {
+            ReductionKind::ByteWiden { ext_kind, .. } | ReductionKind::Count { ext_kind, .. } => {
                 let hplan = red.horiz_plan.expect("horiz_plan present");
-                let h =
-                    emit_horiz_int_reduction(&mut ec.b, hplan, VecLane::I64, next_v, LoadKind::I64);
+                let (lane, kind) = match red.lane {
+                    VecLane::I32 => (VecLane::I32, LoadKind::U32),
+                    _ => (VecLane::I64, LoadKind::I64),
+                };
+                let h = emit_horiz_int_reduction(&mut ec.b, hplan, lane, next_v, kind);
                 let init_is_zero_r = matches!(ec.b.func.insts[red.init as usize], Inst::Imm(0));
                 let sum = if init_is_zero_r {
                     h

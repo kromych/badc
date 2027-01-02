@@ -118,8 +118,12 @@ Single-module options:
 - `-D <ident=expr>`: override a constant declaration.
 - `-m <sym>`: entry symbol name (default: `main`).
 - `-M <path>`: module path prefix stripped from abort strings and diagnostics.
-- `-c`, `-S`, `-fsyntax-only`, `--jit`, `--interp` / `--vm`: select output or
-  execution mode; without one, the module is linked into an executable.
+- `-c`, `-S`, `--shared`, `-fsyntax-only`, `--jit`, `--interp` / `--vm`: select
+  output or execution mode; without one, the module is linked into an
+  executable. `--shared` links a shared library with the `export`ed functions.
+- `--track-pointers`, `--trace`: with `--interp`, report the use of freed
+  memory, and print each executed instruction.
+- `-fdiagnostics-color=<always|never|auto>`: color the diagnostics.
 - `-l <name>`: link the named library into the executable.
 - `-a <arch>`, `--target=<t>`, `-o <path>`, `-O`/`-O0`, `-g`/`-g0`,
   `--verify-ssa`, `--dump-ssa` (under `--jit` and `--interp` too),

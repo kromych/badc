@@ -1170,6 +1170,17 @@ pub(crate) fn link_args_exec_form(args: &[String]) -> badc::ExecForm {
     p.link.exec_form(false)
 }
 
+/// The color that `-fdiagnostics-color[=...]` or its negation asks for, `None` for
+/// what the terminal takes.
+pub(crate) fn color_choice(arg: &str) -> Result<Option<bool>, String> {
+    match arg.split_once('=').unwrap_or((arg, "")) {
+        ("-fno-diagnostics-color", "") | (_, "never") => Ok(Some(false)),
+        ("-fdiagnostics-color", "" | "always") => Ok(Some(true)),
+        (_, "auto") => Ok(None),
+        _ => Err(format!("`{arg}` takes `always`, `never` or `auto`")),
+    }
+}
+
 /// How many arguments, `arg` and operands from `rest`, the driver takes as
 /// a link option or a `-Wl,` / `-Xlinker` group; `None` when `arg` is
 /// neither. The Hare driver passes them to the link it runs through this one.

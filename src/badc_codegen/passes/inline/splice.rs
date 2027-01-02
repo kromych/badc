@@ -1,7 +1,7 @@
 //! Remap values and merge the callee body and stack frame at each call site.
 
 use super::*;
-use crate::badc_codegen::ir::{OnPanic, Rare};
+use crate::badc_codegen::ir::{InstSrc, OnPanic, Rare};
 use crate::badc_codegen::passes::invokes;
 use crate::badc_codegen::passes::result_in_place::is_result_address;
 
@@ -934,10 +934,10 @@ impl<'a> SitePlan<'a> {
 #[derive(Default)]
 struct Emitted {
     insts: Vec<Inst>,
-    src: Vec<crate::badc_codegen::ir::InstSrc>,
+    src: Vec<InstSrc>,
     f32: Vec<bool>,
     /// The position [`Self::push`] gives: the call site of the body spliced.
-    at: crate::badc_codegen::ir::InstSrc,
+    at: InstSrc,
 }
 
 impl Emitted {
@@ -950,6 +950,15 @@ impl Emitted {
 
     fn len(&self) -> u32 {
         self.insts.len() as u32
+    }
+}
+
+/// The position of instruction `pc` of `callee` once inlined: that of the call, or its own where
+/// the call has none, as in a generated entry wrapper.
+fn inlined_src(call: InstSrc, callee: &FunctionSsa, pc: u32) -> InstSrc {
+    match call.line {
+        0 => (callee.inst_src.get(pc as usize).copied()).unwrap_or_default(),
+        _ => call,
     }
 }
 
@@ -967,9 +976,11 @@ fn emit_callee_body(
     let remapped_args: Vec<ValueId> = p.args.iter().map(|&a| map_v(a, remap)).collect();
     let shift = |b: BlockId| b + p.callee_base;
     let mut phi_incoming: Vec<(BlockId, ValueId)> = Vec::new();
+    let call_src = out.at;
     for (ci, cblock) in callee.blocks.iter().enumerate() {
         let block_start = out.len();
         for ce_pc in cblock.inst_range.clone() {
+            out.at = inlined_src(call_src, callee, ce_pc);
             // A superseded arena entry the emit issues nothing for.
             if !p.facts.live[ce_pc as usize] {
                 p.callee_remap[ce_pc as usize] = NO_VALUE;
@@ -1800,9 +1811,9 @@ fn merge_frames(original: &mut FunctionSsa, plans: &[SitePlan<'_>]) -> MergedFra
 pub(super) fn splice_param_ref(
     kind: LoadKind,
     arg: ValueId,
-    src_pos: crate::badc_codegen::ir::InstSrc,
+    src_pos: InstSrc,
     new_insts: &mut Vec<Inst>,
-    new_inst_src: &mut Vec<crate::badc_codegen::ir::InstSrc>,
+    new_inst_src: &mut Vec<InstSrc>,
     new_f32: &mut Vec<bool>,
 ) -> ValueId {
     match param_read(kind, arg) {
@@ -2200,6 +2211,7 @@ pub(super) fn inline_caller(
                                 continue;
                             }
                             let cinst = &callee.insts[ce_pc as usize];
+                            let src_pos = inlined_src(src_pos, callee, ce_pc);
                             match cinst {
                                 Inst::LocalAddr(s) => {
                                     if let Some(&i) = param_slot_arg.get(s) {

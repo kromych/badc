@@ -1700,6 +1700,42 @@ fn c3_test_runner_and_shared_library() {
     assert!(std::fs::metadata(&so_path).unwrap().len() > 0);
 }
 
+/// The generated `main` has no line for its call of the program's `main`, so the code that the
+/// call is replaced with keeps its own lines.
+#[test]
+fn c3_optimized_main_has_the_lines_of_the_program() {
+    let dir = common::TempDir::new("badc-c3-lines");
+    let source = dir.join("a.c3");
+    std::fs::write(
+        &source,
+        "import std::io;\n\nfn void main()\n{\n\tio::printfn(\"%d\", 1);\n\tio::printfn(\"x\");\n}\n",
+    )
+    .unwrap();
+    for target in ["linux-x64", "linux-aarch64"] {
+        let out = badc()
+            .args(["-q", "-O", "-g", "-S", "-o", "-"])
+            .arg(format!("--target={target}"))
+            .arg(&source)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let main = text.split("\nmain:\n").nth(1).expect("main");
+        let lines: Vec<_> = (main.lines().take_while(|l| !l.is_empty()))
+            .filter_map(|l| l.split_once("a.c3:"))
+            .map(|(_, line)| line)
+            .collect();
+        assert!(
+            lines.starts_with(&["5"]) && lines.contains(&"6"),
+            "{target}: {lines:?}"
+        );
+    }
+}
+
 #[test]
 fn c3_debug_dwarf_and_mixed_compile_only() {
     let dir = TempDir::new("badc-cli-c3-dwarf-c");

@@ -2079,6 +2079,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("epoll_event_array_readback.c", 0),
     row("x86_simd_intrinsics.c", 0).skip(A64 | CLI_A64, "the target has no `<x86intrin.h>`"),
     row("inline_asm_x64_catalog.c", 42).skip(A64 | CLI_A64, X64_ASM),
+    row("inline_asm_x64_operand_blanks.c", 42).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_x64_paren_disp.c", 42).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_x64_seg_prefix_wrpkru.c", 42).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_x64_crc32.c", 42).skip(A64 | CLI_A64, X64_ASM),

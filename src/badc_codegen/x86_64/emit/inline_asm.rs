@@ -398,7 +398,7 @@ fn prepare_template(
     let Ok(raw_text) = core::str::from_utf8(&asm.template) else {
         return fail("inline asm: non-UTF8 template");
     };
-    let stripped = crate::badc_codegen::asm::strip_asm_comments(
+    let stripped = crate::badc_codegen::asm::scrub_asm_text(
         raw_text,
         crate::badc_codegen::asm::AsmComments::X86,
     );

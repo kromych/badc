@@ -861,7 +861,7 @@ fn symbol_riprel_displacement() {
     // in the operand; a segment override rides the instruction.
     let insns = parse_template(b"sarq $5, %%gs:(percpu_obj + 16)(%%rip)").unwrap();
     assert_eq!(insns[0].seg, Some(0x65));
-    assert_eq!(insns[0].sym_exprs, ["(percpu_obj + 16)"]);
+    assert_eq!(insns[0].sym_exprs, ["(percpu_obj+16)"]);
     assert_eq!(insns[0].operands[0], AsmOpnd::Imm(5));
     assert_eq!(insns[0].operands[1], AsmOpnd::SymRipRel { expr: 0 });
     // The single-`%` basic-asm spelling and the unparenthesized form.
@@ -869,7 +869,7 @@ fn symbol_riprel_displacement() {
     assert_eq!(insns[0].sym_exprs, ["obj+8"]);
     assert_eq!(insns[0].operands[0], AsmOpnd::SymRipRel { expr: 0 });
     let insns = parse_template(b"leaq (obj - 8)(%%rip), %%rdx").unwrap();
-    assert_eq!(insns[0].sym_exprs, ["(obj - 8)"]);
+    assert_eq!(insns[0].sym_exprs, ["(obj-8)"]);
     assert_eq!(insns[0].operands[0], AsmOpnd::SymRipRel { expr: 0 });
     // A template-local label keeps the label-address form; a literal
     // displacement keeps the relocation-free form.

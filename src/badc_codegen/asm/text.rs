@@ -698,6 +698,114 @@ pub enum AsmComments {
     A64,
 }
 
+/// The text as the assembler reads it: without comments, and on x86 with each register name
+/// beside its `%`. `None` when that is the text as it stands.
+pub(crate) fn scrub_asm_text(text: &str, syntax: AsmComments) -> Option<alloc::string::String> {
+    let stripped = strip_asm_comments(text, syntax);
+    let joined = match syntax {
+        AsmComments::X86 => join_register_names(stripped.as_deref().unwrap_or(text)),
+        AsmComments::A64 => None,
+    };
+    joined.or(stripped)
+}
+
+/// Drops the blanks between a `%` and the name after it, as GNU as does: `(% rdi)` is `(%rdi)`.
+/// A `%` after an operand is the remainder operator and stays as it is. The words that start a
+/// statement are no operands: a mnemonic with its prefixes, or the name of a directive.
+fn join_register_names(text: &str) -> Option<alloc::string::String> {
+    if !text.contains("% ") && !text.contains("%\t") {
+        return None;
+    }
+    let b = text.as_bytes();
+    let mut out = alloc::string::String::with_capacity(text.len());
+    let (mut i, mut copied) = (0, 0);
+    // What the statement has so far: only words, a directive's name, an operand just before `i`.
+    let (mut only_words, mut directive, mut operand) = (true, false, false);
+    while i < b.len() {
+        match b[i] {
+            b' ' | b'\t' | b'\r' => i += 1,
+            b'\n' | b';' => {
+                (only_words, directive, operand) = (true, false, false);
+                i += 1;
+            }
+            // A label, whose statement starts after it.
+            b':' if only_words => {
+                (directive, operand) = (false, false);
+                i += 1;
+            }
+            b'%' => {
+                let name = i + 1 + usize::from(b.get(i + 1) == Some(&b'%'));
+                let blanks = b[name..].iter().take_while(|c| matches!(c, b' ' | b'\t'));
+                let end = name + blanks.count();
+                let is_name = b
+                    .get(end)
+                    .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'\\');
+                if end > name && is_name && !operand {
+                    out.push_str(&text[copied..name]);
+                    copied = end;
+                }
+                (only_words, operand) = (false, false);
+                i = end;
+            }
+            b'"' => {
+                i = quoted_run(b, i).0;
+                (only_words, operand) = (false, true);
+            }
+            b'\'' => {
+                i = parse_asm_char_const(b, i).map_or(i + 1, |(_, end)| end);
+                (only_words, operand) = (false, true);
+            }
+            c if is_symbol_byte(c) => {
+                let word = b[i..].iter().take_while(|&&c| is_symbol_byte(c)).count();
+                operand = !only_words || directive;
+                directive |= only_words && c == b'.';
+                i += word;
+            }
+            c => {
+                (only_words, operand) = (false, matches!(c, b')' | b']' | b'}'));
+                i += 1;
+            }
+        }
+    }
+    if copied == 0 {
+        return None;
+    }
+    out.push_str(&text[copied..]);
+    Some(out)
+}
+
+/// `operands` without the blanks beside punctuation, as GNU as reads them: `%st (1)` is `%st(1)`.
+/// One between two words stays, and so does all of a quoted name and of a character.
+pub(crate) fn drop_operand_blanks(operands: &str) -> alloc::borrow::Cow<'_, str> {
+    let b = operands.as_bytes();
+    let is_word = |c: u8| is_symbol_byte(c) && c != b'$' || matches!(c, b'"' | b'\'');
+    let is_blank = |c: u8| matches!(c, b' ' | b'\t');
+    if !b.iter().any(|&c| is_blank(c)) {
+        return alloc::borrow::Cow::Borrowed(operands);
+    }
+    let mut out = alloc::string::String::with_capacity(operands.len());
+    let mut i = 0;
+    while i < b.len() {
+        let mut end = match b[i] {
+            b'"' => quoted_run(b, i).0,
+            b'\'' => parse_asm_char_const(b, i).map_or(i + 1, |(_, end)| end),
+            _ => i + 1,
+        };
+        while !operands.is_char_boundary(end) {
+            end += 1;
+        }
+        let beside = |c: Option<&u8>| c.is_none_or(|&c| !is_word(c));
+        let next = b[end..].iter().find(|&&c| !is_blank(c));
+        if !is_blank(b[i]) {
+            out.push_str(&operands[i..end]);
+        } else if !beside(next) && !beside(out.as_bytes().last()) {
+            out.push(' ');
+        }
+        i = end;
+    }
+    alloc::borrow::Cow::Owned(out)
+}
+
 /// Strip assembler comments from an inline-asm template. A block comment
 /// becomes one space so the tokens around it stay separate; a line comment
 /// runs to the newline, which is kept because it separates statements.
@@ -952,6 +1060,27 @@ mod asm_comment_tests {
     }
     fn a64(t: &str) -> alloc::string::String {
         strip_asm_comments(t, AsmComments::A64).unwrap_or_else(|| t.into())
+    }
+
+    #[test]
+    fn a_register_name_joins_its_percent_sign() {
+        let x86 = |t: &str| scrub_asm_text(t, AsmComments::X86);
+        for (text, joined) in [
+            ("movq % r8, %%\trax", "movq %r8, %%rax"),
+            ("a: push % rbx # x\nrep movsb", "a: push %rbx \nrep movsb"),
+            (".cfi_offset % rbp, -16", ".cfi_offset %rbp, -16"),
+            (
+                ".macro m r\npush % \\r\n.endm",
+                ".macro m r\npush %\\r\n.endm",
+            ),
+        ] {
+            assert_eq!(x86(text).as_deref(), Some(joined));
+        }
+        // The remainder operator, a string, and a character.
+        for text in [".long a % b, (a) % b", ".ascii \"% r\"", "cmpb $'%, %al"] {
+            assert_eq!(x86(text), None, "{text}");
+        }
+        assert_eq!(scrub_asm_text("bl % x", AsmComments::A64), None);
     }
 
     /// A template with no comment character is returned untouched.

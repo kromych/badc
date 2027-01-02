@@ -509,6 +509,11 @@ fn val_mul(
     loop {
         skip_ws(b, i);
         let op = match (b.get(*i), b.get(*i + 1)) {
+            // Extended asm writes the remainder operator as `%%`.
+            (Some(b'%'), Some(b'%')) => {
+                *i += 2;
+                b'%'
+            }
             (Some(&c @ (b'*' | b'/' | b'%')), _) => {
                 *i += 1;
                 c

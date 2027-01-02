@@ -3090,7 +3090,7 @@ pub(crate) fn reject_unit_symbol_items(
 /// the parse-time validation see identical statements. Stripping and
 /// renaming keep every line where it is; the expansion maps its own.
 pub(crate) fn prepare_file_asm_text(text: &str, comments: AsmComments) -> AsmPrepared {
-    let stripped = strip_asm_comments(text, comments);
+    let stripped = scrub_asm_text(text, comments);
     let text = stripped.as_deref().unwrap_or(text);
     let mut prepared = expand_file_asm_macros(text, 4).unwrap_or_else(|| AsmPrepared {
         text: alloc::string::String::from(text),
@@ -3114,7 +3114,7 @@ pub(crate) fn materialize_file_asm(
     sink: &mut AsmSectionSink,
 ) -> Result<(), alloc::string::String> {
     for text in templates {
-        let stripped = strip_asm_comments(text, comments);
+        let stripped = scrub_asm_text(text, comments);
         let text = stripped.as_deref().unwrap_or(text);
         let mut blocks = match extract_asm_sections(text, dialect) {
             Ok(Some(ex)) if ex.is_linkage_only() => {

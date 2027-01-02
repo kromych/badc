@@ -1960,6 +1960,38 @@ mod code_mode_tests {
         (out, rs)
     }
 
+    /// GNU as reads an operand without the blanks beside its punctuation.
+    #[test]
+    fn blanks_beside_operand_punctuation_do_not_count() {
+        for (spaced, plain) in [
+            ("leaq 0x1a8 (% rdi), % r8", "leaq 0x1a8(%rdi), %r8"),
+            ("pushq\t%\trbx", "pushq %rbx"),
+            ("jmp * % rax", "jmp *%rax"),
+            ("call *8 ( % rax , % rcx , 4 )", "call *8(%rax,%rcx,4)"),
+            ("movq % fs : 0, % rax", "movq %fs:0, %rax"),
+            ("movq %fs:(% rax), % rcx", "movq %fs:(%rax), %rcx"),
+            ("fxch % st ( 1 )", "fxch %st(1)"),
+            ("addl $ - 5 , % ecx", "addl $-5, %ecx"),
+            ("addl $(7 % 4), % eax", "addl $3, %eax"),
+            (
+                "rep stosb ; lock incl ( % rdi )",
+                "rep stosb\nlock incl (%rdi)",
+            ),
+            (
+                "vmovups % zmm1, % zmm2 { % k1 } { z }",
+                "vmovups %zmm1, %zmm2{%k1}{z}",
+            ),
+            ("1: jmp 1b ; movb $' , %al", "1: jmp 1b\nmovb $32, %al"),
+            (
+                "movb $',, %al ; movb $'\\'', %cl; movb $'a , %dl",
+                "movb $44, %al\nmovb $39, %cl\nmovb $97, %dl",
+            ),
+            (".long 7 % 4, 9 % (2 + 2)", ".long 3, 1"),
+        ] {
+            assert_eq!(assemble(spaced), assemble(plain), "{spaced}");
+        }
+    }
+
     /// Each x87 routine expanded in place of its call is the encoding of
     /// its text.
     #[test]

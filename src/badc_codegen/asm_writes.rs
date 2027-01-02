@@ -11,7 +11,7 @@ use crate::badc_codegen::target::Target;
 /// the stack and frame pointers. An asm block whose clobbers the language infers
 /// takes these.
 pub fn asm_template_writes(target: Target, template: &[u8]) -> (u32, u32) {
-    use crate::badc_codegen::asm::{AsmComments, strip_asm_comments};
+    use crate::badc_codegen::asm::{AsmComments, scrub_asm_text};
     let a64 = target.is_aarch64();
     let raw = alloc::string::String::from_utf8_lossy(template);
     let syntax = if a64 {
@@ -19,7 +19,7 @@ pub fn asm_template_writes(target: Target, template: &[u8]) -> (u32, u32) {
     } else {
         AsmComments::X86
     };
-    let stripped = strip_asm_comments(&raw, syntax);
+    let stripped = scrub_asm_text(&raw, syntax);
     let text = stripped.as_deref().unwrap_or(&raw);
     let kept = if a64 {
         !(1 << 29 | 1 << 31)

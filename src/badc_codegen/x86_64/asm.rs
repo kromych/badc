@@ -1617,34 +1617,37 @@ fn parse_operand(tok: &str, labels: &[&str], file_scope: bool) -> Result<AsmOpnd
 /// scaled-index memory operand carries its own commas, as in
 /// `8(%%rax, %%rbx, 4)`).
 fn split_asm_operands(rest: &str) -> Vec<&str> {
+    use crate::badc_codegen::asm::{parse_asm_char_const, quoted_run};
+    let b = rest.as_bytes();
     let mut out = Vec::new();
-    let (mut depth, mut start) = (0i32, 0usize);
-    // Single-quoted character constants and double-quoted symbol names are
-    // opaque to comma and parenthesis scanning.
-    let mut quote: Option<char> = None;
-    let mut esc = false;
-    for (i, c) in rest.char_indices() {
-        if let Some(q) = quote {
-            match c {
-                _ if esc => esc = false,
-                '\\' => esc = true,
-                c if c == q => quote = None,
-                _ => {}
-            }
-            continue;
+    // `end` is past the last character that is no blank, or is one in a character constant.
+    let (mut depth, mut start, mut end, mut i) = (0i32, 0usize, 0usize, 0usize);
+    while i < b.len() {
+        // Character constants and quoted symbol names are opaque to the scan for commas and
+        // parentheses.
+        let mut next = match b[i] {
+            b'"' => quoted_run(b, i).0,
+            b'\'' => parse_asm_char_const(b, i).map_or(i + 1, |(_, next)| next),
+            _ => i + 1,
+        };
+        while !rest.is_char_boundary(next) {
+            next += 1;
         }
-        match c {
-            '\'' | '"' => quote = Some(c),
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            ',' if depth == 0 => {
-                out.push(rest[start..i].trim());
-                start = i + 1;
+        match b[i] {
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            b',' if depth == 0 => {
+                out.push(rest[start..end.max(start)].trim_start());
+                start = next;
             }
             _ => {}
         }
+        if !b[i].is_ascii_whitespace() && (b[i] != b',' || depth != 0) {
+            end = next;
+        }
+        i = next;
     }
-    let last = rest[start..].trim();
+    let last = rest[start..end.max(start)].trim_start();
     if !last.is_empty() {
         out.push(last);
     }
@@ -1884,7 +1887,7 @@ fn strip_outer_parens(s: &str) -> &str {
 
 /// Parse a decimal or `0x`-hex integer, optionally signed.
 fn parse_int(s: &str) -> Option<i64> {
-    crate::badc_codegen::asm::eval_const_expr(s.trim())
+    crate::badc_codegen::asm::eval_const_expr(s)
 }
 
 /// The location expression of an operand, or `None` when the text holds no
@@ -2057,7 +2060,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
     let text =
         core::str::from_utf8(tmpl).map_err(|_| String::from("inline asm: non-UTF8 template"))?;
     let stripped;
-    let text = match crate::badc_codegen::asm::strip_asm_comments(
+    let text = match crate::badc_codegen::asm::scrub_asm_text(
         text,
         crate::badc_codegen::asm::AsmComments::X86,
     ) {
@@ -2291,6 +2294,8 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                 None => (rest, ""),
             };
         }
+        let unspaced = crate::badc_codegen::asm::drop_operand_blanks(rest);
+        let rest = unspaced.as_ref();
         // The rest of the statement reads the mnemonic as text (the direct
         // branches below), so resolve its case once here.
         let folded = fold_mnemonic_case(mnem_tok);
@@ -2467,7 +2472,7 @@ fn strip_evex_decorators<'a>(
     op: &'a str,
     decor: &mut super::simd::Decor,
 ) -> Result<&'a str, String> {
-    let mut tok = op.trim_end();
+    let mut tok = op;
     while let Some(body) = tok.strip_suffix('}') {
         let Some(at) = body.rfind('{') else {
             return Err(format!("inline asm: unbalanced `{{` in operand `{op}`"));

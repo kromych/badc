@@ -448,7 +448,7 @@ impl AsmBlock {
             AsmComments::X86
         };
         let raw = alloc::string::String::from_utf8_lossy(&self.template);
-        let stripped = crate::badc_codegen::asm::strip_asm_comments(&raw, syntax);
+        let stripped = crate::badc_codegen::asm::scrub_asm_text(&raw, syntax);
         let t = stripped.as_deref().unwrap_or(&raw).as_bytes();
         self.clobbers_sp(target)
             || self.names_bound_operand(true)

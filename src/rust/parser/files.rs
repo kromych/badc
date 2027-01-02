@@ -5,7 +5,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::ParseEnv;
+use super::{ParseEnv, delimiters};
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::lexer;
 use crate::rust::span::{Origin, Source, Span};
@@ -172,10 +172,18 @@ impl ParseEnv<'_> {
         self.module_file(file, text, own, span)
     }
 
-    /// The tokens of a file of the crate.
+    /// The tokens of a file of the crate, which is a sequence of token trees whatever `cfg`
+    /// removes from it.
     pub(super) fn lex(&self, source: &Source) -> Result<Vec<Token>, Vec<RustError>> {
         let tokens = lexer::lex(source)?;
         if source.origin != Origin::Library {
+            delimiters::check(&tokens).map_err(|wrong| {
+                wrong.error(|span| {
+                    let line = source.line_of(span.start());
+                    let text = source.line(line);
+                    (line, text.len() - text.trim_start().len())
+                })
+            })?;
             self.sources.note(&tokens);
         }
         Ok(tokens)

@@ -875,7 +875,7 @@ impl Checker<'_> {
     fn check_cast(&mut self, cast: &Cast) -> Res<()> {
         self.span = cast.span;
         let from = self.known(cast.from)?;
-        let to = self.structural(cast.to)?;
+        let to = self.known(cast.to)?;
         if let (TyKind::Int(_) | TyKind::Var(_), TyKind::Ptr(_, t)) =
             (self.kind(from), self.kind(to))
             && !self.is_var(t)

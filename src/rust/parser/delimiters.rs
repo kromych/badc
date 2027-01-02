@@ -1,7 +1,7 @@
 //! Delimiters that do not match.
 //!
-//! The parser finds such a place late and calls it by what the grammar wants there. The tokens of
-//! the file alone tell which delimiter has no partner.
+//! The parser would find such a place late and call it by what the grammar wants there. The tokens
+//! of the file alone tell which delimiter has no partner.
 
 use alloc::format;
 use alloc::string::String;

@@ -380,44 +380,10 @@ impl ParseEnv<'_> {
             Ok(_) => {}
             Err(e) => errors.push(e),
         }
-        self.explain_delimiters(&mut errors);
         errors.sort_by_key(|e| e.span);
         // Tokens that were parsed twice have their errors twice.
         errors.dedup_by(|a, b| (a.span, &a.message) == (b.span, &b.message));
         Err(errors)
-    }
-}
-
-impl ParseEnv<'_> {
-    /// Replaces the errors in each file with delimiters that do not match by the one that says so.
-    fn explain_delimiters(&self, errors: &mut Vec<RustError>) {
-        let mut done: Vec<usize> = Vec::new();
-        for at in errors.iter().map(|e| e.span.start()).collect::<Vec<_>>() {
-            let Some((file, source)) = self.sources.find(at) else {
-                continue;
-            };
-            if done.contains(&file) {
-                continue;
-            }
-            done.push(file);
-            let Ok(tokens) = super::lexer::lex(&source) else {
-                continue;
-            };
-            let Err(wrong) = delimiters::check(&tokens) else {
-                continue;
-            };
-            let error = wrong.error(|span| {
-                let line = source.line_of(span.start());
-                let text = source.line(line);
-                (line, text.len() - text.trim_start().len())
-            });
-            errors.retain(|e| {
-                self.sources
-                    .find(e.span.start())
-                    .is_none_or(|f| f.0 != file)
-            });
-            errors.push(error);
-        }
     }
 }
 

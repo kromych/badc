@@ -419,7 +419,17 @@ impl<'a> Parser<'a> {
         let AttrArgs::Group(_, tokens) = &derive.args else {
             return Ok(Vec::new());
         };
-        let parts = split_at_commas(tokens).map(|part| {
+        // A comma can end the list.
+        let list = match tokens.split_last() {
+            Some((last, rest)) if last.kind == TokenKind::Comma => rest,
+            Some(_) => tokens,
+            None => return Ok(Vec::new()),
+        };
+        let parts = parts_at_commas(list).map(|part| {
+            if part.is_empty() {
+                let message = "expected identifier, found `,`";
+                return Err(RustError::new(Phase::Parse, derive.span, message));
+            }
             let mut sub = self.sub_parser_slice(part);
             let (path, span) = sub.parse_simple_path()?;
             if !sub.at_eof() {
@@ -804,14 +814,17 @@ fn visible(tokens: &[Token]) -> Vec<Token> {
 
 /// The nonempty parts of `tokens` between the commas that are outside of groups.
 fn split_at_commas(tokens: &[Token]) -> impl Iterator<Item = &[Token]> {
+    parts_at_commas(tokens).filter(|part| !part.is_empty())
+}
+
+fn parts_at_commas(tokens: &[Token]) -> impl Iterator<Item = &[Token]> {
     let mut depth = 0usize;
-    let parts = tokens.split(move |t| {
+    tokens.split(move |t| {
         if t.kind.is_open_delim().is_some() {
             depth += 1;
         } else if t.kind.is_close_delim().is_some() {
             depth = depth.saturating_sub(1);
         }
         depth == 0 && t.kind == TokenKind::Comma
-    });
-    parts.filter(|part| !part.is_empty())
+    })
 }

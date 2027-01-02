@@ -270,6 +270,11 @@ fn lex_with(
                     let suffix_idx = (suffix_start as usize).min(text.len());
                     let body = &text[..suffix_idx];
                     let suffix = &text[suffix_idx..];
+                    if suffix == "_" {
+                        let message = "underscore literal suffix is not allowed";
+                        errors.push(RustError::new(Phase::Lex, span, message));
+                        continue;
+                    }
 
                     match decode_literal(kind, body, suffix, span) {
                         Ok(kind) => {

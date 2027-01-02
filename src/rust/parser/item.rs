@@ -266,7 +266,11 @@ impl<'a> Parser<'a> {
     pub(super) fn parse_file(&mut self) -> Result<Contents, RustError> {
         let attrs = self.parse_inner_attrs()?;
         let mut items = Vec::new();
-        while self.is_enabled(&attrs)? && !self.at_eof() {
+        if !self.is_enabled(&attrs)? {
+            return Ok(Contents { attrs, items });
+        }
+        let attrs = self.module_attrs(attrs)?;
+        while !self.at_eof() {
             items.append(&mut self.parse_items_or_macro()?);
         }
         Ok(Contents { attrs, items })
@@ -450,7 +454,10 @@ impl<'a> Parser<'a> {
         if self.at_macro_rules() || self.at_macro_call() {
             self.expect_no_vis_of_macro(start)?;
         }
-        if self.at_macro_rules() || self.at_decl_macro() {
+        if self.at_macro_rules() {
+            return self.parse_rules_parts().map(|_| true);
+        }
+        if self.at_decl_macro() {
             return self.skip_item().map(|_| true);
         }
         if self.at_macro_call() {
@@ -498,8 +505,10 @@ impl<'a> Parser<'a> {
     /// An invocation that is an item.
     pub(super) fn parse_item_macro_call(&mut self) -> Result<MacroCall, RustError> {
         let call = self.parse_macro_call()?;
-        if call.delim != Delim::Brace {
-            let _ = self.eat(&TokenKind::Semi);
+        if call.delim != Delim::Brace && !self.eat(&TokenKind::Semi) {
+            let message = "macros that expand to items must be delimited with braces or followed \
+                           by a semicolon";
+            return Err(RustError::new(Phase::Parse, call.site.span, message));
         }
         Ok(call)
     }
@@ -688,18 +697,25 @@ impl<'a> Parser<'a> {
             && matches!(self.peek(2).kind, TokenKind::Ident(_))
     }
 
-    /// Parses `macro_rules! name { ... }`.
-    pub(super) fn parse_macro_rules(
-        &mut self,
-        attrs: &[Attr],
-    ) -> Result<macros::MacroDef, RustError> {
-        let start = self.advance();
+    /// The name and the rules of a `macro_rules!` item.
+    fn parse_rules_parts(&mut self) -> Result<(String, Vec<Token>, Span), RustError> {
+        self.advance();
         self.expect(&TokenKind::Bang)?;
         let (name, _) = self.expect_ident()?;
         let (delim, body, end) = self.parse_delim_group()?;
         if delim != Delim::Brace {
             self.expect(&TokenKind::Semi)?;
         }
+        Ok((name, body, end))
+    }
+
+    /// Parses `macro_rules! name { ... }`.
+    pub(super) fn parse_macro_rules(
+        &mut self,
+        attrs: &[Attr],
+    ) -> Result<macros::MacroDef, RustError> {
+        let start = self.cur().span;
+        let (name, body, end) = self.parse_rules_parts()?;
         self.gate_rules(&body)?;
         let edition = start.edition();
         let span = start.merge(end);
@@ -1311,10 +1327,12 @@ impl<'a> Parser<'a> {
                     is_mut: self.eat_kw(Kw::Mut),
                 },
             };
-            return Ok(FnParam::SelfParam {
-                by,
-                span: start.merge(self.bind_self()?),
-            });
+            let span = start.merge(self.bind_self()?);
+            if self.at(&TokenKind::Colon) {
+                let message = "type not allowed for shorthand `self` parameter";
+                return Err(RustError::new(Phase::Parse, span, message));
+            }
+            return Ok(FnParam::SelfParam { by, span });
         }
         if self.is_typed_self_param() {
             let is_mut = self.eat_kw(Kw::Mut);
@@ -1612,7 +1630,8 @@ impl<'a> Parser<'a> {
 
     fn is_self_param(&self) -> bool {
         let mut idx = 0;
-        if self.peek(idx).kind == TokenKind::And {
+        let is_ref = self.peek(idx).kind == TokenKind::And;
+        if is_ref {
             idx += 1;
             if matches!(self.peek(idx).kind, TokenKind::Lifetime(_)) {
                 idx += 1;
@@ -1622,7 +1641,7 @@ impl<'a> Parser<'a> {
             idx += 1;
         }
         self.peek(idx).kind == TokenKind::Kw(Kw::SelfLower)
-            && self.peek(idx + 1).kind != TokenKind::Colon
+            && (is_ref || self.peek(idx + 1).kind != TokenKind::Colon)
     }
 
     fn is_typed_self_param(&self) -> bool {
@@ -2380,6 +2399,7 @@ impl<'a> Parser<'a> {
                 self.cursor.skip_group();
                 return Ok(Vec::new());
             }
+            let attrs = self.module_attrs(attrs)?;
             while !self.at(&TokenKind::RBrace) && !self.at_eof() {
                 items.append(&mut self.parse_items_or_macro()?);
             }
@@ -2477,6 +2497,9 @@ impl<'a> Parser<'a> {
 
     /// Parses a part of an import. No name comes before the first one.
     fn parse_use_subtree(&mut self, is_first: bool) -> Result<UseTree, RustError> {
+        if !is_first && !self.is_dry() {
+            self.expect_no_root()?;
+        }
         // The path can begin with a substituted type.
         self.eat(&TokenKind::FragOpen(FragGroup::Ty));
         let span = self.cur().span;
@@ -2495,6 +2518,14 @@ impl<'a> Parser<'a> {
             },
             None => tree,
         })
+    }
+
+    fn expect_no_root(&self) -> Result<(), RustError> {
+        if !self.at(&TokenKind::ColonColon) {
+            return Ok(());
+        }
+        let message = "the crate root in paths can only be used in start position";
+        Err(RustError::new(Phase::Parse, self.cur().span, message))
     }
 
     fn parse_use_tree_after(&mut self, is_first: bool) -> Result<UseTree, RustError> {
@@ -2527,6 +2558,7 @@ impl<'a> Parser<'a> {
         let name = SpannedName { text, span };
         self.eat(&TokenKind::FragClose(FragGroup::Ty));
         if self.eat(&TokenKind::ColonColon) {
+            self.expect_no_root()?;
             let rest = Box::new(self.parse_use_subtree(false)?);
             return Ok(UseTree::Path { prefix: name, rest });
         }

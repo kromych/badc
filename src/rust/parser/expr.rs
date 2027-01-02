@@ -618,8 +618,10 @@ impl<'a> Parser<'a> {
                 continue;
             }
 
-            // Assignment and compound assignment (precedence 1, right-associative).
+            // Assignment and compound assignment (precedence 1, right-associative). A range is no
+            // left side.
             if min_prec <= 1
+                && last.is_none_or(|(prec, _)| prec > 2)
                 && let Some(assign_op) = self.peek_assign_op()
             {
                 self.advance();
@@ -1966,8 +1968,9 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Whether an expression that can be left out is here. `_` is none.
     fn can_start_expr(&self) -> bool {
-        self.cur().kind.starts_operand()
+        self.cur().kind.starts_operand() && !self.at_word("_")
     }
 
     fn at_gen_block(&self) -> bool {

@@ -247,6 +247,10 @@ impl Stored for AttrArgs {
                     w.text(name);
                 }
             }
+            Self::Macro(tokens) => {
+                w.out.push(4);
+                tokens.write(w);
+            }
         }
     }
     fn read(r: &mut Reader<'_>) -> Self {
@@ -257,6 +261,7 @@ impl Stored for AttrArgs {
                 let delim = Delim::read(r);
                 Self::Group(delim, Rc::read(r))
             }
+            4 => Self::Macro(Rc::read(r)),
             _ => Self::Traits((0..r.len()).map(|_| r.name_of(std_derive)).collect()),
         }
     }

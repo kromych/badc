@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::Parser;
-use super::expand::CallSite;
+use super::expand::{CallSite, Invoked};
 use crate::rust::ast::*;
 use crate::rust::builtin_attrs::{self, Form, TOOLS};
 use crate::rust::diag::{Phase, RustError};
@@ -14,7 +14,7 @@ use crate::rust::lints::{AllowedLints, Lint};
 use crate::rust::macro_names::{MacroKind, MacroRef};
 use crate::rust::names;
 use crate::rust::span::{Edition, Origin};
-use crate::rust::token::{Delim, Kw, TokenKind};
+use crate::rust::token::{Delim, Kw, Token, TokenKind};
 use crate::rust::unstable::Unstable;
 
 impl Parser<'_> {
@@ -135,7 +135,7 @@ impl Parser<'_> {
         let context = self.cur().context;
         let (path, _) = self.parse_simple_path()?;
         let args = if self.eat(&TokenKind::Eq) {
-            AttrArgs::Value(self.parse_attr_value(&path)?)
+            self.parse_attr_value(&path)?
         } else if self.cur().kind.is_open_delim().is_some() {
             let (delim, tokens, _) = self.parse_delim_group()?;
             AttrArgs::Group(delim, tokens.into())
@@ -194,11 +194,16 @@ impl Parser<'_> {
         Ok(is_enabled)
     }
 
+    /// Whether attributes are of the library, or are looked at before their macros are known.
+    fn is_unchecked(&self) -> bool {
+        let is_open = self.is_dry() || self.place.has_open_attrs;
+        is_open || self.env.part.origin == Origin::Library
+    }
+
     /// Reports attributes on `form` that name nothing, can mean several things, or do not suit
     /// their names. Those that invoke macros on an item are not among them any more.
     pub(super) fn check_attrs(&self, attrs: &[Attr], form: Form) -> Result<(), RustError> {
-        let is_open = self.is_dry() || self.place.has_open_attrs;
-        if is_open || self.env.part.origin == Origin::Library {
+        if self.is_unchecked() {
             return Ok(());
         }
         for (i, attr) in attrs.iter().enumerate() {
@@ -229,6 +234,7 @@ impl Parser<'_> {
                 self.check_name(&attr.path, MacroKind::Attr, site)?;
             }
             if let Some(builtin) = builtin {
+                self.check_doc_macro(attr)?;
                 builtin.check(attrs, i, form, |feature| self.has_feature(feature))?;
                 continue;
             }
@@ -341,18 +347,18 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// The value after `=` of the attribute `path`.
-    fn parse_attr_value(&mut self, path: &[String]) -> Result<MetaValue, RustError> {
-        // The text of a documentation has no effect, and a macro may read it from a file.
+    /// What follows `=` in the attribute `path`.
+    fn parse_attr_value(&mut self, path: &[String]) -> Result<AttrArgs, RustError> {
         if path == ["doc"] && self.at_macro_call() {
-            self.parse_simple_path()?;
-            self.expect(&TokenKind::Bang)?;
-            self.cursor.skip_group();
-            return Ok(MetaValue::Other);
+            let first = self.cursor.mark();
+            self.without_macros(Self::parse_expr)?;
+            return Ok(AttrArgs::Macro(self.cursor.since(first).into()));
         }
         let first = literal(self.cur());
+        let is_grouped = self.at(&TokenKind::LParen);
         let e = self.parse_expr()?;
-        Ok(match e.kind {
+        Ok(AttrArgs::Value(match e.kind {
+            _ if is_grouped => MetaValue::Expr,
             ExprKind::StrLit(text) => MetaValue::Str(text),
             ExprKind::IntLit { value, .. } => MetaValue::Int(value.get()),
             ExprKind::BoolLit(_)
@@ -362,7 +368,46 @@ impl Parser<'_> {
             | ExprKind::ByteStrLit(_)
             | ExprKind::CStrLit(_) => first.unwrap_or(MetaValue::Other),
             _ => MetaValue::Expr,
-        })
+        }))
+    }
+
+    /// The inner attributes of a module, whose macros are those in scope where it begins.
+    pub(super) fn module_attrs(&self, mut attrs: Vec<Attr>) -> Result<Vec<Attr>, RustError> {
+        for attr in &mut attrs {
+            if matches!(attr.args, AttrArgs::Macro(_)) && !self.is_unchecked() {
+                self.check_doc_macro(attr)?;
+                attr.args = AttrArgs::Value(MetaValue::Other);
+            }
+        }
+        Ok(attrs)
+    }
+
+    fn check_doc_macro(&self, attr: &Attr) -> Result<(), RustError> {
+        match &attr.args {
+            AttrArgs::Macro(call) if !self.gives_literal(call)? => {
+                let message = "attribute value must be a literal";
+                Err(RustError::new(Phase::Parse, attr.span, message))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the macro call in the place of a documentation gives a literal. The text has no
+    /// effect, and a macro of the library can read it from a file.
+    fn gives_literal(&self, tokens: &[Token]) -> Result<bool, RustError> {
+        let mut sub = self.sub_parser_slice(tokens);
+        let call = sub.parse_macro_call()?;
+        if !sub.at_eof() {
+            return Ok(false);
+        }
+        let Invoked::Expansion(mut made) = self.invoke_macro(&call)? else {
+            return Ok(true);
+        };
+        let is_literal = match made.parse_attr_value(&["doc".into()])? {
+            AttrArgs::Macro(tokens) => made.gives_literal(&tokens)?,
+            value => !matches!(value, AttrArgs::Value(MetaValue::Expr)),
+        };
+        Ok(is_literal && made.at_eof())
     }
 
     pub(crate) fn parse_meta_item(&mut self) -> Result<MetaItem, RustError> {

@@ -294,6 +294,8 @@ impl Sema {
             let asm = sema.file_asm.iter();
             let fns = fns.chain(asm.clone().flat_map(|a| a.sym_fns.iter().copied()));
             fns.for_each(|f| walk.function(f));
+            let args = sema.args.iter().filter(|_| sema.entry_fn.is_some());
+            args.flatten().for_each(|&g| walk.visit_global(g));
             let globals = asm.flat_map(|a| a.sym_globals.iter().copied());
             globals.for_each(|g| walk.visit_global(g));
             let has_own = roots == Roots::Lowered || roots == Roots::Finished && is_for_others;

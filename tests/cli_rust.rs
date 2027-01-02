@@ -413,6 +413,37 @@ pub extern "C" fn seven() -> i32 { 7 }
     }
 }
 
+/// The unwinder in an object is its own: two objects with one are linked into a program.
+#[test]
+fn objects_that_catch_panics_are_linked_into_one_program() {
+    let dir = TempDir::new("badc-rust-catching");
+    for name in ["one", "two"] {
+        let text = format!(
+            "#[unsafe(no_mangle)] pub extern \"C\" fn {name}(a: u32) -> u32 {{
+                std::panic::catch_unwind(|| if a > 3 {{ panic!() }} else {{ a }}).unwrap_or(50)
+            }}"
+        );
+        std::fs::write(dir.join(format!("{name}.rs")), text).unwrap();
+    }
+    let main = "extern unsigned one(unsigned), two(unsigned);
+        int main(void) { return one(3) + one(4) + two(2) + two(5); }";
+    std::fs::write(dir.join("main.c"), main).unwrap();
+    for level in ["-O0", "-O"] {
+        for args in [
+            &["-c", "-o", "one.o", "one.rs"][..],
+            &["-c", "-o", "two.o", "two.rs"],
+            &["-o", "program.exe", "main.c", "one.o", "two.o"],
+        ] {
+            let out = badc().current_dir(&dir).arg(level).args(args).output();
+            let out = out.unwrap();
+            let errors = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{level} {args:?}: {errors}");
+        }
+        let status = Command::new(dir.join("program.exe")).status().unwrap();
+        assert_eq!(status.code(), Some(105), "{level}");
+    }
+}
+
 /// A panic finds the frames of a program that starts without `lang_start`, whose function would
 /// come after the table of the frames.
 #[test]

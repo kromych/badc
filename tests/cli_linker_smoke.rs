@@ -636,6 +636,35 @@ fn gc_sections_keeps_what_a_shared_library_exports() {
     assert!(holds(0x11) && !holds(0x22));
 }
 
+/// gcc's driver ends a link with `--as-needed -lgcc_s`: a program can declare
+/// the functions of the unwinder itself, and the image names the library only
+/// if it does.
+#[test]
+fn the_unwinders_functions_link_without_naming_their_library() {
+    let dir = tempdir("libgcc-s");
+    let with = "void __register_frame(void *); void __deregister_frame(void *);\n\
+                int main(void) { static int end; __register_frame(&end); __deregister_frame(&end); }\n";
+    let without = "int main(void) { return 0; }\n";
+    for target in ["linux-x64", "linux-aarch64"] {
+        for (text, needed) in [(with, true), (without, false)] {
+            let src = write_source(&dir, "m.c", text);
+            let image = dir.join("image");
+            run(
+                Command::new(badc())
+                    .args(["-q", &format!("--target={target}")])
+                    .arg(&src)
+                    .arg("-o")
+                    .arg(&image),
+                "link",
+            );
+            let bytes = std::fs::read(&image).expect("read the image");
+            let name = b"libgcc_s.so.1\0";
+            let found = bytes.windows(name.len()).any(|w| w == name);
+            assert_eq!(found, needed, "{target}: {text}");
+        }
+    }
+}
+
 /// `n_sect` numbers a Mach-O image's sections in one byte
 /// (`<mach-o/nlist.h>`, `MAX_SECT`). An image of more sections was written
 /// with wrapped counts and indices, which the loader killed; it is refused,

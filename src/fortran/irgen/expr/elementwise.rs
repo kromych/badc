@@ -426,7 +426,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
     }
 
     /// Assigns the array `rhs` to the elements of the variable `lhs` that `mask` selects, as if
-    /// `rhs` were evaluated before the first store (F2018 10.2.1.3).
+    /// `rhs` were evaluated before the first store (F2018 10.2.1).
     pub(crate) fn assign_elements(&mut self, lhs: &HirExpr, rhs: &HirExpr, mask: Mask) {
         let ops = self.eval_operands(rhs, mask, Some(lhs), false);
         let RVal::Array {

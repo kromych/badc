@@ -388,7 +388,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
     }
 
     /// The array `rhs` with the bounds that the allocatable `lhs` gets from it (F2018
-    /// 10.2.1.3). Returns the descriptors of `lhs` and of the value, and whether the value is in
+    /// 10.2.1). Returns the descriptors of `lhs` and of the value, and whether the value is in
     /// the storage of `lhs` if that has the shape; `may_reuse` permits this.
     pub(super) fn eval_reallocated(
         &mut self,

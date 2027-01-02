@@ -1,5 +1,5 @@
 //! Elementwise array expressions: one loop for the expression, as if it were evaluated before the
-//! assignment (F2018 10.2.1.3).
+//! assignment (F2018 10.2.1).
 
 use super::*;
 

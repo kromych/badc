@@ -155,7 +155,7 @@ def take_out(text: str, errors: list[tuple[int, str]]) -> tuple[str, list[tuple[
         in_list = re.compile(rf"[{{,]\s*{name[1]}\b|^\s*{name[1]}," if name else "(?!)")
         listed = [n for n in range(first, last + 1) if in_list.search(lines[n])]
         if listed:
-            own = re.compile(rf"\b{name[1]}\b(?: as (\w+))?\s*,?\s*")
+            own = re.compile(rf"\b{name[1]}\b(?!::)(?: as (\w+))?\s*,?\s*")
             taken.append((own.search(lines[listed[0]])[1] or name[1], why))
             lines[listed[0]] = own.sub("", lines[listed[0]], count=1)
         elif first not in gone:
@@ -454,6 +454,7 @@ def self_test() -> None:
     assert text.split("\n") == [*lines[5:14], "use e::{G};"], text
     assert taken == [("a", "no method named `b` found"), ("F", "unresolved import `e::F`")], taken
     assert take_out("use a::{B as C, D};", [(0, "unresolved import `a::B`")])[0] == "use a::{D};"
+    assert take_out("use a::B::{B, D};", [(0, "unresolved import `a::B::B`")])[0] == "use a::B::{D};"
     for why, name in (("no method named `b` found for `X`", "b"), ("cannot find type `a::B` in this scope", "B"),
                       ("the trait bound `Vec<u8>: x::Y<u8>` is not satisfied", "Y"), ("unresolved import `a::c`", "c")):
         found = MISSING.search(why)

@@ -244,6 +244,7 @@ exit(0) cycle = 11152710
 * [Testing](./doc/testing.md): the suites, fixtures, snapshots, fuzzing,
   benchmarks, and CI.
 * [Tools](./doc/tools.md): the helper programs under `tools/` and `scripts/`.
+* [Packages](./doc/packages.md): how the packages for package managers are made.
 * [Performance](https://badc.dev/performance/): the speed of compiled programs beside
   that of the reference compilers, for seven languages, and CI's benchmark results.
 * [Playground](https://badc.dev/playground/): badc compiled to WebAssembly,

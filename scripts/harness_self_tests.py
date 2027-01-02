@@ -59,6 +59,8 @@ CHECKS = [
     ["scripts/fortran_unformatted_interop.py", "--self-test"],
     ["scripts/long_functions.py", "--self-test"],
     ["scripts/long_functions.py", "--check"],
+    ["scripts/package_share.py", "--self-test"],
+    ["scripts/packages.py", "--self-test"],
     ["scripts/version_sync.py", "--self-test"],
     ["scripts/version_sync.py", "--check"],
 ]

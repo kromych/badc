@@ -1,0 +1,16 @@
+Package: badc
+Version: @VERSION@-1
+Architecture: @ARCH@
+Maintainer: kromych <745493+kromych@users.noreply.github.com>
+Installed-Size: @SIZE@
+Depends: libc6 (>= @GLIBC@), libgcc-s1
+Suggests: cargo, python3
+Section: devel
+Priority: optional
+Homepage: https://badc.dev/
+Description: Compilers for C, C3, Fortran, Hare, Modula-2, Rust, and Zig
+ badc compiles C, C3, Fortran, Hare, Modula-2, Rust, and Zig to native programs
+ for Linux, macOS, and Windows on x86-64 and ARM64, and to WebAssembly. The
+ optimizer, assembler, linker, JIT, C headers, and runtime libraries are parts
+ of the one executable, badx. The names @LINKS@
+ are links to it.

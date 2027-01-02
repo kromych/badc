@@ -51,6 +51,7 @@ The scripts used most:
 | `run_demos.py` | runs demo smoke tests concurrently |
 | `compile_throughput.py` | checks compile-time ratios against ceilings and reports peak compiler memory per source byte on generated inputs |
 | `diagnostics_doc.py` | writes [diagnostics](diagnostics.md) from the diagnostic catalog |
+| `packages.py`, `package_share.py` | make the [packages](packages.md) of a release for package managers, with the manual page and the examples |
 | `install_hooks.py`, `validate_local_boxes.py` | the git hooks and the pre-push gate |
 | `perf_publish.py` | files a benchmark run in the data repository the performance page reads |
 

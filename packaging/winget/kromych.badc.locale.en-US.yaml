@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
+
+PackageIdentifier: kromych.badc
+PackageVersion: @VERSION@
+PackageLocale: en-US
+Publisher: kromych
+PublisherUrl: https://github.com/kromych
+PublisherSupportUrl: https://github.com/kromych/badc/issues
+PackageName: badc
+PackageUrl: https://badc.dev/
+License: MIT
+LicenseUrl: https://github.com/kromych/badc/blob/v@VERSION@/LICENSE
+ShortDescription: Compilers for C, C3, Fortran, Hare, Modula-2, Rust, and Zig
+Description: |-
+  badc compiles C, C3, Fortran, Hare, Modula-2, Rust, and Zig to native programs for Windows, Linux, and macOS on x86-64 and ARM64, and to WebAssembly.
+  The optimizer, assembler, linker, JIT, C headers, and runtime libraries are parts of the one executable, badx. The commands @LINKS@ run it, too. It needs neither Visual Studio nor the Windows SDK.
+Moniker: badc
+Tags:
+- c
+- compiler
+- cross-compiler
+- fortran
+- linker
+- modula-2
+- rust
+- webassembly
+- zig
+ReleaseNotesUrl: https://github.com/kromych/badc/releases/tag/v@VERSION@
+ManifestType: defaultLocale
+ManifestVersion: 1.28.0

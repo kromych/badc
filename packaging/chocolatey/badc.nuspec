@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>badc</id>
+    <version>@VERSION@</version>
+    <packageSourceUrl>https://github.com/kromych/badc/tree/master/packaging/chocolatey</packageSourceUrl>
+    <owners>kromych</owners>
+    <title>badc</title>
+    <authors>kromych</authors>
+    <projectUrl>https://badc.dev/</projectUrl>
+    <licenseUrl>https://github.com/kromych/badc/blob/v@VERSION@/LICENSE</licenseUrl>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <projectSourceUrl>https://github.com/kromych/badc</projectSourceUrl>
+    <docsUrl>https://badc.dev/doc/getting-started.html</docsUrl>
+    <bugTrackerUrl>https://github.com/kromych/badc/issues</bugTrackerUrl>
+    <tags>badc compiler cross-compiler linker c c3 fortran hare modula-2 rust zig wasm cli foss</tags>
+    <summary>Compilers for C, C3, Fortran, Hare, Modula-2, Rust, and Zig</summary>
+    <description><![CDATA[badc compiles C, C3, Fortran, Hare, Modula-2, Rust, and Zig to native programs for Windows, Linux, and macOS on x86-64 and ARM64, and to WebAssembly.
+
+The optimizer, assembler, linker, JIT, C headers, and runtime libraries are parts of the one executable, `badx`. The commands @LINKS@ run it, too. It needs neither Visual Studio nor the Windows SDK.]]></description>
+    <releaseNotes>https://github.com/kromych/badc/releases/tag/v@VERSION@</releaseNotes>
+  </metadata>
+  <files>
+    <file src="tools\**" target="tools" />
+    <file src="examples\**" target="examples" />
+  </files>
+</package>

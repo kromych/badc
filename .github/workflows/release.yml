@@ -320,3 +320,18 @@ jobs:
           # Auto-generate notes from commits since the previous tag.
           # Override by editing the release after the run finishes.
           generate_release_notes: true
+
+  # The packages for the package managers, from the archives that the release now has.
+  packages:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    uses: ./.github/workflows/packages.yml
+    with:
+      tag: ${{ github.ref_name }}
+      publish: true
+    secrets: inherit

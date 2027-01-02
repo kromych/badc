@@ -624,6 +624,8 @@ byte-identical compilers. Its header gives the measured times and sizes.
 `.github/workflows/rust-fixpoint.yml` runs `scripts/rust_fixpoint.py` on all five
 runners, on demand and on a pull request labeled `rust-fixpoint`: badc compiled by
 its own Rust frontend must reproduce itself, and then runs badc's tests.
+`.github/workflows/packages.yml` makes the [packages](packages.md) of a release and
+installs each on the systems it is for, for each tag and on demand.
 
 ## Before a push
 

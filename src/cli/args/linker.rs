@@ -245,6 +245,10 @@ impl Parser {
             s if s.starts_with("--entry=") => {
                 link.entry = Some(s["--entry=".len()..].to_string());
             }
+            // GNU ld's `-e <sym>` names the same entry.
+            "-e" => {
+                link.entry = Some(operand(iter, "badc: error: -e requires a symbol name")?);
+            }
             // `--subsystem=<kind>` selects the PE subsystem; kinds match
             // `#pragma subsystem(<kind>)`. Needed to stamp EFI
             // application / boot-service-driver / runtime-driver images

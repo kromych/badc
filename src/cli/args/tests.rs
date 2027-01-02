@@ -2525,6 +2525,13 @@ fn home_and_sysroot_take_both_spellings() {
 fn entry_and_subsystem_override_the_source_pragmas() {
     let cli = parse(&["--entry=start", "--subsystem=efi_application", "a.o"]);
     assert_eq!(cli.link.entry.as_deref(), Some("start"));
+    let cli = parse(&["-e", "efi_main", "--subsystem=efi_application", "a.o"]);
+    assert_eq!(cli.link.entry.as_deref(), Some("efi_main"));
+    assert!(
+        reject(&["a.o", "-e"])
+            .0
+            .contains("-e requires a symbol name")
+    );
     assert_eq!(cli.link.subsystem, Some(badc::Subsystem::EfiApplication));
     assert!(
         reject(&["--subsystem=nope", "a.o"])

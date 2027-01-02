@@ -229,7 +229,7 @@ Multi-TU knobs:
   --stack=<reserve>[,<commit>], --stack <reserve>[,<commit>]
                            Size a PE image's initial thread stack, as
                            link.exe's /STACK does (default 8 MiB).
-  --entry=<sym>            Enter the image at <sym>; overrides
+  --entry=<sym>, -e <sym>  Enter the image at <sym>; overrides
                            `#pragma entrypoint` and `main`.
   -Wl,<arg>[,<arg>...], -Xlinker <arg>
                            Pass arguments to the link: each option is
